@@ -165,6 +165,7 @@ class VoxhelmConfig(RoleConfig):
     voxhelm_wyoming_stt_prompt: str = Field(default=DEFAULTS["voxhelm_wyoming_stt_prompt"])
     voxhelm_wyoming_stt_normalize_transcript: bool = Field(default=DEFAULTS["voxhelm_wyoming_stt_normalize_transcript"])
     voxhelm_wyoming_stt_warmup: bool = Field(default=DEFAULTS["voxhelm_wyoming_stt_warmup"])
+    voxhelm_wyoming_tts_default_voice: str = Field(default=DEFAULTS["voxhelm_wyoming_tts_default_voice"])
     # launchd ProcessType of the Wyoming sidecar. Without one, launchd applies light
     # CPU/IO limits, which tripled voice STT latency under load (2026-11-25).
     # "" leaves the key out (launchd default).

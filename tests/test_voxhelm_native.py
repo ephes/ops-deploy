@@ -156,6 +156,13 @@ def test_control_wyoming_process_type_and_warm_up_can_be_switched_off(tmp_path: 
     assert "VOXHELM_WYOMING_STT_WARMUP=false\n" in env
 
 
+def test_control_wyoming_tts_default_voice_renders(tmp_path: Path) -> None:
+    cfg = control_config(tmp_path, voxhelm_wyoming_tts_default_voice="kokoro-martin")
+    data = control_payload(cfg, control_secrets())
+    env = data["contents"][cfg.voxhelm_config_dir + "/voxhelm.env"]["content"]
+    assert "VOXHELM_WYOMING_TTS_DEFAULT_VOICE=kokoro-martin\n" in env
+
+
 def test_control_parakeet_wyoming_backend_renders_model_dir(tmp_path: Path) -> None:
     cfg = control_config(
         tmp_path, voxhelm_wyoming_stt_backend="parakeet-mlx", voxhelm_parakeet_model_dir="/models/parakeet/rev"

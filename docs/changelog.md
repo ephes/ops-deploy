@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- voxhelm: `voxhelm_wyoming_tts_default_voice` (default `""`) renders
+  `VOXHELM_WYOMING_TTS_DEFAULT_VOICE`, the voice for Wyoming TTS requests that
+  name none (Home Assistant sends none for a TTS URL without `voice=`).
+
 - openclaw: `openclaw_gateway_node_commands_allow` (default `[]`) sets
   `gateway.nodes.commands.allow`, for opting in to node commands such as
   `reminders.add` on the iOS app.

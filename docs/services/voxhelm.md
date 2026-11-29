@@ -116,6 +116,7 @@ Batch URL inputs (`VOXHELM_BATCH_MAX_DOWNLOAD_BYTES`, `VOXHELM_BATCH_URL_FETCH_T
 | `voxhelm_wyoming_stt_host` | `"0.0.0.0"` |
 | `voxhelm_wyoming_stt_port` | `10300` |
 | `voxhelm_wyoming_stt_warmup` | `true` |
+| `voxhelm_wyoming_tts_default_voice` | `""` |
 | `voxhelm_wyoming_stt_process_type` | `"Interactive"` |
 | `voxhelm_parakeet_model_dir` | `""` |
 | `voxhelm_wyoming_stt_backend` | `"mlx"` |
