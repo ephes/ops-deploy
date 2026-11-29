@@ -4,7 +4,7 @@
 typed config plus a `@deploy` function. Some are run on their own against a
 host (hostname, unit masks, headless mode, the Echoport remote command guard, journald, shell basics, authorized keys,
 SSH guard, dpkg foreign architectures, stale binary restart, unattended upgrades, IPv4
-options drop, remote LUKS unlock, boot-visible i915, external bind storage, NFS client mounts, tlshd, default qdisc), the others
+options drop, remote LUKS unlock, boot-visible i915, external bind storage, NFS client mounts, tlshd, default qdisc, interface name pins), the others
 are steps a service deploy calls (uv, Node.js):
 
 ```python
@@ -46,6 +46,7 @@ change.
 | `tlshd` | none (new) | `TlshdConfig` | `deploy_tlshd` (`tlshd_operations` inside another deploy) |
 | `nfs_client_mount` | none (new) | `NfsClientConfig`, `NfsClientMount`, `NfsHostsEntry` | `deploy_nfs_client_mount` |
 | `default_qdisc` | none (pyinfra only) | `DefaultQdiscConfig` | `deploy_default_qdisc` |
+| `interface_name_pins` | none (pyinfra only) | `InterfaceNamePinsConfig`, `InterfaceNamePin` | `deploy_interface_name_pins` |
 | `darwin_log_trim` | none (new, macOS) | `DarwinLogTrimConfig` | `deploy_darwin_log_trim` |
 | `cpu_tcc_offset` | none (pyinfra only) | `CpuTccOffsetConfig` | `deploy_cpu_tcc_offset` |
 
@@ -1459,6 +1460,74 @@ host that is not Linux with systemd as PID 1, has no `/usr/sbin/tc`
 default qdisc or root qdisc it cannot read. It has no `absent` mode: remove
 the two files, `systemctl disable default-qdisc.service` and set the qdisc
 back by hand if it is ever not wanted.
+
+## interface_name_pins
+
+No ops-library role: a pyinfra-only base deploy. It pins network interface
+names to the NICs' permanent MAC addresses with systemd `.link` files, so a
+new PCIe card that renumbers the bus cannot rename an interface that netplan,
+`ip=` on the kernel command line or a monitor refers to by name.
+
+```python
+from ops_deploy.base import InterfaceNamePin, InterfaceNamePinsConfig, deploy_interface_name_pins
+
+deploy_interface_name_pins(
+    InterfaceNamePinsConfig(
+        pins=(
+            InterfaceNamePin(
+                file="10-lan.link",
+                name="enp1s0f1",
+                permanent_mac="90:e2:ba:00:00:69",
+                comment=("Keep the LAN port name when a PCIe card is added.",),
+            ),
+        )
+    )
+)
+```
+
+| Field | Default | |
+|---|---|---|
+| `pins` | required | one or more `InterfaceNamePin`; no `file`, `name` or `permanent_mac` twice |
+| `pins[].file` | required | file name in `/etc/systemd/network`: two digits, `-`, letters, digits, `_ . -`, ending in `.link` (the number orders it before `99-default.link`) |
+| `pins[].name` | required | the interface name (at most 15 characters of letters, digits, `_ . -`, not starting with `.`, `_` or `-`) |
+| `pins[].permanent_mac` | required | lower-case `aa:bb:cc:dd:ee:ff` |
+| `pins[].comment` | `()` | lines written as `# <line>` above `[Match]` (no line breaks inside a line) |
+
+Each file is
+
+```ini
+# <comment lines>
+[Match]
+PermanentMACAddress=<permanent_mac>
+
+[Link]
+Name=<name>
+```
+
+(`root:root`, 0644, no managed header: the comment lines are the whole
+preamble, so files written by hand with the same text converge without a
+change).
+
+While planning, the deploy reads `ip -o link show` and refuses, before any
+change, a pin whose MAC no interface on the host has (the `permaddr` when `ip`
+shows one, otherwise `link/ether`). A pinned interface that has another name
+now is logged as a warning; it gets the pinned name at the next boot. The
+deploy also refuses a host that is not Linux with systemd as PID 1 or has no
+`update-initramfs` (initramfs-tools).
+
+Then it ensures `/etc/systemd/network` (0755), writes the files, and only when
+one of them changed runs `update-initramfs -u -k all`. Debian/Ubuntu's
+initramfs `udev` hook copies every `/etc/systemd/network/*.link` into the
+initramfs (as `usr/lib/systemd/network/`), where the interface is named first;
+a host that brings the interface up there (remote LUKS unlock with `ip=`)
+needs the pin in the initramfs, and so does every other host for consistent
+names before the root file system is mounted. Check with
+`lsinitramfs /boot/initrd.img-$(uname -r) | grep '\.link$'`.
+
+The deploy never renames a running interface (no `udevadm trigger`, no link
+down): the names apply at the next boot. A converged host plans no change. It
+has no `absent` mode and leaves a file in place whose pin was removed from the
+config: delete it by hand and run `update-initramfs -u -k all`.
 
 ## darwin_log_trim
 

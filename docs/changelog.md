@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- base.interface_name_pins (new): pins network interface names to permanent
+  MAC addresses with `/etc/systemd/network/*.link` files and runs
+  `update-initramfs -u -k all` only when a file changed, so the initramfs udev
+  hook carries the pins too. Refuses a pin whose MAC no interface has; never
+  renames a running interface ([base deploys](base.md#interface_name_pins)).
+
 - voxhelm: `voxhelm_wyoming_tts_default_voice` (default `""`) renders
   `VOXHELM_WYOMING_TTS_DEFAULT_VOICE`, the voice for Wyoming TTS requests that
   name none (Home Assistant sends none for a TTS URL without `voice=`).

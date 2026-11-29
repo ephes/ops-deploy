@@ -4,9 +4,9 @@ Each module holds one role: a typed config and a ``@deploy`` function, used on
 their own (hostname, unit masks, headless mode, journald, shell basics, authorized keys (whole file or single entries),
 the Echoport remote command guard,
 SSH guard, dpkg foreign architectures, stale binary restart, unattended upgrades, IPv4 options drop, remote LUKS
-unlock, boot-visible i915, external bind storage, NFS client mounts, tlshd, default qdisc, CPU TCC offset) or as a
-step of a service deploy (uv, Node.js). They are deploys, not shared helpers, so they sit outside the
-size-capped helpers/ops/core layer.
+unlock, boot-visible i915, external bind storage, NFS client mounts, tlshd, default qdisc, CPU TCC offset,
+interface name pins) or as a step of a service deploy (uv, Node.js). They are deploys, not shared helpers, so
+they sit outside the size-capped helpers/ops/core layer.
 """
 
 from ops_deploy.base._common import RoleConfig
@@ -29,6 +29,11 @@ from ops_deploy.base.external_bind_storage import (
 )
 from ops_deploy.base.headless_mode import HeadlessModeConfig, deploy_headless_mode
 from ops_deploy.base.hostname import HostnameConfig, deploy_hostname
+from ops_deploy.base.interface_name_pins import (
+    InterfaceNamePin,
+    InterfaceNamePinsConfig,
+    deploy_interface_name_pins,
+)
 from ops_deploy.base.ip_options_drop import IpOptionsDropConfig, deploy_ip_options_drop
 from ops_deploy.base.journald_config import JournaldConfig, deploy_journald_config
 from ops_deploy.base.nfs_client_mount import NfsClientConfig, NfsClientMount, NfsHostsEntry, deploy_nfs_client_mount
@@ -66,6 +71,8 @@ __all__ = [
     "ExternalBindStorageConfig",
     "HeadlessModeConfig",
     "HostnameConfig",
+    "InterfaceNamePin",
+    "InterfaceNamePinsConfig",
     "IpOptionsDropConfig",
     "JournaldConfig",
     "NfsClientConfig",
@@ -97,6 +104,7 @@ __all__ = [
     "deploy_external_bind_storage",
     "deploy_headless_mode",
     "deploy_hostname",
+    "deploy_interface_name_pins",
     "deploy_ip_options_drop",
     "deploy_journald_config",
     "deploy_nfs_client_mount",
