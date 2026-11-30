@@ -323,7 +323,7 @@ in `after` that did not succeed (such as a failed soft pin) skips the prune.
 
 | Field | Default | |
 |---|---|---|
-| `version` | `0.13.9` | change together with `checksums` |
+| `version` | `0.13.10` | change together with `checksums` |
 | `checksums` | the role's sha256 for x86_64 and aarch64 Linux | keyed by release target |
 | `install_dir` | `/usr/local/bin` | not `/` |
 | `owner`, `group` | `root` | |
@@ -362,8 +362,9 @@ and must differ from each other and from the canonical and staging paths.
 The default path and commands remain Linux-only. `darwin=True` explicitly
 selects the native Darwin installer; callers must supply the selected native
 version, matching `aarch64-apple-darwin`/`x86_64-apple-darwin` checksums, and the
-native ownership (normally `root:wheel`). The Mac application roles select
-`0.13.9`; Linux defaults now select the same release with their own checksums.
+native ownership (normally `root:wheel`); each Mac application caller selects
+its own version (the smoke fixtures keep 0.13.5). The Linux default is
+`0.13.10`.
 The Darwin branch uses the target's `/usr/bin/python3`, verifies the archive
 and both staged executables before publication, and retains the installed
 binaries when validation fails. An already-current installation creates no

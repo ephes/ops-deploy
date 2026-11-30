@@ -146,9 +146,10 @@ def test_ssh_authorized_keys_allow_login(smoke_host: SmokeHost, smoke_user: str,
 def test_uv_install(smoke_host: SmokeHost) -> None:
     install_dir = f"{SCRATCH}/uv"
     try:
-        first, _ = twice(smoke_host, "uv install", deploy_uv_install, UvInstallConfig(install_dir=install_dir))
+        config = UvInstallConfig(install_dir=install_dir)
+        first, _ = twice(smoke_host, "uv install", deploy_uv_install, config)
         assert first.mutating_changed_ops
-        assert smoke_host.out(f"{install_dir}/uv --version").startswith("uv 0.13.5 ")
+        assert smoke_host.out(f"{install_dir}/uv --version").startswith(f"uv {config.version} ")
         assert smoke_host.out(f"stat -c '%a %U' {install_dir}/uvx") == "755 root"
         assert smoke_host.out(f"ls -A {install_dir}") == "uv\nuvx"
     finally:

@@ -44,7 +44,7 @@ steps and the public normal deployment entry point. Ordinary private original
 context binding and full application/lifecycle qualification remain open.
 No physical no-op or application acceptance follows from template/input tests.
 
-The prepared UV component pins uv 0.13.9 with complete Linux and Darwin
+The prepared UV component pins uv 0.13.10 with complete Linux and Darwin
 checksum defaults, the same release as the shared installer's Linux defaults. Its nested `uv` settings represent the resolved original include:
 HA version/path/update/force settings are distinct from generic checksum/owner/
 group settings. The original `homeassistant_uv_install_user` is inert in the

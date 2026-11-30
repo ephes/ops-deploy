@@ -35,7 +35,7 @@ The official `paperless-ngx-v3.5.1.tar.xz` SHA-256 is
 - **Runtime:** psycopg/psycopg-c 3.3.4 and psycopg-pool 3.3.3 unchanged
   (`files/runtime_state.py`); Django 5.2.18 in the lock. django-allauth
   65.21.1 still requires `fido2>=1.1.2,<3`, so the final `fido2==1.1.3`
-  install stays valid. Python 3.14 and uv 0.13.9 remain suitable.
+  install stays valid. Python 3.14 and uv 0.13.10 remain suitable.
 - Bulk edit and metadata operations now run asynchronously through Celery
   (`documents.bulk_operations`), which the existing worker unit runs.
 - **OIDC/social login:** `PAPERLESS_SOCIAL_ACCOUNT_MFA_TRUSTED_AMR` now
@@ -149,7 +149,7 @@ environment is also tested. These local checks do not qualify systemd, database,
 scanner or application behavior on Linux. The runtime remains pinned to the
 declared 3.4.2 release and Python 3.14.
 
-Paperless's uv dependency pins uv 0.13.9 with its checksums through
+Paperless's uv dependency pins uv 0.13.10 with its checksums through
 `PaperlessUvConfig`; the independent shared `UvInstallConfig` default
 selects the same release. Callers may supply that dependency's original version,
 checksum, owner/group, update/force and deprecated compatibility-link settings.

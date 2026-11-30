@@ -214,7 +214,7 @@ def _node(cfg: MetubeConfig) -> None:
 def deploy_metube(cfg: MetubeConfig, basic_auth: BasicAuth | None = None) -> None:
     if cfg.traefik_enabled and basic_auth is None:
         raise ValueError("MeTube Traefik exposure requires basic auth")
-    if cfg.uv_version != "0.13.9":
+    if cfg.uv_version != "0.13.10":
         raise ValueError("MeTube uv selection needs matching reviewed release checksums")
     # Resolve exactly once with the established source verifier, before any
     # host operation; neither a moving branch nor a stale lock can slip in.
@@ -257,14 +257,14 @@ def deploy_metube(cfg: MetubeConfig, basic_auth: BasicAuth | None = None) -> Non
         update=True,
         cache_time=3600,
     )
-    # This staged API explicitly selects 0.13.9 above. Do not silently inherit
+    # This staged API explicitly selects 0.13.10 above. Do not silently inherit
     # a newer shared default or pair this URL with that release's checksums.
     deploy_uv_install(
         cfg=UvInstallConfig(
             version=cfg.uv_version,
             checksums={
-                "x86_64-unknown-linux-gnu": "a7fbaff2b9a271d85c1bdb540941090fd1ce011797b4abeb48e4dcd39c2471d5",
-                "aarch64-unknown-linux-gnu": "0797542018e541a9288855df555c8077eed06f7a47d206362030480e8ecc9f3d",
+                "x86_64-unknown-linux-gnu": "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c",
+                "aarch64-unknown-linux-gnu": "14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2",
             },
         )
     )

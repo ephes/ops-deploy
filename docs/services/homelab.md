@@ -171,8 +171,13 @@ Differences:
   contents and skips a sync when only timestamps differ.
 - The bcrypt hash is computed on the controller; the role's
   `apache2-utils` package (`htpasswd`) is not installed.
-- `uv_install` runs only when `uv` is set. The role pins uv (0.13.9 today)
-  and replaces any other version on every run; with `uv` unset the deploy
+- `uv_install` runs only when `uv` is set. Its default pins uv (0.13.10
+  today). With the default options (`update_existing` on, `force_reinstall`
+  off) an older pair, or a pair whose binaries are at most the pin but
+  disagree or miss one (`uvx`), is reinstalled; a consistent newer pair is
+  kept. A pair with a binary newer than the pin that disagrees or misses its
+  counterpart stops the deploy instead of downgrading, on every rerun, until
+  the pair is fixed by hand. With `uv` unset the deploy
   uses the uv it finds at `uv_path` and refuses before any Python step when
   there is none (as the graphyard port).
 - A new user is a system user (`useradd -r`); an existing one is untouched.

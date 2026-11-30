@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Toolchain pins (2026-11-30): uv 0.13.10 for the deployment selections
+  (`UvInstallConfig` default, `HomeAssistantUvConfig`, `PaperlessUvConfig`,
+  MeTube's explicit selection; was 0.13.9; the smoke fixtures keep their own
+  versions) for GHSA-vjvj-3m3f-fgmm (low: ZIP members
+  whose descriptor size disagrees with the central directory, uv <= 0.13.9).
+  Checksums from the release's `.sha256` files, equal to the GitHub asset
+  digests.
+
 - obs_daily: `logs.volume` also leaves out the `service="session"` and
   `service="run"` streams, the labels Vector now gives every login session and
   transient unit. Their `session-<n>.scope` units, grouped by unit, broke Loki's
