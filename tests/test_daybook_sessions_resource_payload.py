@@ -93,7 +93,8 @@ def test_epoch_payload_binds_exact_helper_and_closed_source_surface(
     payload = resource_payload(cfg, secrets(), SourceTree(source.path, revision))
     identity = payload["identity"]
     assert identity["required"] is True
-    assert len(identity["module_hashes"]) == 12
+    assert len(identity["module_hashes"]) == 13
+    assert "src/daybook/json_budget.py" in identity["module_hashes"]
     for relative, digest in identity["module_hashes"].items():
         assert digest == hashlib.sha256((source.path / relative).read_bytes()).hexdigest()
     helper = next(row for row in payload["resources"] if row["path"] == cfg.daybook_weeknotes_identity_helper_path)

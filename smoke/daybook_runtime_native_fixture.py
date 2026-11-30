@@ -841,7 +841,7 @@ def main() -> None:
         owned.report["sessions_base_full_fresh_parent_and_resource_repeat_preserve_unrelated_keeper"] = True
         # Exercise the actual shared pure root→GUI transport, existing exact
         # interpreter and protected stdin. This is a synthetic loader, distinct
-        # from the separately audited exact private twelve-module verifier.
+        # from the separately audited exact private thirteen-module verifier.
         assert os.geteuid() == 0
         transport_protected = snapshot([full_root])
         transport_modules = {}

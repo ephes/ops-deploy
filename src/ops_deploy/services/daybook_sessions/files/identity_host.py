@@ -16,9 +16,9 @@ import stat
 import sys
 import types
 
-# Dependency order for the reviewed verifier's closed twelve-module surface.
+# Dependency order for the reviewed verifier's closed thirteen-module surface.
 MODULES = (
-    "__init__", "composer", "weeknotes", "token_http", "cast_client",
+    "__init__", "json_budget", "composer", "weeknotes", "token_http", "cast_client",
     "archive_quote_sink", "weeknotes_quotes", "sessions", "weeknotes_privacy",
     "weeknotes_authoring", "weeknotes_reconcile", "weeknotes_identity_migration",
 )

@@ -131,7 +131,7 @@ LOADS_NO_HOST_SCRIPT: dict[str, str] = {
         "the selected environment's certifi, pip and pip._vendor.certifi packages; no ops-deploy host script"
     ),
     "services/daybook_sessions/files/identity_host.py": (
-        "the hash-bound twelve Daybook application modules and rendered identity helper, not an ops-deploy host script"
+        "the hash-bound thirteen Daybook application modules and rendered identity helper"
     ),
 }
 

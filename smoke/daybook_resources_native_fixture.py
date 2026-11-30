@@ -237,7 +237,7 @@ def filesystem_case(owned: OwnedMac, resource: Any, controls: Any) -> None:
         name: before[name] for name in map(str, [source, state, lock, log, browser])
     }
     # A synthetic operational root proof exercises root-only metadata/JSON read,
-    # separately from the real private twelve-module semantics proof.
+    # separately from the real private thirteen-module semantics proof.
     proof = root / "etc/owned-proof.json"
     resource.put_bytes({"path": str(proof), "owner": "root", "group": "wheel", "mode": 0o600}, b'{"schema_version":1}')
     assert controls.read_private_json(str(proof), 0) == {"schema_version": 1}

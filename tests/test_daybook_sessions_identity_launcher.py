@@ -15,6 +15,8 @@ from typing import Any
 
 import pytest
 
+from ops_deploy.services.daybook_sessions.deploy import IDENTITY_MODULES
+
 ASSET = files("ops_deploy.services.daybook_sessions").joinpath("files/identity_host.py")
 MODULE = runpy.run_path(str(ASSET))
 
@@ -24,10 +26,14 @@ def identity(tmp_path: Path) -> tuple[dict[str, Any], Path]:
     root = tmp_path.resolve()
     package = root / "checkout/src/daybook"
     package.mkdir(parents=True)
+    sources = {
+        "json_budget": "def check_nesting(value):\n    return value\n",
+        "cast_client": "from .json_budget import check_nesting\n",
+    }
     hashes = {}
-    for name in MODULE["MODULES"]:
+    for name in IDENTITY_MODULES:
         path = package / (name + ".py")
-        path.write_text("MARK=1\n")
+        path.write_text(sources.get(name, "MARK=1\n"))
         hashes["src/daybook/" + name + ".py"] = hashlib.sha256(path.read_bytes()).hexdigest()
     helper = root / "helper.py"
     helper.write_text(
@@ -82,7 +88,7 @@ def test_verified_source_bytes_bypass_valid_unbound_bytecode_and_site_startup(
     assert cache.is_file()
 
 
-@pytest.mark.parametrize("fault", ["hash", "extra_module", "helper", "version", "link"])
+@pytest.mark.parametrize("fault", ["hash", "missing_json_budget", "extra_module", "helper", "version", "link"])
 def test_binding_fault_refuses_before_any_application_module_execution(
     identity: tuple[dict[str, Any], Path],
     fault: str,
@@ -92,7 +98,9 @@ def test_binding_fault_refuses_before_any_application_module_execution(
     initial.write_text("raise AssertionError('module must not execute before all bindings pass')\n")
     data["module_hashes"]["src/daybook/__init__.py"] = hashlib.sha256(initial.read_bytes()).hexdigest()
     if fault == "hash":
-        data["module_hashes"]["src/daybook/cast_client.py"] = "0" * 64
+        data["module_hashes"]["src/daybook/json_budget.py"] = "0" * 64
+    elif fault == "missing_json_budget":
+        del data["module_hashes"]["src/daybook/json_budget.py"]
     elif fault == "extra_module":
         data["module_hashes"]["src/daybook/operations_runtime.py"] = "0" * 64
     elif fault == "helper":

@@ -31,8 +31,10 @@ from .layout import layout
 from .render import _resource_texts
 from .source import inspect_sessions_source, install_sessions_source, source_payload
 
+# Keep this thirteen-module set in sync with identity_host.py.
 IDENTITY_MODULES = (
     "__init__",
+    "json_budget",
     "cast_client",
     "weeknotes",
     "weeknotes_identity_migration",

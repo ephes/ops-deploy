@@ -114,7 +114,7 @@ atomic no-replace publication; a concurrent destination wins. Explicit rotation
 retains the disabled/unloaded precondition. Seeding is managed work, never a fact.
 
 For a requested identity epoch, the resource stage binds the exact helper and
-twelve application module hashes before running the direct existing interpreter
+thirteen application module hashes before running the direct existing interpreter
 with `-I -B -S`. Source is compiled from the verified bytes in memory, avoiding
 site startup hooks and stale bytecode. The loader reads only the declared
 operational seed, plan and attestation through the reviewed verifier. Its plan
@@ -149,7 +149,7 @@ Pure identity, repository-policy and Git/test probes use the existing direct
 metadata execution pattern with bound environment/interpreter and no login
 profile. Managed source, Homebrew and model commands retain their original login
 context. The original pinned `public_repository_policy_from_env` is invoked only
-from the same hash-bound twelve-module closure, with the supplied repository
+from the same hash-bound thirteen-module closure, with the supplied repository
 declaration; it never opens a Journal or contacts a client. Its result is reduced
 to a boolean. A configured classifier probe remains actual managed application
 work on every deployment, including repeats. Its original bounded synthetic
@@ -178,7 +178,7 @@ That case separately exercises original rendered root/user resource modes,
 root-to-GUI browser access without launching a browser, unsafe profile/control
 refusals, refreshed-auth preservation without body reads, one fake missing-auth
 seed and its strict repeat. A synthetic root operational proof checks only the
-metadata mechanism. The exact private twelve-module Weeknotes semantics retain
+metadata mechanism. The exact private thirteen-module Weeknotes semantics retain
 separate bound-code evidence; no private application source is published in the
 fixture. It does not replay the source/stop/model fixture, create a fixed global
 reconcile label, qualify inventory defaults or authorize real source/model work.

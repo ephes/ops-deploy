@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- daybook_sessions now binds `json_budget` in the Weeknotes identity/policy
+  closure. Daybook's `cast_client` has imported it since 2026-11-25. Without
+  it, every Studio sessions deployment with the reconciler enabled failed
+  with `sessions_public_repository_policy_invalid`.
+
 - Toolchain pins (2026-11-30): uv 0.13.10 for the deployment selections
   (`UvInstallConfig` default, `HomeAssistantUvConfig`, `PaperlessUvConfig`,
   MeTube's explicit selection; was 0.13.9; the smoke fixtures keep their own
