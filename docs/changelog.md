@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- snappymail 3.2.0 (from 3.1.4; signed archive verified with the release
+  key): fixes GHSA-q76m-wrw4-pc7q (high: stored XSS via IMAP folder name,
+  GnuPG option injection, SSRF bypass), GHSA-9cg5-w57w-g5f8 and
+  GHSA-fxmr-mpr7-79vr (IMAP/Sieve/SMTP command injection) and
+  GHSA-9cmw-3ghj-9q55 (log path). A new `_mail_web/releases` manifest built
+  like the earlier ones (the builder reproduces the 3.1.4 manifest byte for
+  byte); 3.1.4 becomes `previous_only` for the in-place update; 3.2.0 adds or
+  removes no `application.ini` keys.
+
 - daybook_sessions now binds `json_budget` in the Weeknotes identity/policy
   closure. Daybook's `cast_client` has imported it since 2026-11-25. Without
   it, every Studio sessions deployment with the reconciler enabled failed
