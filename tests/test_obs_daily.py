@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -305,7 +306,31 @@ def test_volume_reports_changed_appeared_and_vanished_services(tmp_path: Path) -
     assert section["vanished"] == [{"host": "web", "service": "gone", "median_7d": 200}]
     assert section["hosts"] == [{"host": "web", "lines_24h": 10045, "median_7d": 2200}]
     selector = next(p["query"] for path, p in loki.calls if path == "query" and "sum by (service)" in p["query"])
-    assert 'service!~"(session|run-u)-?[0-9].*"' in selector
+    assert 'service!~"(session|run)|(session|run-u)-?[0-9].*"' in selector
+
+
+def test_volume_leaves_out_login_sessions_under_their_collapsed_label(tmp_path: Path) -> None:
+    """Vector labels every ``session-<n>.scope`` line ``service="session"``; grouped by unit they
+    broke Loki's limit of 500 series (packs of 26.-30.11.2026)."""
+
+    streams = [("session", f"session-{n}.scope") for n in range(600)]
+    streams += [("run", f"run-u{n}.service") for n in range(600)]
+    streams += [("session-12", "session-12.scope"), ("sshd", "sshd.service")]
+
+    class SeriesLimit(Loki):
+        def __call__(self, path: str, params: dict[str, str]) -> Any:
+            query = params.get("query", "")
+            if path != "query" or not query.startswith("sum by (unit)"):
+                return super().__call__(path, params)
+            self.calls.append((path, params))
+            # Loki anchors label regexes at both ends.
+            skip = re.compile(query.split('service!~"')[1].split('"}')[0])
+            units = [unit for service, unit in streams if not skip.fullmatch(service)]
+            if len(units) > 500:
+                raise RuntimeError("HTTP 400: maximum of series (500) reached for a single query")
+            return {"result": [{"metric": {"unit": unit}, "value": [0, "7"]} for unit in units]}
+
+    assert pack.volume_by_service(context(tmp_path, SeriesLimit()), "web", NOW) == {"sshd.service": 7.0}
 
 
 def test_signatures_fill_the_baseline_then_report_only_new_and_surging_templates(tmp_path: Path) -> None:

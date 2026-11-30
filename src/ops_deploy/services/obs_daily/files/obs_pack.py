@@ -408,8 +408,10 @@ UNTRUSTED = "ident:"
 def volume_by_service(ctx: Context, host: str, end: float) -> dict[str, float]:
     """Lines per service; services named by the caller (no systemd unit) are keyed ``ident:<name>``."""
 
-    # Login sessions and transient units are left out: thousands of streams would break the series limit.
-    selector = f'{{host={lit(host)}, service!~"(session|run-u)-?[0-9].*"}}'
+    # Login sessions and transient units are left out: thousands of units would break the series limit.
+    # Vector labels them ``session`` and ``run`` (older lines ``session-<n>``, ``run-u<n>``), while the
+    # trusted query groups by the unit field, which keeps every ``session-<n>.scope``.
+    selector = f'{{host={lit(host)}, service!~"(session|run)|(session|run-u)-?[0-9].*"}}'
     counts: dict[str, float] = defaultdict(float)
     # Trusted lines are grouped by their full parsed unit (Vector strips suffixes such as
     # ``.mount`` from the service label, and the suffix decides how a name may leave).

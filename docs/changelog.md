@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- obs_daily: `logs.volume` also leaves out the `service="session"` and
+  `service="run"` streams, the labels Vector now gives every login session and
+  transient unit. Their `session-<n>.scope` units, grouped by unit, broke Loki's
+  limit of 500 series, and the section failed in every pack from 2026-11-26.
+
 - base.interface_name_pins (new): pins network interface names to permanent
   MAC addresses with `/etc/systemd/network/*.link` files and runs
   `update-initramfs -u -k all` only when a file changed, so the initramfs udev
