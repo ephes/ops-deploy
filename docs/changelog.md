@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- logyard_vector: the best-effort redaction also hides Matter setup codes:
+  the digits after `pincode`, `passcode`, `setup (pin) code` or `pairing
+  code` (python-matter-server logged `Open Commissioning Window complete
+  setting nodeid <n> pincode to <code>` in clear text into the journal and
+  Loki, 2026-11-29) and `MT:` QR-code payloads. The next `logyard_vector`
+  deploy rewrites the fragment and restarts Vector.
+
 - snappymail 3.2.0 (from 3.1.4; signed archive verified with the release
   key): fixes GHSA-q76m-wrw4-pc7q (high: stored XSS via IMAP folder name,
   GnuPG option injection, SSRF bypass), GHSA-9cg5-w57w-g5f8 and

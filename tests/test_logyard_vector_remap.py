@@ -353,3 +353,43 @@ def test_min_levels_reject_unknown_levels_and_label_values() -> None:
         vector_config(min_levels={"app": "verbose"})
     with pytest.raises(ValueError, match="string_pattern_mismatch"):
         vector_config(min_levels={'app"} ; abort': "info"})
+
+
+def redacted(name: str, message: str, expected: str) -> dict[str, Any]:
+    check = f"assert_eq!(.message, {json.dumps(expected)})"
+    return {
+        "name": name,
+        "inputs": [
+            {
+                "insert_at": "normalize_logs",
+                "type": "log",
+                "log_fields": event(message, unit="matter-server.service", priority="6"),
+            }
+        ],
+        "outputs": [{"extract_from": "normalize_logs", "conditions": [{"type": "vrl", "source": check}]}],
+    }
+
+
+# Dummy codes only (the Matter SDK's well-known test PIN and made-up digits).
+REDACTION_CASES: list[dict[str, Any]] = [
+    redacted(
+        "chip commissioning window pincode",
+        "[chip.ChipDeviceCtrl] Open Commissioning Window complete setting nodeid 25 pincode to 20202021",
+        "[chip.ChipDeviceCtrl] Open Commissioning Window complete setting nodeid 25 pincode to REDACTED",
+    ),
+    redacted("setup pin code with colon", "Setup Pin Code: 20202021", "Setup Pin Code: REDACTED"),
+    redacted("setup_pin_code field", "setup_pin_code=20202021 node=3", "setup_pin_code=REDACTED node=3"),
+    redacted("manual pairing code", "Manual pairing code: [3497-011-2332]", "Manual pairing code: [REDACTED]"),
+    redacted("passcode is", "passcode is 12345678", "passcode is REDACTED"),
+    redacted("qr payload", "SetupQRCode: [MT:Y.K9042C00KA0648G00]", "SetupQRCode: [MT:REDACTED]"),
+    redacted("node ids stay", "Commissioning node 25 complete", "Commissioning node 25 complete"),
+    redacted("short numbers stay", "pincode length 8", "pincode length 8"),
+]
+
+
+def test_matter_setup_codes_are_redacted(tmp_path: Path) -> None:
+    result = run_vector_test(tmp_path, vector.render_fragment(vector_config(), local_confinement()), REDACTION_CASES)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert output.count("... passed") == len(REDACTION_CASES), output

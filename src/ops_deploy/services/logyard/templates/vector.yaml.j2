@@ -3,7 +3,10 @@
     first a URL's user information, everything from "://" to the last "@"
     before the next "/", space, quote or angle bracket; then a URL query
     string as a whole with its fragment ("?REDACTED"), the value of every
-    "&name=value" or "#name=value" pair, bearer tokens and Basic credentials.
+    "&name=value" or "#name=value" pair, bearer tokens and Basic credentials;
+    and Matter setup codes: the digits after "pincode", "passcode", "setup
+    (pin) code" or "pairing code" (e.g. chip's "Open Commissioning Window
+    complete ... pincode to <n>") and "MT:" QR-code payloads.
     The guarantees are the Traefik fields (query values and referer never
     shipped) and the PostgreSQL scrubbing below. -#}
 {% macro redact(var) %}
@@ -11,6 +14,8 @@
       {{ var }} = replace({{ var }}, r'\?[^\s"<>]+', "?REDACTED")
       {{ var }} = replace_with({{ var }}, r'(?P<k>[&#][^=&#\s"<>]*=)[^&\s"<>]+') -> |m| { (string(m.k) ?? "") + "REDACTED" }
       {{ var }} = replace_with({{ var }}, r'(?i)(?P<b>\b(?:bearer|basic)\s+)[^\s"\x27,;]+') -> |m| { (string(m.b) ?? "") + "REDACTED" }
+      {{ var }} = replace_with({{ var }}, r'(?i)(?P<k>\b(?:pin[\s_\-]?code|pass[\s_\-]?code|setup[\s_\-]?(?:pin[\s_\-]?)?code|(?:manual[\s_\-]?)?pairing[\s_\-]?code)s?\b[\s:=\[\(\x27"]*(?:(?:to|is)\s+)?)\d[\d\- ]{6,14}\d') -> |m| { (string(m.k) ?? "") + "REDACTED" }
+      {{ var }} = replace({{ var }}, r'\bMT:[A-Z0-9.\-]{10,}', "MT:REDACTED")
 {% endmacro %}
 {% macro sink_options() %}
     endpoint: {{ logyard_vector_ingest_endpoint | to_json }}

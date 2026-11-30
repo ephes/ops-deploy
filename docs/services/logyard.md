@@ -186,7 +186,11 @@ accept almost any character in a password, so the rule does not parse it);
 a URL query string as a whole, fragment included (`?REDACTED`); the value
 of every `&name=value` or `#name=value` pair (form bodies, OAuth fragments);
 bearer tokens and Basic credentials (`Bearer REDACTED`, `Basic REDACTED`,
-also inside JSON). logfmt fields such as `code=200` (after a space) stay as
+also inside JSON); Matter setup codes, i.e. the 8-16 digits after `pincode`,
+`passcode`, `setup (pin) code` or `(manual) pairing code`, with an optional
+`:`, `=`, `[`, `to` or `is` in between (`pincode to REDACTED`, as logged by
+chip's "Open Commissioning Window complete"), and `MT:` QR-code payloads
+(`MT:REDACTED`). logfmt fields such as `code=200` (after a space) stay as
 they are. Not caught: secrets in other shapes, e.g. a bare-word token, a
 password holding a space, quote or `/`, an `@` inside a query that follows
 the host without a `/`. A service that logs such text is not a candidate
