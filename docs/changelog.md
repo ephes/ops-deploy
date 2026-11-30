@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- obs_daily: the status endpoint now reports Weeknotes and OpenClaw OpenAI
+  login expiry under `logins`. The Studio submits its Weeknotes report, and
+  setting `openclaw_state_db` enables an hourly read-only probe that runs as
+  the OpenClaw database directory's owner. Access tokens awaiting refresh
+  count toward the password sign-in deadline. Both reports flag logins with
+  fewer than five days left.
+
 - daybook_sessions now binds `json_budget` in the Weeknotes identity/policy
   closure. Daybook's `cast_client` has imported it since 2026-11-25. Without
   it, every Studio sessions deployment with the reconciler enabled failed

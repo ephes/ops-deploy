@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+import base64
 import importlib.util
+import io
 import json
 import os
 import re
+import signal
+import sqlite3
+import stat
 import subprocess
 import sys
 import threading
+import time
 import urllib.request
 from collections.abc import Callable, Iterator
+from contextlib import closing
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -58,6 +65,8 @@ def _ctl_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ctl, "LOCK", str(tmp_path / "ctl.lock"))
     monkeypatch.setattr(ctl, "LAUNCHD_LOCK", str(tmp_path / "launchd.lock"))
     monkeypatch.setattr(ctl, "TIMEMACHINE_LOCK", str(tmp_path / "timemachine.lock"))
+    monkeypatch.setattr(ctl, "WEEKNOTES_LOGIN_LOCK", str(tmp_path / "login-weeknotes.lock"))
+    monkeypatch.setattr(ctl, "OPENCLAW_LOGIN_LOCK", str(tmp_path / "login-openclaw.lock"))
 
 
 pack = load("obs_pack")
@@ -80,6 +89,7 @@ def test_defaults() -> None:
     assert config.loki_exclude_lines == ('"syslog_identifier":"logyard-loki"',)
     assert config.status_url == "http://127.0.0.1:9123/.well-known/obs-daily"
     assert config.on_calendar == "*-*-* 06:30:00"
+    assert config.openclaw_state_db == ""
     assert config.ctl_command("pack") == (
         "/usr/bin/python3 -I /usr/local/lib/obs-daily/obs_ctl.py --config /etc/obs-daily/config.json pack"
     )
@@ -98,6 +108,7 @@ def test_defaults() -> None:
         ({"lib_dir": "/var/lib/obs-daily/bin"}, "must not overlap"),
         ({"config_dir": "//etc/obs-daily"}, "single slash"),
         ({"config_dir": "/home/nyxmon/site/conf"}, "must not overlap"),
+        ({"openclaw_state_db": "state.sqlite"}, "must be an absolute path"),
     ],
 )
 def test_bad_configs_are_refused(changes: dict[str, Any], message: str) -> None:
@@ -628,7 +639,7 @@ def server(tmp_path: Path) -> Iterator[str]:
 
 def test_the_endpoint_serves_only_its_path(server: str) -> None:
     with urllib.request.urlopen(f"{server}/.well-known/obs-daily", timeout=5) as response:
-        assert {"pack", "triage", "unit_loops"} <= set(json.load(response))
+        assert {"pack", "triage", "unit_loops", "logins"} <= set(json.load(response))
     with pytest.raises(urllib.error.HTTPError):
         urllib.request.urlopen(f"{server}/other", timeout=5)
 
@@ -888,6 +899,43 @@ def test_a_changed_calendar_restarts_only_the_timer() -> None:
         f"{P}Reload systemd for obs-daily-pack.timer",
         f"{P}Restart obs-daily-pack.timer",
     ]
+
+
+def test_openclaw_login_units_are_installed_only_when_configured(tmp_path: Path) -> None:
+    db = str(tmp_path / "state.sqlite")
+    config = cfg(openclaw_state_db=db)
+    service = f"{config.login_openclaw_unit}.service"
+    timer = f"{config.login_openclaw_unit}.timer"
+    service_text = od._render_login_openclaw_service(config)
+    timer_text = od._render_login_openclaw_timer()
+
+    assert json.loads(render_config(config))["openclaw_state_db"] == db
+    assert {"Type=oneshot", "User=root", f"ExecStart={config.ctl_command('login-openclaw')}"} <= set(
+        service_text.splitlines()
+    )
+    assert {"OnBootSec=5min", "OnUnitActiveSec=1h", "RandomizedDelaySec=30s"} <= set(timer_text.splitlines())
+    enabled = run(converged(config), config)
+    assert {f"{UNITS}/{service}", f"{UNITS}/{timer}"} <= set(enabled.uploaded_paths)
+    assert f"{P}Enable {timer}" in enabled.mutating_changed_ops
+    assert f"{P}Start {timer}" in enabled.mutating_changed_ops
+
+    installed = {
+        **converged(config),
+        **fakehost.file(f"{UNITS}/{service}", service_text),
+        **fakehost.file(f"{UNITS}/{timer}", timer_text),
+        **fakehost.service(timer),
+        **fakehost.service(service, enabled=False),
+    }
+    assert run(installed, config).mutating_changed_ops == []
+    disabled = run(installed, cfg())
+    assert {f"{UNITS}/{service}", f"{UNITS}/{timer}"}.isdisjoint(disabled.uploaded_paths)
+    assert {
+        f"{P}Stop {timer}",
+        f"{P}Stop {service}",
+        f"{P}Remove {timer}",
+        f"{P}Remove {service}",
+        f"{P}Reload removed OpenClaw login units",
+    } <= set(disabled.mutating_changed_ops)
 
 
 def test_a_missing_nyxmon_stops_the_deploy() -> None:
@@ -2506,3 +2554,323 @@ def test_an_abandoned_timemachine_writer_lets_go_of_the_lock(tmp_path: Path, mon
         for pid in survivors:  # the children this test let live
             os.kill(pid, signal_mod.SIGKILL)
             os.waitpid(pid, 0)
+
+
+# -- Login expiry reports --------------------------------------------------------------------------
+
+LOGIN_EXPIRY = "2026-11-25T11:06:00.123000Z"
+WEEKNOTES_OK = {"status": "ok", "expires_at": LOGIN_EXPIRY, "days_remaining": 6.9, "warn_below_days": 5}
+OPENCLAW_EMAIL = "synthetic@example.invalid"
+OPENCLAW_PROFILE = f"openai:{OPENCLAW_EMAIL}"
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        WEEKNOTES_OK,
+        {**WEEKNOTES_OK, "status": "expiring", "days_remaining": 4.9},
+        {**WEEKNOTES_OK, "status": "expired", "days_remaining": -0.1},
+        {"status": "unknown", "reason": "auth_missing", "warn_below_days": 5},
+    ],
+)
+def test_weeknotes_login_reports_reach_the_endpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, report: dict[str, Any]
+) -> None:
+    path = ctl_config(tmp_path)
+    monkeypatch.setattr(ctl.time, "time", lambda: NOW)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(report)))
+
+    assert ctl.main(["--config", str(path), "login-weeknotes"]) == 0
+    assert json.loads((tmp_path / "login-weeknotes.json").read_text()) == {**report, "epoch": int(NOW)}
+
+    logins = status_mod.Status(status_config(tmp_path)).document(NOW + 60)["logins"]
+    assert logins["weeknotes"] == {
+        "age_seconds": 60,
+        "status": report["status"],
+        "days_remaining": report.get("days_remaining"),
+        "expires_at": report.get("expires_at"),
+        "reason": report.get("reason"),
+        "expiring": report["status"] in ("expiring", "expired"),
+        "known": report["status"] != "unknown",
+    }
+    assert logins["openclaw"] == {"age_seconds": status_mod.NEVER, "state": "no report"}
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "[]",
+        '{"status":"unknown","status":"unknown","reason":"auth_missing","warn_below_days":5}',
+        json.dumps({**WEEKNOTES_OK, "epoch": int(NOW)}),
+        json.dumps({**WEEKNOTES_OK, "reason": "auth_missing"}),
+        json.dumps({key: value for key, value in WEEKNOTES_OK.items() if key != "days_remaining"}),
+        json.dumps({**WEEKNOTES_OK, "status": "ready"}),
+        json.dumps({**WEEKNOTES_OK, "status": ["ok"]}),
+        json.dumps({**WEEKNOTES_OK, "expires_at": "2026-02-30T12:00:00Z"}),
+        json.dumps({**WEEKNOTES_OK, "expires_at": "2026-11-25T11:06:00+00:00"}),
+        json.dumps({**WEEKNOTES_OK, "expires_at": 15}),
+        json.dumps({**WEEKNOTES_OK, "days_remaining": True}),
+        json.dumps({**WEEKNOTES_OK, "days_remaining": "6.9"}),
+        json.dumps({**WEEKNOTES_OK, "days_remaining": float("inf")}),
+        json.dumps({**WEEKNOTES_OK, "days_remaining": float("nan")}),
+        json.dumps({**WEEKNOTES_OK, "warn_below_days": 5.0}),
+        json.dumps({**WEEKNOTES_OK, "warn_below_days": 6}),
+        json.dumps({"status": "unknown", "reason": "bad@example.invalid", "warn_below_days": 5}),
+        json.dumps({"status": "unknown", "reason": "x" * 41, "warn_below_days": 5}),
+        json.dumps({"status": "unknown", "reason": 6, "warn_below_days": 5}),
+        json.dumps({**WEEKNOTES_OK, "status": "unknown", "reason": "auth_missing"}),
+    ],
+)
+def test_bad_weeknotes_login_reports_are_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], raw: str
+) -> None:
+    monkeypatch.setattr(sys, "stdin", io.StringIO(raw))
+    assert ctl.main(["--config", str(ctl_config(tmp_path)), "login-weeknotes"]) == 2
+    assert capsys.readouterr().err.startswith("obs-ctl: unusable login-weeknotes report:")
+    assert not (tmp_path / "login-weeknotes.json").exists()
+
+
+def test_an_oversized_weeknotes_login_report_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(WEEKNOTES_OK) + " " * ctl.MAX_INPUT))
+    assert ctl.main(["--config", str(ctl_config(tmp_path)), "login-weeknotes"]) == 2
+    assert "input too large" in capsys.readouterr().err
+    assert not (tmp_path / "login-weeknotes.json").exists()
+
+
+def openclaw_profile(signed_in_ms: Any, **changes: Any) -> dict[str, Any]:
+    claims = {"pwd_auth_time": signed_in_ms, "email": OPENCLAW_EMAIL, "exp": int(NOW + DAY)}
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=").decode()
+    return {
+        "provider": "openai",
+        "type": "oauth",
+        "access": f"header.{payload}.synthetic_signature",
+        "refresh": "synthetic_refresh",
+        "accountId": "synthetic_account",
+        "expires": int((NOW + DAY) * 1000),
+        **changes,
+    }
+
+
+def openclaw_db(tmp_path: Path, value: str | None = None, *, table: bool = True) -> Path:
+    if tmp_path.stat().st_uid == 0:
+        pytest.skip("the probe requires a non-root database directory owner")
+    path = tmp_path / "openclaw?#%.sqlite"
+    with closing(sqlite3.connect(path)) as db, db:
+        if table:
+            db.execute("CREATE TABLE config_machine_state (state_key TEXT PRIMARY KEY, value_json TEXT)")
+        if value is not None:
+            db.execute("INSERT INTO config_machine_state VALUES (?, ?)", ("authProfiles.store", value))
+    return path
+
+
+def run_openclaw_login(tmp_path: Path, db: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    config = ctl_config(tmp_path)
+    config.write_text(json.dumps({**json.loads(config.read_text()), "openclaw_state_db": str(db)}))
+    monkeypatch.setattr(ctl.time, "time", lambda: NOW)
+    monkeypatch.setattr(sys, "stdin", None)  # the action must never read stdin
+    assert ctl.main(["--config", str(config), "login-openclaw"]) == 0
+    kept: dict[str, Any] = json.loads((tmp_path / "login-openclaw.json").read_text())
+    return kept
+
+
+def test_openclaw_login_uses_the_password_deadline_and_keeps_no_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    profile = openclaw_profile(int((NOW - 23 * DAY - 40) * 1000) + 123)
+    db = openclaw_db(tmp_path, json.dumps({"version": 1, "profiles": {OPENCLAW_PROFILE: profile}}))
+    before = db.read_bytes(), db.stat().st_mtime_ns
+    parent_pid, owner = os.getpid(), db.parent.stat().st_uid
+    read_profiles = ctl._openclaw_profiles
+
+    def read_as_owner(path: str) -> list[dict[str, Any]]:
+        if os.getpid() == parent_pid or os.geteuid() != owner:
+            pytest.fail("the profile store must be read by the child as the directory owner")
+        return read_profiles(path)
+
+    monkeypatch.setattr(ctl, "_openclaw_profiles", read_as_owner)
+
+    kept = run_openclaw_login(tmp_path, db, monkeypatch)
+
+    assert kept == {**WEEKNOTES_OK, "epoch": int(NOW)}
+    assert (db.read_bytes(), db.stat().st_mtime_ns) == before
+    config = {**status_config(tmp_path), "openclaw_state_db": str(db)}
+    logins = status_mod.Status(config).document(NOW + 30)["logins"]
+    assert logins["openclaw"] == {
+        "status": "ok",
+        "days_remaining": 6.9,
+        "expires_at": LOGIN_EXPIRY,
+        "reason": None,
+        "expiring": False,
+        "known": True,
+        "age_seconds": 30,
+    }
+    captured = capsys.readouterr()
+    output = captured.out + captured.err + json.dumps(kept) + json.dumps(logins)
+    for secret in (OPENCLAW_EMAIL, OPENCLAW_PROFILE, profile["access"], profile["refresh"], profile["accountId"]):
+        assert secret not in output
+
+
+@pytest.mark.parametrize(
+    ("seconds_left", "status", "days"),
+    [(5 * DAY, "ok", 5.0), (5 * DAY - 1, "expiring", 4.9), (0, "expired", 0.0), (-1, "expired", -0.1)],
+)
+def test_openclaw_login_uses_the_five_day_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seconds_left: int, status: str, days: float
+) -> None:
+    profile = openclaw_profile(int((NOW - 30 * DAY + seconds_left) * 1000))
+    db = openclaw_db(tmp_path, json.dumps({"version": 1, "profiles": {OPENCLAW_PROFILE: profile}}))
+
+    kept = run_openclaw_login(tmp_path, db, monkeypatch)
+
+    assert (kept["status"], kept["days_remaining"]) == (status, days)
+
+
+def test_openclaw_login_with_an_elapsed_access_token_remains_ok(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = openclaw_profile(int((NOW - 23 * DAY - 40) * 1000) + 123, expires=int((NOW - 60) * 1000))
+    db = openclaw_db(tmp_path, json.dumps({"version": 1, "profiles": {OPENCLAW_PROFILE: profile}}))
+
+    assert run_openclaw_login(tmp_path, db, monkeypatch) == {**WEEKNOTES_OK, "epoch": int(NOW)}
+
+
+def test_openclaw_login_uses_the_latest_live_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    profiles = {
+        OPENCLAW_PROFILE: openclaw_profile(int((NOW - 23 * DAY - 40) * 1000) + 123),
+        "older": openclaw_profile(int((NOW - 28 * DAY) * 1000)),
+        "dead": openclaw_profile(int(NOW * 1000), expires=1),
+        "other_provider": openclaw_profile(int(NOW * 1000), provider="other"),
+        "other_type": openclaw_profile(int(NOW * 1000), type="api_key"),
+    }
+    db = openclaw_db(tmp_path, json.dumps({"version": 1, "profiles": profiles}))
+
+    assert run_openclaw_login(tmp_path, db, monkeypatch) == {**WEEKNOTES_OK, "epoch": int(NOW)}
+
+
+def test_a_dead_openclaw_login_reports_zero_days(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    profile = openclaw_profile(int((NOW - 23 * DAY - 40) * 1000) + 123, expires=1)
+    db = openclaw_db(tmp_path, json.dumps({"version": 1, "profiles": {OPENCLAW_PROFILE: profile}}))
+
+    assert run_openclaw_login(tmp_path, db, monkeypatch) == {
+        **WEEKNOTES_OK,
+        "status": "expired",
+        "days_remaining": 0,
+        "epoch": int(NOW),
+    }
+
+
+@pytest.mark.parametrize(
+    ("table", "value", "reason"),
+    [
+        (False, None, "store_missing"),
+        (True, None, "store_missing"),
+        (True, "not JSON", "store_invalid"),
+        (True, '{"version":1,"profiles":{}}', "no_openai_profile"),
+        (
+            True,
+            json.dumps({"version": 1, "profiles": {OPENCLAW_PROFILE: openclaw_profile(0, access="bad.jwt!.token")}}),
+            "token_unreadable",
+        ),
+        (
+            True,
+            json.dumps({"version": 1, "profiles": {OPENCLAW_PROFILE: openclaw_profile("1795000000000")}}),
+            "login_time_missing",
+        ),
+    ],
+)
+def test_openclaw_login_unknown_uses_a_fixed_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, table: bool, value: str | None, reason: str
+) -> None:
+    db = openclaw_db(tmp_path, value, table=table)
+    assert run_openclaw_login(tmp_path, db, monkeypatch) == {
+        "status": "unknown",
+        "reason": reason,
+        "warn_below_days": 5,
+        "epoch": int(NOW),
+    }
+
+
+def test_an_unreadable_openclaw_database_is_never_created(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = tmp_path / "missing.sqlite"
+    kept = run_openclaw_login(tmp_path, db, monkeypatch)
+    assert (kept["status"], kept["reason"]) == ("unknown", "db_unreadable")
+    assert not db.exists()
+
+
+def test_openclaw_refuses_a_root_owned_database_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = tmp_path / "state.sqlite"
+    db.touch()
+    real_lstat = Path.lstat
+
+    def lstat(path: Path) -> os.stat_result:
+        info = real_lstat(path)
+        if path != db.parent:
+            return info
+        fields = list(info)
+        fields[stat.ST_UID] = 0
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    kept = run_openclaw_login(tmp_path, db, monkeypatch)
+    assert (kept["status"], kept["reason"]) == ("unknown", "db_unreadable")
+
+
+@pytest.mark.parametrize("symlink_parent", [False, True])
+def test_openclaw_refuses_a_symlink_to_the_database_or_its_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, symlink_parent: bool
+) -> None:
+    db = openclaw_db(tmp_path)
+    link = tmp_path / "link"
+    if symlink_parent:
+        link.symlink_to(db.parent, target_is_directory=True)
+        path = link / db.name
+    else:
+        link.symlink_to(db)
+        path = link
+
+    kept = run_openclaw_login(tmp_path, path, monkeypatch)
+    assert (kept["status"], kept["reason"]) == ("unknown", "db_unreadable")
+
+
+def test_a_stuck_openclaw_probe_is_killed_by_pid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real_fork, real_kill = os.fork, os.kill
+    children: list[int] = []
+    killed: list[int] = []
+
+    def fork() -> int:
+        pid = real_fork()
+        if pid:
+            children.append(pid)
+        return pid
+
+    def kill(pid: int, sig: int) -> None:
+        assert pid == children[0]
+        assert sig == signal.SIGKILL
+        real_kill(pid, sig)
+        killed.append(pid)
+
+    monkeypatch.setattr(ctl.os, "fork", fork)
+    monkeypatch.setattr(ctl.os, "kill", kill)
+    monkeypatch.setattr(ctl, "_openclaw_report_as_owner", lambda path, now: time.sleep(30))
+    monkeypatch.setattr(ctl, "READ_TIMEOUT", 0.2)
+
+    report = ctl._read_openclaw_login_report(str(tmp_path / "state.sqlite"), NOW)
+
+    assert (report["status"], report["reason"]) == ("unknown", "db_unreadable")
+    assert killed == children
+    assert len(killed) == 1
+    with pytest.raises(ChildProcessError):
+        os.waitpid(killed[0], os.WNOHANG)
+
+
+def test_disabling_openclaw_login_hides_an_old_report(tmp_path: Path) -> None:
+    path = ctl_config(tmp_path)
+    report = tmp_path / "login-openclaw.json"
+    assert ctl.main(["--config", str(path), "login-openclaw"]) == 0
+    assert not report.exists()
+    report.write_text(json.dumps({**WEEKNOTES_OK, "epoch": int(NOW)}))
+    assert status_mod.Status(status_config(tmp_path)).document(NOW)["logins"] == {
+        name: {"age_seconds": status_mod.NEVER, "state": "no report"} for name in ("weeknotes", "openclaw")
+    }
