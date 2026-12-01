@@ -1074,7 +1074,7 @@ setpoint) in dashboards:
 | | Pin | sha256 | Installed as |
 |---|---|---|---|
 | GPS Timeline | tag `0.1.0-beta.3` (commit `688f1b094c58c652bc9a49702486cd9d86b05376`), `https://github.com/iamyacin/gps-timeline/archive/refs/tags/0.1.0-beta.3.tar.gz` | `feb29bc1705181aab9146cacf2c7552a70d969042825734af0435000db1ee34e` | `config/custom_components/gps_timeline/` (only that subtree of the archive), archive kept in `site/downloads/` |
-| Location Timeline Card | release `v1.9.3`, `https://github.com/iamyacin/timeline_card/releases/download/v1.9.3/timeline_card.js` (1,732,646 bytes) | `d81404bc66ef2affcbd701af08a04fcfee199dadfb6b82674576291db50987a5` | `config/www/timeline_card.js` |
+| Location Timeline Card | release `v2.0.5`, `https://github.com/iamyacin/timeline_card/releases/download/v2.0.5/timeline_card.js` (3,111,406 bytes) | `e955e967be35e6bc24a5473d79f973ff4f62f33585f7a8d235135659fa287ab0` | `config/www/timeline_card.js` |
 | ApexCharts card | release `v2.2.3`, `https://github.com/RomRider/apexcharts-card/releases/download/v2.2.3/apexcharts-card.js` (1,627,706 bytes) | `346780707773fb90c45e9eeaf8acb010d16a8089e86563a242cc4e1d8995f718` | `config/www/apexcharts-card.js` |
 
 A small helper (`files/pinned_assets.py`, run with the system Python) does the
@@ -1095,7 +1095,7 @@ work on the host:
   tool sees the other's install as current.
 - The cards are `timeline_card.js` and `apexcharts-card.js` (owner `homeassistant`, 0644) in `www/`
   (owner `homeassistant`, 0755). The file name stays the same across upgrades;
-  the dashboard resource carries the version (`/local/timeline_card.js?v=1.9.3`,
+  the dashboard resource carries the version (`/local/timeline_card.js?v=2.0.5`,
   `/local/apexcharts-card.js?v=2.2.3`); resources are registered in the UI
   (or its websocket API), not by the deploy.
 - Home Assistant restarts (through the normal pending restart) only when the
@@ -1117,13 +1117,25 @@ After the first deploy the owner sets it up once in the UI:
 2. Developer tools → Actions: `gps_timeline.backfill` with
    `entity_id: person.jochen_wersdorfer`. This imports what the recorder still
    holds (10 days), so it has to run before the oldest days are purged.
-3. Settings → Dashboards → Resources → add `/local/timeline_card.js?v=1.9.3`
+3. Settings → Dashboards → Resources → add `/local/timeline_card.js?v=2.0.5`
    as a JavaScript module.
 4. A card `type: custom:location-timeline-card` with
-   `entity: [person.jochen_wersdorfer]` and `history_source: gps_timeline`.
+   `entities: [person.jochen_wersdorfer]` and `history_source: gps_timeline`
+   (card v2 needs Home Assistant 2026.10 or newer and no longer loads with
+   `entity: <one id>`).
 
 Upgrade: change version and sha256 together (a version without its sha256 is
-refused); for the card also bump `?v=` in the dashboard resource. GitHub tag
+refused); for the card also bump `?v=` in the dashboard resource. Card 2.0
+moved per-entity options into `entities` and dropped `colors`,
+`map_appearance`, `map_tile_url` and `update_interval` (upstream
+`upgrading-from-v1.md`). After deploying 2.0.x over 1.x, a UI step is
+required: in every dashboard card replace a scalar `entity: <id>` with an
+`entities:` list (`- entity: <id>`), move a top-level `places_entity` onto
+the `entities` entry of the tracker it belongs to (`places_entity:
+<sensor>`; check each sensor's tracked entity, since 1.x matched Places v2
+sensors by tracker, not by list order), and
+set the resource to `?v=<version>`.
+Until then the card shows an error instead of the map. GitHub tag
 archives are usually but not guaranteed byte-stable: if the archive's hash
 drifts for the same tag, compare its contents with the tag's commit instead of
 loosening the pin.

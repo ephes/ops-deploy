@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- homeassistant: Location Timeline Card 2.0.5 (from 1.9.3; `timeline_card.js`
+  sha256 `e955e967…7ab0`, matches the release asset's digest). 2.0 needs Home
+  Assistant 2026.10 or newer and moved per-entity options into `entities`; a
+  card with `entity: <one id>` no longer loads, so the dashboard card and the
+  resource's `?v=` are changed in the UI after the deploy
+  (docs/services/homeassistant.md).
+
 - logyard_vector: the best-effort redaction also hides Matter setup codes:
   the digits after `pincode`, `passcode`, `setup (pin) code` or `pairing
   code` (python-matter-server logged `Open Commissioning Window complete

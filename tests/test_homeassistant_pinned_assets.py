@@ -95,8 +95,8 @@ def test_defaults_pin_the_spec_artifacts_and_stay_off() -> None:
     assert (gps.enabled, card.enabled) == (False, False)
     assert gps.url() == "https://github.com/iamyacin/gps-timeline/archive/refs/tags/0.1.0-beta.3.tar.gz"
     assert gps.sha256 == "feb29bc1705181aab9146cacf2c7552a70d969042825734af0435000db1ee34e"
-    assert card.url() == "https://github.com/iamyacin/timeline_card/releases/download/v1.9.3/timeline_card.js"
-    assert card.sha256 == "d81404bc66ef2affcbd701af08a04fcfee199dadfb6b82674576291db50987a5"
+    assert card.url() == "https://github.com/iamyacin/timeline_card/releases/download/v2.0.5/timeline_card.js"
+    assert card.sha256 == "e955e967be35e6bc24a5473d79f973ff4f62f33585f7a8d235135659fa287ab0"
     deploy = HomeAssistantDeployConfig()
     assert (deploy.gps_timeline, deploy.timeline_card) == (gps, card)
     cfg = HomeAssistantRuntimeConfig()

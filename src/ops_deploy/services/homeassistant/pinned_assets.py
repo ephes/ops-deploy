@@ -74,8 +74,8 @@ class GpsTimelineConfig(_PinnedConfig):
 
 
 class TimelineCardConfig(_PinnedConfig):
-    version: PinVersion = "1.9.3"
-    sha256: Sha256 = "d81404bc66ef2affcbd701af08a04fcfee199dadfb6b82674576291db50987a5"
+    version: PinVersion = "2.0.5"
+    sha256: Sha256 = "e955e967be35e6bc24a5473d79f973ff4f62f33585f7a8d235135659fa287ab0"
 
     def url(self) -> str:
         if self.download_url is not None:
