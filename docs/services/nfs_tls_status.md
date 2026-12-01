@@ -25,6 +25,7 @@ server = NfsTlsStatusConfig(
     port=9109,
     units=["nfs-server.service", "tlshd.service"],
     certificates=["/etc/tlshd/server.pem", "/etc/tlshd/nfs-ca.pem"],
+    tlshd_ca="/etc/tlshd/nfs-ca.pem",
 )
 deploy_nfs_tls_status(server, secrets)
 
@@ -76,6 +77,7 @@ For the client, which runs Nyxmon itself, `nyxmon_check` can sit on the
 | `units` | (required) | systemd units that must be active, e.g. `tlshd.service` |
 | `mounts` | `()` | `NfsStatusMount` entries (below) |
 | `certificates` | `()` | certificate files (PEM; the first certificate in the file counts) |
+| `tlshd_ca` | `None` | the private CA file the running `tlshd.service` must see as its system CA bundle (`tlshd_trust`) |
 | `warn_days` | `60` | a certificate with fewer whole days left is a warning |
 | `port` | (required) | the endpoint's TCP port; pick a free one per host |
 | `bind` | `tailscale` | an IPv4 address, or `tailscale`: what `tailscale ip --4` prints |
@@ -136,6 +138,10 @@ endpoint (`age_seconds` is the file's age):
     "etc_tlshd_client_pem": {"path": "/etc/tlshd/client.pem", "not_after": "2027-11-12T10:00:00+00:00",
                              "not_after_epoch": 1826013600, "days_left": 365, "ok": true, "problems": []}
   },
+  "tlshd_trust": {"unit": "tlshd.service", "ca_path": "/etc/tlshd/nfs-ca.pem",
+                  "bundle": "/etc/ssl/certs/ca-certificates.crt", "trust_dir": "/etc/tlshd/trust",
+                  "pid": 1274898, "dir_bound": true, "bundle_certificates": 1,
+                  "ok": true, "problems": []},
   "meta": {"generated_at": "2026-11-12T10:00:00+00:00", "generated_at_epoch": 1794477600, "served_at_epoch": 1794477630, "age_seconds": 30}
 }
 ```
@@ -151,6 +157,18 @@ endpoint (`age_seconds` is the file's age):
   `ok` when `days_left >= warn_days`. A missing or unreadable file has
   `days_left: null`. Error texts never include the file's content.
 
+- `tlshd_trust` (with `tlshd_ca`, else `null`) is `ok` when, read through
+  `/proc/<MainPID>/root` (the running `tlshd`'s mount namespace), its
+  `/etc/ssl/certs` is `/etc/tlshd/trust` itself (`dir_bound`: same device
+  and inode, so the directory bind is in place) and the bundle there is byte
+  for byte the `tlshd_ca` file. The old file bind fails `dir_bound` even while
+  its bytes still match. `bundle_certificates`
+  counts the certificates it sees. This is the check that would have caught
+  the outage of 2026-12-01: a `ca-certificates` update dropped tlshd's trust
+  bind, tlshd saw the public bundle, every handshake failed and the media
+  mount returned `EACCES`, while the unit, the mount entry and the
+  certificates all still looked fine (see [base tlshd](../base.md#tlshd)).
+
 Every entry is checked on its own: a missing unit, mount or file, or a failing
 tool, is `ok: false` with a reason in `problems`, never a missing report.
 
@@ -163,6 +181,12 @@ tool, is `ok: false` with a reason in `problems`, never a missing report.
 | `$.mounts.<key>.ok` | `== true` | critical |
 | `$.certificates.<key>.ok` | `== true` (at least `warn_days` left) | warning |
 | `$.certificates.<key>.days_left` | `> 0` (null fails) | critical |
+| `$.tlshd_trust.ok` | `== true` (only with `tlshd_ca`) | critical |
+
+The rule list is part of the Nyxmon check row: pass `check_conditions()` as
+`data.checks` (as the example does) so a new report entry such as
+`tlshd_trust` gets its rule; a hand-written list must add it and the check be
+redeployed.
 
 A mount listed in `mounts` is critical as long as it is absent, so a client
 lists it only once it has switched to the TLS mount.

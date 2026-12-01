@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """NFS-over-TLS status report (ops-deploy ``services.nfs_tls_status``), Python stdlib only.
 
-``nfs_tls_status.py --config FILE --out FILE [--mountinfo FILE]`` reads its
+``nfs_tls_status.py --config FILE --out FILE [--mountinfo FILE] [--proc DIR]`` reads its
 configuration (JSON: ``units``, ``mounts``, ``certificates``, each entry with
 its ``id``, plus ``warn_days`` and ``state_group``) and writes one JSON report
 atomically (temporary file and rename, ``<owner>:<state_group> 0640``):
@@ -15,7 +15,13 @@ atomically (temporary file and rename, ``<owner>:<state_group> 0640``):
   with a ``unit``, that unit is active;
 - ``certificates.<id>``: ``openssl x509 -noout -enddate`` of the first
   certificate in the file; ``days_left`` are whole days, rounded down
-  (negative once expired); ``ok`` when ``days_left >= warn_days``.
+  (negative once expired); ``ok`` when ``days_left >= warn_days``;
+- ``tlshd_trust`` (only with a ``tlshd_trust`` config entry, else ``null``):
+  the CA bundle as the running ``tlshd`` sees it, read through
+  ``/proc/<MainPID>/root`` (its mount namespace); ``ok`` when its directory is
+  ``trust_dir`` itself (same device and inode: the directory bind is in place)
+  and the bundle is byte for byte the private CA file. A ``ca-certificates`` update once left tlshd with
+  the public bundle while the mount still looked fine.
 
 Every entry keeps its unit or path, carries ``problems`` (empty when ``ok``)
 and is checked on its own: a missing unit, mount or file, or a failing tool,
@@ -165,6 +171,59 @@ def certificate_status(path: str, warn_days: int, now: float) -> dict[str, Any]:
     return {**entry, "ok": not problems, "problems": problems}
 
 
+def _count_certificates(data: bytes) -> int:
+    return data.count(b"-----BEGIN CERTIFICATE-----")
+
+
+def tlshd_trust_status(spec: dict[str, Any], proc: str) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "unit": spec["unit"],
+        "ca_path": spec["ca_path"],
+        "bundle": spec["bundle"],
+        "trust_dir": spec["trust_dir"],
+        "pid": None,
+        "dir_bound": None,
+        "bundle_certificates": None,
+    }
+    problems = []
+    code, out, err = run(["systemctl", "show", "--property=MainPID", "--value", spec["unit"]])
+    pid = out.strip()
+    if code != 0:
+        problems.append(f"systemctl show failed: {err or code}")
+    elif not pid.isdigit() or int(pid) <= 0:
+        problems.append(f"{spec['unit']} has no main process")
+    else:
+        entry["pid"] = int(pid)
+        try:
+            with open(spec["ca_path"], "rb") as handle:
+                expected = handle.read()
+        except OSError as error:
+            problems.append(f"cannot read the CA file: {type(error).__name__}")
+            expected = None
+        root = f"{proc}/{int(pid)}/root"
+        try:
+            seen_dir = os.stat(root + os.path.dirname(spec["bundle"]))
+            want_dir = os.stat(spec["trust_dir"])
+        except OSError as error:
+            problems.append(f"cannot compare the trust directory: {type(error).__name__}")
+        else:
+            entry["dir_bound"] = (seen_dir.st_dev, seen_dir.st_ino) == (want_dir.st_dev, want_dir.st_ino)
+            if not entry["dir_bound"]:
+                problems.append(f"tlshd's {os.path.dirname(spec['bundle'])} is not {spec['trust_dir']}")
+        try:
+            with open(root + spec["bundle"], "rb") as handle:
+                seen = handle.read()
+        except OSError as error:
+            problems.append(f"cannot read the bundle tlshd sees: {type(error).__name__}")
+        else:
+            entry["bundle_certificates"] = _count_certificates(seen)
+            if expected is not None and seen != expected:
+                problems.append(
+                    f"tlshd sees a bundle of {entry['bundle_certificates']} certificates, not the CA file"
+                )
+    return {**entry, "ok": not problems, "problems": problems}
+
+
 def _guarded(build: Callable[[], dict[str, Any]], keep: dict[str, Any]) -> dict[str, Any]:
     """One entry; an unexpected error becomes ``ok: false`` instead of losing the report."""
 
@@ -174,7 +233,7 @@ def _guarded(build: Callable[[], dict[str, Any]], keep: dict[str, Any]) -> dict[
         return {**keep, "ok": False, "problems": [f"internal error: {type(error).__name__}: {str(error)[:200]}"]}
 
 
-def build_report(config: dict[str, Any], mountinfo_path: str, now: float) -> dict[str, Any]:
+def build_report(config: dict[str, Any], mountinfo_path: str, now: float, proc: str = "/proc") -> dict[str, Any]:
     warn_days = int(config["warn_days"])
     mounts: list[dict[str, Any]] | None = None
     table_error = ""
@@ -202,8 +261,16 @@ def build_report(config: dict[str, Any], mountinfo_path: str, now: float) -> dic
             for spec in config["certificates"]
         },
     }
+    trust = config.get("tlshd_trust")
+    report["tlshd_trust"] = (
+        _guarded(lambda: tlshd_trust_status(trust, proc), {"unit": trust["unit"], "ca_path": trust["ca_path"]})
+        if trust
+        else None
+    )
     sections = ("units", "mounts", "certificates")
-    report["ok"] = all(entry["ok"] for section in sections for entry in report[section].values())
+    entries = [entry for section in sections for entry in report[section].values()]
+    entries += [report["tlshd_trust"]] if report["tlshd_trust"] else []
+    report["ok"] = all(entry["ok"] for entry in entries)
     return report
 
 
@@ -225,11 +292,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--mountinfo", default="/proc/1/mountinfo")
+    parser.add_argument("--proc", default="/proc")
     args = parser.parse_args(argv)
     try:
         with open(args.config, encoding="utf-8") as handle:
             config = json.load(handle)
-        report = build_report(config, args.mountinfo, time.time())
+        report = build_report(config, args.mountinfo, time.time(), args.proc)
         write_atomic(args.out, json.dumps(report, indent=2, sort_keys=True) + "\n", config.get("state_group"))
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"nfs-tls-status: {type(error).__name__}: {error}", file=sys.stderr)

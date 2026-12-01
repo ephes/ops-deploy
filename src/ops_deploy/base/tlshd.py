@@ -4,10 +4,15 @@ The kernel does RPC-with-TLS itself; ``tlshd`` performs the TLS handshake of
 every new connection and hands the session to kernel TLS. ``tlshd`` 0.9 (the
 only noble version) has no trust-store option and checks peers against the
 system CA bundle, so stock it would accept a certificate from any public CA. A
-drop-in binds the private CA file over ``/etc/ssl/certs/ca-certificates.crt``
-in ``tlshd``'s own mount namespace: ``tlshd`` alone sees a bundle holding only
-that CA, the system bundle stays untouched. Key files must be regular files
-(``tlshd`` refuses symlinks). See ``docs/base.md#tlshd``.
+drop-in binds the directory ``/etc/tlshd/trust`` (holding only
+``ca-certificates.crt``, the private CA) over ``/etc/ssl/certs`` in
+``tlshd``'s own mount namespace: ``tlshd`` alone sees a bundle holding only
+that CA, the system bundle stays untouched. The directory, not the bundle file:
+``update-ca-certificates`` replaces the file by a rename, and the kernel then
+drops a bind on the old file in every namespace, so tlshd fell back to the
+public bundle after each ``ca-certificates`` update. ``/etc/ssl/certs`` itself
+is never replaced. Key files must be regular files (``tlshd`` refuses
+symlinks). See ``docs/base.md#tlshd``.
 """
 
 from __future__ import annotations
@@ -26,6 +31,7 @@ from ops_deploy.base._common import RoleConfig, require_linux, require_systemd
 from ops_deploy.base._packages import install_packages
 from ops_deploy.core.secrets import SecretContent
 from ops_deploy.helpers.checks import mark_read_only
+from ops_deploy.helpers.probes import probe
 from ops_deploy.helpers.systemd import UNIT_DIR
 from ops_deploy.ops import secret_file
 
@@ -34,7 +40,11 @@ PACKAGE = "ktls-utils"
 CONFIG_PATH = "/etc/tlshd.conf"
 TLSHD_DIR = "/etc/tlshd"
 CA_PATH = f"{TLSHD_DIR}/nfs-ca.pem"
-SYSTEM_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
+SYSTEM_CERTS_DIR = "/etc/ssl/certs"
+SYSTEM_BUNDLE = f"{SYSTEM_CERTS_DIR}/ca-certificates.crt"
+# Bound over SYSTEM_CERTS_DIR for tlshd only; holds the private CA as the bundle.
+TRUST_DIR = f"{TLSHD_DIR}/trust"
+TRUST_BUNDLE = f"{TRUST_DIR}/ca-certificates.crt"
 DROPIN_DIR = str(UNIT_DIR / f"{SERVICE}.d")
 DROPIN_PATH = f"{DROPIN_DIR}/trust.conf"
 HEADER = "# Managed by ops-deploy base.tlshd; local changes are overwritten.\n"
@@ -101,17 +111,50 @@ def render_config(cfg: TlshdConfig) -> str:
 
 
 def render_dropin() -> str:
-    return f"{HEADER}[Service]\nBindReadOnlyPaths={CA_PATH}:{SYSTEM_BUNDLE}\n"
+    return f"{HEADER}[Service]\nBindReadOnlyPaths={TRUST_DIR}:{SYSTEM_CERTS_DIR}\n"
+
+
+def _dir_bound(pid: str) -> str:
+    """Shell test: ``/etc/ssl/certs`` of the process ``pid`` is the directory ``/etc/tlshd/trust``.
+
+    Device and inode through ``/proc/<pid>/root`` (its mount namespace): any
+    other mount there, or none (the old file bind), does not match.
+    """
+
+    seen = f'"/proc/{pid}/root"{SYSTEM_CERTS_DIR}'
+    # Both stats must succeed: two empty outputs must not compare equal.
+    return (
+        f"{{ seen=$(stat -L -c %d:%i {seen}) && want=$(stat -L -c %d:%i {TRUST_DIR}) && "
+        '[ -n "$seen" ] && [ "$seen" = "$want" ]; }'
+    )
+
+
+def _main_pid() -> str:
+    return f"pid=$(systemctl show -p MainPID --value {shlex.quote(SERVICE)})"
+
+
+def bind_probe_command() -> str:
+    """Prints ``bound`` when the running tlshd has the directory bind, else ``unbound``.
+
+    A run that wrote the new drop-in but died before the restart leaves the
+    old file bind running: the files then match, so only this probe restarts it.
+    """
+
+    running = f'[ "$pid" -gt 0 ] 2>/dev/null && {_dir_bound("$pid")}'
+    return f"{_main_pid()}; if {running}; then echo bound; else echo unbound; fi"
 
 
 def trust_check_command() -> str:
-    """Inside the running tlshd's mount namespace the system bundle is the private CA file."""
+    """The running tlshd has the directory bind, and its system bundle is the private CA file.
 
-    unit = shlex.quote(SERVICE)
+    Read through ``/proc/<pid>/root``, which resolves in tlshd's mount
+    namespace; ``nfs_tls_status`` reports the same comparison periodically.
+    """
+
     return (
-        f'pid=$(systemctl show -p MainPID --value {unit}) && [ "$pid" -gt 0 ] && '
-        f'nsenter -t "$pid" -m -- cmp -s {shlex.quote(SYSTEM_BUNDLE)} {shlex.quote(CA_PATH)} || '
-        f'{{ echo "tlshd does not see {CA_PATH} as its only trust bundle" >&2; exit 1; }}'
+        f'{_main_pid()} && [ "$pid" -gt 0 ] && {_dir_bound("$pid")} && '
+        f'cmp -s "/proc/$pid/root"{shlex.quote(SYSTEM_BUNDLE)} {shlex.quote(CA_PATH)} || '
+        f'{{ echo "tlshd does not see {TRUST_DIR} as {SYSTEM_CERTS_DIR} with {CA_PATH} as its bundle" >&2; exit 1; }}'
     )
 
 
@@ -122,12 +165,21 @@ def tlshd_operations(cfg: TlshdConfig) -> None:
     require_systemd("tlshd")
     install_packages([PACKAGE], what="tlshd")
     files.directory(name=f"Ensure {TLSHD_DIR}", path=TLSHD_DIR, user="root", group="root", mode="0755")
-    # secret_file for all three: atomic, and it refuses a symlink or other
+    files.directory(name=f"Ensure {TRUST_DIR}", path=TRUST_DIR, user="root", group="root", mode="0755")
+    # secret_file for all four: atomic, and it refuses a symlink or other
     # non-regular file in place. The certificates are public; the key is not.
     written = [
         secret_file(
             name=f"Install {CA_PATH}",
             path=CA_PATH,
+            content=SecretContent(pem(cfg.ca_certificate)),
+            user="root",
+            group="root",
+            mode="0644",
+        ),
+        secret_file(
+            name=f"Install {TRUST_BUNDLE}",
+            path=TRUST_BUNDLE,
             content=SecretContent(pem(cfg.ca_certificate)),
             user="root",
             group="root",
@@ -167,14 +219,21 @@ def tlshd_operations(cfg: TlshdConfig) -> None:
         group="root",
         mode="0644",
     )
-    systemd.daemon_reload(name=f"Reload systemd for {SERVICE}", _if=any_changed(dropin))
+    # Planned before the restart: does the running tlshd already have the directory bind?
+    bound = (probe(bind_probe_command(), name=f"{SERVICE} trust directory bind") or "").strip() == "bound"
+    # Also when unbound: a run that died between the drop-in and the reload
+    # leaves systemd with the old drop-in cached.
+    systemd.daemon_reload(name=f"Reload systemd for {SERVICE}", _if=lambda: not bound or dropin.did_change())
     systemd.service(name=f"Enable {SERVICE}", service=SERVICE, running=None, enabled=True)
     # The package starts tlshd on install, before its configuration exists:
-    # restart whenever a file it reads changed, also right after the install.
+    # restart whenever a file it reads changed, also right after the install,
+    # and whenever the running tlshd lacks the directory bind (an older drop-in
+    # still in effect, or a stopped tlshd).
+    changed = any_changed(dropin, *written)
     server.shell(
         name=f"Restart {SERVICE}",
         commands=[f"systemctl restart {SERVICE}"],
-        _if=any_changed(dropin, *written),
+        _if=lambda: not bound or changed(),
     )
     systemd.service(name=f"Start {SERVICE}", service=SERVICE, running=True)
     mark_read_only(server.shell(name=f"Check {SERVICE} trusts {CA_PATH} only", commands=[trust_check_command()]))

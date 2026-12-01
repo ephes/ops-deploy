@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- base.tlshd: the trust drop-in binds the directory `/etc/tlshd/trust`
+  (holding only `ca-certificates.crt`, the private CA) over `/etc/ssl/certs`
+  instead of the CA file over the bundle file. On 2026-12-01 unattended
+  `ca-certificates` 20261130 renamed a new bundle into place, which detached
+  the file bind in tlshd's namespace: tlshd saw the 112 public certificates,
+  every NFS handshake failed and the macmini media mount returned `EACCES`
+  for about five hours. The directory is never replaced. The next deploy
+  writes `/etc/tlshd/trust/ca-certificates.crt`, replaces the drop-in, reloads
+  systemd and restarts tlshd once; the deploy's trust check now reads the
+  bundle through `/proc/<MainPID>/root` (no `nsenter`) and requires tlshd's
+  `/etc/ssl/certs` to be `/etc/tlshd/trust` (device and inode). A
+  planning-time probe reloads systemd and restarts tlshd also when the files
+  already match but the running tlshd lacks the directory bind (a run that
+  died between the drop-in and the reload or restart).
+- nfs_tls_status: optional `tlshd_ca`. With it, the report has a
+  `tlshd_trust` entry (`ok` when the running tlshd's `/etc/ssl/certs` is
+  `/etc/tlshd/trust` by device and inode and its bundle is exactly that CA
+  file) and the Nyxmon check a critical `$.tlshd_trust.ok`
+  rule in `check_conditions()`. A Nyxmon check whose `data.checks` are a
+  hand-written list instead of `check_conditions()` gets no new rule: add
+  `{"path": "$.tlshd_trust.ok", "op": "==", "value": true, "severity":
+  "critical"}` and redeploy the check. The existing checks stayed green during
+  the outage above.
+
 - homeassistant: Location Timeline Card 2.0.5 (from 1.9.3; `timeline_card.js`
   sha256 `e955e967…7ab0`, matches the release asset's digest). 2.0 needs Home
   Assistant 2026.10 or newer and moved per-entity options into `entities`; a

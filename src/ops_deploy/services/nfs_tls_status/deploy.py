@@ -36,6 +36,8 @@ from pyinfra.operations.util import any_changed
 
 from ops_deploy.base import RoleConfig
 from ops_deploy.base._packages import install_packages
+from ops_deploy.base.tlshd import SERVICE as TLSHD_UNIT
+from ops_deploy.base.tlshd import SYSTEM_BUNDLE, TRUST_DIR
 from ops_deploy.core.config import BaseServiceConfig, ServiceName, UnixUser
 from ops_deploy.core.secrets import SecretValues
 from ops_deploy.helpers import service_rollout, systemd_unit
@@ -116,6 +118,8 @@ class NfsTlsStatusConfig(EndpointConfig):
     active; ``mounts`` present as configured; ``certificates`` are warned
     about below ``warn_days`` days and critical once expired. ``httpd_impl``,
     ``httpd_rust_version`` and ``httpd_rust_sha256`` select the HTTP server.
+    ``tlshd_ca``: the running ``tlshd.service`` must see this file as its
+    system CA bundle (critical).
     """
 
     required_secret_keys: ClassVar[tuple[str, ...]] = (PASSWORD_KEY,)
@@ -136,6 +140,9 @@ class NfsTlsStatusConfig(EndpointConfig):
     units: tuple[UnitName, ...]
     mounts: tuple[NfsStatusMount, ...] = ()
     certificates: tuple[PlainPath, ...] = ()
+    # The private CA file the running tlshd must see as its only trust bundle
+    # (ops_deploy.base.tlshd's CA_PATH); None reports no tlshd_trust.
+    tlshd_ca: PlainPath | None = None
     warn_days: Annotated[StrictInt, Field(ge=1, le=3650)] = 60
     nyxmon_check: JsonMetricsCheck | None = None
 
@@ -169,7 +176,8 @@ class NfsTlsStatusConfig(EndpointConfig):
         Units and mounts: ``ok == true``, critical. Certificates: ``ok == true``
         (at least ``warn_days`` left), warning, and ``days_left > 0``,
         critical (a missing or unreadable certificate has ``days_left`` null,
-        which fails the rule). The report must be younger than
+        which fails the rule). With ``tlshd_ca``: ``tlshd_trust.ok == true``,
+        critical. The report must be younger than
         :attr:`max_age_seconds`, warning.
         """
 
@@ -179,6 +187,8 @@ class NfsTlsStatusConfig(EndpointConfig):
         rules = [rule("$.meta.age_seconds", "<", self.max_age_seconds, "warning")]
         rules += [rule(f"$.units.{status_id(unit)}.ok", "==", True, "critical") for unit in self.units]
         rules += [rule(f"$.mounts.{mount.id}.ok", "==", True, "critical") for mount in self.mounts]
+        if self.tlshd_ca is not None:
+            rules.append(rule("$.tlshd_trust.ok", "==", True, "critical"))
         for path in self.certificates:
             key = status_id(str(path))
             rules += [
@@ -235,6 +245,11 @@ def render_config(cfg: NfsTlsStatusConfig) -> str:
             for mount in cfg.mounts
         ],
         "certificates": [{"id": status_id(str(path)), "path": str(path)} for path in cfg.certificates],
+        "tlshd_trust": (
+            None
+            if cfg.tlshd_ca is None
+            else {"unit": TLSHD_UNIT, "ca_path": str(cfg.tlshd_ca), "bundle": SYSTEM_BUNDLE, "trust_dir": TRUST_DIR}
+        ),
     }
     return json.dumps(config, indent=2, sort_keys=True) + "\n"
 

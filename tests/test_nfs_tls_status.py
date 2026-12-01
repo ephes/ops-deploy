@@ -148,6 +148,9 @@ def test_the_rules_follow_the_report() -> None:
     # Before the switch the client has no mount: no mount rule.
     assert not any(".mounts." in rule["path"] for rule in client_cfg(mounts=[]).check_conditions())
     assert server_cfg(timer_interval=600).check_conditions()[0]["value"] == 1800
+    trust_rule = {"path": "$.tlshd_trust.ok", "op": "==", "value": True, "severity": "critical"}
+    assert trust_rule in server_cfg(tlshd_ca="/etc/tlshd/nfs-ca.pem").check_conditions()
+    assert not any("tlshd_trust" in rule["path"] for rule in server_cfg().check_conditions())
 
 
 def test_the_exporter_config_carries_every_key() -> None:
@@ -171,6 +174,14 @@ def test_the_exporter_config_carries_every_key() -> None:
             {"id": "etc_tlshd_client_pem", "path": "/etc/tlshd/client.pem"},
             {"id": "etc_tlshd_nfs_ca_pem", "path": "/etc/tlshd/nfs-ca.pem"},
         ],
+        "tlshd_trust": None,
+    }
+    trust = json.loads(nts.render_config(client_cfg(tlshd_ca="/etc/tlshd/nfs-ca.pem")))["tlshd_trust"]
+    assert trust == {
+        "unit": "tlshd.service",
+        "ca_path": "/etc/tlshd/nfs-ca.pem",
+        "bundle": "/etc/ssl/certs/ca-certificates.crt",
+        "trust_dir": "/etc/tlshd/trust",
     }
 
 
@@ -211,6 +222,9 @@ states = json.loads(os.environ["FAKE_UNITS"])
 if states.get(unit) == "fail":
     print("Failed to connect to bus", file=sys.stderr)
     sys.exit(1)
+if "--property=MainPID" in sys.argv:
+    print(os.environ.get("FAKE_MAINPID", "0"))
+    sys.exit(0)
 active = states.get(unit)
 print("LoadState=" + ("loaded" if active else "not-found"))
 print("ActiveState=" + (active or "inactive"))
@@ -262,8 +276,16 @@ def run_exporter(
     units: dict[str, str],
     certificates: Mapping[str, str | None],
     mountinfo: str | None = BASE_MOUNTS,
+    tlshd: tuple[str | None, str | None] = (None, None),
+    mainpid: str = "4242",
+    bound: bool = True,
 ) -> dict[str, Any]:
-    """The exporter against fake ``systemctl``/``openssl``, certificate files and a mount table."""
+    """The exporter against fake ``systemctl``/``openssl``, certificate files and a mount table.
+
+    ``tlshd``: the CA file's content and the bundle tlshd's namespace shows
+    (under a fake ``/proc/<mainpid>/root``); ``None`` leaves a file out.
+    ``bound``: that root's ``/etc/ssl/certs`` is the trust directory itself.
+    """
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -278,6 +300,24 @@ def run_exporter(
         if content is not None:
             local.write_text(content)
         entry["path"] = str(local)
+    proc = tmp_path / "proc"
+    if config["tlshd_trust"]:
+        ca_text, seen = tlshd
+        ca_file = tmp_path / "nfs-ca.pem"
+        if ca_text is not None:
+            ca_file.write_text(ca_text)
+        config["tlshd_trust"]["ca_path"] = str(ca_file)
+        trust_dir = tmp_path / "trust"
+        trust_dir.mkdir()
+        config["tlshd_trust"]["trust_dir"] = str(trust_dir)
+        bundle = proc / mainpid / "root" / config["tlshd_trust"]["bundle"].lstrip("/")
+        bundle.parent.parent.mkdir(parents=True)
+        if bound:
+            bundle.parent.symlink_to(trust_dir)  # the same directory, as through the bind
+        else:
+            bundle.parent.mkdir()  # the host's own /etc/ssl/certs (old file bind or none)
+        if seen is not None:
+            bundle.write_text(seen)
     config_path = tmp_path / "config.json"
     config_path.write_text(json.dumps(config))
     table = tmp_path / "mountinfo"
@@ -285,9 +325,15 @@ def run_exporter(
         table.write_text(mountinfo + "\n")
     out = tmp_path / "status.json"
     script = Path(nts.__file__).parent / "files" / "nfs_tls_status.py"
-    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAKE_UNITS": json.dumps(units)}
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "FAKE_UNITS": json.dumps(units),
+        "FAKE_MAINPID": mainpid,
+    }
+    argv = [sys.executable, "-I", str(script), "--config", str(config_path), "--out", str(out)]
     done = subprocess.run(
-        [sys.executable, "-I", str(script), "--config", str(config_path), "--out", str(out), "--mountinfo", str(table)],
+        [*argv, "--mountinfo", str(table), "--proc", str(proc)],
         capture_output=True,
         text=True,
         env=env,
@@ -671,3 +717,75 @@ def test_the_check_must_write_this_nyxmon() -> None:
         NfsTlsStatusCheckConfig.model_validate(
             {"secrets": "secrets/fixture.yml", "nyxmon_check": {**CHECK, "user": "other"}}
         )
+
+
+# -- tlshd's trust bundle ---------------------------------------------------------------------------
+
+NFS_CA = "-----BEGIN CERTIFICATE-----\nTkZTIENB\n-----END CERTIFICATE-----\n"
+PUBLIC = "".join(f"-----BEGIN CERTIFICATE-----\nUFVC{index:02d}\n-----END CERTIFICATE-----\n" for index in range(112))
+
+
+def test_tlshd_seeing_the_nfs_ca_passes(tmp_path: Path) -> None:
+    cfg = server_cfg(tlshd_ca="/etc/tlshd/nfs-ca.pem")
+    units = {"nfs-server.service": "active", "tlshd.service": "active"}
+    certificates = {str(path): not_after(400) for path in cfg.certificates}
+
+    report = run_exporter(tmp_path, cfg, units=units, certificates=certificates, tlshd=(NFS_CA, NFS_CA))
+
+    assert report["tlshd_trust"] == {
+        "unit": "tlshd.service",
+        "ca_path": str(tmp_path / "nfs-ca.pem"),
+        "bundle": "/etc/ssl/certs/ca-certificates.crt",
+        "trust_dir": str(tmp_path / "trust"),
+        "pid": 4242,
+        "dir_bound": True,
+        "bundle_certificates": 1,
+        "ok": True,
+        "problems": [],
+    }
+    assert report["ok"] is True
+    assert failed_rules(cfg, report) == []
+
+
+@pytest.mark.parametrize(
+    ("tlshd", "mainpid", "bound", "problems"),
+    [
+        # 2026-12-01: ca-certificates replaced the bundle and the file bind was gone.
+        (
+            (NFS_CA, PUBLIC),
+            "4242",
+            False,
+            ["tlshd's /etc/ssl/certs is not {trust}", "tlshd sees a bundle of 112 certificates, not the CA file"],
+        ),
+        # The old file bind still intact: right bytes, but the next update breaks it.
+        ((NFS_CA, NFS_CA), "4242", False, ["tlshd's /etc/ssl/certs is not {trust}"]),
+        ((NFS_CA, PUBLIC), "4242", True, ["tlshd sees a bundle of 112 certificates, not the CA file"]),
+        ((NFS_CA, None), "4242", True, ["cannot read the bundle tlshd sees: FileNotFoundError"]),
+        ((None, NFS_CA), "4242", True, ["cannot read the CA file: FileNotFoundError"]),
+        ((NFS_CA, NFS_CA), "0", True, ["tlshd.service has no main process"]),
+    ],
+    ids=["public bundle", "old file bind", "wrong bundle in the trust dir", "no bundle", "no CA file", "not running"],
+)
+def test_tlshd_not_seeing_the_nfs_ca_is_critical(
+    tmp_path: Path, tlshd: tuple[str | None, str | None], mainpid: str, bound: bool, problems: list[str]
+) -> None:
+    cfg = server_cfg(tlshd_ca="/etc/tlshd/nfs-ca.pem")
+    units = {"nfs-server.service": "active", "tlshd.service": "active"}
+    certificates = {str(path): not_after(400) for path in cfg.certificates}
+
+    report = run_exporter(
+        tmp_path, cfg, units=units, certificates=certificates, tlshd=tlshd, mainpid=mainpid, bound=bound
+    )
+
+    trust = str(tmp_path / "trust")
+    assert report["tlshd_trust"]["problems"] == [problem.format(trust=trust) for problem in problems]
+    assert report["ok"] is False
+    assert failed_rules(cfg, report) == [("$.tlshd_trust.ok", "critical")]
+    assert "TkZTIENB" not in json.dumps(report)
+
+
+def test_without_tlshd_ca_the_report_has_no_trust_entry(tmp_path: Path) -> None:
+    report = run_exporter(tmp_path, client_cfg(mounts=[]), units=ACTIVE, certificates=VALID)
+
+    assert report["tlshd_trust"] is None
+    assert report["ok"] is True

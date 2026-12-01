@@ -23,7 +23,7 @@ from ops_deploy.base.tlshd import (
 )
 from ops_deploy.testing import run_deploy_fake
 from tests import fakehost
-from tests.nfs_fixtures import CA, CLIENT_CERT, KEY, KEY_MARKER, tls
+from tests.nfs_fixtures import CA, CLIENT_CERT, KEY, KEY_MARKER, tls, tlshd_trust_converged
 
 UNIT = "mnt-cryptdata-media.mount"
 UNIT_PATH = f"/etc/systemd/system/{UNIT}"
@@ -63,6 +63,7 @@ def tlshd_converged() -> dict[str, Any]:
         **fakehost.file("/etc/tlshd/client.key", pem(KEY), mode="-rw-------"),
         **fakehost.file(CONFIG_PATH, render_config(cfg)),
         **fakehost.file(DROPIN_PATH, render_dropin()),
+        **tlshd_trust_converged(),
         **fakehost.service("tlshd.service"),
     }
 

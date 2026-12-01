@@ -19,7 +19,7 @@ from ops_deploy.infra.nfs_export import (
 )
 from ops_deploy.testing import run_deploy_fake
 from tests import fakehost
-from tests.nfs_fixtures import CA, KEY, KEY_MARKER, SERVER_CERT, tls
+from tests.nfs_fixtures import CA, KEY, KEY_MARKER, SERVER_CERT, tls, tlshd_trust_converged
 
 OPTIONS = ("rw", "sync", "no_subtree_check", "no_root_squash", "sec=sys", "xprtsec=mtls")
 MEDIA = NfsExport(
@@ -66,6 +66,7 @@ def converged(cfg: NfsExportConfig = CFG) -> dict[str, Any]:
                 **fakehost.file("/etc/tlshd/server.key", pem(KEY), mode="-rw-------"),
                 **fakehost.file(CONFIG_PATH, render_config(cfg.tls)),
                 **fakehost.file(DROPIN_PATH, render_dropin()),
+                **tlshd_trust_converged(),
                 **fakehost.service("tlshd.service"),
             }
         )

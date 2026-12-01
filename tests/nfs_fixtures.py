@@ -29,3 +29,16 @@ def tls(role: str = "server") -> TlshdConfig:
             "private_key": SecretStr(KEY),
         }
     )
+
+
+def tlshd_trust_converged() -> dict[str, object]:
+    """Fake responses: the trust directory and bundle in place, the running tlshd has the directory bind."""
+
+    from ops_deploy.base.tlshd import TRUST_BUNDLE, TRUST_DIR, pem
+    from tests import fakehost
+
+    return {
+        **fakehost.directory(TRUST_DIR),
+        **fakehost.file(TRUST_BUNDLE, pem(CA)),
+        "then echo bound; else echo unbound; fi": ["bound"],
+    }

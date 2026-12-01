@@ -14,13 +14,17 @@ from ops_deploy.base.tlshd import (
     DROPIN_DIR,
     DROPIN_PATH,
     SERVICE,
+    TRUST_BUNDLE,
+    TRUST_DIR,
+    bind_probe_command,
     pem,
     render_config,
     render_dropin,
+    trust_check_command,
 )
 from ops_deploy.testing import run_deploy_fake
 from tests import fakehost
-from tests.nfs_fixtures import CA, CLIENT_CERT, KEY, KEY_MARKER, SERVER_CERT, block, tls
+from tests.nfs_fixtures import CA, CLIENT_CERT, KEY, KEY_MARKER, SERVER_CERT, block, tls, tlshd_trust_converged
 
 UNITS_BEFORE = "for unit in zfs-share.service remote-fs-pre.target"
 
@@ -38,6 +42,7 @@ def converged(cfg: TlshdConfig) -> dict[str, Any]:
         **fakehost.deb_installed("ktls-utils"),
         **fakehost.directory("/etc"),
         **fakehost.directory("/etc/tlshd"),
+        **tlshd_trust_converged(),
         **fakehost.directory(DROPIN_DIR),
         **fakehost.file(CA_PATH, pem(CA)),
         **fakehost.file(cfg.certificate_path, pem(cfg.certificate), mode="-rw-------"),
@@ -66,10 +71,11 @@ def test_config_names_only_this_sides_files() -> None:
     assert "debug" not in client
 
 
-def test_dropin_binds_the_private_ca_over_the_system_bundle() -> None:
-    assert render_dropin().endswith(
-        "[Service]\nBindReadOnlyPaths=/etc/tlshd/nfs-ca.pem:/etc/ssl/certs/ca-certificates.crt\n"
-    )
+def test_dropin_binds_the_trust_directory_over_the_system_certs_directory() -> None:
+    # A directory, not the bundle file: update-ca-certificates renames a new bundle
+    # into place, which detaches a file bind in tlshd's namespace (2026-12-01 outage).
+    assert render_dropin().endswith("[Service]\nBindReadOnlyPaths=/etc/tlshd/trust:/etc/ssl/certs\n")
+    assert TRUST_BUNDLE == "/etc/tlshd/trust/ca-certificates.crt"
 
 
 @pytest.mark.parametrize(
@@ -125,13 +131,14 @@ def test_fresh_host_installs_writes_and_restarts_after_the_files() -> None:
     assert install < reload < restart
     secrets = dict(run.secret_files)
     assert secrets[CA_PATH] == pem(CA).encode()
+    assert secrets[TRUST_BUNDLE] == pem(CA).encode()
     assert secrets["/etc/tlshd/server.pem"] == pem(SERVER_CERT).encode()
     assert secrets["/etc/tlshd/server.key"] == pem(KEY).encode()
     assert run.written(CONFIG_PATH) == render_config(cfg).encode()
     assert run.written(DROPIN_PATH) == render_dropin().encode()
     # The package started tlshd before the files existed: it is restarted although "Start" also ran.
     assert f"systemctl enable {SERVICE}" in commands
-    assert "nsenter" in commands[-1]
+    assert '"/proc/$pid/root"/etc/ssl/certs/ca-certificates.crt /etc/tlshd/nfs-ca.pem' in commands[-1]
     assert KEY_MARKER not in run.all_text()
 
 
@@ -139,9 +146,9 @@ def test_secret_installs_keep_their_modes() -> None:
     run = run_deploy_fake(deploy_tlshd, tls("client"), responses=fresh())
 
     installs = [command for command in run.executed_commands if command.startswith("python3 -I -c")]
-    assert len(installs) == 3
-    assert installs[0].endswith(" 0644 root root")
-    assert all(command.endswith(" 0600 root root") for command in installs[1:])
+    assert len(installs) == 4
+    assert all(command.endswith(" 0644 root root") for command in installs[:2])
+    assert all(command.endswith(" 0600 root root") for command in installs[2:])
 
 
 def test_converged_host_changes_nothing() -> None:
@@ -166,6 +173,54 @@ def test_new_key_restarts_without_reload() -> None:
     assert "systemctl daemon-reload" not in commands
     assert f"systemctl restart {SERVICE}" in commands
     assert KEY_MARKER not in run.all_text()
+
+
+def test_host_with_the_old_file_bind_gets_the_trust_directory_then_restarts() -> None:
+    cfg = tls("client")
+    responses = converged(cfg)
+    for path in (TRUST_DIR, TRUST_BUNDLE):
+        for key in [key for key in responses if path in key]:
+            del responses[key]
+    old = "[Service]\nBindReadOnlyPaths=/etc/tlshd/nfs-ca.pem:/etc/ssl/certs/ca-certificates.crt\n"
+    responses.update(fakehost.file(DROPIN_PATH, old))
+    responses["then echo bound; else echo unbound; fi"] = ["unbound"]
+    run = run_deploy_fake(deploy_tlshd, cfg, responses=responses)
+
+    assert run.succeeded, run.error
+    assert [path for path, _ in run.secret_files] == [TRUST_BUNDLE]
+    assert run.written(DROPIN_PATH) == render_dropin().encode()
+    commands = run.executed_commands
+    trust_dir = next(index for index, command in enumerate(commands) if f"mkdir -p {TRUST_DIR}" in command)
+    reload = commands.index("systemctl daemon-reload")
+    restart = commands.index(f"systemctl restart {SERVICE}")
+    # The directory and its bundle exist before tlshd restarts with the new bind.
+    assert trust_dir < reload < restart
+
+
+def test_new_dropin_without_a_restart_is_repaired_by_the_next_run() -> None:
+    # An earlier run wrote every file but died before reloading and restarting:
+    # systemd may still cache the old drop-in, so the probe triggers both.
+    cfg = tls("client")
+    responses = converged(cfg)
+    responses["then echo bound; else echo unbound; fi"] = ["unbound"]
+    run = run_deploy_fake(deploy_tlshd, cfg, responses=responses)
+
+    assert run.succeeded, run.error
+    commands = run.executed_commands
+    assert commands.index("systemctl daemon-reload") < commands.index(f"systemctl restart {SERVICE}")
+    assert run.secret_files == []
+
+
+def test_the_final_check_needs_the_trust_directory_itself() -> None:
+    # Device and inode: an unrelated mount at /etc/ssl/certs does not count.
+    command = trust_check_command()
+    same = (
+        '{ seen=$(stat -L -c %d:%i "/proc/$pid/root"/etc/ssl/certs) && want=$(stat -L -c %d:%i /etc/tlshd/trust) && '
+        '[ -n "$seen" ] && [ "$seen" = "$want" ]; }'
+    )
+    assert same in command
+    assert command.index(same) < command.index("cmp -s")
+    assert same in bind_probe_command()
 
 
 def test_changed_dropin_reloads_then_restarts() -> None:

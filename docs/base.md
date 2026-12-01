@@ -1236,9 +1236,10 @@ EC or RSA). Validation errors never show the key.
 | `/etc/tlshd/nfs-ca.pem` (root, 0644) | the private CA: the only trust anchor |
 | `/etc/tlshd/<role>.pem`, `/etc/tlshd/<role>.key` (root, 0600) | the leaf certificate and key |
 | `/etc/tlshd.conf` (0644) | `[authenticate.<role>]` with `x509.certificate=` and `x509.private_key=`; no debug logging |
-| `/etc/systemd/system/tlshd.service.d/trust.conf` (0644) | `[Service]` `BindReadOnlyPaths=/etc/tlshd/nfs-ca.pem:/etc/ssl/certs/ca-certificates.crt` |
+| `/etc/tlshd/trust/ca-certificates.crt` (root, 0644; directory 0755) | the private CA again, as the only file of the directory tlshd sees as `/etc/ssl/certs` |
+| `/etc/systemd/system/tlshd.service.d/trust.conf` (0644) | `[Service]` `BindReadOnlyPaths=/etc/tlshd/trust:/etc/ssl/certs` |
 
-The three PEM files are written with `secret_file` (atomic, refuses a symlink
+The four PEM files are written with `secret_file` (atomic, refuses a symlink
 or other non-regular file in place: `tlshd` refuses symlinked key files);
 their content is in no operation name, argument or diff. `ktls-utils` is
 installed like the NFS packages (needrestart suspended, list mode,
@@ -1248,15 +1249,36 @@ if they were).
 **Trust isolation.** `tlshd` 0.9 (the only noble version) has no trust-store
 option and verifies peers against the system CA bundle; it also ignores the
 names and key usages of client certificates. Stock, an NFS server would accept
-a client certificate from any public CA. The drop-in binds the private CA file
-over the bundle in `tlshd`'s own mount namespace, so `tlshd` alone trusts only
-that CA and the system bundle stays untouched. The deploy's last step checks
-exactly that, read-only: inside the running `tlshd`'s mount namespace
-(`nsenter -m`), `/etc/ssl/certs/ca-certificates.crt` equals
-`/etc/tlshd/nfs-ca.pem`.
+a client certificate from any public CA. The drop-in binds `/etc/tlshd/trust`
+(holding only `ca-certificates.crt`, the private CA) over `/etc/ssl/certs` in
+`tlshd`'s own mount namespace, so `tlshd` alone trusts only that CA and the
+system bundle stays untouched. GnuTLS on noble reads system trust from
+`/etc/ssl/certs/ca-certificates.crt` only.
+
+The bind is a directory on purpose. Until 2026-12-01 the drop-in bound the CA
+file over the bundle file. `update-ca-certificates` (every `ca-certificates`
+update, also unattended-upgrades) writes a new bundle and renames it into
+place; the kernel then detaches binds on the replaced file in every mount
+namespace, and the running `tlshd` saw the public bundle (112 certificates).
+Every handshake failed with "Error in the certificate", and the macmini media
+mount returned `EACCES` until `tlshd` was restarted. `/etc/ssl/certs` itself is
+never replaced, so the directory bind holds across package updates without a
+restart or a `.path` unit.
+
+The deploy's last step checks the result, read-only: the running `tlshd`'s
+`/etc/ssl/certs/ca-certificates.crt` (read through `/proc/<MainPID>/root`, its
+mount namespace) equals `/etc/tlshd/nfs-ca.pem`, and its `/etc/ssl/certs` is
+`/etc/tlshd/trust` itself (same device and inode through `/proc/<MainPID>/root`).
+A read-only probe while planning reloads systemd and restarts `tlshd` also when
+every file is current but the running process lacks that directory bind (an
+earlier run died between the drop-in and the reload or restart, or `tlshd` is
+stopped). Between deploys,
+[`nfs_tls_status`](services/nfs_tls_status.md) with `tlshd_ca` set reports
+both checks every timer run: directory identity (`dir_bound`) and the bundle
+bytes.
 
 `tlshd.service` is enabled and running. It is restarted whenever one of the
-five files changed, also right after the install (the package starts `tlshd`
+six files changed, also right after the install (the package starts `tlshd`
 before its configuration exists); a drop-in change reloads systemd first.
 Running NFS connections do not need `tlshd`, new connections (a reconnect
 after a server restart) do; a restart changed nothing for a mounted client in
