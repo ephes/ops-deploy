@@ -150,6 +150,8 @@ transforms:
       message = replace(message, r'\?[^\s"<>]+', "?REDACTED")
       message = replace_with(message, r'(?P<k>[&#][^=&#\s"<>]*=)[^&\s"<>]+') -> |m| { (string(m.k) ?? "") + "REDACTED" }
       message = replace_with(message, r'(?i)(?P<b>\b(?:bearer|basic)\s+)[^\s"\x27,;]+') -> |m| { (string(m.b) ?? "") + "REDACTED" }
+      message = replace_with(message, r'(?i)(?P<k>\b(?:pin[\s_\-]?code|pass[\s_\-]?code|setup[\s_\-]?(?:pin[\s_\-]?)?code|(?:manual[\s_\-]?)?pairing[\s_\-]?code)s?\b[\s:=\[\(\x27"]*(?:(?:to|is)\s+)?)\d[\d\- ]{6,14}\d') -> |m| { (string(m.k) ?? "") + "REDACTED" }
+      message = replace(message, r'\bMT:[A-Z0-9.\-]{10,}', "MT:REDACTED")
 
       pid = to_string(."_PID") ?? to_string(journal._PID) ?? null
       boot_id = to_string(."_BOOT_ID") ?? to_string(journal._BOOT_ID) ?? null
