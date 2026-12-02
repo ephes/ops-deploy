@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- snappymail 3.2.1 (from 3.2.0; signed archive verified with the release
+  key): upstream bug fixes (IMAP connection errors no longer reported as
+  authentication failures, OpenPGP.js key persistence, decryption and
+  signature verification, deleting a selected but unchecked message, Unicode
+  search, guarded `array_any()` polyfill). A new `_mail_web/releases` manifest
+  built like the earlier ones (the builder reproduces the 3.2.0 manifest byte
+  for byte); 3.2.0 becomes `previous_only` for the in-place update; 3.2.1 adds
+  or removes no `application.ini` keys and keeps the PHP 8.2 minimum.
+
 - nyxmon: optional `retired_units` and `retired_route_files` (default none)
   for taking over an earlier, unmanaged install on the same host, such as
   staging's Ansible-era nyxmon 0.1.3. The units are stopped, disabled and
