@@ -1,0 +1,85 @@
+# Managed by Ansible - static site repo-site
+
+http:
+  routers:
+    repo-site-secure:
+      rule: "Host(`static.test.example`) || Host(`www.static.test.example`)"
+      entryPoints:
+        - web-secure
+      middlewares:
+        - repo-site-canonical
+        - repo-site-headers
+        - repo-site-compress
+      service: repo-site
+      tls:
+        certResolver: letsencrypt
+
+    repo-site-http:
+      rule: "Host(`static.test.example`) || Host(`www.static.test.example`)"
+      entryPoints:
+        - web
+      middlewares:
+        - repo-site-redirect
+      service: noop@internal
+
+  middlewares:
+    repo-site-headers:
+      headers:
+        browserXssFilter: true
+        contentTypeNosniff: true
+        customFrameOptionsValue: SAMEORIGIN
+        referrerPolicy: no-referrer
+        customRequestHeaders:
+          # Deleted: a client must not choose its identity, address or path prefix (ops-deploy _edge.j2).
+          Remote-User: ""
+          Remote-Email: ""
+          Remote-Name: ""
+          Remote-Groups: ""
+          X-Remote-User: ""
+          X-Forwarded-User: ""
+          X-Forwarded-Email: ""
+          X-Forwarded-Groups: ""
+          X-Forwarded-Preferred-Username: ""
+          X-Auth-Request-User: ""
+          X-Auth-Request-Email: ""
+          X-WEBAUTH-USER: ""
+          True-Client-IP: ""
+          CF-Connecting-IP: ""
+          X-Client-IP: ""
+          X-Cluster-Client-IP: ""
+          Fastly-Client-IP: ""
+          X-Original-Forwarded-For: ""
+          Forwarded: ""
+          X-Forwarded-Prefix: ""
+          X-Forwarded-Uri: ""
+          X-Forwarded-Method: ""
+          X-Forwarded-Ssl: ""
+          X-Forwarded-Protocol: ""
+          X-Forwarded-Scheme: ""
+          X-Url-Scheme: ""
+          X-Script-Name: ""
+          SCRIPT_NAME: ""
+          PATH_INFO: ""
+        customResponseHeaders:
+          Cache-Control: no-cache
+
+    repo-site-compress:
+      compress: {}
+
+    repo-site-redirect:
+      redirectScheme:
+        scheme: https
+        permanent: true
+
+    repo-site-canonical:
+      redirectRegex:
+        regex: '(?i)^https?://(?:www\.static\.test\.example)\.?(?::[0-9]*)?([/?].*)?$'
+        replacement: 'https://static.test.example${1}'
+        permanent: true
+
+  services:
+    repo-site:
+      loadBalancer:
+        passHostHeader: true
+        servers:
+          - url: "http://127.0.0.1:10069"

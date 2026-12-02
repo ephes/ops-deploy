@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- static_site: two options for a static website published from its own git
+  repository: `excludes` (extra rsync exclude patterns, for example a
+  repository's `*.md` and dotfiles; `.git` and `.ops-deploy-*` stay excluded
+  anyway) and `traefik_aliases` (more names on both routers; HTTPS requests
+  for them redirect permanently to `traefik_host` with path and query kept).
+  Aliases are lower case and distinct from `traefik_host` in any case; the
+  redirect matches only an alias as the whole authority (any case, optional
+  trailing dot, optional and possibly empty port, a path or a query without
+  a path). Both default to off: the unit, server script and route of
+  existing sites (benchmarks_static) render byte for byte as before (goldens
+  unchanged, new `aliases` golden).
+
 - base.tlshd: the trust drop-in binds the directory `/etc/tlshd/trust`
   (holding only `ca-certificates.crt`, the private CA) over `/etc/ssl/certs`
   instead of the CA file over the bundle file. On 2026-12-01 unattended

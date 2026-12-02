@@ -28,6 +28,14 @@ VARIANTS: dict[str, dict[str, Any]] = {
         "restrict_to_required_files": True,
     },
     "allowlist": {"traefik_allowed_networks": ("10.0.0.0/8", "fd7a:115c:a1e0::/48"), "private": True},
+    # A repository site with a www alias that redirects to the canonical name.
+    "aliases": {
+        "service_name": "repo-site",
+        "port": 10069,
+        "required_files": ("index.html",),
+        "traefik_aliases": ("www.static.test.example",),
+        "traefik_cert_resolver": "letsencrypt",
+    },
 }
 
 

@@ -4,11 +4,12 @@
 http:
   routers:
     {{ cfg.service_name }}-secure:
-      rule: "Host(`{{ cfg.traefik_host }}`)"
+      rule: "{{ cfg.host_rule }}"
       entryPoints:
 {% for entrypoint in cfg.traefik_entrypoints %}        - {{ entrypoint }}
 {% endfor %}      middlewares:
 {% if cfg.traefik_allowed_networks %}        - {{ cfg.service_name }}-allowlist
+{% endif %}{% if cfg.traefik_aliases %}        - {{ cfg.service_name }}-canonical
 {% endif %}        - {{ cfg.service_name }}-headers
         - {{ cfg.service_name }}-compress
       service: {{ cfg.service_name }}
@@ -17,7 +18,7 @@ http:
 {% else %}      tls: {}
 {% endif %}
     {{ cfg.service_name }}-http:
-      rule: "Host(`{{ cfg.traefik_host }}`)"
+      rule: "{{ cfg.host_rule }}"
       entryPoints:
         - {{ cfg.traefik_http_entrypoint }}
       middlewares:
@@ -48,7 +49,13 @@ http:
       redirectScheme:
         scheme: https
         permanent: true
-
+{% if cfg.traefik_aliases %}
+    {{ cfg.service_name }}-canonical:
+      redirectRegex:
+        regex: '{{ cfg.canonical_redirect_regex }}'
+        replacement: 'https://{{ cfg.traefik_host }}${1}'
+        permanent: true
+{% endif %}
   services:
     {{ cfg.service_name }}:
       loadBalancer:

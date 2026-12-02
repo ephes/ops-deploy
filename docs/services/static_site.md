@@ -23,7 +23,9 @@ deploy_static_site(cfg)
 ```
 
 The service has no secrets. ops-control registers it as `benchmarks_static`
-(staging only, see its `docs/PYINFRA.md`).
+(staging only, a generated snapshot) and a static website deployed from its
+git repository (with `excludes` and `traefik_aliases`); see
+its `docs/PYINFRA.md`.
 
 ## Configuration (`StaticSiteConfig`)
 
@@ -39,12 +41,14 @@ Defaults follow the role's `defaults/main.yml`; `user`, `site_path` and
 | `required_files` | `index.html`, `report.md`, `snapshot.json` | must exist in the source as regular files |
 | `restrict_to_required_files` | `false` | exactly the required files, nothing nested |
 | `rsync_delete` | `true` | remove published files that left the source |
+| `excludes` | `()` | extra rsync exclude patterns (letters, digits, `_ . * -` and `/`, no `..`), on top of sync_tree's mandatory `.git`, `.venv`, `__pycache__`, `.ops-deploy-*`, `.pyinfra-*`; excluded paths on the host are kept by `--delete` |
 | `private` | `false` | `0750`/`0640` instead of `0755`/`0644`; verified with `find -perm /o=rwx` |
 | `python_path`, `server_path` | `/usr/bin/python3`, `/usr/local/libexec/<service_name>-httpd.py` | |
 | `bind_host`, `port` | `127.0.0.1` (only value), `10061` | port 1024 to 65535 |
 | `healthcheck_contains` | `""` | marker the index must contain (loopback, and public with `verify_public`) |
 | `traefik_enabled` | `true` | then `traefik_host` is required |
 | `traefik_host` | `None` | not `static.example.com` |
+| `traefik_aliases` | `()` | more hostnames on both routers (lower case, distinct, not `traefik_host` in any case); the HTTPS router redirects them permanently to `https://<traefik_host>` with path and query (`<service_name>-canonical`, a case-insensitive `redirectRegex` that matches only an alias as the whole authority, optionally with a trailing dot and a possibly empty port, followed by a path, a query without a path, or nothing) |
 | `traefik_entrypoints`, `traefik_http_entrypoint` | `("web-secure",)`, `web` | the HTTP entrypoint serves the redirect router and must not be an HTTPS one |
 | `traefik_cert_resolver` | `""` | empty: `tls: {}` |
 | `traefik_allowed_networks` | `()` | strict CIDRs; non-empty adds an `ipAllowList` to both routers (403 before any redirect) |
@@ -65,8 +69,8 @@ Defaults follow the role's `defaults/main.yml`; `user`, `site_path` and
 3. Parent directories (`0755 root:root`) and the document root
    (`root:<group>`, `0755` or `0750`).
 4. Content: `sync_tree` with `--checksum`, `--chown=root:<group>` and
-   `--chmod=D0755,F0644` (private: `D0750,F0640`). It is only a change when
-   content, ownership or a mode differs.
+   `--chmod=D0755,F0644` (private: `D0750,F0640`) and the `excludes`. It is
+   only a change when content, ownership or a mode differs.
 5. Server script (`0755 root:root`), systemd unit, the HTTP server switch's
    select step ([metrics-httpd switch](metrics_httpd.md); `--check-config`
    runs as the service user with every hardening line of the unit), Traefik
@@ -100,9 +104,10 @@ Defaults follow the role's `defaults/main.yml`; `user`, `site_path` and
 ## Tests
 
 `tests/test_static_site_golden.py` (unit, server script and route against
-their goldens, three variants), `tests/test_static_site.py` (fake
+their goldens, four variants), `tests/test_static_site.py` (fake
 connector: first run, converged no-op, content/server/unit/route changes,
-private mode, public probe, source validation, config validation),
+private mode, public probe, source validation, config validation, excludes,
+alias redirect),
 `tests/test_sync_tree.py` (the `chmod` flag, including real rsync) and
 `tests/smoke/test_static_site_smoke.py` (first run, converged rerun, content
 update without restart, headers, allowlist 403 through Traefik, owners and

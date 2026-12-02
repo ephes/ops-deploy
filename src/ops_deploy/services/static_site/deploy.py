@@ -42,6 +42,8 @@ TEMPLATE_PACKAGE = "ops_deploy.services.static_site"
 
 SAFE_PATH = r"^/[A-Za-z0-9_./-]+$"
 Token = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]+$")]
+# An rsync exclude pattern: no rule prefixes, spaces, brackets or other specials.
+ExcludePattern = Annotated[str, Field(pattern=r"^/?[A-Za-z0-9_.*-]+(/[A-Za-z0-9_.*-]+)*/?$")]
 
 
 class StaticSiteSourceError(ValueError):
@@ -63,6 +65,10 @@ class StaticSiteConfig(BaseServiceConfig, metrics_httpd.HttpdSwitchFields):
     required_files: tuple[Token, ...] = Field(default=("index.html", "report.md", "snapshot.json"), min_length=1)
     restrict_to_required_files: bool = False
     rsync_delete: bool = True
+    # Source paths never published (rsync ``--exclude``, besides sync_tree's
+    # mandatory ``.git`` and ``.ops-deploy-*``): for a repository checkout its
+    # README and dotfiles. Excluded paths on the host are kept by ``--delete``.
+    excludes: tuple[ExcludePattern, ...] = ()
     # Readable by root and the service group only (0750/0640 instead of 0755/0644).
     private: bool = False
     python_path: PurePosixPath = PurePosixPath("/usr/bin/python3")
@@ -72,6 +78,9 @@ class StaticSiteConfig(BaseServiceConfig, metrics_httpd.HttpdSwitchFields):
     healthcheck_contains: str = ""
     traefik_enabled: bool = True
     traefik_host: Hostname | None = None
+    # More names on both routers (lower case); HTTPS requests for them redirect
+    # permanently to ``traefik_host`` (path and query kept).
+    traefik_aliases: tuple[Hostname, ...] = ()
     traefik_entrypoints: tuple[Token, ...] = Field(default=("web-secure",), min_length=1)
     traefik_http_entrypoint: Token = "web"
     traefik_cert_resolver: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]*$")] = ""
@@ -110,6 +119,13 @@ class StaticSiteConfig(BaseServiceConfig, metrics_httpd.HttpdSwitchFields):
             raise ValueError("source_path must be an absolute path of letters, digits, _ . / and -, not /")
         return value
 
+    @field_validator("excludes")
+    @classmethod
+    def _no_parent_parts(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if any(".." in pattern.split("/") for pattern in value):
+            raise ValueError("excludes must not name a parent directory (..)")
+        return value
+
     @field_validator("traefik_allowed_networks")
     @classmethod
     def _cidrs(cls, value: tuple[str, ...]) -> tuple[str, ...]:
@@ -133,6 +149,15 @@ class StaticSiteConfig(BaseServiceConfig, metrics_httpd.HttpdSwitchFields):
                 raise ValueError("traefik_host must be a real hostname while traefik is enabled")
             if self.traefik_http_entrypoint in self.traefik_entrypoints:
                 raise ValueError("traefik_http_entrypoint must not be one of traefik_entrypoints")
+        if self.traefik_aliases:
+            if not self.traefik_enabled:
+                raise ValueError("traefik_aliases need traefik_enabled")
+            if any(name != name.lower() for name in self.traefik_aliases):
+                raise ValueError("traefik_aliases must be lower case")
+            # Traefik matches hosts case-insensitively.
+            names = [name.lower() for name in (self.traefik_host or "", *self.traefik_aliases)]
+            if len(set(names)) != len(names):
+                raise ValueError("traefik_aliases must be distinct and differ from traefik_host")
         return self
 
     @property
@@ -142,6 +167,22 @@ class StaticSiteConfig(BaseServiceConfig, metrics_httpd.HttpdSwitchFields):
     @property
     def allowed_networks_json(self) -> str:
         return json.dumps(list(self.traefik_allowed_networks))
+
+    @property
+    def host_rule(self) -> str:
+        return " || ".join(f"Host(`{name}`)" for name in (self.traefik_host, *self.traefik_aliases))
+
+    @property
+    def canonical_redirect_regex(self) -> str:
+        """Every alias, as a Traefik (RE2) regex over the whole request URL.
+
+        The authority must be exactly an alias (any case, an optional trailing
+        dot, an optional and possibly empty port); group 1 is the rest: the
+        path and query, a query without a path (``?x=1``), or empty.
+        """
+
+        names = "|".join(name.replace(".", r"\.") for name in self.traefik_aliases)
+        return f"(?i)^https?://(?:{names})\\.?(?::[0-9]*)?([/?].*)?$"
 
     @property
     def dir_mode(self) -> str:
@@ -344,6 +385,7 @@ def deploy_static_site(cfg: StaticSiteConfig, rsync: RsyncRunner = subprocess_rs
         dest=cfg.site_path,
         user="root",
         group=group,
+        excludes=cfg.excludes,
         delete=cfg.rsync_delete,
         chmod=f"D{cfg.dir_mode},F{cfg.file_mode}",
         runner=rsync,

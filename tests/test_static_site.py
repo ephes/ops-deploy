@@ -1,10 +1,12 @@
 """Deploy-level scenarios for static_site against the fake connector."""
 
 import os
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from ops_deploy.core import ConfigValidationError
 from ops_deploy.services.static_site import StaticSiteConfig, StaticSiteSourceError, deploy_static_site, validate_source
@@ -260,3 +262,86 @@ def test_config_rejects_bad_inputs(tmp_path: Path) -> None:
             StaticSiteConfig(**{**base, **bad})
     # Without ingress no hostname is needed.
     StaticSiteConfig(source_path=base["source_path"], traefik_enabled=False)
+
+
+def test_excludes_reach_rsync(tmp_path: Path) -> None:
+    cfg = StaticSiteConfig(source_path=make_source(tmp_path), traefik_host=HOST, excludes=("*.md", ".*"))
+    rsync = RecordingRsyncRunner(responses={"--dry-run": ITEMIZED})
+    deploy(cfg, rsync=rsync)
+
+    assert rsync.calls
+    for argv in rsync.calls:
+        assert "--exclude=*.md" in argv
+        assert "--exclude=.*" in argv
+        # The mandatory ones stay.
+        assert "--exclude=.git" in argv
+        assert "--exclude=.ops-deploy-*" in argv
+
+
+def test_aliases_redirect_to_the_canonical_name(tmp_path: Path) -> None:
+    cfg = StaticSiteConfig(
+        source_path=make_source(tmp_path), traefik_host=HOST, traefik_aliases=(f"www.{HOST}", "old.example.org")
+    )
+    route = yaml.safe_load(render_route(cfg))["http"]
+    rule = f"Host(`{HOST}`) || Host(`www.{HOST}`) || Host(`old.example.org`)"
+
+    assert route["routers"]["static-site-secure"]["rule"] == rule
+    assert route["routers"]["static-site-http"]["rule"] == rule
+    assert route["routers"]["static-site-secure"]["middlewares"][0] == "static-site-canonical"
+    redirect = route["middlewares"]["static-site-canonical"]["redirectRegex"]
+    assert redirect["permanent"] is True
+    assert redirect["replacement"] == f"https://{HOST}${{1}}"
+    pattern = re.compile(redirect["regex"])
+    assert pattern.sub(redirect["replacement"].replace("${1}", r"\1"), f"https://www.{HOST}/a/b?c=d") == (
+        f"https://{HOST}/a/b?c=d"
+    )
+    assert pattern.match("http://old.example.org/")
+    # The canonical name itself never redirects, nor does a name that merely contains an alias.
+    assert not pattern.match(f"https://{HOST}/")
+    assert not pattern.match("https://wwwxstatic.test.example/")
+    # Only the whole authority: any case, a trailing dot and a (possibly empty)
+    # port; group 1 is the rest, also a query without a path.
+    for url, path in (
+        (f"https://WWW.{HOST.upper()}/x", "/x"),
+        (f"https://www.{HOST}.:443/x", "/x"),
+        (f"https://www.{HOST}:/x", "/x"),
+        (f"https://www.{HOST}:", None),
+        (f"https://www.{HOST}?x=1", "?x=1"),
+        (f"https://www.{HOST}:443?x=1", "?x=1"),
+        (f"https://www.{HOST}", None),
+    ):
+        match = pattern.match(url)
+        assert match is not None, url
+        assert match.group(1) == path, url
+    for other in (
+        f"https://www.{HOST}.evil.example/",
+        f"https://www.{HOST}x/",
+        f"https://www.{HOST}@evil/",
+        f"https://www.{HOST}:x/",
+    ):
+        assert not pattern.match(other), other
+    # Without aliases the canonical middleware is absent.
+    plain = yaml.safe_load(render_route(StaticSiteConfig(source_path=cfg.source_path, traefik_host=HOST)))["http"]
+    assert "static-site-canonical" not in plain["middlewares"]
+
+
+def test_new_options_reject_bad_inputs(tmp_path: Path) -> None:
+    base: dict[str, Any] = {"source_path": make_source(tmp_path), "traefik_host": HOST}
+    for bad in (
+        {"traefik_aliases": (HOST,)},
+        {"traefik_aliases": (HOST.upper(),)},
+        {"traefik_aliases": (f"WWW.{HOST}",)},
+        {"traefik_host": f"WWW.{HOST}", "traefik_aliases": (f"www.{HOST}",)},
+        {"traefik_aliases": (f"www.{HOST}", f"www.{HOST}")},
+        {"traefik_aliases": ("not a host",)},
+        {"traefik_enabled": False, "traefik_aliases": (f"www.{HOST}",)},
+        {"excludes": ("",)},
+        {"excludes": ("- *",)},
+        {"excludes": ("+ keep",)},
+        {"excludes": ("a b",)},
+        {"excludes": ("[ab]",)},
+        {"excludes": ("../x",)},
+    ):
+        with pytest.raises(ConfigValidationError):
+            StaticSiteConfig(**{**base, **bad})
+    StaticSiteConfig(**base, excludes=("/README.md", "*.md", ".*", "docs/"))
