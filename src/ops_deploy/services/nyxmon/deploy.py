@@ -43,6 +43,7 @@ from ops_deploy.helpers.probes import probe, when_present
 from ops_deploy.helpers.python_security import require_lock_floors, verify_trust
 from ops_deploy.helpers.traefik import _MIDDLEWARE, DEFAULT_INTERNAL_IP_RANGES, Hostname
 from ops_deploy.ops import secret_file, sync_tree
+from ops_deploy.services._traefik_routes import route_absent
 from ops_deploy.services.nyxmon.agent import check_agent, install_agent, prune_agents, retire_dropin
 
 TEMPLATE_PACKAGE = "ops_deploy.services.nyxmon"
@@ -62,6 +63,8 @@ RELEASE_URL = (
     "https://github.com/ephes/nyxmon/releases/download/agent-rs-v{version}/"
     "nyxmon-agent-{version}-x86_64-unknown-linux-gnu.tar.gz"
 )
+# A file name in /etc/traefik/dynamic (no directory part).
+RouteFileName = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*[.](yml|yaml|toml)$")]
 # Development values the role refuses (CHANGEME is refused everywhere).
 PLACEHOLDERS = {
     "django_secret_key": "development-secret-key-change-in-production",
@@ -150,6 +153,13 @@ class NyxmonConfig(BaseServiceConfig):
     traefik_middlewares: tuple[Annotated[str, Field(pattern=_MIDDLEWARE)], ...] = ()
     internal_ip_ranges: tuple[str, ...] = DEFAULT_INTERNAL_IP_RANGES
     basic_auth_user: Annotated[str, Field(pattern=r"^[A-Za-z0-9._@-]{1,64}$")] = "admin"
+    # An earlier, unmanaged install on the host that this deploy takes over
+    # (staging's Ansible-era nyxmon 0.1.3): its systemd units (names without
+    # ``.service``) are stopped, disabled and their unit files removed before
+    # anything else runs, so two agents never share the database; its Traefik
+    # route files are removed right after the managed route is written.
+    retired_units: tuple[ServiceName, ...] = ()
+    retired_route_files: tuple[RouteFileName, ...] = ()
 
     @field_validator("warning_digest_on_calendar")
     @classmethod
@@ -184,6 +194,15 @@ class NyxmonConfig(BaseServiceConfig):
         if isinstance(value, bool) or not re.fullmatch(r"[0-9]+", str(value)):
             raise ValueError("agent_rust_keep_versions must be a whole number")
         return value
+
+    @model_validator(mode="after")
+    def _retired_names_are_not_managed(self) -> Self:
+        managed = {self.service_name, self.monitor_service_name, WARNING_DIGEST}
+        if clash := sorted(managed.intersection(self.retired_units)):
+            raise ValueError(f"retired_units must not name a unit this deploy manages: {', '.join(clash)}")
+        if f"{self.service_name}.yml" in self.retired_route_files:
+            raise ValueError("retired_route_files must not name the managed route file")
+        return self
 
     @model_validator(mode="after")
     def _lease_covers_a_batch(self) -> Self:
@@ -316,6 +335,22 @@ def _opsgate_check(cfg: NyxmonConfig) -> OperationMeta:
     )
 
 
+def _retire_units(cfg: NyxmonConfig) -> None:
+    """Stop, disable and remove the units of the earlier install (``retired_units``)."""
+
+    removed = []
+    for unit in cfg.retired_units:
+        path = f"/etc/systemd/system/{unit}.service"
+        # Only a unit this host still has a file for is stopped; a gone one is converged.
+        if host.get_fact(File, path=path) is not None:
+            systemd.service(
+                name=f"Stop retired {unit}.service", service=f"{unit}.service", running=False, enabled=False
+            )
+        removed.append(files.file(name=f"Remove retired {unit}.service", path=path, present=False))
+    if removed:
+        systemd.daemon_reload(name="Reload systemd for retired units", _if=any_changed(*removed))
+
+
 def _warning_digest(cfg: NyxmonConfig) -> None:
     """The digest timer (the role's monitoring.yml); other delivery modes retire it."""
 
@@ -346,6 +381,7 @@ def deploy_nyxmon(cfg: NyxmonConfig, secrets: SecretValues, rsync: RsyncRunner =
         # The role requires it while nyxmon_monitoring_enabled; this port always deploys the monitor.
         raise ValueError("nyxmon-monitor runs the Rust agent: pin agent_rust_version (and agent_rust_sha256)")
     env_content, shell_env = render_env(cfg, secrets, shell=False), render_env(cfg, secrets, shell=True)
+    _retire_units(cfg)
 
     site_dirs = [cfg.site_path / d for d in ("src", *EXTRA_DIRS)]
     system_user(cfg.user, home=cfg.home, directories=[cfg.site_path, cfg.cache_dir, cfg.home / "logs", *site_dirs])
@@ -427,6 +463,8 @@ def deploy_nyxmon(cfg: NyxmonConfig, secrets: SecretValues, rsync: RsyncRunner =
     # Traefik's file provider watches the dynamic directory; like the role
     # (ops-library 2.31.47), no Traefik restart.
     traefik_route(traefik_config(cfg, secrets), restart="none")
+    for name in cfg.retired_route_files:
+        route_absent(name=f"Remove retired Traefik route {name}", path=f"/etc/traefik/dynamic/{name}")
     for name, template in (
         (cfg.service_name, "nyxmon.service.j2"),
         (cfg.monitor_service_name, "nyxmon-monitor.service.j2"),

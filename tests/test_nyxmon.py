@@ -261,6 +261,71 @@ def test_retired_agent_dropin_is_removed_and_the_monitor_restarted(cfg: NyxmonCo
     assert "systemctl restart nyxmon.service" not in run.executed_commands
 
 
+LEGACY_UNIT = "/etc/systemd/system/nyxmon_monitor.service"
+LEGACY_ROUTE = "/etc/traefik/dynamic/nyxmon.traefik.yml"
+
+
+def taking_over(cfg: NyxmonConfig) -> NyxmonConfig:
+    return cfg.model_copy(update={"retired_units": ("nyxmon_monitor",), "retired_route_files": ("nyxmon.traefik.yml",)})
+
+
+def test_an_earlier_install_is_retired_before_the_monitor_starts(cfg: NyxmonConfig, secrets: SecretValues) -> None:
+    takeover = taking_over(cfg)
+    responses = {
+        **first_host(),
+        **fakehost.file(LEGACY_UNIT, "[Service]\nExecStart=/home/nyxmon/site/venv/bin/start-agent\n"),
+        **fakehost.service("nyxmon_monitor.service"),
+        **fakehost.file(LEGACY_ROUTE, "http: {}\n"),
+    }
+
+    run = deploy(takeover, secrets, responses)
+
+    commands = run.executed_commands
+    stop, disable = "systemctl stop nyxmon_monitor.service", "systemctl disable nyxmon_monitor.service"
+    removed = f"rm -f {LEGACY_UNIT}"
+    # The old agent is gone before anything touches the database or starts the new one.
+    assert commands.index(stop) < commands.index(disable) < commands.index(removed)
+    assert commands.index(removed) < commands.index("systemctl daemon-reload")
+    migrate = next(c for c in commands if "manage.py migrate" in c)
+    assert commands.index(removed) < commands.index(UV_SYNC) < commands.index(migrate)
+    assert commands.index(removed) < commands.index("systemctl start nyxmon-monitor.service")
+    # The managed route is written before the old one goes, so the host name never loses its router.
+    route_ops = [op for op in run.mutating_changed_ops if "Traefik route" in op]
+    assert route_ops == [
+        "Deploy nyxmon | Write Traefik route nyxmon",
+        "Deploy nyxmon | Remove retired Traefik route nyxmon.traefik.yml",
+    ]
+    assert f"rm -f {LEGACY_ROUTE}" in commands
+
+
+def test_a_retired_install_that_is_gone_changes_nothing(cfg: NyxmonConfig, secrets: SecretValues) -> None:
+    takeover = taking_over(cfg)
+
+    run = deploy(takeover, secrets, converged(takeover, secrets))
+
+    assert run.mutating_changed_ops == []
+    assert not any("nyxmon_monitor" in c or "nyxmon.traefik.yml" in c for c in run.executed_commands)
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"retired_units": ("nyxmon-monitor",)}, "manages"),
+        ({"retired_units": ("nyxmon",)}, "manages"),
+        ({"retired_units": ("nyxmon-warning-digest",)}, "manages"),
+        ({"retired_units": ("nyxmon_monitor.service",)}, "retired_units"),
+        ({"retired_route_files": ("nyxmon.yml",)}, "managed route"),
+        ({"retired_route_files": ("../traefik.toml",)}, "retired_route_files"),
+        ({"retired_route_files": ("nyxmon.traefik",)}, "retired_route_files"),
+    ],
+)
+def test_retired_names_are_validated(tmp_path: Path, changes: dict[str, Any], message: str) -> None:
+    with pytest.raises(ConfigValidationError, match=message):
+        NyxmonConfig.model_validate(
+            {"source_path": make_source(tmp_path), "secrets": SecretRef("secrets/prod/nyxmon.yml"), **AGENT, **changes}
+        )
+
+
 def test_the_monitor_unit_starts_the_rust_agent(cfg: NyxmonConfig, secrets: SecretValues) -> None:
     run = deploy(cfg, secrets)
 

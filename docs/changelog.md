@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- nyxmon: optional `retired_units` and `retired_route_files` (default none)
+  for taking over an earlier, unmanaged install on the same host, such as
+  staging's Ansible-era nyxmon 0.1.3. The units are stopped, disabled and
+  their unit files removed before any other step (two agents never write one
+  database); the route files are removed right after the managed route is
+  written. Without them nothing changes for existing hosts.
+- nyxmon_site_checks: `ping` is an accepted `check_type` (the Rust agent
+  0.1.8 runs ping checks); its `url` is a host name or IPv4 address,
+  validated like a `tcp` check's.
 - nyxmon_site_checks: `dns` is an accepted `check_type`. Its `url` is the
   record name to query; unlike a host name it may hold `_` labels
   (`_dmarc`, `mail._domainkey`). Other types and the validation of the

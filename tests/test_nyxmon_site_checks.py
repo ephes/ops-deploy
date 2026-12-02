@@ -160,7 +160,7 @@ def _check(**changes: Any) -> dict[str, Any]:
         ({"name": "a\nb"}, "name"),
         ({"name": "a\\b"}, "name"),
         ({"name": "x" * 256}, "name"),
-        ({"check_type": "ping"}, "check_type"),
+        ({"check_type": "smtp"}, "check_type"),
         ({"url": "ftp://site.example.invalid/"}, "http"),
         ({"url": "site.example.invalid"}, "http"),
         ({"url": "https://site.example.invalid/a b"}, "http"),
@@ -218,6 +218,27 @@ def test_dns_checks_take_a_record_name(url: str) -> None:
     cfg = make_cfg([check])
 
     assert json.loads(checks_json(cfg)) == [check]
+
+
+@pytest.mark.parametrize("url", ["fractal.tail0000.ts.net", "100.98.0.1"])
+def test_ping_checks_take_a_host_name(url: str) -> None:
+    check = {
+        "name": "Example host reachable",
+        "check_type": "ping",
+        "url": url,
+        "check_interval": 300,
+        "data": {"count": 3, "timeout": 5},
+    }
+
+    cfg = make_cfg([check])
+
+    assert json.loads(checks_json(cfg)) == [check]
+
+
+@pytest.mark.parametrize("url", ["https://host.example.invalid/", "host example", "_dmarc.example.invalid"])
+def test_ping_checks_refuse_anything_but_a_host_name(url: str) -> None:
+    with pytest.raises(ConfigValidationError, match="host name"):
+        make_cfg([_check(check_type="ping", url=url)])
 
 
 def test_deep_data_is_refused() -> None:

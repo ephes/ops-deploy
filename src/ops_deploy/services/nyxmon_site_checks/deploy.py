@@ -115,9 +115,9 @@ class SiteCheck(_Part):
     """One ``health_check`` row: what Nyxmon checks, how often, with which settings (``data``)."""
 
     name: Annotated[Text, Field(max_length=255)]
-    check_type: Literal["http", "json-metrics", "tcp", "imap", "dns"]
-    # An http(s) URL for http and json-metrics checks, a host name for tcp/imap
-    # checks, the record name to query for dns checks.
+    check_type: Literal["http", "json-metrics", "tcp", "imap", "dns", "ping"]
+    # An http(s) URL for http and json-metrics checks, a host name (or IP
+    # address) for tcp/imap/ping checks, the record name to query for dns checks.
     url: Annotated[StrictStr, Field(max_length=512)]
     check_interval: Annotated[StrictInt, Field(ge=1)]
     data: dict[str, Any]
@@ -141,7 +141,7 @@ class SiteCheck(_Part):
             if not _DNS_NAME.fullmatch(self.url):
                 raise ValueError("dns checks need a record name")
         elif not _HOSTNAME.fullmatch(self.url):
-            raise ValueError("tcp and imap checks need a host name")
+            raise ValueError("tcp, imap and ping checks need a host name")
         return self
 
     def as_json(self) -> dict[str, Any]:

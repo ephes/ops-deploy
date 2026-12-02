@@ -51,9 +51,9 @@ deploy_nyxmon_site_checks(cfg)
 | `require_literal` | none | `{path, literal}`: `grep -Fq` must find `literal` in `path` before anything is written |
 
 A check (`SiteCheck`) has `name` (at most 255 characters), `check_type`
-(`http`, `json-metrics`, `tcp`, `imap` or `dns`; other Nyxmon types are refused
+(`http`, `json-metrics`, `tcp`, `imap`, `dns` or `ping`; other Nyxmon types are refused
 until a deploy needs them), `url` (an http(s) URL for `http` and `json-metrics`, a
-host name for `tcp` and `imap`, the record name to query for `dns`, where labels
+host name or IPv4 address for `tcp`, `imap` and `ping`, the record name to query for `dns`, where labels
 may also hold `_` as in `_dmarc` or `mail._domainkey`), `check_interval` (a positive integer; booleans,
 strings and floats are refused) and `data`, a mapping of JSON values. The
 types in `data` are kept exactly: `10.0` stays a float and `10` an integer,
@@ -129,7 +129,7 @@ differences:
 - The planning check decides whether the upsert runs at all; pyinfra
   reports the upsert as a change whenever it runs, also in the rare case
   that someone else converged the rows between plan and apply.
-- Only `http`, `json-metrics`, `tcp`, `imap` and `dns` checks, unique check names and plain
+- Only `http`, `json-metrics`, `tcp`, `imap`, `dns` and `ping` checks, unique check names and plain
   values are accepted (see above); the playbooks do not validate.
 - `remove_checks` has no playbook counterpart (the playbooks never delete);
   its operation keeps the name `Upsert Nyxmon checks for <service>`.

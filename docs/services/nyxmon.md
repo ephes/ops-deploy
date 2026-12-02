@@ -60,6 +60,8 @@ Defaults follow the role's `defaults/main.yml`.
 | `agent_rust_local_archive` | none | controller path of an archive with the release layout, uploaded instead of the download; checked against `agent_rust_sha256` when both are set |
 | `agent_rust_install_root` | `/opt/nyxmon-agent` | versions go to `<root>/<version>/nyxmon-agent`; absolute, not `/`, no trailing slash |
 | `agent_rust_keep_versions` | `3` | newest installed versions the pruning keeps |
+| `retired_units` | `()` | units (names without `.service`) of an earlier, unmanaged install this deploy takes over, such as staging's Ansible-era `nyxmon_monitor`: stopped, disabled and their files in `/etc/systemd/system` removed before any other step, so two agents never write one database; may not name `service_name`, `monitor_service_name` or the digest units |
+| `retired_route_files` | `()` | file names in `/etc/traefik/dynamic` of that install's Traefik route (for example `nyxmon.traefik.yml`), removed right after the managed route is written, under the Traefik transaction guard; may not name the managed `<service_name>.yml` |
 
 ### Host-side state (`persistent_excludes`)
 
@@ -72,6 +74,8 @@ root-anchored excludes, so the database survives `--delete`.
 ## What the deploy does
 
 1. Checks secrets and renders both env files (fails before any operation).
+   With `retired_units`, each of those units that still has a unit file is
+   stopped and disabled, its file is removed and systemd reloaded.
 2. `system_user`: user, group, `/home/nyxmon`, `site`, `site/cache`, `logs`,
    `site/src`, `site/src/nyxmon`, `site/src/nyxboard`.
 3. `sync_tree`: `src/django/` to `site/`, `src/nyxmon/` and `src/nyxboard/` to
@@ -92,6 +96,7 @@ root-anchored excludes, so the database survives `--delete`.
 8. Traefik route (dual router, basic auth). Traefik is not restarted: its
    file provider watches `/etc/traefik/dynamic` and loads the change itself
    (as the role since ops-library 2.31.47).
+   Then each `retired_route_files` entry is removed (`route_absent`).
 9. For each unit: unit file, `sqlite-privacy.conf` drop-in (`UMask=0077`),
    `service_rollout` (daemon-reload on unit/drop-in change; restart on code,
    dependency or `.env` change). The `nyxmon-monitor` unit names the
