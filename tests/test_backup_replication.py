@@ -221,6 +221,22 @@ def test_source_inline_resources_are_the_recorded_render() -> None:
         assert_golden(GOLDEN / "source" / name, actual)
 
 
+def test_mail_stage_script_keeps_staged_secrets_root_only() -> None:
+    from ops_deploy.infra.backup.source import BackupSourceConfig, source_render
+
+    cfg = BackupSourceConfig.model_validate(INPUTS["source"]["inputs"])
+    lines = source_render(cfg, "mail-backup-stage.sh").splitlines()
+    assert lines[1:3] == ["set -euo pipefail", "umask 077"]
+    mkdir = lines.index('mkdir -p "${stage_dir}"')
+    assert lines[mkdir + 1] == 'chmod 0700 "${stage_dir}"'
+    moves = [i for i, line in enumerate(lines) if line.startswith("mv -f ")]
+    assert len(moves) == 3
+    for i in moves:
+        tmp = lines[i].split()[2]
+        assert tmp.endswith('_tmp}"')
+        assert lines[i - 1] == f"chmod 0600 {tmp}"
+
+
 def test_original_USB_by_id_colon_paths_are_valid_operational_devices() -> None:
     cfg = UsbReplicationConfig(
         pool="vault",

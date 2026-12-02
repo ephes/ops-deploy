@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- backup source: the mail stage script (`mail-backup-stage.sh` on the mail
+  host) keeps its output root-only. It runs with `umask 077`, sets the stage
+  directory to `0700` (it already exists on the live host, so the umask alone
+  would not change it) and each of `database.dump`, `config.tar.gz` and
+  `manifest.yml` to `0600` before moving it into place (a leftover `.tmp`
+  file from a failed run would otherwise keep its old mode). Until now they
+  were `0755`/`0644`, readable by every local account although they hold the
+  DKIM private keys, the relay password, the mail SQL configs and the mailbox
+  password hashes. Fractal pulls them as root over the forced-command key, so
+  the pull is unchanged; the existing files get their new modes on the next
+  stage run.
+
 - static_site: two options for a static website published from its own git
   repository: `excludes` (extra rsync exclude patterns, for example a
   repository's `*.md` and dotfiles; `.git` and `.ops-deploy-*` stay excluded
