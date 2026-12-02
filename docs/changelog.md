@@ -6,6 +6,9 @@
   record name to query; unlike a host name it may hold `_` labels
   (`_dmarc`, `mail._domainkey`). Other types and the validation of the
   existing ones are unchanged.
+- mail_backend: `main.cf` sets `disable_vrfy_command = yes`, so Postfix
+  answers `VRFY` with 502 instead of confirming addresses. No client uses
+  `VRFY`; the next deploy rewrites `main.cf` and restarts Postfix once.
 
 - tailscale metrics: optional `watched_peers` (default none). The collector
   also reports the node-key expiry of those tailnet devices from its own

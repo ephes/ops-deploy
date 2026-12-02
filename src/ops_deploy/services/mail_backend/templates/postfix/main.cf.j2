@@ -21,6 +21,10 @@ local_transport = error:local delivery disabled
 # Trusted networks (edge relay + localhost)
 mynetworks = {{ mail_backend_mynetworks | join(', ') }}
 
+# No address probing: VRFY is answered with 502. Clients never need it, and
+# whoever reaches port 25 could otherwise test addresses one by one.
+disable_vrfy_command = yes
+
 # =============================================================================
 # Virtual Mailbox Configuration
 # =============================================================================

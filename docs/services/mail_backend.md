@@ -54,6 +54,9 @@ argument; plaintext remains on stdin and captured diagnostics never emit either.
 `local_delivery_clients` is a separate port-25 local-destination-only access
 contract. It does not grant the outbound relay permission of `mynetworks`.
 Submission requires TLS/authentication and retains sender/login binding.
+Postfix answers `VRFY` with 502 (`disable_vrfy_command = yes`, fixed in
+`main.cf`, not a variable): no client needs it, and it would let whoever
+reaches port 25 test addresses one by one.
 
 These APIs translate the existing role variables and packaged templates. Package
 operations ensure presence; an installed package is not opportunistically upgraded.
