@@ -246,6 +246,10 @@ class BackupEndpointConfig(EndpointConfig):
     usb_capacity_warning_ratio: float = 0.90
     usb_capacity_critical_ratio: float = 0.95
     usb_protection_max_age_hours: float = 0
+    # Names of the rotating drives (keys of devices.<name> in the replication
+    # state). With names, usb_replication.rotation_fresh is false when any of
+    # them last succeeded longer than usb_protection_max_age_hours ago.
+    usb_rotation_device_names: tuple[str, ...] = ()
     usb_health_module_path: AbsolutePath = "/usr/local/bin/backup_metrics_usb_health.py"
     usb_datasets: tuple[str, ...] = (
         "vault/replica/fast/general",
@@ -268,6 +272,10 @@ class BackupEndpointConfig(EndpointConfig):
             or self.usb_protection_max_age_hours < 0
         ):
             raise ValueError("invalid backup USB capacity/freshness policy")
+        if any(not re.fullmatch(r"[A-Za-z0-9_.-]+", name) for name in self.usb_rotation_device_names) or len(
+            set(self.usb_rotation_device_names)
+        ) != len(self.usb_rotation_device_names):
+            raise ValueError("USB rotation drive names must be unique plain words")
         safe_json(self.model_dump(mode="json"))
         return self
 

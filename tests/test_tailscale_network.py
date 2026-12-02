@@ -125,6 +125,106 @@ def test_nvme_rule_is_absent_unless_required() -> None:
     assert "$.summary.nvme_healthy" not in [check["path"] for check in data["checks"]]
 
 
+@pytest.mark.parametrize(
+    "values",
+    [
+        dict(watched_peers=("Studio",)),
+        dict(watched_peers=("studio.tailnet.ts.net",)),
+        dict(watched_peers=("studio", "studio")),
+        dict(watched_peers=tuple(f"peer{i}" for i in range(17))),
+        dict(peer_warning_days=3, peer_critical_days=7),
+        dict(peer_critical_days=0),
+    ],
+)
+def test_watched_peers_admission(values: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        TailscaleMetricsConfig(**values)
+
+
+def _peer_exporter() -> dict[str, Any]:
+    cfg = TailscaleMetricsConfig(watched_peers=("studio", "atlas", "gone", "twice"))
+    namespace: dict[str, Any] = {"__name__": "tailscale_exporter_under_test"}
+    exec(compile(render(cfg, "tailscale_metrics_exporter.py"), "exporter", "exec"), namespace)
+    return namespace
+
+
+def test_peer_key_expiry_reports_each_watched_peer() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    ns = _peer_exporter()
+    now = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
+
+    def at(days: float) -> str:
+        return (now + timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    status: dict[str, dict[str, dict[str, Any]]] = {
+        "Peer": {
+            "k1": {"DNSName": "studio.tailnet.ts.net.", "KeyExpiry": at(45), "Online": True},
+            "k2": {"DNSName": "Atlas.tailnet.ts.net.", "KeyExpiry": at(10), "Online": False},
+            "k3": {"DNSName": "twice.tailnet.ts.net.", "KeyExpiry": at(90)},
+            "k4": {"DNSName": "twice.other.ts.net.", "KeyExpiry": at(90)},
+            "k5": {"DNSName": "unwatched.tailnet.ts.net.", "KeyExpiry": at(1)},
+        }
+    }
+    report = ns["peer_key_expiry"](status, now)
+    assert list(report) == ["studio", "atlas", "gone", "twice"]
+    assert report["studio"]["key_expiry_warning_ok"] is True
+    assert report["studio"]["key_expiry_critical_ok"] is True
+    assert report["studio"]["days_until_key_expiry"] == 45
+    assert report["atlas"]["key_expiry_warning_ok"] is False  # 10 days < 21
+    assert report["atlas"]["key_expiry_critical_ok"] is True
+    assert report["atlas"]["online"] is False
+    for name, matches in (("gone", 0), ("twice", 2)):
+        assert report[name]["present"] is False
+        assert report[name]["matches"] == matches
+        assert report[name]["key_expiry_warning_ok"] is False
+        assert report[name]["key_expiry_critical_ok"] is True
+
+    status["Peer"]["k1"]["KeyExpiry"] = at(2)
+    assert ns["peer_key_expiry"](status, now)["studio"]["key_expiry_critical_ok"] is False
+    status["Peer"]["k1"]["KeyExpiry"] = at(-1)
+    expired = ns["peer_key_expiry"](status, now)["studio"]
+    assert expired["expired"] is True
+    assert expired["key_expiry_warning_ok"] is expired["key_expiry_critical_ok"] is False
+    status["Peer"]["k1"]["KeyExpiry"] = at(90)
+    status["Peer"]["k1"]["Expired"] = True
+    assert ns["peer_key_expiry"](status, now)["studio"]["key_expiry_critical_ok"] is False
+    status["Peer"]["k1"] = {"DNSName": "studio.tailnet.ts.net.", "KeyExpiry": "0001-01-01T00:00:00Z"}
+    disabled = ns["peer_key_expiry"](status, now)["studio"]
+    assert disabled["key_expiry_disabled"] is True
+    assert disabled["key_expiry_warning_ok"] is disabled["key_expiry_critical_ok"] is True
+    assert ns["peer_key_expiry"]({}, now)["studio"]["present"] is False
+
+
+def test_without_watched_peers_the_peer_summary_stays_true() -> None:
+    namespace: dict[str, Any] = {"__name__": "tailscale_exporter_under_test"}
+    exec(compile(render(TailscaleMetricsConfig(), "tailscale_metrics_exporter.py"), "exporter", "exec"), namespace)
+    assert namespace["WATCHED_PEERS"] == []
+    assert namespace["peer_key_expiry"]({"Peer": {}}, None) == {}
+
+
+def test_watched_peer_rules_follow_the_own_key_rules() -> None:
+    row = check_row(
+        TailscaleNyxmonTarget(
+            hostname="owned",
+            url="http://192.0.2.20:9107/.well-known/tailscale",
+            watched_peers=("studio", "atlas"),
+        ),
+        SecretStr("synthetic-only"),
+    )
+    data = row["data"]
+    assert isinstance(data, dict)
+    assert [(check["path"], check["severity"]) for check in data["checks"]][2:-1] == [
+        ("$.summary.key_expiry_warning_ok", "warning"),
+        ("$.tailscale.peers_by_name.studio.key_expiry_critical_ok", "critical"),
+        ("$.tailscale.peers_by_name.studio.key_expiry_warning_ok", "warning"),
+        ("$.tailscale.peers_by_name.atlas.key_expiry_critical_ok", "critical"),
+        ("$.tailscale.peers_by_name.atlas.key_expiry_warning_ok", "warning"),
+    ]
+    with pytest.raises(ValidationError):
+        TailscaleNyxmonTarget(hostname="owned", url="http://192.0.2.20:9107/", watched_peers=("Studio",))
+
+
 def _health_log(**overrides: int) -> dict[str, int]:
     log = dict(
         critical_warning=0,

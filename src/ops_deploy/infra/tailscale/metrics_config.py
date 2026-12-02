@@ -45,6 +45,13 @@ class TailscaleMetricsConfig(EndpointConfig):
     require_nvme_healthy: StrictBool = False
     warning_days: StrictInt = 3
     critical_days: StrictInt = 1
+    # Other tailnet devices whose node-key expiry this host reports from its
+    # own netmap (`tailscale status --json` Peer entries), named by the first
+    # label of their MagicDNS name ("studio" for studio.<tailnet>.ts.net).
+    # For devices without a collector of their own (macOS clients).
+    watched_peers: tuple[str, ...] = ()
+    peer_warning_days: StrictInt = 21
+    peer_critical_days: StrictInt = 3
     timer_on_boot_sec: StrictInt = 45
     timer_on_calendar: str = "*:0/5"
     freshness_sec: StrictInt = 900
@@ -57,6 +64,12 @@ class TailscaleMetricsConfig(EndpointConfig):
             raise ValueError("required default route needs its explicit interface")
         if not self.warning_days >= self.critical_days > 0:
             raise ValueError("expiry thresholds must retain warning >= critical > 0")
+        if not self.peer_warning_days >= self.peer_critical_days > 0:
+            raise ValueError("peer expiry thresholds must retain warning >= critical > 0")
+        if any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", name) for name in self.watched_peers):
+            raise ValueError("watched peers are lower-case MagicDNS labels")
+        if len(set(self.watched_peers)) != len(self.watched_peers) or len(self.watched_peers) > 16:
+            raise ValueError("watched peers must be unique (at most sixteen)")
         if not self.ip_address_allow:
             raise ValueError("endpoint requires an explicit IP allow list")
         for value in self.ip_address_allow:

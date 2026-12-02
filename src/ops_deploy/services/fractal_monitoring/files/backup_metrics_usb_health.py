@@ -156,3 +156,59 @@ def build_usb_replication_health(
         "capacity_warning_ok": capacity_warning_ok,
         "capacity_critical_ok": capacity_critical_ok,
     }
+
+
+def build_usb_rotation_health(
+    *,
+    enabled: bool,
+    device_names: list[str] | tuple[str, ...],
+    state: dict[str, Any],
+    max_age_hours: float,
+    now_epoch: int,
+) -> dict[str, Any]:
+    """Freshness of every configured rotation drive, judged by the oldest one.
+
+    ``usb_replication.ok`` asks whether *some* drive was replicated within
+    ``max_age_hours``; with two drives rotating, the one kept away can be
+    forgotten for months without that changing. ``fresh`` is false when any
+    configured drive's last successful replication (``devices.<name>`` in the
+    replication state) is older than ``max_age_hours`` or unknown, and
+    ``None`` when the check does not apply (USB disabled, no drive names
+    configured, or no max age).
+    """
+    raw_devices = state.get("devices")
+    known = raw_devices if isinstance(raw_devices, dict) else {}
+    devices: dict[str, dict[str, Any]] = {}
+    for name in device_names:
+        entry = known.get(name)
+        last_success_at = entry.get("last_success_at") if isinstance(entry, dict) else None
+        epoch = _iso_epoch(last_success_at)
+        devices[name] = {
+            "last_success_at": last_success_at,
+            "last_success_age_hours": (
+                None if epoch is None else max(0.0, (now_epoch - epoch) / 3600)
+            ),
+        }
+
+    oldest_device: str | None = None
+    oldest_age: float | None = None
+    for name, entry in devices.items():
+        age = entry["last_success_age_hours"]
+        if age is None:
+            oldest_device, oldest_age = name, None
+            break
+        if oldest_age is None or age > oldest_age:
+            oldest_device, oldest_age = name, age
+
+    fresh: bool | None
+    if not enabled or not devices or max_age_hours <= 0:
+        fresh = None
+    else:
+        fresh = oldest_age is not None and oldest_age <= max_age_hours
+    return {
+        "devices": devices,
+        "oldest_device": oldest_device,
+        "oldest_success_age_hours": oldest_age,
+        "max_age_hours": max_age_hours,
+        "fresh": fresh,
+    }

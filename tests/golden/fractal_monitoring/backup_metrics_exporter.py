@@ -12,6 +12,7 @@ from typing import Any
 
 from backup_metrics_usb_health import (
     build_usb_replication_health,
+    build_usb_rotation_health,
     load_replication_state,
     select_usb_usage,
 )
@@ -31,6 +32,7 @@ USB_REPLICATION_STATUS_PATH = "/var/lib/zfs-usb-replication/status.json"
 USB_CAPACITY_WARNING_RATIO = 0.9
 USB_CAPACITY_CRITICAL_RATIO = 0.95
 USB_PROTECTION_MAX_AGE_HOURS = 0.0
+USB_ROTATION_DEVICE_NAMES = json.loads(r'''[]''')
 FILE_BACKUPS = json.loads(r'''[]''')
 SYSTEMCTL_TIMEOUT = 10
 ZFS_TIMEOUT = 45
@@ -821,6 +823,15 @@ def main() -> int:
         protection_max_age_hours=USB_PROTECTION_MAX_AGE_HOURS,
         now_epoch=now_epoch,
     )
+    usb_rotation = build_usb_rotation_health(
+        enabled=usb_enabled,
+        device_names=USB_ROTATION_DEVICE_NAMES,
+        state=usb_replication_state,
+        max_age_hours=USB_PROTECTION_MAX_AGE_HOURS,
+        now_epoch=now_epoch,
+    )
+    payload["usb_replication"]["rotation"] = usb_rotation
+    payload["usb_replication"]["rotation_fresh"] = usb_rotation["fresh"]
     overall_ok = (
         required_units_ok
         and local_snapshots_ok

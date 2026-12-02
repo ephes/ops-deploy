@@ -59,6 +59,19 @@ critical `$.summary.nvme_healthy == true` rule after the mdraid rule. Media
 errors never decrease, so the rule stays critical until the disk is replaced
 or the requirement is lifted.
 
+Watched peers (`watched_peers`, `peer_warning_days` 21, `peer_critical_days`
+3): node-key expiry of other tailnet devices that run no collector of their
+own (macOS clients), read from this host's netmap. Each name is the first
+label of a peer's MagicDNS name (`studio` for `studio.<tailnet>.ts.net`). The
+report carries `tailscale.peers_by_name.<name>` with `present`, `online`,
+`key_expiry`, `days_until_key_expiry`, `key_expiry_disabled`, `expired` and
+`key_expiry_warning_ok`/`key_expiry_critical_ok`, plus the all-peer booleans
+`summary.peer_key_expiry_warning_ok`/`_critical_ok`. Disabled expiry is fine;
+an expired key fails both; a peer missing from the netmap (or matched twice)
+fails only the warning. Peers never enter `overall_ok` or the endpoint schema.
+A Nyxmon target with the same `watched_peers` gets, after its own key rules,
+a critical and a warning rule per peer, so an alert names the device.
+
 `deploy_tailscale_nyxmon` implements the dedicated original SQL upsert, with
 credentials bound exactly to prepared endpoint targets. It updates only type,
 URL, interval and check data. Existing disabled/status/processing/schedule

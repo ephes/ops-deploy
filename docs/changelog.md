@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- tailscale metrics: optional `watched_peers` (default none). The collector
+  also reports the node-key expiry of those tailnet devices from its own
+  netmap (`tailscale.peers_by_name.<name>`), warning at `peer_warning_days`
+  (21) and critical at `peer_critical_days` (3); a `TailscaleNyxmonTarget`
+  with the same names gets a critical and a warning rule per peer. The
+  devices that actually expire (macOS clients such as studio and atlas) run
+  no collector, and the four Linux hosts that do have key expiry disabled, so
+  the existing checks could never fire. Without peers the exporter's payload
+  only gains an empty `peers_by_name` and two `true` summary booleans; the
+  rendered exporter changes (golden updated), so the next deploy rewrites it
+  and refreshes the cache once.
+- fractal_monitoring: optional `usb_rotation_device_names` (default none).
+  The backup report gains `usb_replication.rotation` and
+  `usb_replication.rotation_fresh`, false when any named rotation drive last
+  succeeded longer than `usb_protection_max_age_hours` ago. Before, only the
+  newest success counted: on 2026-12-02 drive `stkt39te` had last succeeded
+  on 2026-10-17 without any alert. `usb_replication.ok` is unchanged. The
+  backup exporter changes (golden updated); `backup_metrics_usb_health.py`
+  gains `build_usb_rotation_health`.
+
 - backup source: the mail stage script (`mail-backup-stage.sh` on the mail
   host) keeps its output root-only. It runs with `umask 077`, sets the stage
   directory to `0700` (it already exists on the live host, so the umask alone

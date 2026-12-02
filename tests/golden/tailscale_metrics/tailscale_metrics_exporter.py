@@ -35,6 +35,9 @@ NVME_FIELDS = (
 )
 WARNING_DAYS = 3
 CRITICAL_DAYS = 1
+WATCHED_PEERS = []
+PEER_WARNING_DAYS = 21
+PEER_CRITICAL_DAYS = 3
 
 
 def parse_tailscale_time(value: str | None) -> datetime | None:
@@ -45,6 +48,60 @@ def parse_tailscale_time(value: str | None) -> datetime | None:
         return datetime.fromisoformat(normalized).astimezone(timezone.utc)
     except ValueError:
         return None
+
+
+def peer_key_expiry(status: dict[str, Any], now: datetime) -> dict[str, dict[str, Any]]:
+    """Node-key expiry of each watched peer, found by the first MagicDNS label.
+
+    A peer that is missing from the netmap (or matched twice) is reported
+    with ``present: false``; that fails only the warning rule. A peer whose
+    key expiry is disabled is fine; an expired key fails both rules.
+    """
+    by_label: dict[str, list[dict[str, Any]]] = {}
+    peers = status.get("Peer")
+    for peer in (peers.values() if isinstance(peers, dict) else ()):
+        if not isinstance(peer, dict):
+            continue
+        dns_name = peer.get("DNSName")
+        label = dns_name.split(".", 1)[0].lower() if isinstance(dns_name, str) else ""
+        if label:
+            by_label.setdefault(label, []).append(peer)
+    report: dict[str, dict[str, Any]] = {}
+    for name in WATCHED_PEERS:
+        matches = by_label.get(name, [])
+        if len(matches) != 1:
+            report[name] = {
+                "present": False,
+                "matches": len(matches),
+                "online": None,
+                "key_expiry": None,
+                "days_until_key_expiry": None,
+                "key_expiry_disabled": None,
+                "expired": None,
+                "key_expiry_warning_ok": False,
+                "key_expiry_critical_ok": True,
+            }
+            continue
+        peer = matches[0]
+        key_expiry = peer.get("KeyExpiry")
+        expiry_dt = parse_tailscale_time(key_expiry)
+        seconds = int((expiry_dt - now).total_seconds()) if expiry_dt else None
+        disabled = expiry_dt is None
+        expired = bool(peer.get("Expired")) or (seconds is not None and seconds <= 0)
+        report[name] = {
+            "present": True,
+            "matches": 1,
+            "online": bool(peer.get("Online")),
+            "key_expiry": key_expiry,
+            "days_until_key_expiry": seconds / 86400 if seconds is not None else None,
+            "key_expiry_disabled": disabled,
+            "expired": expired,
+            "key_expiry_warning_ok": not expired
+            and (disabled or (seconds is not None and seconds > PEER_WARNING_DAYS * 86400)),
+            "key_expiry_critical_ok": not expired
+            and (disabled or (seconds is not None and seconds > PEER_CRITICAL_DAYS * 86400)),
+        }
+    return report
 
 
 def run_status() -> tuple[int, dict[str, Any], str]:
@@ -266,6 +323,7 @@ def main() -> int:
     )
     backend_running = backend_state == "Running"
     self_online = bool(self_node.get("Online"))
+    peers = peer_key_expiry(status, now)
 
     payload: dict[str, Any] = {
         "hostname": socket.gethostname(),
@@ -292,6 +350,7 @@ def main() -> int:
                 "days_until_key_expiry": days_until_key_expiry,
                 "key_expiry_disabled": key_expiry_disabled,
             },
+            "peers_by_name": peers,
         },
         "network": {
             "default_ipv4_route_required": REQUIRE_DEFAULT_IPV4_ROUTE,
@@ -314,6 +373,8 @@ def main() -> int:
         "thresholds": {
             "warning_days": WARNING_DAYS,
             "critical_days": CRITICAL_DAYS,
+            "peer_warning_days": PEER_WARNING_DAYS,
+            "peer_critical_days": PEER_CRITICAL_DAYS,
         },
         "summary": {
             "backend_running": backend_running,
@@ -326,6 +387,8 @@ def main() -> int:
             "key_expired": expired,
             "key_expiry_warning_ok": key_expiry_warning_ok,
             "key_expiry_critical_ok": key_expiry_critical_ok,
+            "peer_key_expiry_warning_ok": all(p["key_expiry_warning_ok"] for p in peers.values()),
+            "peer_key_expiry_critical_ok": all(p["key_expiry_critical_ok"] for p in peers.values()),
             "overall_ok": (
                 backend_running
                 and (self_online or not REQUIRE_SELF_ONLINE)

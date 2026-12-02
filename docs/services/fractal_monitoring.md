@@ -115,6 +115,19 @@ there is no engine/owner acknowledgement or adoption marker. An independently
 enabled exporter is installed even with the storage endpoint disabled, and its
 original root:root0755 pool-cache directory policy is enforced.
 
+USB rotation (`BackupEndpointConfig.usb_rotation_device_names`, default
+empty): `usb_replication.ok` asks whether *some* drive was replicated within
+`usb_protection_max_age_hours`, so with two drives rotating the one kept away
+can be forgotten for months without changing it. With the drive names
+configured (the keys of `devices.<name>` in the replication state), the backup
+report also carries `usb_replication.rotation` (each drive's
+`last_success_at` and age, `oldest_device`, `oldest_success_age_hours`,
+`max_age_hours`) and `usb_replication.rotation_fresh`: `false` when any named
+drive last succeeded longer than `usb_protection_max_age_hours` ago or has no
+recorded success, `null` when USB is disabled, no names are set or the max age
+is `0`. It never changes `usb_replication.ok`, its `issues` or
+`summary.overall_ok`; a consumer adds its own rule (ops-control: a warning).
+
 `retired_mc_absent` (default `False`) removes the MinIO client that the
 replication lag monitor installed at `/usr/local/bin/mc` until its removal
 (RELEASE.2025-08-13T08-35-41Z, sha256 `01f866e9…`; nothing has installed it on

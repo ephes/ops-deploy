@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shlex
 from collections.abc import Generator
 from pathlib import Path
@@ -31,6 +32,8 @@ class TailscaleNyxmonTarget(RoleConfig):
     require_default_ipv4_route: bool = False
     require_mdraid_healthy: bool = False
     require_nvme_healthy: bool = False
+    # The endpoint's watched_peers: one critical and one warning rule each.
+    watched_peers: tuple[str, ...] = ()
 
     @model_validator(mode="after")
     def _url(self) -> TailscaleNyxmonTarget:
@@ -43,6 +46,10 @@ class TailscaleNyxmonTarget(RoleConfig):
             or any(c.isspace() or ord(c) < 32 for c in self.url)
         ):
             raise ValueError("Tailscale check URL must be HTTP(S) without embedded credentials")
+        if any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", name) for name in self.watched_peers):
+            raise ValueError("watched peers are lower-case MagicDNS labels")
+        if len(set(self.watched_peers)) != len(self.watched_peers):
+            raise ValueError("watched peers must be unique")
         return self
 
 
@@ -70,6 +77,14 @@ def check_row(target: TailscaleNyxmonTarget, credential: SecretStr) -> dict[str,
     checks += [
         dict(path="$.summary.key_expiry_critical_ok", op="==", value=True, severity="critical"),
         dict(path="$.summary.key_expiry_warning_ok", op="==", value=True, severity="warning"),
+    ]
+    for name in target.watched_peers:
+        peer = f"$.tailscale.peers_by_name.{name}"
+        checks += [
+            dict(path=f"{peer}.key_expiry_critical_ok", op="==", value=True, severity="critical"),
+            dict(path=f"{peer}.key_expiry_warning_ok", op="==", value=True, severity="warning"),
+        ]
+    checks += [
         dict(path="$.meta.age_seconds", op="<", value=target.max_age_seconds, severity=target.stale_severity),
     ]
     data: dict[str, object] = dict(
