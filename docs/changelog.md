@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- nyxmon_site_checks: `dns` is an accepted `check_type`. Its `url` is the
+  record name to query; unlike a host name it may hold `_` labels
+  (`_dmarc`, `mail._domainkey`). Other types and the validation of the
+  existing ones are unchanged.
+
 - tailscale metrics: optional `watched_peers` (default none). The collector
   also reports the node-key expiry of those tailnet devices from its own
   netmap (`tailscale.peers_by_name.<name>`), warning at `peer_warning_days`

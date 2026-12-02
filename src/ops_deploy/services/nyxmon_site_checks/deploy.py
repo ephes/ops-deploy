@@ -54,6 +54,11 @@ _URL = re.compile(r"^https?://[^\s\"'\\]+$")
 _HOSTNAME = re.compile(
     r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$"
 )
+# A DNS check queries a record name, which may hold service labels such as
+# ``_dmarc`` or ``mail._domainkey`` (letters, digits, ``-`` and ``_``).
+_DNS_NAME = re.compile(
+    r"^(?=.{1,253}$)[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9])?)*$"
+)
 _PLAIN_PATH = re.compile(r"^/[A-Za-z0-9._/-]+$")
 
 
@@ -110,8 +115,9 @@ class SiteCheck(_Part):
     """One ``health_check`` row: what Nyxmon checks, how often, with which settings (``data``)."""
 
     name: Annotated[Text, Field(max_length=255)]
-    check_type: Literal["http", "json-metrics", "tcp", "imap"]
-    # An http(s) URL for http and json-metrics checks, a host name for tcp/imap checks.
+    check_type: Literal["http", "json-metrics", "tcp", "imap", "dns"]
+    # An http(s) URL for http and json-metrics checks, a host name for tcp/imap
+    # checks, the record name to query for dns checks.
     url: Annotated[StrictStr, Field(max_length=512)]
     check_interval: Annotated[StrictInt, Field(ge=1)]
     data: dict[str, Any]
@@ -131,6 +137,9 @@ class SiteCheck(_Part):
                 raise ValueError(
                     "http and json-metrics checks need an http(s) URL without whitespace, quotes or backslashes"
                 )
+        elif self.check_type == "dns":
+            if not _DNS_NAME.fullmatch(self.url):
+                raise ValueError("dns checks need a record name")
         elif not _HOSTNAME.fullmatch(self.url):
             raise ValueError("tcp and imap checks need a host name")
         return self

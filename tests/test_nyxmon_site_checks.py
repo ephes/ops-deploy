@@ -168,6 +168,13 @@ def _check(**changes: Any) -> dict[str, Any]:
         ({"check_type": "tcp", "url": "https://site.example.invalid/"}, "host name"),
         ({"check_type": "tcp", "url": "-bad.example.invalid"}, "host name"),
         ({"check_type": "tcp", "url": "site.example.invalid\n"}, "host name"),
+        ({"check_type": "dns", "url": "https://site.example.invalid/"}, "record name"),
+        ({"check_type": "dns", "url": "-bad.example.invalid"}, "record name"),
+        ({"check_type": "dns", "url": "bad-.example.invalid"}, "record name"),
+        ({"check_type": "dns", "url": "a..example.invalid"}, "record name"),
+        ({"check_type": "dns", "url": "site.example.invalid\n"}, "record name"),
+        ({"check_type": "dns", "url": "site example.invalid"}, "record name"),
+        ({"check_type": "tcp", "url": "_dmarc.example.invalid"}, "host name"),
         ({"url": "https://site.example.invalid/\n"}, "http"),
         ({"name": b"Example"}, "name"),
         ({"url": b"https://site.example.invalid/"}, "url"),
@@ -194,6 +201,23 @@ def _check(**changes: Any) -> dict[str, Any]:
 def test_bad_checks_are_refused(changes: dict[str, Any], message: str) -> None:
     with pytest.raises(ConfigValidationError, match=message):
         make_cfg([_check(**changes)])
+
+
+@pytest.mark.parametrize(
+    "url", ["example.invalid", "_dmarc.example.invalid", "mail._domainkey.mg.example.invalid", "xn--wrdr-6qa.invalid"]
+)
+def test_dns_checks_take_a_record_name(url: str) -> None:
+    check = {
+        "name": "Example DKIM",
+        "check_type": "dns",
+        "url": url,
+        "check_interval": 900,
+        "data": {"expected_ips": ["v=DKIM1; k=rsa; p=AAAA"], "query_type": "TXT", "timeout": 10.0},
+    }
+
+    cfg = make_cfg([check])
+
+    assert json.loads(checks_json(cfg)) == [check]
 
 
 def test_deep_data_is_refused() -> None:
