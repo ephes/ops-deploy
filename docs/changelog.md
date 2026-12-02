@@ -14,6 +14,11 @@
   the pull is unchanged; the existing files get their new modes on the next
   stage run.
 
+- `just test` caps its default pytest-xdist worker count at 4: still half the
+  CPUs (at least one), but never more than 4, the most the shared machines
+  allow per suite. `PYTEST_JOBS` still overrides it (a number, or `auto`).
+  `docs/development.md` follows.
+
 - static_site: two options for a static website published from its own git
   repository: `excludes` (extra rsync exclude patterns, for example a
   repository's `*.md` and dotfiles; `.git` and `.ops-deploy-*` stay excluded

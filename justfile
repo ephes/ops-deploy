@@ -7,10 +7,11 @@ default:
 sync:
     uv sync --locked
 
-# pytest-xdist workers: half the CPUs (rounded down, at least 1), so several
-# suites can share a machine; PYTEST_JOBS overrides (a number, or auto for one per CPU)
-half_cpus := `n=$(( $(getconf _NPROCESSORS_ONLN) / 2 )); [ "$n" -ge 1 ] || n=1; echo "$n"`
-jobs := env("PYTEST_JOBS", half_cpus)
+# pytest-xdist workers: half the CPUs (rounded down, at least 1), at most 4, so
+# several suites can share a machine (the shared machines allow at most 4 per
+# suite); PYTEST_JOBS overrides (a number, or auto for one per CPU)
+default_jobs := `n=$(( $(getconf _NPROCESSORS_ONLN) / 2 )); [ "$n" -ge 1 ] || n=1; [ "$n" -le 4 ] || n=4; echo "$n"`
+jobs := env("PYTEST_JOBS", default_jobs)
 
 # Bytecode for the suite and the Python children it starts: on (an unset PYTHONDONTWRITEBYTECODE),
 # but outside the tree (PYTHONPYCACHEPREFIX, default ~/.cache/ops-deploy/pycache). Without it,

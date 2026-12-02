@@ -5,7 +5,7 @@ The project uses [uv](https://docs.astral.sh/uv/) and [just](https://just.system
 | Recipe | What it runs |
 |---|---|
 | `just sync` | `uv sync --locked` |
-| `just test` | `pytest -n <half the CPUs> --dist worksteal` with bytecode cached in `~/.cache/ops-deploy/pycache` (pass extra args: `just test -k toy`; `PYTEST_JOBS=auto just test` for one worker per CPU; serial, for example with `--pdb`: `just test -n 0`) |
+| `just test` | `pytest -n <half the CPUs, at most 4> --dist worksteal` with bytecode cached in `~/.cache/ops-deploy/pycache` (pass extra args: `just test -k toy`; `PYTEST_JOBS=auto just test` for one worker per CPU; serial, for example with `--pdb`: `just test -n 0`) |
 | `just test-changed` | only the test files the working-tree change can affect (`scripts/affected_tests.py`, see below); an inner loop, not a gate |
 | `just typecheck` | `mypy` in strict mode over `src/` and `tests/` |
 | `just lint` | `ruff check` and `ruff format --check` |
@@ -21,8 +21,9 @@ CI (`.github/workflows/ci.yml`) runs `just check` steps on Python 3.12 and 3.13.
 
 `just test` runs the suite with [pytest-xdist](https://pytest-xdist.readthedocs.io/).
 By default it starts half as many workers as the machine has CPUs (rounded
-down, at least one), so several agents or checkouts can run suites on one
-machine at the same time; `PYTEST_JOBS` overrides the count (a number, or
+down, at least one) and at most 4, so several agents or checkouts can run
+suites on one machine at the same time (the shared machines allow at most 4
+workers per suite); `PYTEST_JOBS` overrides the count (a number, or
 `auto` for one per CPU). `--dist worksteal` hands out tests, not files, and
 lets an idle worker take tests a busy one has not started yet, so no single
 file bounds the wall time (with `--dist loadfile`, `tests/test_drive_fan_control.py`
