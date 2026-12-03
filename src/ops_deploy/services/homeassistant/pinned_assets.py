@@ -9,7 +9,9 @@ Both are pinned downloads verified by sha256 before anything is replaced:
 
 - the integration's release archive goes to ``downloads/``, only its
   ``custom_components/gps_timeline`` is installed (owner ``homeassistant``),
-  and a stamp with version and checksum makes a repeat run a no-op;
+  with the local fixes of ``GPS_TIMELINE_PATCHES`` for that archive applied
+  before it is swapped in, and a stamp with version, checksum and patch digest
+  makes a repeat run a no-op;
 - the card is ``config/www/timeline_card.js`` (``www/`` 0755), always the same
   file name, so the dashboard resource ``/local/timeline_card.js?v=<version>``
   only needs its ``?v=`` bumped;
@@ -63,6 +65,40 @@ class _PinnedConfig(RoleConfig):
         return value
 
 
+# Local fixes to a pinned GPS Timeline archive, keyed by its sha256 so a
+# version bump drops them (re-check upstream then). Each entry is
+# (file below the component, old text, new text, expected occurrences); the
+# host helper refuses the install when the count differs.
+# 0.1.0-beta.3: config entries whose optional places/activity entity is None
+# (``entry.data.get(key, "")`` returns None, not "") made every entity registry
+# update raise AttributeError in _find_entry_for_entity (obs-2026-12-03-2).
+# Upstream iamyacin/gps-timeline had no fix as of 2026-12-03.
+GPS_TIMELINE_PATCHES: dict[str, tuple[tuple[str, str, str, int], ...]] = {
+    "feb29bc1705181aab9146cacf2c7552a70d969042825734af0435000db1ee34e": (
+        (
+            "__init__.py",
+            'entry.data.get(CONF_ENTITY_ID, "").lower()',
+            '(entry.data.get(CONF_ENTITY_ID) or "").lower()',
+            2,
+        ),
+        ("__init__.py", 'entry.data.get(key, "").lower()', '(entry.data.get(key) or "").lower()', 1),
+        (
+            "services.py",
+            'entry.data.get(CONF_ENTITY_ID, "").lower()',
+            '(entry.data.get(CONF_ENTITY_ID) or "").lower()',
+            1,
+        ),
+    ),
+}
+
+
+def gps_timeline_patches(sha256: str) -> list[dict[str, Any]]:
+    return [
+        {"file": name, "old": old, "new": new, "count": count}
+        for name, old, new, count in GPS_TIMELINE_PATCHES.get(sha256, ())
+    ]
+
+
 class GpsTimelineConfig(_PinnedConfig):
     version: PinVersion = "0.1.0-beta.3"
     sha256: Sha256 = "feb29bc1705181aab9146cacf2c7552a70d969042825734af0435000db1ee34e"
@@ -108,6 +144,7 @@ def gps_timeline_payload(cfg: HomeAssistantRuntimeConfig, item: GpsTimelineConfi
                 "member": f"gps-timeline-{item.version}/custom_components/gps_timeline",
                 "parent": parent,
                 "component": parent + "/gps_timeline",
+                "patches": gps_timeline_patches(item.sha256),
                 "user": cfg.user,
                 "group": cfg.group,
             }

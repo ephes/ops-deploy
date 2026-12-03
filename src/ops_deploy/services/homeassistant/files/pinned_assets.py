@@ -7,7 +7,8 @@ release archive) or ``file`` (one pinned file, the card).
 
 Every download lands in a temporary file next to its destination and replaces
 it only after the sha256 matches. A component is extracted into a staging
-directory and swapped in whole; only that component directory, its archive and
+directory, patched (``patches``: exact replacements with an expected count),
+and swapped in whole; only that component directory, its archive and
 the card file are ever replaced. The integration's data directory
 (``config/gps_timeline``) is never touched. Errors print no URL.
 """
@@ -92,8 +93,32 @@ def fetch(url, dest, wanted, ids):
     return True
 
 
+def patch_digest(patches):
+    encoded = json.dumps(patches, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()[:16]
+
+
 def expected_stamp(payload):
-    return payload["version"] + " " + payload["sha256"]
+    stamp = payload["version"] + " " + payload["sha256"]
+    patches = payload.get("patches") or []
+    if patches:
+        stamp += " patch:" + patch_digest(patches)
+    return stamp
+
+
+def apply_patches(root, patches):
+    """Replace each ``old`` with ``new`` in the staged files; the count must match."""
+    for patch in patches:
+        parts = patch["file"].split("/")
+        if patch["file"].startswith("/") or any(part in ("", ".", "..") for part in parts):
+            raise ValueError("unsafe patch path")
+        path = os.path.join(root, *parts)
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+        if text.count(patch["old"]) != patch["count"]:
+            raise ValueError("patch does not match the archive")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text.replace(patch["old"], patch["new"]))
 
 
 def component_current(payload):
@@ -158,6 +183,7 @@ def install_component(payload, ids):
     retired = None
     try:
         extract(payload["archive"], payload["member"], staging)
+        apply_patches(staging, payload.get("patches") or [])
         with open(os.path.join(staging, STAMP), "w", encoding="utf-8") as handle:
             handle.write(expected_stamp(payload) + "\n")
         own_tree(staging, ids)

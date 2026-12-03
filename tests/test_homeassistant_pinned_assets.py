@@ -27,6 +27,7 @@ from ops_deploy.services.homeassistant import HomeAssistantDeployConfig
 from ops_deploy.services.homeassistant.pinned_assets import (
     GpsTimelineConfig,
     TimelineCardConfig,
+    gps_timeline_patches,
     gps_timeline_payload,
     timeline_card_payload,
 )
@@ -365,3 +366,101 @@ def test_apexcharts_card_is_pinned_off_by_default_and_lands_in_www(tmp_path: Pat
     payload = json.loads(apexcharts_card_payload(runtime(tmp_path), card, "check").get_secret_value())
     assert payload["dest"].endswith("/config/www/apexcharts-card.js")
     assert payload["sha256"] == card.sha256
+
+
+# The upstream 0.1.0-beta.3 lines the local fix replaces (obs-2026-12-03-2).
+UPSTREAM_INIT = """
+CONF_ENTITY_ID, CONF_PLACES_ENTITY, CONF_ACTIVITY_ENTITY = "entity_id", "places", "activity"
+
+
+def _find_entry_for_entity(entries, entity_id):
+    for entry in entries:
+        if entry.data.get(CONF_ENTITY_ID, "").lower() == entity_id:
+            return entry
+        for key in (CONF_PLACES_ENTITY, CONF_ACTIVITY_ENTITY):
+            if entry.data.get(key, "").lower() == entity_id:
+                return entry
+    return None
+
+
+def _renamed(entry, old_entity_id):
+    return entry.data.get(CONF_ENTITY_ID, "").lower() == old_entity_id
+"""
+UPSTREAM_SERVICES = """
+def _match(entry, entity_id, CONF_ENTITY_ID="entity_id"):
+    return entry.data.get(CONF_ENTITY_ID, "").lower() == entity_id
+"""
+
+
+def make_patchable_archive(path: Path) -> str:
+    with tarfile.open(path, "w:gz") as tar:
+        for name, data in {
+            f"{TOP}/custom_components/gps_timeline/manifest.json": b"{}",
+            f"{TOP}/custom_components/gps_timeline/__init__.py": UPSTREAM_INIT.encode(),
+            f"{TOP}/custom_components/gps_timeline/services.py": UPSTREAM_SERVICES.encode(),
+        }.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mode = 0o664
+            tar.addfile(info, io.BytesIO(data))
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_pinned_archive_carries_the_none_fix() -> None:
+    patches = gps_timeline_patches(GpsTimelineConfig().sha256)
+    assert {p["file"] for p in patches} == {"__init__.py", "services.py"}
+    assert gps_timeline_patches("a" * 64) == []
+    payload = json.loads(
+        gps_timeline_payload(HomeAssistantRuntimeConfig(), GpsTimelineConfig(), "check").get_secret_value()
+    )
+    assert payload["patches"] == patches
+
+
+def test_patches_fix_none_entities_and_restamp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ops_deploy.services.homeassistant import pinned_assets
+
+    source = tmp_path / "release.tar.gz"
+    sha = make_patchable_archive(source)
+    monkeypatch.setitem(
+        pinned_assets.GPS_TIMELINE_PATCHES, sha, pinned_assets.GPS_TIMELINE_PATCHES[GpsTimelineConfig().sha256]
+    )
+    component = tmp_path / "site/config/custom_components/gps_timeline"
+
+    # Installed unpatched first, as on the host before the fix.
+    unpatched = {**component_payload(tmp_path, source, sha, "apply"), "patches": []}
+    assert helper.run(unpatched) == {"success": True, "changed": True}
+    payload = component_payload(tmp_path, source, sha, "apply")
+    assert helper.run({**payload, "action": "check"}) == {"success": True, "changed": True}
+    assert helper.run(payload) == {"success": True, "changed": True}
+    stamp = (component / ".ops-pinned-version").read_text().strip()
+    assert stamp == f"{VERSION} {sha} patch:{helper.patch_digest(payload['patches'])}"
+    assert helper.run(payload) == {"success": True, "changed": False}
+
+    class Entry:
+        def __init__(self, **data: Any) -> None:
+            self.data = data
+
+    namespace: dict[str, Any] = {}
+    exec((component / "__init__.py").read_text(), namespace)
+    entries = [Entry(entity_id="person.a", places=None, activity=None), Entry(entity_id=None, places="sensor.p")]
+    assert namespace["_find_entry_for_entity"](entries, "sensor.p") is entries[1]
+    assert namespace["_find_entry_for_entity"](entries, "sensor.x") is None
+    assert namespace["_renamed"](entries[1], "person.a") is False
+    services: dict[str, Any] = {}
+    exec((component / "services.py").read_text(), services)
+    assert services["_match"](entries[1], "person.a") is False
+
+
+def test_a_patch_that_no_longer_matches_keeps_the_installed_component(tmp_path: Path) -> None:
+    source = tmp_path / "release.tar.gz"
+    sha = make_patchable_archive(source)
+    component = tmp_path / "site/config/custom_components/gps_timeline"
+    payload = component_payload(tmp_path, source, sha, "apply")
+    assert helper.run(payload)["success"]
+    before = (component / "__init__.py").read_text()
+    wrong = [{"file": "__init__.py", "old": "not in the file", "new": "x", "count": 1}]
+    assert helper.run({**payload, "patches": wrong}) == {"success": False, "changed": False, "error": "ValueError"}
+    assert (component / "__init__.py").read_text() == before
+    unsafe = [{"file": "../x.py", "old": "a", "new": "b", "count": 1}]
+    assert helper.run({**payload, "patches": unsafe})["error"] == "ValueError"
+    assert [p.name for p in component.parent.iterdir() if p.name.startswith(".")] == []

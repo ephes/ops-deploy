@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- homeassistant: the pinned GPS Timeline 0.1.0-beta.3 is installed with a
+  local fix (`GPS_TIMELINE_PATCHES`, keyed by the archive's sha256): entries
+  with an unset places/activity entity no longer make every entity registry
+  update raise `AttributeError` (`None.lower()`). The install stamp gains
+  ` patch:<digest>`, so the next deploy reinstalls the component and restarts
+  Home Assistant once. A patch that no longer matches fails the deploy and
+  keeps the installed component.
+
 - snappymail 3.2.1 (from 3.2.0; signed archive verified with the release
   key): upstream bug fixes (IMAP connection errors no longer reported as
   authentication failures, OpenPGP.js key persistence, decryption and

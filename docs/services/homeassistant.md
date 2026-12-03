@@ -1086,13 +1086,23 @@ work on the host:
 - The integration is extracted from the archive's
   `gps-timeline-<version>/custom_components/gps_timeline/` (regular files and
   directories only; links or paths outside it refuse the archive) into a
-  staging directory below `custom_components`, gets the stamp
-  `.ops-pinned-version` (`<version> <sha256>`), owner `homeassistant`, 0755/0644,
+  staging directory below `custom_components`, gets the local fixes listed for
+  that archive's sha256 in `GPS_TIMELINE_PATCHES` (exact text replacements with
+  an expected count; a count that differs fails the deploy and keeps the
+  installed version), then the stamp `.ops-pinned-version` (`<version>
+  <sha256>`, plus ` patch:<digest>` when fixes apply), owner `homeassistant`, 0755/0644,
   and then replaces the old component directory as a whole; when that swap
   fails the old directory is put back (should even that fail, it stays as
   `custom_components/.ops-ha-old-*`, which Home Assistant ignores). A matching
   stamp makes a repeat a no-op. The former Ansible role wrote the same stamp, so either
   tool sees the other's install as current.
+- Local fix for `0.1.0-beta.3` (since 2026-12-03): config entries whose
+  optional places/activity entity is unset store `None`, and
+  `entry.data.get(key, "").lower()` then raised `AttributeError` on every
+  entity registry update (`_find_entry_for_entity`), so a renamed entity was
+  not followed. The fix reads `(entry.data.get(key) or "").lower()` in
+  `__init__.py` and `services.py`. Upstream had no fix then; on a version bump
+  the fix falls away with the old sha256, so check upstream again.
 - The cards are `timeline_card.js` and `apexcharts-card.js` (owner `homeassistant`, 0644) in `www/`
   (owner `homeassistant`, 0755). The file name stays the same across upgrades;
   the dashboard resource carries the version (`/local/timeline_card.js?v=2.0.5`,
