@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `marina_staging_backup.py.j2` (marina-staging, marina-production,
+  durchreiche-production): a backup also copies a hot rollback journal
+  (`<db>-journal`, left by a writer that died mid-transaction) after
+  `test -e`, so the local `sqlite3 .backup` rolls the cut-off transaction back
+  instead of archiving its pages. Only exit 1 with an empty stderr counts as
+  absent; a journal that exists but does not arrive, or a check the guard
+  refuses (or answers with a policy error) or that gets no answer, fails the
+  run. Takes
+  effect when a runner is registered again. The template is in
+  `render.FORKED` now. docs/services/echoport_runner.md.
+
 - tailscale metrics: optional mdraid scrub consistency
   (`require_mdraid_consistent`, per-array `mdraid_mismatch_max`) and SATA
   SMART health (`ata_devices` with per-disk `max_reallocated` /
