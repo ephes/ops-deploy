@@ -26,9 +26,10 @@
   from the first `?` to the end of the line becomes `?REDACTED` (nginx does
   not escape quotes or `<` in query values; a line with a query loses its
   `upstream` and `host` fields with it). `min_levels` matches the bounded
-  `service` and, failing that, the name before the bound. The version gate
-  and both validations run `/usr/bin/vector`, the binary `vector.service`
-  starts.
+  `service` and, failing that, the name before the bound. On Linux the
+  version gate and both validations run `/usr/bin/vector`, the binary
+  `vector.service` starts; on Darwin all three run the configured
+  `binary_path` (default `/opt/homebrew/bin/vector`).
 
 - tailscale metrics: optional mdraid scrub consistency
   (`require_mdraid_consistent`, per-array `mdraid_mismatch_max`) and SATA

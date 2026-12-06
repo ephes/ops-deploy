@@ -355,7 +355,10 @@ def test_vector_0_57_stops_the_deploy_before_any_change() -> None:
 def test_the_gate_asks_the_packaged_binary_not_path() -> None:
     cfg = vector_config()
     # 0.57 first on PATH, a current packaged binary: vector.service runs the latter.
-    responses = {"/usr/bin/vector --version": [VERSION], "vector --version": ["vector 0.57.1"], **vector_host(cfg)}
+    # The PATH answer is set after the fixture so vector_host's default cannot
+    # replace it; the packaged-path matcher stays first.
+    responses = {"/usr/bin/vector --version": [VERSION], **vector_host(cfg)}
+    responses["vector --version"] = ["vector 0.57.1 (x86_64-unknown-linux-gnu)"]
 
     run = run_vector(cfg, responses)
 
