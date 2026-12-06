@@ -4,10 +4,10 @@ Port of the ``logyard_vector_deploy`` role (with ``vector_apt_install``) and
 ``playbooks/deploy-logyard-vector.yml``. Vector is installed from its apt
 channel, the shared global fragment and the Logyard fragment are written into
 ``config.d``, and the whole directory is validated with ``vector validate``
-before either live file is replaced. The fragment template is shipped unchanged
-and rendered like Ansible's ``template`` module renders it, so the files are
-byte-identical to the retired role's (goldens:
-``tests/test_logyard_golden.py``).
+before either live file is replaced. The fragment template was taken over
+from the retired role and is rendered like Ansible's ``template`` module
+renders it; at the takeover the files were byte-identical to the role's.
+The template has changed since (goldens: ``tests/test_logyard_golden.py``).
 
 The Loki sinks template only the ``service`` and ``level`` label values and
 never set ``dangerously_allow_unconfined_template_resolution``: Vector 0.58
@@ -52,6 +52,9 @@ DEFAULT_MIN_LEVELS: dict[str, Level] = {"logyard-loki": "warning", "otbr-agent":
 VERSION_PATTERN = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 # Vector 0.57 confined every sink template; 0.58 exempted Loki label values.
 CONFINED_LOKI_LABELS = ((0, 57, 0), (0, 58, 0))
+# What the Linux package's vector.service runs (ExecStart): the version gate and
+# the validations ask this binary, not whichever ``vector`` comes first on PATH.
+LINUX_BINARY = "/usr/bin/vector"
 CONFIG_PATTERNS = ("*.yaml", "*.yml", "*.toml", "*.json")
 
 
@@ -492,7 +495,7 @@ def vector_steps(cfg: LogyardVectorConfig) -> None:
         require_loki_label_templates(probe(f"{shlex.quote(binary)} --version"))
         darwin_steps(cfg, render_fragment(cfg))
         return
-    require_loki_label_templates(probe("vector --version"))
+    require_loki_label_templates(probe(f"{LINUX_BINARY} --version"))
     vector_apt_steps(cfg.apt)
 
     fragment = render_fragment(cfg)
@@ -508,13 +511,17 @@ def vector_steps(cfg: LogyardVectorConfig) -> None:
         mark_read_only(
             server.shell(
                 name="Validate the live Vector configuration",
-                commands=[f"vector validate --skip-healthchecks --config-dir {shlex.quote(str(cfg.config_dir))}"],
+                commands=[
+                    f"{LINUX_BINARY} validate --skip-healthchecks --config-dir {shlex.quote(str(cfg.config_dir))}"
+                ],
             )
         )
     else:
         # This command creates and removes temporary files: it is a mutation,
         # even though it leaves the live directory unchanged.
-        server.shell(name="Validate the staged Vector configuration", commands=[validate_command(cfg, fragment)])
+        server.shell(
+            name="Validate the staged Vector configuration", commands=[validate_command(cfg, fragment, LINUX_BINARY)]
+        )
     files.directory(
         name="Ensure Vector data directory", path=str(cfg.data_dir), user="vector", group="vector", mode="0750"
     )

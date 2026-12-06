@@ -63,8 +63,10 @@ transforms:
       # characters or with other characters than letters, digits and
       # @ . _ : + ( ) / \ - becomes "journald". SYSLOG_IDENTIFIER is set by
       # the logging process itself, so this keeps a caller from creating
-      # arbitrary label values.
-      service = replace(service, r'[-@][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', "")
+      # arbitrary label values. The per-service floor below matches the name
+      # before this step too, so a floor keyed by a long name still applies.
+      unbounded_service = service
+      service = replace(service, r'(?i)[-@][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', "")
       if !match(service, r'^[A-Za-z0-9@._:+()/\\-]{1,64}$') {
         service = "journald"
       }
@@ -161,6 +163,9 @@ transforms:
       severity = {"emerg": 0, "alert": 1, "critical": 2, "error": 3, "warning": 4, "notice": 5, "info": 6, "debug": 7}
       min_levels = {"logyard-loki": "warning", "otbr-agent": "notice"}
       floor = get(min_levels, [service]) ?? null
+      if floor == null {
+        floor = get(min_levels, [unbounded_service]) ?? null
+      }
       if is_string(floor) {
         if (to_int(get(severity, [level]) ?? 6) ?? 6) > (to_int(get(severity, [floor]) ?? 7) ?? 7) {
           abort

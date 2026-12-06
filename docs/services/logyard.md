@@ -35,10 +35,13 @@ Four entry points, corresponding to the four former playbooks: `deploy_logyard` 
 `deploy_logyard_vector(cfg)`. The roles' dependencies are ported as
 [`deploy_docker_install` and `deploy_vector_apt_install`](../infra.md).
 
-All files are byte-identical to what the retired roles wrote (templates
-shipped unchanged; `tests/test_logyard_golden.py` keeps them so, against
-goldens in `tests/golden/logyard`), so the takeover rewrote and restarted
-nothing.
+At the takeover all files were byte-identical to what the retired roles
+wrote (templates shipped unchanged), so the takeover rewrote and restarted
+nothing. The templates have changed since, the Vector fragment for example
+by the parsers, the label bounds and the dropped unconfined-template opt-out
+below; `tests/test_logyard_golden.py` pins the current output against the
+goldens in `tests/golden/logyard`, and a deploy that changes a fragment
+rewrites it and restarts Vector.
 
 ## Secret
 
@@ -152,11 +155,13 @@ The remap turns each journald entry into one Loki line with the labels
   container name (`CONTAINER_NAME`) verbatim, so Loki's own container is
   `service="logyard-loki"`. A trailing `-<uuid>` or `@<uuid>` is cut off
   (`traefik-tx-<uuid>` becomes `traefik-tx`,
-  `traefik-tx-safe-restore@<uuid>` `traefik-tx-safe-restore`), and a value
+  `traefik-tx-safe-restore@<uuid>` `traefik-tx-safe-restore`; hex digits in
+  either case), and a value
   longer than 64 characters or with other characters than letters, digits
   and `@ . _ : + ( ) / \ -` becomes `journald`: without a unit the value
   is the caller's own `SYSLOG_IDENTIFIER`, so this bounds what a local
-  process can put into a label.
+  process can put into a label. `min_levels` matches the bounded value and,
+  failing that, the name before this step.
 - `level` is the application's own level when the message carries one, and
   journald's `PRIORITY` otherwise. Read in this order, first match wins:
   OpenThread's `[C]`/`[W]`/`[N]`/`[I]`/`[D]` prefix (`otbr-agent` only),
@@ -272,10 +277,12 @@ The kinds:
   scheduled targets...`, `Complete: 0 triggered, <n> skipped`) are not shipped.
 - `nginx`: nginx's error log (`<yyyy/mm/dd hh:mm:ss> [level] <pid>#<tid>:
   text, client: ..., request: "...", ..., referrer: "..."`), level from the
-  bracket (`warn` is `warning`, `crit` `critical`), other lines `info`. The
-  `referrer` field, always the last one, is cut off with everything after
-  it (a quote inside the value cannot end it early); query strings in
-  `request` and `upstream` go with the redaction. Meant for the error log
+  bracket (`warn` is `warning`, `crit` `critical`), other lines `info`.
+  nginx writes the request line, upstream URL and referrer verbatim (a quote
+  or `<` inside a value is not escaped), so the parser does not rely on the
+  shared redaction: the `referrer` field, always the last one, is cut off,
+  and so is everything from the first `?` to the end of the line, which
+  becomes `?REDACTED` (with a query, `upstream` and `host` go too). Meant for the error log
   only: an nginx behind Traefik has its requests in Traefik's access log
   already (`traefik`).
 - `plain`: a level word at the start of the line, after an optional

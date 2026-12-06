@@ -457,8 +457,7 @@ CASES: list[dict[str, Any]] = [
             "service": NGINX,
             "source_type": "file",
             "message": "2026/12/04 06:04:22 [error] 3030894#3030894: *82175 connect() failed (111: Connection "
-            "refused) while connecting to upstream, client: 127.0.0.1, server: _, request: "
-            '"GET /@x?REDACTED HTTP/1.1", upstream: "http://127.0.0.1:3000/@x?REDACTED", host: "example.invalid"',
+            'refused) while connecting to upstream, client: 127.0.0.1, server: _, request: "GET /@x?REDACTED',
         },
     ),
     kept(
@@ -466,6 +465,22 @@ CASES: list[dict[str, Any]] = [
         NGINX,
         '2026/12/04 06:04:22 [warn] 1#1: *1 x, client: ::1, referrer: "a" b abcdefghijkl"',
         {"level": "warning", "message": "2026/12/04 06:04:22 [warn] 1#1: *1 x, client: ::1"},
+    ),
+    kept(
+        "nginx query value with a quote and an angle bracket",
+        NGINX,
+        '2026/12/04 06:04:22 [error] 1#1: *1 x, request: "GET /a?q=<b>"c&k=s3cr3t-value HTTP/1.1", '
+        'upstream: "http://127.0.0.1:3000/a?q=<b>"c&k=hunter2", host: "example.invalid"',
+        {"message": '2026/12/04 06:04:22 [error] 1#1: *1 x, request: "GET /a?REDACTED'},
+    ),
+    kept(
+        "nginx line without a query keeps its fields",
+        NGINX,
+        '2026/12/04 06:04:22 [error] 1#1: *1 x, client: ::1, request: "GET /a HTTP/1.1", host: "example.invalid"',
+        {
+            "message": "2026/12/04 06:04:22 [error] 1#1: *1 x, client: ::1, "
+            'request: "GET /a HTTP/1.1", host: "example.invalid"'
+        },
     ),
     kept("nginx crit", NGINX, "2026/12/04 06:04:22 [crit] 1#1: *1 y", {"level": "critical"}),
     kept("nginx emerg", NGINX, "2026/12/04 06:04:22 [emerg] 1#1: bind() failed", {"level": "emerg"}),

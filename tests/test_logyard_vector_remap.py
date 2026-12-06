@@ -67,6 +67,7 @@ def otbr(message: str) -> dict[str, str]:
     return event(message, unit="otbr-agent.service", identifier="otbr-agent")
 
 
+LONG = "a-very-long-unit-name-" + "x" * 60
 CASES: list[dict[str, Any]] = [
     # Loki's own logs: Docker's journald driver files stderr as PRIORITY 3.
     dropped("loki info query log", loki('level=info ts=2026-11-19T10:57:15Z caller=metrics.go:409 msg="x"')),
@@ -304,6 +305,12 @@ CASES: list[dict[str, Any]] = [
         service="traefik-tx",
     ),
     kept(
+        "uppercase UUID is cut too",
+        event("x", unit="job-1AD480DA-8457-43DF-9CC6-6E552EF44E1F.service"),
+        level="info",
+        service="job",
+    ),
+    kept(
         "template instance loses its UUID",
         event("x", unit="traefik-tx-safe-restore@1ad480da-8457-43df-9cc6-6e552ef44e1f.service"),
         level="info",
@@ -388,7 +395,7 @@ def test_remap_levels_floors_and_service_names(tmp_path: Path) -> None:
 
 
 def test_floors_follow_the_configuration(tmp_path: Path) -> None:
-    cfg = vector_config(min_levels={"app": "error", "mnt-team\\x2ddata": "warning"})
+    cfg = vector_config(min_levels={"app": "error", "mnt-team\\x2ddata": "warning", LONG: "warning", "job": "error"})
     cases = [
         kept("loki info is shipped without its floor", loki("level=info msg=x"), level="info", service="logyard-loki"),
         kept(
@@ -400,6 +407,8 @@ def test_floors_follow_the_configuration(tmp_path: Path) -> None:
         dropped("app warning below its floor", event("careful", unit="app.service", priority="4")),
         kept("app error at its floor", event("boom", unit="app.service", priority="3"), level="error", service="app"),
         dropped("escaped unit name floor", event("x", unit="mnt-team\\x2ddata.mount", priority="6")),
+        dropped("floor keyed by a name the bound replaces", event("x", unit=LONG + ".service", priority="6")),
+        dropped("floor keyed by the bounded name", event("x", unit="job-1ad480da-8457-43df-9cc6-6e552ef44e1f.service")),
     ]
 
     result = run_vector_test(tmp_path, vector.render_fragment(cfg), cases)

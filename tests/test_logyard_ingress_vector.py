@@ -357,7 +357,7 @@ def test_validation_stages_the_directory_and_validates_it() -> None:
     assert "mktemp -d /tmp/logyard-vector-validate-" in command
     assert 'rm -rf "$dir"' in command
     assert "! -name 30-logyard-journald.yaml ! -name 00-global.yaml" in command
-    assert "vector validate --skip-healthchecks --config-dir" in command
+    assert "/usr/bin/vector validate --skip-healthchecks --config-dir" in command
     # A missing config directory (first install) is no reason to fail before validating.
     assert "if [ -d /etc/vector/config.d ]; then find /etc/vector/config.d" in command
     decoded = [base64.b64decode(part).decode() for part in re.findall(r"printf %s (\S+) \| base64 -d", command)]
