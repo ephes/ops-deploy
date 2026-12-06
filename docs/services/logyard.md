@@ -137,7 +137,9 @@ filters, `current_boot_only`, `min_levels`, `journald`, `files`, `darwin`,
 shared `00-global.yaml` (`data_dir`; a different `data_dir` already on the host
 stops the deploy) and the Logyard fragment, points `/etc/default/vector` at the
 config directory, removes the legacy `/etc/vector/vector.yaml`, validates the
-staged directory with `vector validate --skip-healthchecks` before replacing
+staged directory with `/usr/bin/vector validate --skip-healthchecks` (the
+binary the package's `vector.service` runs, not whichever `vector` comes
+first on `PATH`; a converged host validates its live directory with it too) before replacing
 either file (before the defaults file or the legacy config are touched), and restarts Vector when a file changed (also on the install
 run: the package may have started it with the stock config).
 
@@ -349,7 +351,8 @@ label, and `dangerously_allow_unconfined_template_resolution` is not set:
 Vector 0.58 and newer accept templated Loki label values without it
 (vectordotdev/vector#26176), and releases before 0.57 had no template
 confinement. Vector 0.57 refuses such a sink at startup, so the deploy reads
-`vector --version` while planning (on Darwin from `binary_path`) and stops
+`/usr/bin/vector --version` while planning (on Darwin `binary_path`), the
+binary the service runs rather than a `vector` earlier on `PATH`, and stops
 before any change on a host that runs 0.57; upgrade Vector there first. On
 a host without Vector the apt step installs a current release, and the
 staged validation stops anything it would not start.

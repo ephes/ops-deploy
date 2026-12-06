@@ -185,6 +185,7 @@ def test_vector_first_run_installs_configures_and_starts() -> None:
     # Validation happens before the live files are replaced.
     validate = next(i for i, c in enumerate(commands) if "vector validate" in c)
     assert validate < commands.index("systemctl restart vector.service")
+    assert "'/usr/bin/vector' validate" in commands[validate] or "/usr/bin/vector validate" in commands[validate]
     assert not any(c.startswith("mv ") and "30-logyard" in c for c in commands)
 
 
@@ -197,6 +198,8 @@ def test_vector_second_run_changes_nothing_but_the_validation() -> None:
     assert run.uploaded_paths == []
     assert run.changed_ops == [VECTOR + "Validate the live Vector configuration"]
     assert not any("mktemp" in command for command in run.executed_commands)
+    # The binary vector.service runs, not whichever ``vector`` comes first on PATH.
+    assert any(c.startswith("/usr/bin/vector validate --skip-healthchecks") for c in run.executed_commands)
     assert run.stdin == []
 
 
@@ -338,14 +341,25 @@ def test_no_vector_gets_the_unconfined_opt_out(version: str) -> None:
 
 def test_vector_0_57_stops_the_deploy_before_any_change() -> None:
     cfg = vector_config()
-    responses = vector_host(cfg)
-    responses["vector --version"] = ["vector 0.57.1 (x86_64-unknown-linux-gnu)"]
+    # Matchers are tried in order: the packaged binary runs 0.57, a newer
+    # ``vector`` earlier on PATH must not let the deploy through.
+    responses = {"/usr/bin/vector --version": ["vector 0.57.1 (x86_64-unknown-linux-gnu)"], **vector_host(cfg)}
 
     run = run_deploy_fake(deploy_logyard_vector, cfg, responses=responses)
 
     assert not run.succeeded
     assert "upgrade Vector to 0.58 or newer" in str(run.error)
     assert run.executed_commands == []
+
+
+def test_the_gate_asks_the_packaged_binary_not_path() -> None:
+    cfg = vector_config()
+    # 0.57 first on PATH, a current packaged binary: vector.service runs the latter.
+    responses = {"/usr/bin/vector --version": [VERSION], "vector --version": ["vector 0.57.1"], **vector_host(cfg)}
+
+    run = run_vector(cfg, responses)
+
+    assert run.succeeded
 
 
 def test_validation_stages_the_directory_and_validates_it() -> None:

@@ -22,7 +22,13 @@
   `error`. The level table is defined only in the file parsers that use it
   (VRL warned `unused variable names` for `traefik` and `postgres` at every
   start). New file `kind` `nginx` for nginx's error log: the level from its
-  `[level]` tag, the trailing `referrer` field never shipped.
+  `[level]` tag, the trailing `referrer` field never shipped, and everything
+  from the first `?` to the end of the line becomes `?REDACTED` (nginx does
+  not escape quotes or `<` in query values; a line with a query loses its
+  `upstream` and `host` fields with it). `min_levels` matches the bounded
+  `service` and, failing that, the name before the bound. The version gate
+  and both validations run `/usr/bin/vector`, the binary `vector.service`
+  starts.
 
 - tailscale metrics: optional mdraid scrub consistency
   (`require_mdraid_consistent`, per-array `mdraid_mismatch_max`) and SATA
