@@ -23,14 +23,6 @@ from tests.logyard_fixtures import vector_config
 VECTOR = shutil.which("vector")
 
 
-def local_confinement() -> bool:
-    """The confinement decision a deploy would make for the local Vector."""
-
-    assert VECTOR is not None
-    version = subprocess.run([VECTOR, "--version"], capture_output=True, text=True, timeout=30, check=False).stdout
-    return vector.supports_confinement(version, True)
-
-
 pytestmark = pytest.mark.skipif(VECTOR is None, reason="no vector binary")
 
 
@@ -304,6 +296,75 @@ CASES: list[dict[str, Any]] = [
         "sessionless name keeps it", event("x", unit="session-cleanup.service"), level="info", service="session-cleanup"
     ),
     kept("identifier when no unit", event("x", identifier="kernel", priority="4"), level="warning", service="kernel"),
+    # The service label value is bounded (a caller sets SYSLOG_IDENTIFIER itself).
+    kept(
+        "transient unit loses its UUID",
+        event("x", unit="traefik-tx-1ad480da-8457-43df-9cc6-6e552ef44e1f.service"),
+        level="info",
+        service="traefik-tx",
+    ),
+    kept(
+        "template instance loses its UUID",
+        event("x", unit="traefik-tx-safe-restore@1ad480da-8457-43df-9cc6-6e552ef44e1f.service"),
+        level="info",
+        service="traefik-tx-safe-restore",
+    ),
+    kept(
+        "other instances keep their name",
+        event("x", unit="zpool-scrub@fast.service"),
+        level="info",
+        service="zpool-scrub@fast",
+    ),
+    kept("identifier in parentheses stays", event("x", identifier="(sd-pam)"), level="info", service="(sd-pam)"),
+    kept(
+        "identifier with a path stays",
+        event("x", identifier="/etc/mysql/debian-start"),
+        level="info",
+        service="/etc/mysql/debian-start",
+    ),
+    kept(
+        "escaped unit name stays",
+        event("x", unit="systemd-fsck@dev-disk-by\\x2dlabel-data.service"),
+        level="info",
+        service="systemd-fsck@dev-disk-by\\x2dlabel-data",
+    ),
+    kept("identifier with a space", event("x", identifier="evil label"), level="info", service="journald"),
+    kept("identifier with a quote", event("x", identifier='a"b'), level="info", service="journald"),
+    kept("identifier with braces", event("x", identifier="{{ x }}"), level="info", service="journald"),
+    kept("non-ascii identifier", event("x", identifier="d\u00e9mon"), level="info", service="journald"),
+    kept("64 characters stay", event("x", identifier="a" * 64), level="info", service="a" * 64),
+    kept("65 characters do not", event("x", identifier="a" * 65), level="info", service="journald"),
+    kept(
+        "long container name",
+        event("x", unit="docker.service", CONTAINER_NAME="c" * 80),
+        level="info",
+        service="journald",
+    ),
+    # zap's console encoder (InfluxDB 2): the level column wins over PRIORITY 3.
+    kept(
+        "zap info on stderr",
+        event(
+            "2026-11-29T06:15:59.823883837Z\tinfo\tfound existing boltdb file, skipping setup wrapper"
+            '\t{"system": "docker"}',
+            unit="docker.service",
+            priority="3",
+            CONTAINER_NAME="graphyard-influxdb",
+        ),
+        level="info",
+        service="graphyard-influxdb",
+    ),
+    kept(
+        "zap warn",
+        event("2026-11-29T06:15:59+01:00\twarn\tdisk is slow", unit="app.service", priority="3"),
+        level="warning",
+        service="app",
+    ),
+    kept(
+        "zap-like line with an unknown word keeps PRIORITY",
+        event("2026-11-29T06:15:59Z\tstarting\tx", unit="app.service", priority="3"),
+        level="error",
+        service="app",
+    ),
 ]
 
 
@@ -319,7 +380,7 @@ def run_vector_test(tmp_path: Path, fragment: str, cases: list[dict[str, Any]]) 
 
 
 def test_remap_levels_floors_and_service_names(tmp_path: Path) -> None:
-    result = run_vector_test(tmp_path, vector.render_fragment(vector_config(), local_confinement()), CASES)
+    result = run_vector_test(tmp_path, vector.render_fragment(vector_config()), CASES)
 
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
@@ -341,7 +402,7 @@ def test_floors_follow_the_configuration(tmp_path: Path) -> None:
         dropped("escaped unit name floor", event("x", unit="mnt-team\\x2ddata.mount", priority="6")),
     ]
 
-    result = run_vector_test(tmp_path, vector.render_fragment(cfg, local_confinement()), cases)
+    result = run_vector_test(tmp_path, vector.render_fragment(cfg), cases)
 
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
@@ -388,7 +449,7 @@ REDACTION_CASES: list[dict[str, Any]] = [
 
 
 def test_matter_setup_codes_are_redacted(tmp_path: Path) -> None:
-    result = run_vector_test(tmp_path, vector.render_fragment(vector_config(), local_confinement()), REDACTION_CASES)
+    result = run_vector_test(tmp_path, vector.render_fragment(vector_config()), REDACTION_CASES)
 
     output = result.stdout + result.stderr
     assert result.returncode == 0, output

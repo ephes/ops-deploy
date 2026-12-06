@@ -9,12 +9,12 @@ and rendered like Ansible's ``template`` module renders it, so the files are
 byte-identical to the retired role's (goldens:
 ``tests/test_logyard_golden.py``).
 
-The role reads ``vector --version`` after installing the package to decide
-whether to emit the template-confinement opt-out (Vector 0.57 and newer).
-pyinfra decides while planning, before anything is installed: on a host that
-already runs Vector the answer is the same; on a host without it the
-configured default applies (``supports_template_confinement``), and the
-validation step stops a wrong guess before it replaces the running config.
+The Loki sinks template only the ``service`` and ``level`` label values and
+never set ``dangerously_allow_unconfined_template_resolution``: Vector 0.58
+and newer accept templated Loki label values without it, older releases
+before 0.57 had no template confinement at all. Vector 0.57 is the one
+release that refuses such a sink, so the deploy stops on a host that runs it
+(``vector --version`` while planning) instead of writing a config it rejects.
 """
 
 from __future__ import annotations
@@ -50,7 +50,8 @@ Level = Literal["emerg", "alert", "critical", "error", "warning", "notice", "inf
 DEFAULT_MIN_LEVELS: dict[str, Level] = {"logyard-loki": "warning", "otbr-agent": "notice"}
 
 VERSION_PATTERN = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
-CONFINEMENT_SINCE = (0, 57, 0)
+# Vector 0.57 confined every sink template; 0.58 exempted Loki label values.
+CONFINED_LOKI_LABELS = ((0, 57, 0), (0, 58, 0))
 CONFIG_PATTERNS = ("*.yaml", "*.yml", "*.toml", "*.json")
 
 
@@ -66,7 +67,7 @@ class Match(Part):
 FilePath = Annotated[str, Field(pattern=r"^/(?:[A-Za-z0-9@._+*?-]+/)*[A-Za-z0-9@._+*?-]+$")]
 # An RE2 pattern rendered into a VRL raw string r'...': no quote, no control characters.
 DropPattern = Annotated[str, Field(min_length=1, max_length=400, pattern=r"^[^'\x00-\x1f\x7f]+$")]
-FileKind = Literal["plain", "traefik", "postgres", "fail2ban", "echoport"]
+FileKind = Literal["plain", "traefik", "postgres", "fail2ban", "echoport", "nginx"]
 
 
 class FileSource(Part):
@@ -77,8 +78,9 @@ class FileSource(Part):
     sampled 1 in ``sample_rate``), ``postgres`` (prefixed lines only, no
     DETAIL/STATEMENT/CONTEXT/QUERY/HINT, no checkpoint or autovacuum
     chatter), ``fail2ban`` (no per-attempt "Found" lines), ``echoport``
-    (level prefix, no idle scheduler ticks) and ``plain`` (a level word near
-    the start of the line, else info). ``drop`` adds patterns whose lines are
+    (level prefix, no idle scheduler ticks), ``nginx`` (nginx's error log, no
+    referrer) and ``plain`` (a level word near the start of the line, else
+    info). ``drop`` adds patterns whose lines are
     not shipped; ``min_level`` is a floor like ``min_levels``.
 
     ``fingerprint``: ``checksum`` (the default, the first line) follows both
@@ -199,9 +201,6 @@ class LogyardVectorConfig(RoleConfig):
     batch_max_events: int = Field(default=200, ge=1)
     buffer_max_size: int = Field(default=268435488, ge=1)
     healthcheck_enabled: bool = False
-    allow_unconfined_label_templates: bool = True
-    # Used only when the installed Vector version cannot be read while planning.
-    supports_template_confinement: bool = True
 
     @field_validator("config_dir", "env_file", "data_dir")
     @classmethod
@@ -217,8 +216,6 @@ class LogyardVectorConfig(RoleConfig):
             raise ValueError("file sources need distinct service labels")
         if not self.journald and not self.files:
             raise ValueError("a producer without journald needs at least one file source")
-        if self.files and not self.allow_unconfined_label_templates:
-            raise ValueError("file sources need the service and level labels (allow_unconfined_label_templates)")
         if self.darwin is not None and self.journald:
             raise ValueError("Darwin has no journald: set journald to false")
         for source in self.files:
@@ -248,7 +245,7 @@ def source_id(service: str) -> str:
     return "".join(char if char in "abcdefghijklmnopqrstuvwxyz0123456789" else f"_{ord(char):02x}" for char in service)
 
 
-def role_vars(cfg: LogyardVectorConfig, supports_confinement: bool | None = None) -> dict[str, object]:
+def role_vars(cfg: LogyardVectorConfig) -> dict[str, object]:
     return {
         "logyard_vector_ingest_endpoint": cfg.ingest_endpoint,
         "logyard_vector_host_id": cfg.host_id,
@@ -286,15 +283,11 @@ def role_vars(cfg: LogyardVectorConfig, supports_confinement: bool | None = None
         "logyard_vector_batch_max_events": cfg.batch_max_events,
         "logyard_vector_buffer_max_size": cfg.buffer_max_size,
         "logyard_vector_healthcheck_enabled": cfg.healthcheck_enabled,
-        "logyard_vector_allow_unconfined_label_templates": cfg.allow_unconfined_label_templates,
-        "logyard_vector_supports_template_confinement": (
-            cfg.supports_template_confinement if supports_confinement is None else supports_confinement
-        ),
     }
 
 
-def render_fragment(cfg: LogyardVectorConfig, supports_confinement: bool | None = None) -> str:
-    return render_role("vector.yaml.j2", role_vars(cfg, supports_confinement))
+def render_fragment(cfg: LogyardVectorConfig) -> str:
+    return render_role("vector.yaml.j2", role_vars(cfg))
 
 
 def render_global(cfg: LogyardVectorConfig) -> str:
@@ -303,13 +296,24 @@ def render_global(cfg: LogyardVectorConfig) -> str:
     return f"data_dir: {json.dumps(str(cfg.data_dir))}\n"
 
 
-def supports_confinement(version_output: str, default: bool) -> bool:
-    """Whether ``vector --version`` output names Vector 0.57 or newer; ``default`` when unreadable."""
+def confines_loki_labels(version_output: str) -> bool:
+    """Whether ``vector --version`` output names Vector 0.57, which refuses templated Loki label
+    values without the unconfined opt-out; ``False`` when unreadable (no Vector yet: apt installs
+    a current one, and the staged validation stops anything else)."""
 
     found = VERSION_PATTERN.search(version_output)
     if not found:
-        return default
-    return tuple(int(part) for part in found.group().split(".")) >= CONFINEMENT_SINCE
+        return False
+    low, high = CONFINED_LOKI_LABELS
+    return low <= tuple(int(part) for part in found.group().split(".")) < high
+
+
+def require_loki_label_templates(version_output: str) -> None:
+    if confines_loki_labels(version_output):
+        raise DeployError(
+            "Vector 0.57 refuses templated Loki labels without dangerously_allow_unconfined_template_resolution, "
+            "which this deploy no longer sets: upgrade Vector to 0.58 or newer first"
+        )
 
 
 def global_data_dir(raw: list[str] | None, default: PurePosixPath) -> str:
@@ -485,16 +489,13 @@ def darwin_steps(cfg: LogyardVectorConfig, fragment: str) -> None:
 def vector_steps(cfg: LogyardVectorConfig) -> None:
     if cfg.darwin is not None:
         binary = str(cfg.darwin.binary_path)
-        darwin_steps(
-            cfg,
-            render_fragment(
-                cfg, supports_confinement(probe(f"{shlex.quote(binary)} --version"), cfg.supports_template_confinement)
-            ),
-        )
+        require_loki_label_templates(probe(f"{shlex.quote(binary)} --version"))
+        darwin_steps(cfg, render_fragment(cfg))
         return
+    require_loki_label_templates(probe("vector --version"))
     vector_apt_steps(cfg.apt)
 
-    fragment = render_fragment(cfg, supports_confinement(probe("vector --version"), cfg.supports_template_confinement))
+    fragment = render_fragment(cfg)
     existing = global_data_dir(host.get_fact(FileContents, path=str(cfg.global_config_path)) or None, cfg.data_dir)
     if existing != str(cfg.data_dir):
         raise DeployError(

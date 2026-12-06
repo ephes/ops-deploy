@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- logyard vector: the Loki sinks no longer set
+  `dangerously_allow_unconfined_template_resolution`, so Vector no longer
+  logs its SECURITY warning at every start. Vector 0.58 and newer accept the
+  templated `service` and `level` label values without it; a host that runs
+  Vector 0.57 (the one release that refuses them) stops the deploy before
+  any change, and `allow_unconfined_label_templates` and
+  `supports_template_confinement` are gone (passing them is refused). The
+  labels stay the fixed five (`host`, `source_type`, `environment`,
+  `service`, `level`), now bounded by the remap: `level` is one of the eight
+  names, and `service` loses a trailing `-<uuid>`/`@<uuid>` (transient units
+  such as `traefik-tx-<uuid>`, which created a stream per Traefik
+  transaction) and becomes `journald` when it is longer than 64 characters
+  or holds other characters than letters, digits and `@._:+()/\-` (a
+  caller-chosen `SYSLOG_IDENTIFIER`). Of the 287 `service` values Loki held
+  over 30 days only those eleven UUID-suffixed ones change. The
+  level of zap's console lines (`<time>\t<level>\t...`, InfluxDB 2's startup
+  lines on stderr) is now read from the line, so they no longer arrive as
+  `error`. The level table is defined only in the file parsers that use it
+  (VRL warned `unused variable names` for `traefik` and `postgres` at every
+  start). New file `kind` `nginx` for nginx's error log: the level from its
+  `[level]` tag, the trailing `referrer` field never shipped.
+
 - tailscale metrics: optional mdraid scrub consistency
   (`require_mdraid_consistent`, per-array `mdraid_mismatch_max`) and SATA
   SMART health (`ata_devices` with per-disk `max_reallocated` /

@@ -150,7 +150,13 @@ The remap turns each journald entry into one Loki line with the labels
   name, and the full unit name stays in the line's `unit` field. Entries
   Docker's journald log driver writes under `docker.service` take the
   container name (`CONTAINER_NAME`) verbatim, so Loki's own container is
-  `service="logyard-loki"`.
+  `service="logyard-loki"`. A trailing `-<uuid>` or `@<uuid>` is cut off
+  (`traefik-tx-<uuid>` becomes `traefik-tx`,
+  `traefik-tx-safe-restore@<uuid>` `traefik-tx-safe-restore`), and a value
+  longer than 64 characters or with other characters than letters, digits
+  and `@ . _ : + ( ) / \ -` becomes `journald`: without a unit the value
+  is the caller's own `SYSLOG_IDENTIFIER`, so this bounds what a local
+  process can put into a label.
 - `level` is the application's own level when the message carries one, and
   journald's `PRIORITY` otherwise. Read in this order, first match wins:
   OpenThread's `[C]`/`[W]`/`[N]`/`[I]`/`[D]` prefix (`otbr-agent` only),
@@ -158,7 +164,10 @@ The remap turns each journald entry into one Loki line with the labels
   too; other numbers do not count) or else its `severity`, and for lines
   that start like logfmt (`key=`), the top-level `level=` or `lvl=` field
   (words inside a quoted value do not count). Words outside the known level
-  names are ignored. Programs that log everything to stderr (PRIORITY 3)
+  names are ignored. zap's console encoder (`<RFC 3339 time><TAB><level><TAB>`,
+  InfluxDB 2's startup lines) counts too, after gunicorn's tag. Whatever
+  the line says, `level` is one of `emerg`, `alert`, `critical`, `error`,
+  `warning`, `notice`, `info`, `debug`. Programs that log everything to stderr (PRIORITY 3)
   therefore no longer show up as errors, and errors written to stdout no
   longer show up as info.
 - `min_levels` maps a `service` value to the least severe level that is still
@@ -208,9 +217,7 @@ with `source_type="file"` (labels `host`, `source_type`, `environment`,
 `service`, `level`); the line carries the `file` it came from. A first start
 reads from the end of each file (no history is backfilled); afterwards
 Vector's checkpoints in `data_dir` resume where it stopped. Files not
-written for `file_ignore_older_secs` (7 days) are not watched. File sources
-need `allow_unconfined_label_templates` (the default): without it the sink
-could not set `service` and `level`, and the config is refused. Fields:
+written for `file_ignore_older_secs` (7 days) are not watched. Fields:
 
 | Field | Meaning |
 |-------|---------|
@@ -263,6 +270,14 @@ The kinds:
 - `echoport`: Echoport's cron logs (`LEVEL <date> <time> <logger> text` or
   plain lines). `DEBUG` lines and the idle scheduler ticks (`Checking <n>
   scheduled targets...`, `Complete: 0 triggered, <n> skipped`) are not shipped.
+- `nginx`: nginx's error log (`<yyyy/mm/dd hh:mm:ss> [level] <pid>#<tid>:
+  text, client: ..., request: "...", ..., referrer: "..."`), level from the
+  bracket (`warn` is `warning`, `crit` `critical`), other lines `info`. The
+  `referrer` field, always the last one, is cut off with everything after
+  it (a quote inside the value cannot end it early); query strings in
+  `request` and `upstream` go with the redaction. Meant for the error log
+  only: an nginx behind Traefik has its requests in Traefik's access log
+  already (`traefik`).
 - `plain`: a level word at the start of the line, after an optional
   timestamp or in brackets (`INFO:`, `2026-11-19 16:58:46,374 WARNING`,
   `[ERROR]`; the words of the level table, `EMERG`/`PANIC`/`ALERT`/`CRIT`/
@@ -317,10 +332,20 @@ Logyard fragment decides; `00-global.yaml` is Graphyard's, and the staged
 validation keeps the live one. Graphyard's own Darwin deploy validates the directory with
 this fragment in it. The fragment has no journald source, transform or sink.
 
-The template-confinement opt-out is chosen from `vector --version` while
-planning. On a host without Vector the configured default
-(`supports_template_confinement`, `True`) applies; validation stops a wrong
-guess before it reaches the running service, and the next run corrects it.
+### Labels and Vector versions
+
+Both Loki sinks set the same fixed five labels: `host`, `source_type` and
+`environment` as literals from the configuration, `service` and `level` as
+templates of the remap's fields (bounded as described above; a file
+source's `service` is its configured constant). Nothing else becomes a
+label, and `dangerously_allow_unconfined_template_resolution` is not set:
+Vector 0.58 and newer accept templated Loki label values without it
+(vectordotdev/vector#26176), and releases before 0.57 had no template
+confinement. Vector 0.57 refuses such a sink at startup, so the deploy reads
+`vector --version` while planning (on Darwin from `binary_path`) and stops
+before any change on a host that runs 0.57; upgrade Vector there first. On
+a host without Vector the apt step installs a current release, and the
+staged validation stops anything it would not start.
 
 ## Tests
 

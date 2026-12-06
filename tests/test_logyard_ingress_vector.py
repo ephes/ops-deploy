@@ -143,7 +143,7 @@ def vector_host(cfg: LogyardVectorConfig, **drift: str) -> dict[str, Any]:
     """A host where Vector and the Logyard fragment are deployed; ``drift`` overrides file content."""
 
     content = {
-        FRAGMENT: vector_module.render_fragment(cfg, True),
+        FRAGMENT: vector_module.render_fragment(cfg),
         GLOBAL: vector_module.render_global(cfg),
     }
     content.update(drift)
@@ -173,7 +173,7 @@ def test_vector_first_run_installs_configures_and_starts() -> None:
     run = run_vector(cfg)
     commands = run.executed_commands
 
-    assert run.upload(FRAGMENT).decode() == vector_module.render_fragment(cfg, True)
+    assert run.upload(FRAGMENT).decode() == vector_module.render_fragment(cfg)
     assert run.upload(GLOBAL).decode() == 'data_dir: "/var/lib/vector"\n'
     assert run.upload(DEFAULTS).decode() == "VECTOR_CONFIG_DIR=/etc/vector/config.d\n"
     assert "chown vector:vector /var/lib/vector" in commands
@@ -303,36 +303,49 @@ def test_global_data_dir_helper() -> None:
 
 
 @pytest.mark.parametrize(
-    ("output", "default", "expected"),
+    ("output", "expected"),
     [
-        (VERSION, False, True),
-        ("vector 0.54.0 (x86_64)", True, False),
-        ("vector 0.57.0 (x86_64)", False, True),
-        ("vector 0.56.9 (x86_64)", True, False),
-        ("vector 1.0.0", False, True),
-        ("", True, True),
-        ("", False, False),
-        ("command not found", False, False),
+        (VERSION, False),
+        ("vector 0.54.0 (x86_64)", False),
+        ("vector 0.56.9 (x86_64)", False),
+        ("vector 0.57.0 (x86_64)", True),
+        ("vector 0.57.3 (x86_64)", True),
+        ("vector 0.58.0 (x86_64)", False),
+        ("vector 1.0.0", False),
+        ("", False),
+        ("command not found", False),
     ],
 )
-def test_template_confinement_follows_the_installed_version(output: str, default: bool, expected: bool) -> None:
-    assert vector_module.supports_confinement(output, default) is expected
+def test_only_vector_0_57_confines_loki_labels(output: str, expected: bool) -> None:
+    assert vector_module.confines_loki_labels(output) is expected
 
 
-def test_old_vector_gets_a_fragment_without_the_opt_out() -> None:
-    cfg = vector_config()
-    responses = vector_host(cfg)
-    responses["vector --version"] = ["vector 0.45.0 (x86_64-unknown-linux-gnu)"]
+@pytest.mark.parametrize("version", ["vector 0.45.0 (x86_64-unknown-linux-gnu)", VERSION, "vector 0.63.0 (x86_64)"])
+def test_no_vector_gets_the_unconfined_opt_out(version: str) -> None:
+    cfg = vector_config(files=({"service": "a", "paths": ("/x.log",)},))
+    responses = vector_host(cfg, **{FRAGMENT: "sources: {}\n"})
+    responses["vector --version"] = [version]
 
     run = run_vector(cfg, responses)
 
-    # The fragment on the host has the opt-out; Vector 0.45 predates it.
-    assert run.mutating_changed_ops == [
-        VECTOR + "Validate the staged Vector configuration",
-        VECTOR + "Deploy the Logyard Vector config fragment",
-        VECTOR + "Restart vector.service",
-    ]
-    assert "dangerously_allow_unconfined_template_resolution" not in run.upload(FRAGMENT).decode()
+    assert run.succeeded
+    fragment = run.upload(FRAGMENT).decode()
+    assert "dangerously_allow_unconfined_template_resolution" not in fragment
+    sinks = yaml.safe_load(fragment)["sinks"]
+    for sink in sinks.values():
+        assert sorted(sink["labels"]) == ["environment", "host", "level", "service", "source_type"]
+
+
+def test_vector_0_57_stops_the_deploy_before_any_change() -> None:
+    cfg = vector_config()
+    responses = vector_host(cfg)
+    responses["vector --version"] = ["vector 0.57.1 (x86_64-unknown-linux-gnu)"]
+
+    run = run_deploy_fake(deploy_logyard_vector, cfg, responses=responses)
+
+    assert not run.succeeded
+    assert "upgrade Vector to 0.58 or newer" in str(run.error)
+    assert run.executed_commands == []
 
 
 def test_validation_stages_the_directory_and_validates_it() -> None:
@@ -349,7 +362,7 @@ def test_validation_stages_the_directory_and_validates_it() -> None:
     assert "if [ -d /etc/vector/config.d ]; then find /etc/vector/config.d" in command
     decoded = [base64.b64decode(part).decode() for part in re.findall(r"printf %s (\S+) \| base64 -d", command)]
     assert 'data_dir: "/var/lib/vector"\n' in decoded
-    assert vector_module.render_fragment(cfg, True) in decoded
+    assert vector_module.render_fragment(cfg) in decoded
 
 
 def test_vector_options_reach_the_fragment() -> None:
@@ -362,7 +375,7 @@ def test_vector_options_reach_the_fragment() -> None:
         environment="staging",
     )
 
-    fragment = yaml.safe_load(vector_module.render_fragment(cfg, True))
+    fragment = yaml.safe_load(vector_module.render_fragment(cfg))
 
     assert fragment["sources"]["journald_logs"] == {
         "type": "journald",
@@ -374,7 +387,7 @@ def test_vector_options_reach_the_fragment() -> None:
     assert sink["endpoint"] == "https://logyard.example.invalid"
     assert sink["labels"]["host"] == "fractal"
     assert sink["labels"]["environment"] == "staging"
-    assert sink["dangerously_allow_unconfined_template_resolution"] is True
+    assert "dangerously_allow_unconfined_template_resolution" not in sink
 
 
 @pytest.mark.parametrize(
@@ -471,7 +484,7 @@ def test_file_sources_reach_the_fragment_with_their_own_sink() -> None:
         )
     )
 
-    fragment = yaml.safe_load(vector_module.render_fragment(cfg, True))
+    fragment = yaml.safe_load(vector_module.render_fragment(cfg))
 
     source = fragment["sources"]["logyard_file_traefik_2daccess"]
     assert source["include"] == ["/var/log/traefik/access.log"]
@@ -495,7 +508,7 @@ def test_file_sources_reach_the_fragment_with_their_own_sink() -> None:
 
 
 def test_without_file_sources_the_fragment_has_no_file_pipeline() -> None:
-    fragment = yaml.safe_load(vector_module.render_fragment(vector_config(), True))
+    fragment = yaml.safe_load(vector_module.render_fragment(vector_config()))
 
     assert list(fragment["sources"]) == ["journald_logs"]
     assert list(fragment["transforms"]) == ["normalize_logs"]
@@ -555,8 +568,8 @@ def test_source_ids_are_stable_and_distinct() -> None:
     assert vector_module.source_id("traefik-access") == "traefik_2daccess"
     assert vector_module.source_id("a.b") != vector_module.source_id("a-b")
     assert vector_module.source_id("Ab") != vector_module.source_id("ab")
-    first = vector_module.render_fragment(vector_config(files=(RSPAMD, ECHOPORT)), True)
-    second = vector_module.render_fragment(vector_config(files=(ECHOPORT, RSPAMD)), True)
+    first = vector_module.render_fragment(vector_config(files=(RSPAMD, ECHOPORT)))
+    second = vector_module.render_fragment(vector_config(files=(ECHOPORT, RSPAMD)))
     assert "logyard_file_rspamd:" in first
     assert "logyard_file_rspamd:" in second
 
@@ -575,10 +588,11 @@ def test_source_ids_are_stable_and_distinct() -> None:
         {"files": ({"service": "a", "paths": ("/x.log",), "drop": ("(unclosed",)},)},
         {"files": ({"service": "a", "paths": ("/x.log",), "sample_rate": 10},)},
         {"files": ({"service": "a", "paths": ("/var/*/x.log",), "acl": "dir"},)},
-        {"files": ({"service": "a", "paths": ("/x.log",), "kind": "nginx"},)},
+        {"files": ({"service": "a", "paths": ("/x.log",), "kind": "apache"},)},
         {"journald": False},
         {"darwin": {}},
-        {"allow_unconfined_label_templates": False, "files": ({"service": "a", "paths": ("/x.log",)},)},
+        {"allow_unconfined_label_templates": True},
+        {"supports_template_confinement": True},
         {"journald": False, "darwin": {}, "files": ({"service": "a", "paths": ("/x.log",), "acl": "dir"},)},
         {"journald": False, "darwin": {"binary_path": "vector"}, "files": ({"service": "a", "paths": ("/x.log",)},)},
     ],
@@ -608,7 +622,7 @@ def darwin_host(cfg: LogyardVectorConfig, fragment: str | None = None, job: str 
     }
     if fragment is not None:
         responses.update(file_as(FRAGMENT, fragment, group="wheel", mode="-rw-r-----"))
-    applied = hashlib.sha256(vector_module.render_fragment(cfg, True).encode()).hexdigest()
+    applied = hashlib.sha256(vector_module.render_fragment(cfg).encode()).hexdigest()
     responses[
         "/bin/launchctl print system/de.wersdoerfer.graphyard.vector | grep -q 'state = running'"
         " && cat /var/lib/vector/logyard-fragment.applied"
@@ -622,12 +636,12 @@ def test_darwin_first_run_writes_the_fragment_and_restarts_the_job() -> None:
     run = run_vector(cfg, darwin_host(cfg))
     commands = run.executed_commands
 
-    assert run.upload(FRAGMENT).decode() == vector_module.render_fragment(cfg, True)
+    assert run.upload(FRAGMENT).decode() == vector_module.render_fragment(cfg)
     assert GLOBAL not in run.uploaded_paths
     validate = next(i for i, c in enumerate(commands) if "validate --skip-healthchecks" in c)
     assert DARWIN_BINARY in commands[validate]
     restart = next(i for i, c in enumerate(commands) if c.startswith(KICKSTART))
-    digest = hashlib.sha256(vector_module.render_fragment(cfg, True).encode()).hexdigest()
+    digest = hashlib.sha256(vector_module.render_fragment(cfg).encode()).hexdigest()
     assert commands[restart].endswith(f"&& printf '%s\\n' {digest} > /var/lib/vector/logyard-fragment.applied")
     assert validate < restart
     assert not any("apt" in c or "systemctl" in c or "setfacl" in c for c in commands)
@@ -636,7 +650,7 @@ def test_darwin_first_run_writes_the_fragment_and_restarts_the_job() -> None:
 def test_darwin_second_run_changes_nothing_but_the_validation() -> None:
     cfg = darwin_config()
 
-    run = run_vector(cfg, darwin_host(cfg, vector_module.render_fragment(cfg, True)))
+    run = run_vector(cfg, darwin_host(cfg, vector_module.render_fragment(cfg)))
 
     assert run.mutating_changed_ops == []
     assert run.uploaded_paths == []
@@ -647,7 +661,7 @@ def test_darwin_second_run_changes_nothing_but_the_validation() -> None:
 def test_darwin_restarts_until_a_restart_on_this_fragment_succeeded(job: str) -> None:
     cfg = darwin_config()
 
-    run = run_vector(cfg, darwin_host(cfg, vector_module.render_fragment(cfg, True), job=job))
+    run = run_vector(cfg, darwin_host(cfg, vector_module.render_fragment(cfg), job=job))
 
     assert run.uploaded_paths == []
     assert any(c.startswith(KICKSTART) and "logyard-fragment.applied" in c for c in run.executed_commands)
@@ -655,7 +669,7 @@ def test_darwin_restarts_until_a_restart_on_this_fragment_succeeded(job: str) ->
 
 def test_darwin_converges_on_its_own_fragment_whatever_the_global_holds() -> None:
     cfg = darwin_config()
-    responses = darwin_host(cfg, vector_module.render_fragment(cfg, True), job="0" * 64)
+    responses = darwin_host(cfg, vector_module.render_fragment(cfg), job="0" * 64)
     responses.update(
         file_as(GLOBAL, "# graphyard's\n" + vector_module.render_global(cfg), group="wheel", mode="-rw-r-----")
     )

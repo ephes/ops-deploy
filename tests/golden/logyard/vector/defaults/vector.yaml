@@ -57,6 +57,17 @@ transforms:
       if container != "" && unit == "docker.service" {
         service = container
       }
+      # The service label value is bounded: a trailing "-<uuid>" or "@<uuid>"
+      # (transient units such as traefik-tx-<uuid> and
+      # traefik-tx-safe-restore@<uuid>) is cut off, and a value longer than 64
+      # characters or with other characters than letters, digits and
+      # @ . _ : + ( ) / \ - becomes "journald". SYSLOG_IDENTIFIER is set by
+      # the logging process itself, so this keeps a caller from creating
+      # arbitrary label values.
+      service = replace(service, r'[-@][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', "")
+      if !match(service, r'^[A-Za-z0-9@._:+()/\\-]{1,64}$') {
+        service = "journald"
+      }
 
       priority = to_string(.PRIORITY) ?? to_string(journal.PRIORITY) ?? ""
       level = "info"
@@ -105,6 +116,12 @@ transforms:
         found = parse_regex(message, r'^\[[^\]]+\] \[[0-9]+\] \[(?P<level>[A-Z]+)\] ') ?? {}
         body_level = get(names, [downcase(string(found.level) ?? "")]) ?? null
       }
+      if body_level == null {
+        # zap's console encoder (InfluxDB 2's startup lines on stderr):
+        # "2026-11-29T06:15:59.823883837Z<TAB>info<TAB>found existing boltdb file..."
+        found = parse_regex(message, r'^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(?:Z|[+-][0-9:]+)\t(?P<level>[A-Za-z]+)\t') ?? {}
+        body_level = get(names, [downcase(string(found.level) ?? "")]) ?? null
+      }
       if body_level == null && starts_with(strip_whitespace(message), "{") {
         body = object(parse_json(message) ?? {}) ?? {}
         if is_integer(body.level) {
@@ -133,6 +150,10 @@ transforms:
       }
       if is_string(body_level) {
         level = string(body_level) ?? level
+      }
+      # The level label value is one of eight names, whatever the line says.
+      if !includes(["emerg", "alert", "critical", "error", "warning", "notice", "info", "debug"], level) {
+        level = "info"
       }
 
       # Per-service floor: lines below it are not shipped (Loki's own query
@@ -177,28 +198,17 @@ sinks:
     endpoint: "http://127.0.0.1:3101"
     encoding:
       codec: json
-    # host/source_type/environment are Ansible-time constants (the remap below sets
-    # them from the same variables), so they are emitted as static literals rather
-    # than Vector templates. Values are unchanged; this only shrinks the set of
-    # fields subject to Vector's template confinement to the two genuinely
-    # per-event labels.
+    # A fixed set of five labels: host, source_type and environment are deploy-time
+    # constants; service and level are the only templated values, both bounded by
+    # the remap (a fixed list of eight levels; service at most 64 safe characters).
+    # Vector 0.58 and newer accept templated Loki label values without the
+    # unconfined-template opt-out, which is not set.
     labels:
       host: "macmini"
       source_type: "journald"
       environment: "prod"
       service: "{{ service }}"
       level: "{{ level }}"
-    # Vector 0.57 added template confinement: a templated value must have a literal
-    # static prefix or the sink is rejected at startup (exit 78/CONFIG). Loki label
-    # values cannot take a prefix without changing the label values themselves,
-    # which would break existing selectors and dashboards, so opt out explicitly.
-    # Remaining exposure is `service` and `level` only: `level` is a fixed enum
-    # produced by the remap, and `service` derives from the journald unit or
-    # SYSLOG_IDENTIFIER. These are Loki label values, not filesystem paths, so the
-    # path-traversal case the confinement guard targets does not apply here; the
-    # residual risk is label cardinality from a local process spoofing
-    # SYSLOG_IDENTIFIER.
-    dangerously_allow_unconfined_template_resolution: true
     remove_label_fields: false
     request:
       timeout_secs: 15

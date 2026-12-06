@@ -61,15 +61,10 @@ def test_ingress_route_is_golden(variant: str) -> None:
     assert_golden(GOLDEN / "ingress" / variant / "traefik-logyard.yml", route)
 
 
-# Whether the host's Vector supports label template confinement (None: not probed).
-VECTOR_VARIANTS: dict[str, bool | None] = {"defaults": None, "old-vector": False}
+def test_vector_fragment_is_golden() -> None:
+    fragment = vector.render_fragment(vector_config())
 
-
-@pytest.mark.parametrize("variant", sorted(VECTOR_VARIANTS))
-def test_vector_fragment_is_golden(variant: str) -> None:
-    fragment = vector.render_fragment(vector_config(), VECTOR_VARIANTS[variant])
-
-    assert_golden(GOLDEN / "vector" / variant / "vector.yaml", fragment)
+    assert_golden(GOLDEN / "vector" / "defaults" / "vector.yaml", fragment)
 
 
 def test_global_fragment_names_the_data_dir() -> None:

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from ops_deploy.services.logyard import vector
 from tests.logyard_fixtures import vector_config
@@ -30,6 +31,7 @@ SOURCES: list[dict[str, Any]] = [
     {"service": "postgresql", "paths": ["/var/log/postgresql/postgresql-17-main.log"], "kind": "postgres"},
     {"service": "fail2ban", "paths": ["/var/log/fail2ban.log"], "kind": "fail2ban"},
     {"service": "echoport-scheduler", "paths": ["/home/echoport/logs/scheduler.log"], "kind": "echoport"},
+    {"service": "mastodon-nginx-error", "paths": ["/var/log/mastodon-nginx/error.log"], "kind": "nginx"},
     {
         "service": "voxhelm",
         "paths": ["/private/var/log/voxhelm/voxhelm.log", "/private/var/log/voxhelm/voxhelm.err.log"],
@@ -42,9 +44,7 @@ IDS = {source["service"]: vector.source_id(source["service"]) for source in SOUR
 
 
 def fragment() -> str:
-    assert VECTOR is not None
-    version = subprocess.run([VECTOR, "--version"], capture_output=True, text=True, timeout=30, check=False).stdout
-    return vector.render_fragment(vector_config(files=SOURCES), vector.supports_confinement(version, True))
+    return vector.render_fragment(vector_config(files=SOURCES))
 
 
 def parse(service: str) -> str:
@@ -106,6 +106,7 @@ def clf(path: str, status: str = "404", router: str = "-", ms: int = 0) -> str:
 
 
 TRAEFIK = "traefik-access"
+NGINX = "mastodon-nginx-error"
 PG = "2026-11-19 17:57:04.249 CET [2964] app@db "
 CASES: list[dict[str, Any]] = [
     # Traefik JSON: what skips sampling.
@@ -443,6 +444,38 @@ CASES: list[dict[str, Any]] = [
         {"level": "error"},
     ),
     kept("plain lines", "echoport-scheduler", "  Deleted 'x' backup: x/1.tar.gz (rustfs)", {"level": "info"}),
+    # nginx error log: level from the bracket, no referrer, query values redacted.
+    kept(
+        "nginx upstream error",
+        NGINX,
+        "2026/12/04 06:04:22 [error] 3030894#3030894: *82175 connect() failed (111: Connection refused) while "
+        'connecting to upstream, client: 127.0.0.1, server: _, request: "GET /@x?token=s3cr3t-value HTTP/1.1", '
+        'upstream: "http://127.0.0.1:3000/@x?token=s3cr3t-value", host: "example.invalid", '
+        'referrer: "https://ref.example.invalid/path/abcdefghijkl"',
+        {
+            "level": "error",
+            "service": NGINX,
+            "source_type": "file",
+            "message": "2026/12/04 06:04:22 [error] 3030894#3030894: *82175 connect() failed (111: Connection "
+            "refused) while connecting to upstream, client: 127.0.0.1, server: _, request: "
+            '"GET /@x?REDACTED HTTP/1.1", upstream: "http://127.0.0.1:3000/@x?REDACTED", host: "example.invalid"',
+        },
+    ),
+    kept(
+        "nginx referrer with a quote inside",
+        NGINX,
+        '2026/12/04 06:04:22 [warn] 1#1: *1 x, client: ::1, referrer: "a" b abcdefghijkl"',
+        {"level": "warning", "message": "2026/12/04 06:04:22 [warn] 1#1: *1 x, client: ::1"},
+    ),
+    kept("nginx crit", NGINX, "2026/12/04 06:04:22 [crit] 1#1: *1 y", {"level": "critical"}),
+    kept("nginx emerg", NGINX, "2026/12/04 06:04:22 [emerg] 1#1: bind() failed", {"level": "emerg"}),
+    kept(
+        "nginx notice",
+        NGINX,
+        "2026/12/06 00:14:08 [notice] 1340165#1340165: signal process started",
+        {"level": "notice"},
+    ),
+    kept("nginx unparsed line", NGINX, "nginx: configuration file test is successful", {"level": "info"}),
     # Plain files, drop patterns, floors.
     dropped(
         "configured drop: heartbeats",
@@ -605,7 +638,7 @@ def test_files_only_fragment_validates(tmp_path: Path) -> None:
     """A Darwin producer: no journald source, transform or sink."""
 
     cfg = vector_config(journald=False, darwin={}, files=SOURCES[-2:])
-    text = vector.render_fragment(cfg, True)
+    text = vector.render_fragment(cfg)
     assert "journald_logs" not in text
     assert "normalize_logs" not in text
     (tmp_path / "data").mkdir()
@@ -620,3 +653,13 @@ def test_files_only_fragment_validates(tmp_path: Path) -> None:
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_parsers_define_the_level_table_only_where_they_use_it() -> None:
+    """VRL warns (E900, at every Vector start) about a variable a program never reads."""
+
+    remaps = yaml.safe_load(fragment())["transforms"]
+    for source in SOURCES:
+        program = remaps[parse(source["service"])]["source"]
+        uses = "get(names, " in program
+        assert ("names = {" in program) is uses, source["kind"]
