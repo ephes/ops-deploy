@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `marina_staging_backup.py.j2` (marina-staging, marina-production,
+  durchreiche-production): a backup also copies a hot rollback journal
+  (`<db>-journal`, left by a writer that died mid-transaction) after
+  `test -e`, so the local `sqlite3 .backup` rolls the cut-off transaction back
+  instead of archiving its pages. Only exit 1 with an empty stderr counts as
+  absent; a journal that exists but does not arrive, or a check the guard
+  refuses (or answers with a policy error) or that gets no answer, fails the
+  run. Takes
+  effect when a runner is registered again. The template is in
+  `render.FORKED` now. docs/services/echoport_runner.md.
+
 - logyard vector: the Loki sinks no longer set
   `dangerously_allow_unconfined_template_resolution`, so Vector no longer
   logs its SECURITY warning at every start. Vector 0.58 and newer accept the
