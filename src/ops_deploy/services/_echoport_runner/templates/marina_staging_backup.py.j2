@@ -7,8 +7,9 @@ staging server. Staging has no backup tools, no MinIO access - it's just
 a dumb target.
 
 Architecture:
-- Backup: Stop service via SSH, copy DB + WAL + SHM from staging via SCP,
-          run sqlite3 .backup locally, verify integrity, upload to MinIO
+- Backup: Stop service via SSH, copy DB + WAL + SHM (and a hot rollback
+          journal) from staging via SCP, run sqlite3 .backup locally (which
+          rolls such a journal back), verify integrity, upload to MinIO
 - Restore: Download from MinIO, verify checksum, copy to staging via SCP,
            atomic rename, fix ownership, restart service
 
@@ -499,6 +500,37 @@ def safe_extract_tarball(tarball_path: Path, extract_dir: Path) -> None:
         tar.extractall(extract_dir, members=safe_members)
 
 
+def _unexplained_stderr(text: str) -> str:
+    """stderr without OpenSSH's own `** ` warning lines (e.g. post-quantum kex)."""
+    return "\n".join(line for line in (text or "").splitlines() if line.strip() and not line.startswith("** "))
+
+
+def copy_rollback_journal(remote_host: str, remote_user: str, db_path: str, work_dir: Path) -> Optional[str]:
+    """Copy `<db>-journal` when it exists; None on success or when it is absent.
+
+    `test -e` answers 0 (present) or 1 (absent) and prints nothing. The pinned
+    key's guard also exits 1 when it refuses a command or cannot read its
+    policy, but then writes to stderr, so only an exit 1 with nothing on
+    stderr (beyond OpenSSH's `** ` warnings) counts as "absent". Anything
+    else, and a present journal that does not arrive, is an error: the run
+    must not pass with a database whose last transaction was cut off.
+    """
+    src = f"{db_path}-journal"
+    probe = ssh(remote_host, remote_user, f"test -e {shlex.quote(src)}", check=False)
+    if probe.returncode == 1 and not _unexplained_stderr(probe.stderr):
+        return None
+    if probe.returncode == 1:
+        return f"Cannot tell whether {src} exists: {_unexplained_stderr(probe.stderr)[:200]}"
+    if probe.returncode != 0:
+        return f"Cannot tell whether {src} exists: {(probe.stderr or '').strip()[:200] or f'exit code {probe.returncode}'}"
+    print(f"[WARN] hot rollback journal {src} found; copying it", file=sys.stderr)
+    try:
+        scp_from_remote(remote_host, remote_user, src, str(work_dir / "db.sqlite3-journal"))
+    except subprocess.CalledProcessError as e:
+        return f"Failed to copy rollback journal {src}: {(e.stderr or '').strip()[:200]}"
+    return None
+
+
 def backup(
     remote_host: str,
     remote_user: str,
@@ -516,7 +548,7 @@ def backup(
     1. Validate db_path and backup_files
     2. Validate paths (skip missing with info)
     3. Stop service for consistency
-    4. Copy database + WAL + SHM to macmini
+    4. Copy database + WAL + SHM (and a hot -journal) to macmini
     5. Run sqlite3 .backup locally
     6. Run PRAGMA integrity_check
     7. Copy backup_files via rsync
@@ -598,6 +630,16 @@ def backup(
                     return 1
                 # WAL/SHM may not exist, that's OK
                 print(f"[INFO] {src} not found, skipping", file=sys.stderr)
+
+        # A hot rollback journal (left by a writer that died mid-transaction)
+        # must come along: the local sqlite3 .backup below then rolls it back.
+        # Without it the copy may hold an unfinished transaction's pages.
+        journal_error = copy_rollback_journal(remote_host, remote_user, db_path, work_dir)
+        if journal_error:
+            emit_step("copy_database", "failure", journal_error)
+            emit_result(success=False, error=journal_error)
+            finish_stdout("failure", "Rollback journal copy failed")
+            return 1
 
         emit_step("copy_database", "success", "Database files copied")
 

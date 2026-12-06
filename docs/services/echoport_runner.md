@@ -61,8 +61,27 @@ moved on here after their registration moved to pyinfra (2026-11-09,
 restores onto a fresh install, below), and
 `villakunterbunt_staging_backup.py.j2` (2026-11-10: the restart of the
 staging services is armed before the first stop and tries every service,
-so a failed Django stop or start no longer leaves Next.js down). The copies
-in ops-deploy are the ones used for deployment.
+so a failed Django stop or start no longer leaves Next.js down), and
+`marina_staging_backup.py.j2` (2026-12-06, below). The copies in ops-deploy
+are the ones used for deployment.
+
+### A hot rollback journal in the marina template
+
+Every runner on `marina_staging_backup.py.j2` (marina-staging,
+marina-production, durchreiche-production) backs up a database in SQLite's
+rollback-journal mode with the unit stopped. A writer that died in the middle
+of a transaction leaves `<db>-journal`, and the database file may already
+hold that transaction's pages. After the copy of `<db>` (and `-wal`/`-shm`)
+the backup asks `test -e <db>-journal`: exit 0 copies the journal next to the
+copy, so the local `sqlite3 .backup` rolls the transaction back; exit 1
+with nothing on stderr (OpenSSH's own `** ` warning lines aside) means there
+is none. The pinned guard also exits 1 when it refuses a command or cannot
+read its policy, but says so on stderr: that, any other answer, or a journal
+that does not arrive fails the run (the unit is started again as before). The restore does not handle a
+journal: it still removes only `-wal`/`-shm` (the pinned guard's `rm` rule),
+so a live restore over a database that has a hot journal is unsafe.
+`tests/test_echoport_runner_rollback_journal.py` runs the rendered script
+against a fake host with a database caught mid-transaction.
 `render.render_runner(template, variables)` renders one as Ansible's
 `template` module did (`trim_blocks`, the final newline restored,
 `StrictUndefined`), reproducing its `to_json`, `bool` and
