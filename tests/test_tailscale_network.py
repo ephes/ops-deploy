@@ -239,7 +239,9 @@ def _health_log(**overrides: int) -> dict[str, int]:
     return log
 
 
-def _nvme_exporter(tmp_path: Path, reports: dict[str, Any], *, required: bool = True) -> dict[str, Any]:
+def _nvme_exporter(
+    tmp_path: Path, reports: dict[str, Any], *, required: bool = True, **overrides: Any
+) -> dict[str, Any]:
     """The rendered collector's namespace, reading ``reports`` through a fake smartctl."""
 
     fixtures = tmp_path / "reports.json"
@@ -256,7 +258,9 @@ def _nvme_exporter(tmp_path: Path, reports: dict[str, Any], *, required: bool = 
         "    print('Smartctl open device: ' + device + ' failed: No such device', file=sys.stderr)\n"
         "    sys.exit(2)\n"
         "print(json.dumps(reports[device]))\n"
-        "sys.exit(8 if reports[device].get('smart_status', {}).get('passed') is False else 0)\n"
+        "status = reports[device].get('smart_status')\n"
+        "failed = isinstance(status, dict) and status.get('passed') is False\n"
+        "sys.exit(reports[device].get('exit', 8 if failed else 0))\n"
     )
     fake.chmod(0o755)
     # Stands in for ``systemd-run --scope``: records its options, then becomes the reader.
@@ -285,8 +289,13 @@ def _nvme_exporter(tmp_path: Path, reports: dict[str, Any], *, required: bool = 
     cfg = TailscaleMetricsConfig(
         smartctl_bin=str(fake),
         systemd_run_bin=str(launcher),
-        nvme_devices=("/dev/nvme0", "/dev/nvme1"),
-        require_nvme_healthy=required,
+        **(
+            overrides
+            or dict(
+                nvme_devices=("/dev/nvme0", "/dev/nvme1"),
+                require_nvme_healthy=required,
+            )
+        ),
     )
     namespace: dict[str, Any] = {"__name__": "tailscale_exporter_under_test"}
     exec(compile(render(cfg, "tailscale_metrics_exporter.py"), "exporter", "exec"), namespace)
@@ -697,3 +706,191 @@ def test_a_legacy_file_that_is_not_utf8_refuses_cleanly(monkeypatch: pytest.Monk
     monkeypatch.setattr(module, "probe", lambda *args, **kwargs: answer)
     with pytest.raises(DeployError, match="as UTF-8 text; nothing was changed"):
         module._read(LEGACY)
+
+
+def _ata_report(passed: bool = True, **raw: int) -> dict[str, Any]:
+    values = dict(reallocated=21, reported_uncorrect=7, current_pending=0, offline_uncorrectable=0, udma_crc_errors=0)
+    values.update(raw)
+    ids = dict(
+        reallocated=5, reported_uncorrect=187, current_pending=197, offline_uncorrectable=198, udma_crc_errors=199
+    )
+    table = [{"id": 9, "name": "Power_On_Hours", "raw": {"value": 83085}}]
+    table += [{"id": ids[key], "name": key, "raw": {"value": value}} for key, value in values.items()]
+    return {"smart_status": {"passed": passed}, "ata_smart_attributes": {"table": table}}
+
+
+ATA_DISKS = (
+    dict(name="sda", device="/dev/disk/by-id/ata-Micron_A", max_reallocated=7),
+    dict(name="sdb", device="/dev/disk/by-id/ata-Micron_B", max_reallocated=21, max_reported_uncorrect=7),
+)
+
+
+def test_ata_probe_accepts_the_baseline_and_reads_through_a_scope(tmp_path: Path) -> None:
+    ns = _nvme_exporter(
+        tmp_path,
+        {
+            "/dev/disk/by-id/ata-Micron_A": _ata_report(reallocated=7, reported_uncorrect=0),
+            "/dev/disk/by-id/ata-Micron_B": _ata_report(),
+        },
+        ata_devices=ATA_DISKS,
+        require_ata_healthy=True,
+    )
+    healthy, devices, detail = ns["probe_ata"]()
+    assert (healthy, detail) == (True, "")
+    assert devices[1] == dict(
+        ATA_DISKS[1],
+        healthy=True,
+        error="",
+        problems=[],
+        smart_passed=True,
+        reallocated=21,
+        reported_uncorrect=7,
+        current_pending=0,
+        offline_uncorrectable=0,
+        udma_crc_errors=0,
+    )
+    scopes = sorted((tmp_path / "scopes.log").read_text().splitlines())
+    assert scopes[0] == (
+        "--scope --quiet --collect --unit=tailscale-metrics-sat-sda --description=Tailscale metrics ATA health read sda"
+        f" | {tmp_path / 'smartctl'} -j -H -A -d sat /dev/disk/by-id/ata-Micron_A"
+    )
+
+
+@pytest.mark.parametrize(
+    ("report", "problem"),
+    [
+        (_ata_report(reported_uncorrect=8), "sdb: reported_uncorrect=8 > 7"),
+        (_ata_report(reallocated=22), "sdb: reallocated=22 > 21"),
+        (_ata_report(current_pending=1), "sdb: current_pending=1"),
+        (_ata_report(passed=False), "sdb: SMART overall assessment failed"),
+        ({"smart_status": {"passed": True}}, "sdb: no ATA SMART attributes"),
+        ({"smart_status": {"passed": True}, "ata_smart_attributes": {"table": []}}, "lack reallocated"),
+        (
+            {
+                "smart_status": {"passed": True},
+                "ata_smart_attributes": {"table": _ata_report()["ata_smart_attributes"]["table"][:3]},
+            },
+            "lack current_pending, offline_uncorrectable",
+        ),
+        (
+            {"smart_status": {"passed": True}, "ata_smart_attributes": {"table": [{"id": 5, "raw": "21"}]}},
+            "lack reallocated",
+        ),
+        ({"smart_status": "yes", "ata_smart_attributes": []}, "sdb: no ATA SMART attributes"),
+        (
+            {
+                "smart_status": {"passed": True},
+                "ata_smart_attributes": {"table": [{"id": [5], "raw": {"value": 1}}, {"id": {"x": 1}}]},
+            },
+            "sdb: ATA SMART attributes lack reallocated",
+        ),
+        (dict(_ata_report(), exit=4), "sdb: smartctl could not read the disk (exit 4)"),
+    ],
+)
+def test_ata_probe_fails_on_increase_or_unreadable(tmp_path: Path, report: dict[str, Any], problem: str) -> None:
+    ns = _nvme_exporter(
+        tmp_path,
+        {
+            "/dev/disk/by-id/ata-Micron_A": _ata_report(reallocated=7, reported_uncorrect=0),
+            "/dev/disk/by-id/ata-Micron_B": report,
+        },
+        ata_devices=ATA_DISKS,
+    )
+    healthy, devices, detail = ns["probe_ata"]()
+    assert healthy is False
+    assert problem in detail
+    assert [entry["healthy"] for entry in devices] == [True, False]
+
+
+def test_without_ata_devices_the_summary_stays_neutral() -> None:
+    namespace: dict[str, Any] = {"__name__": "tailscale_exporter_under_test"}
+    exec(compile(render(TailscaleMetricsConfig(), "tailscale_metrics_exporter.py"), "exporter", "exec"), namespace)
+    assert namespace["probe_ata"]() == (None, [], "no ATA devices configured")
+    assert namespace["mdraid_consistency"]([]) == (None, "mdraid consistency not evaluated")
+
+
+def _mdraid_exporter(tmp_path: Path, counts: dict[str, str | None]) -> dict[str, Any]:
+    mdstat = tmp_path / "mdstat"
+    lines = ["Personalities : [raid1]"]
+    for name in counts:
+        lines += [f"{name} : active raid1 sdb1[0] sda1[1]", "      1024 blocks super 1.2 [2/2] [UU]", ""]
+    mdstat.write_text("\n".join(lines) + "\n")
+    for name, count in counts.items():
+        md = tmp_path / "sys" / name / "md"
+        md.mkdir(parents=True)
+        (md / "sync_action").write_text("idle\n")
+        (md / "last_sync_action").write_text("check\n")
+        if count is not None:
+            (md / "mismatch_cnt").write_text(count + "\n")
+    cfg = TailscaleMetricsConfig(
+        mdstat_path=str(mdstat),
+        mdraid_sysfs_root=str(tmp_path / "sys"),
+        require_mdraid_healthy=True,
+        require_mdraid_consistent=True,
+        mdraid_mismatch_max={"md2": 5376},
+    )
+    namespace: dict[str, Any] = {"__name__": "tailscale_exporter_under_test"}
+    exec(compile(render(cfg, "tailscale_metrics_exporter.py"), "exporter", "exec"), namespace)
+    return namespace
+
+
+def test_mdraid_mismatch_count_within_limits_is_consistent(tmp_path: Path) -> None:
+    ns = _mdraid_exporter(tmp_path, {"md0": "0", "md2": "5376"})
+    healthy, arrays, _ = ns["probe_mdraid"]()
+    assert healthy is True
+    assert arrays[1]["mismatch_cnt"] == 5376
+    assert arrays[1]["last_sync_action"] == "check"
+    assert ns["mdraid_consistency"](arrays) == (True, "")
+
+
+@pytest.mark.parametrize(
+    ("counts", "problem"),
+    [
+        ({"md0": "128", "md2": "0"}, "md0: mismatch_cnt 128 > 0"),
+        ({"md0": "0", "md2": "5504"}, "md2: mismatch_cnt 5504 > 5376"),
+        ({"md0": None, "md2": "0"}, "md0: mismatch_cnt unreadable"),
+    ],
+)
+def test_mdraid_mismatch_above_limit_or_unreadable_fails(
+    tmp_path: Path, counts: dict[str, str | None], problem: str
+) -> None:
+    ns = _mdraid_exporter(tmp_path, counts)
+    _, arrays, _ = ns["probe_mdraid"]()
+    assert ns["mdraid_consistency"](arrays) == (False, problem)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        dict(require_mdraid_consistent=True),
+        dict(require_mdraid_healthy=True, mdraid_mismatch_max={"md/2": 1}),
+        dict(require_mdraid_healthy=True, mdraid_mismatch_max={"md2": -1}),
+        dict(require_ata_healthy=True),
+        dict(ata_devices=(dict(name="sda", device="/dev/nvme0"),)),
+        dict(ata_devices=(dict(name="sda", device="/dev/sda"), dict(name="sda", device="/dev/sdb"))),
+    ],
+)
+def test_consistency_and_ata_admission(values: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        TailscaleMetricsConfig(**values)
+
+
+def test_consistency_and_ata_rules_are_warnings_after_the_nvme_rule() -> None:
+    target = TailscaleNyxmonTarget(
+        hostname="owned",
+        url="http://192.0.2.20:9107/.well-known/tailscale",
+        require_mdraid_healthy=True,
+        require_nvme_healthy=True,
+        require_mdraid_consistent=True,
+        require_ata_healthy=True,
+    )
+    data = check_row(target, SecretStr("synthetic-only"))["data"]
+    assert isinstance(data, dict)
+    paths = [check["path"] for check in data["checks"]]
+    assert paths[1:5] == [
+        "$.summary.mdraid_healthy",
+        "$.summary.nvme_healthy",
+        "$.summary.mdraid_consistent",
+        "$.summary.ata_healthy",
+    ]
+    assert data["checks"][3]["severity"] == data["checks"][4]["severity"] == "warning"

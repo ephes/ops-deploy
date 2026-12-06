@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- tailscale metrics: optional mdraid scrub consistency
+  (`require_mdraid_consistent`, per-array `mdraid_mismatch_max`) and SATA
+  SMART health (`ata_devices` with per-disk `max_reallocated` /
+  `max_reported_uncorrect` baselines, `require_ata_healthy`). Each array
+  reports `mismatch_cnt`, `sync_action` and `last_sync_action`; the Nyxmon
+  target gets one warning rule each (`$.summary.mdraid_consistent`,
+  `$.summary.ata_healthy`). Off by default; the NVMe reads now share one
+  `read_smart` helper with the ATA reads (same scopes, deadline and kill
+  policy, unchanged unit names).
+
 - homeassistant: the pinned GPS Timeline 0.1.0-beta.3 is installed with a
   local fix (`GPS_TIMELINE_PATCHES`, keyed by the archive's sha256): entries
   with an unset places/activity entity no longer make every entity registry

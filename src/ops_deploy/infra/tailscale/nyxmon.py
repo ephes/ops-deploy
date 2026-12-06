@@ -32,6 +32,10 @@ class TailscaleNyxmonTarget(RoleConfig):
     require_default_ipv4_route: bool = False
     require_mdraid_healthy: bool = False
     require_nvme_healthy: bool = False
+    # Warning rules: mdraid scrub mismatches above their limit, and SATA SMART
+    # (failed assessment, pending sectors, reallocations/uncorrectables above baseline).
+    require_mdraid_consistent: bool = False
+    require_ata_healthy: bool = False
     # The endpoint's watched_peers: one critical and one warning rule each.
     watched_peers: tuple[str, ...] = ()
 
@@ -74,6 +78,9 @@ def check_row(target: TailscaleNyxmonTarget, credential: SecretStr) -> dict[str,
         if getattr(target, "require_" + field):
             key = field + "_present" if field == "default_ipv4_route" else field
             checks.append(dict(path="$.summary." + key, op="==", value=True, severity="critical"))
+    for field in ("mdraid_consistent", "ata_healthy"):
+        if getattr(target, "require_" + field):
+            checks.append(dict(path="$.summary." + field, op="==", value=True, severity="warning"))
     checks += [
         dict(path="$.summary.key_expiry_critical_ok", op="==", value=True, severity="critical"),
         dict(path="$.summary.key_expiry_warning_ok", op="==", value=True, severity="warning"),

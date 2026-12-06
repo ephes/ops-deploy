@@ -125,7 +125,7 @@ def deploy_tailscale_metrics(cfg: TailscaleMetricsConfig, credential: SecretStr)
         verify_probe("test -x " + shlex.quote(cfg.ip_bin), name="Native configured route probe")
     admit_paths(paths)
     prerequisites(cfg.packages)
-    if cfg.nvme_devices:
+    if cfg.nvme_devices or cfg.ata_devices:
         prerequisites(("smartmontools",))
         verify_probe("test -x " + shlex.quote(cfg.smartctl_bin), name="Native NVMe health reader")
         verify_probe("test -x " + shlex.quote(cfg.systemd_run_bin), name="Native NVMe reader scope launcher")

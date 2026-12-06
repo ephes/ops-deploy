@@ -24,6 +24,18 @@ SMARTCTL_BIN = "/usr/sbin/smartctl"
 SYSTEMD_RUN_BIN = "/usr/bin/systemd-run"
 NVME_DEVICES = []
 REQUIRE_NVME_HEALTHY = False
+MDRAID_SYSFS_ROOT = "/sys/block"
+REQUIRE_MDRAID_CONSISTENT = False
+MDRAID_MISMATCH_MAX = {}
+ATA_DEVICES = []
+REQUIRE_ATA_HEALTHY = False
+ATA_ATTRIBUTES = {
+    5: "reallocated",
+    187: "reported_uncorrect",
+    197: "current_pending",
+    198: "offline_uncorrectable",
+    199: "udma_crc_errors",
+}
 NVME_FIELDS = (
     "critical_warning",
     "temperature",
@@ -149,6 +161,46 @@ def probe_default_ipv4_route() -> tuple[bool, str]:
     return True, route
 
 
+def md_sysfs(name: str) -> dict[str, Any]:
+    """mismatch_cnt and sync state of one array (null where sysfs has none)."""
+    values: dict[str, Any] = {}
+    for key in ("mismatch_cnt", "sync_action", "last_sync_action"):
+        try:
+            with open(f"{MDRAID_SYSFS_ROOT}/{name}/md/{key}", encoding="utf-8") as handle:
+                raw = handle.read().strip()
+        except OSError:
+            raw = None
+        if key == "mismatch_cnt":
+            values[key] = int(raw) if raw is not None and raw.isdigit() else None
+        else:
+            values[key] = raw
+    return values
+
+
+def mdraid_consistency(arrays: list[dict[str, Any]]) -> tuple[bool | None, str]:
+    """Each array's mismatch_cnt (from its last check/repair) against its limit.
+
+    md resets the counter when a check starts, so the value is the number of
+    512-byte sectors the last (or running) check found different. Arrays
+    without a limit allow 0; a missing counter on a mirror is a failure.
+    """
+    if not REQUIRE_MDRAID_CONSISTENT:
+        return None, "mdraid consistency not evaluated"
+    problems = []
+    for array in arrays:
+        count = array.get("mismatch_cnt")
+        if array["level"] in {"raid0", "linear"}:
+            continue
+        limit = MDRAID_MISMATCH_MAX.get(array["name"], 0)
+        if count is None:
+            problems.append(f"{array['name']}: mismatch_cnt unreadable")
+        elif count > limit:
+            problems.append(f"{array['name']}: mismatch_cnt {count} > {limit}")
+    if not arrays:
+        problems.append("no active mdraid arrays")
+    return not problems, "; ".join(problems)
+
+
 def probe_mdraid() -> tuple[bool | None, list[dict[str, Any]], str]:
     if not REQUIRE_MDRAID_HEALTHY:
         return None, [], "mdraid health not evaluated"
@@ -180,6 +232,7 @@ def probe_mdraid() -> tuple[bool | None, list[dict[str, Any]], str]:
                 "level": level,
                 "status": f"[{status}]" if status else None,
                 "healthy": "_" not in status if status else level in {"raid0", "linear"},
+                **md_sysfs(match.group(1)),
             }
         )
 
@@ -228,10 +281,13 @@ def parse_nvme_report(entry: dict[str, Any], stdout: str, stderr: str, returncod
     entry["healthy"] = values["critical_warning"] == 0 and values["media_errors"] == 0
 
 
-def probe_nvme() -> tuple[bool | None, list[dict[str, Any]], str]:
-    if not NVME_DEVICES:
-        return None, [], "no NVMe devices configured"
-    devices = [nvme_entry(device) for device in NVME_DEVICES]
+def read_smart(devices: list[dict[str, Any]], driver: str, label: str) -> None:
+    """Read every device with ``smartctl -j -H -A -d <driver>`` in parallel.
+
+    Fills ``error`` on a device that could not be read and hands each answer
+    to its parser (``parse_nvme_report`` or ``parse_ata_report``).
+    """
+    parse = parse_nvme_report if driver == "nvme" else parse_ata_report
     running: list[tuple[dict[str, Any], subprocess.Popen[str]]] = []
     for entry in devices:
         try:
@@ -246,14 +302,14 @@ def probe_nvme() -> tuple[bool | None, list[dict[str, Any]], str]:
                     "--scope",
                     "--quiet",
                     "--collect",
-                    "--unit=tailscale-metrics-nvme-" + entry["name"],
-                    "--description=Tailscale metrics NVMe health read " + entry["name"],
+                    f"--unit=tailscale-metrics-{driver}-" + entry["name"],
+                    f"--description=Tailscale metrics {label} health read " + entry["name"],
                     SMARTCTL_BIN,
                     "-j",
                     "-H",
                     "-A",
                     "-d",
-                    "nvme",
+                    driver,
                     entry["device"],
                 ],
                 stdin=subprocess.DEVNULL,
@@ -270,16 +326,23 @@ def probe_nvme() -> tuple[bool | None, list[dict[str, Any]], str]:
     for entry, child in running:
         try:
             # Half a second at least to collect an answer that is already there
-            # (at most 4 s more for eight controllers past the deadline).
+            # (at most 4 s more for eight devices past the deadline).
             stdout, stderr = child.communicate(timeout=max(0.5, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
-            # A controller stuck in an admin command can leave smartctl in
-            # uninterruptible I/O: kill it, but never wait for it to exit, so
-            # the report (with this disk unhealthy) is still written.
+            # A disk stuck in a command can leave smartctl in uninterruptible
+            # I/O: kill it, but never wait for it to exit, so the report (with
+            # this disk unhealthy) is still written.
             child.kill()
             entry["error"] = f"smartctl did not answer within {NVME_DEADLINE_SECONDS} seconds"
             continue
-        parse_nvme_report(entry, stdout, stderr, child.returncode)
+        parse(entry, stdout, stderr, child.returncode)
+
+
+def probe_nvme() -> tuple[bool | None, list[dict[str, Any]], str]:
+    if not NVME_DEVICES:
+        return None, [], "no NVMe devices configured"
+    devices = [nvme_entry(device) for device in NVME_DEVICES]
+    read_smart(devices, "nvme", "NVMe")
     problems = []
     for entry in devices:
         if entry["error"]:
@@ -291,12 +354,83 @@ def probe_nvme() -> tuple[bool | None, list[dict[str, Any]], str]:
     return not problems, devices, "; ".join(problems)
 
 
+def parse_ata_report(entry: dict[str, Any], stdout: str, stderr: str, returncode: int) -> None:
+    """Fill ``entry`` from one ``smartctl -j -H -A -d sat`` answer.
+
+    Healthy: the overall SMART assessment passed, no pending or offline
+    uncorrectable sector, and reallocated / reported-uncorrectable counts
+    within the disk's configured baseline (an increase fails).
+    """
+    if returncode & 0b111:
+        # smartctl's exit status is a bit mask; bits 0-2 mean the command line,
+        # the device open or a SMART command / checksum failed: no trustworthy
+        # values. Bits 3-7 (failing assessment, logged errors) still carry a report.
+        entry["error"] = stderr.strip()[:200] or f"smartctl could not read the disk (exit {returncode})"
+        return
+    try:
+        report = json.loads(stdout or "{}")
+    except json.JSONDecodeError:
+        report = {}
+    if not isinstance(report, dict):
+        report = {}
+    attributes = report.get("ata_smart_attributes")
+    table = attributes.get("table") if isinstance(attributes, dict) else None
+    status = report.get("smart_status")
+    passed = status.get("passed") if isinstance(status, dict) else None
+    if not isinstance(table, list) or type(passed) is not bool:
+        entry["error"] = stderr.strip()[:200] or f"no ATA SMART attributes (smartctl exit {returncode})"
+        return
+    raw: dict[str, int] = {}
+    for row in table:
+        ident = row.get("id") if isinstance(row, dict) else None
+        if type(ident) is not int or ident not in ATA_ATTRIBUTES:
+            continue
+        cell = row.get("raw")
+        value = cell.get("value") if isinstance(cell, dict) else None
+        if type(value) is int:
+            raw[ATA_ATTRIBUTES[ident]] = value
+    required = ("reallocated", "reported_uncorrect", "current_pending", "offline_uncorrectable")
+    missing = [key for key in required if key not in raw]
+    if missing:
+        entry["error"] = "ATA SMART attributes lack " + ", ".join(missing)
+        return
+    entry.update({key: raw.get(key) for key in ATA_ATTRIBUTES.values()})
+    entry["smart_passed"] = passed
+    problems = []
+    if not passed:
+        problems.append("SMART overall assessment failed")
+    for key in ("reallocated", "reported_uncorrect"):
+        if raw[key] > entry["max_" + key]:
+            problems.append(f"{key}={raw[key]} > {entry['max_' + key]}")
+    for key in ("current_pending", "offline_uncorrectable"):
+        if raw[key]:
+            problems.append(f"{key}={raw[key]}")
+    entry["problems"] = problems
+    entry["healthy"] = not problems
+
+
+def probe_ata() -> tuple[bool | None, list[dict[str, Any]], str]:
+    if not ATA_DEVICES:
+        return None, [], "no ATA devices configured"
+    devices = [dict(disk, healthy=False, error="") for disk in ATA_DEVICES]
+    read_smart(devices, "sat", "ATA")
+    problems = []
+    for entry in devices:
+        if entry["error"]:
+            problems.append(f"{entry['name']}: {entry['error']}")
+        elif not entry["healthy"]:
+            problems.append(f"{entry['name']}: " + ", ".join(entry["problems"]))
+    return not problems, devices, "; ".join(problems)
+
+
 def main() -> int:
     now = datetime.now(timezone.utc)
     status_rc, status, stderr = run_status()
     default_ipv4_route_present, default_ipv4_route_detail = probe_default_ipv4_route()
     mdraid_healthy, mdraid_arrays, mdraid_detail = probe_mdraid()
     nvme_healthy, nvme_devices, nvme_detail = probe_nvme()
+    mdraid_consistent, mdraid_consistency_detail = mdraid_consistency(mdraid_arrays)
+    ata_healthy, ata_devices, ata_detail = probe_ata()
     self_node = status.get("Self") or {}
     key_expiry = self_node.get("KeyExpiry")
     key_expiry_dt = parse_tailscale_time(key_expiry)
@@ -369,6 +503,15 @@ def main() -> int:
             "nvme_detail": nvme_detail,
             "nvme_devices": nvme_devices,
             "nvme_by_name": {entry["name"]: entry for entry in nvme_devices},
+            "mdraid_consistency_required": REQUIRE_MDRAID_CONSISTENT,
+            "mdraid_mismatch_max": MDRAID_MISMATCH_MAX,
+            "mdraid_consistent": mdraid_consistent,
+            "mdraid_consistency_detail": mdraid_consistency_detail,
+            "ata_required": REQUIRE_ATA_HEALTHY,
+            "ata_healthy": ata_healthy,
+            "ata_detail": ata_detail,
+            "ata_devices": ata_devices,
+            "ata_by_name": {entry["name"]: entry for entry in ata_devices},
         },
         "thresholds": {
             "warning_days": WARNING_DAYS,
@@ -382,6 +525,8 @@ def main() -> int:
             "default_ipv4_route_present": default_ipv4_route_present,
             "mdraid_healthy": mdraid_healthy,
             "nvme_healthy": nvme_healthy,
+            "mdraid_consistent": mdraid_consistent,
+            "ata_healthy": ata_healthy,
             "key_expiry_disabled": key_expiry_disabled,
             "key_expiry_present": key_expiry_dt is not None,
             "key_expired": expired,

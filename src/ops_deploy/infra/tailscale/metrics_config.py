@@ -7,8 +7,28 @@ import re
 
 from pydantic import Field, StrictBool, StrictInt, model_validator
 
-from ops_deploy.base._common import AbsolutePath
+from ops_deploy.base._common import AbsolutePath, RoleConfig
 from ops_deploy.services.fractal_monitoring.config import EndpointConfig
+
+
+class AtaDisk(RoleConfig):
+    """One SATA disk whose SMART attributes the collector reads (``smartctl -d sat``).
+
+    The two maxima are the disk's accepted baseline: a count above it (a new
+    reallocated block or a new uncorrectable read) turns the disk unhealthy
+    until the baseline is raised or the disk replaced.
+    """
+
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$")
+    device: AbsolutePath
+    max_reallocated: StrictInt = Field(default=0, ge=0)
+    max_reported_uncorrect: StrictInt = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def _device(self) -> AtaDisk:
+        if not re.fullmatch(r"/dev/(sd[a-z]+|disk/by-id/[A-Za-z0-9_.:-]+)", self.device):
+            raise ValueError("ATA devices are /dev/sdX or /dev/disk/by-id/<id> paths")
+        return self
 
 
 class TailscaleMetricsConfig(EndpointConfig):
@@ -43,6 +63,15 @@ class TailscaleMetricsConfig(EndpointConfig):
     systemd_run_bin: AbsolutePath = "/usr/bin/systemd-run"
     nvme_devices: tuple[AbsolutePath, ...] = ()
     require_nvme_healthy: StrictBool = False
+    # mdraid scrub result: each array's mismatch_cnt (sectors the last
+    # check/repair found different) must stay at or below its limit here
+    # (0 for arrays not listed). Needs require_mdraid_healthy.
+    mdraid_sysfs_root: AbsolutePath = "/sys/block"
+    require_mdraid_consistent: StrictBool = False
+    mdraid_mismatch_max: dict[str, StrictInt] = Field(default_factory=dict)
+    # SATA disks (smartctl -d sat), read like the NVMe controllers.
+    ata_devices: tuple[AtaDisk, ...] = ()
+    require_ata_healthy: StrictBool = False
     warning_days: StrictInt = 3
     critical_days: StrictInt = 1
     # Other tailnet devices whose node-key expiry this host reports from its
@@ -90,4 +119,18 @@ class TailscaleMetricsConfig(EndpointConfig):
             raise ValueError("NVMe devices must be unique")
         if self.require_nvme_healthy and not self.nvme_devices:
             raise ValueError("required NVMe health needs its explicit devices")
+        if self.require_mdraid_consistent and not self.require_mdraid_healthy:
+            raise ValueError("mdraid consistency needs require_mdraid_healthy")
+        if any(
+            not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or value < 0 for name, value in self.mdraid_mismatch_max.items()
+        ):
+            raise ValueError("mdraid mismatch limits are non-negative, per valid array name")
+        if len(self.ata_devices) > 8:
+            raise ValueError("at most eight ATA devices (they share one 25 s collector deadline)")
+        if len({d.name for d in self.ata_devices}) != len(self.ata_devices) or len(
+            {d.device for d in self.ata_devices}
+        ) != len(self.ata_devices):
+            raise ValueError("ATA device names and paths must be unique")
+        if self.require_ata_healthy and not self.ata_devices:
+            raise ValueError("required ATA health needs its explicit devices")
         return self
