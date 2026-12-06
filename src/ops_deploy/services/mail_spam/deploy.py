@@ -33,6 +33,20 @@ CONTROLLER = (Path(__file__).parent / "files" / "mail_spam_controller.py").read_
 PASSWORD_MARKER = "__OPS_DEPLOY_STABLE_CONTROLLER_PASSWORD__"
 
 
+# The local.d files written on every deploy (redis.conf and classifier-bayes.conf only with Redis).
+LOCAL_FILES = (
+    "options.inc",
+    "external_relay.conf",
+    "settings.conf",
+    "worker-normal.inc",
+    "worker-proxy.inc",
+    "actions.conf",
+    "greylist.conf",
+    "milter_headers.conf",
+    "neural.conf",
+)
+
+
 def controller_command(mode: str) -> str:
     if mode not in {"check", "apply"}:
         raise ValueError("invalid Rspamd controller action")
@@ -209,16 +223,7 @@ def deploy_mail_spam(cfg: MailSpamConfig, secrets: SecretValues) -> None:
             mode=mode,
         )
 
-    for name in (
-        "options.inc",
-        "external_relay.conf",
-        "settings.conf",
-        "worker-normal.inc",
-        "worker-proxy.inc",
-        "actions.conf",
-        "greylist.conf",
-        "milter_headers.conf",
-    ):
+    for name in LOCAL_FILES:
         rspamd_inputs.append(
             put("local.d/" + name + ".j2", cfg.local_config_path + "/" + name, secret=name == "settings.conf")
         )

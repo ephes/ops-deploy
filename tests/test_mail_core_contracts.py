@@ -11,11 +11,14 @@ from pyinfra.api import deploy
 from pyinfra.api.operation import OperationMeta
 
 from ops_deploy.core.config import ConfigValidationError
+from ops_deploy.core.secrets import SecretRef, SecretValues
 from ops_deploy.services.mail_backend import MailBackendConfig
 from ops_deploy.services.mail_backend.config import DomainAlias
 from ops_deploy.services.mail_backend.deploy import _catalog
 from ops_deploy.services.mail_spam import MailSpamConfig
 from ops_deploy.services.mail_spam.config import MonitoringProbe
+from ops_deploy.services.mail_spam.deploy import LOCAL_FILES
+from ops_deploy.services.mail_spam.render import render_role
 from ops_deploy.testing import run_deploy_fake
 
 
@@ -36,6 +39,16 @@ def test_spam_probe_source_inside_local_or_relay_networks_refuses(source: str) -
 def test_spam_probe_external_source_is_admitted() -> None:
     config = MailSpamConfig(monitoring_probe=probe("100.64.0.10"), local_addrs_extra=("100.64.0.9/32",))
     assert config.monitoring_probe is not None
+
+
+def test_neural_is_off_unless_enabled() -> None:
+    secrets = SecretValues(SecretRef("mail-secrets.yml"), {"redis_password": ""})
+    assert "neural.conf" in LOCAL_FILES
+    assert MailSpamConfig().neural_enabled is False
+    lines = render_role("local.d/neural.conf.j2", MailSpamConfig(), secrets).splitlines()
+    assert [line for line in lines if line and not line.startswith("#")] == ["enabled = false;"]
+    enabled = render_role("local.d/neural.conf.j2", MailSpamConfig(neural_enabled=True), secrets)
+    assert "enabled = true;" in enabled.splitlines()
 
 
 def test_legacy_domain_alias_needs_hosted_alias_domain() -> None:

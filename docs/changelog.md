@@ -31,6 +31,31 @@
   `vector.service` starts; on Darwin all three run the configured
   `binary_path` (default `/opt/homebrew/bin/vector`).
 
+- obs_daily: swap levels (`host.memory_swap_free_bytes`, `_used_bytes`,
+  `_total_bytes`) are no longer metric deviations; a full swap of cold pages
+  costs nothing (macmini, obs-2026-11-27-1) and macOS sizes its swap files with
+  use. The pack judges swap by the swap-in rate instead:
+  `host.memory_swapped_in_bytes_per_second`, derived per host from hourly
+  maxima of `host.memory_swapped_in_bytes_total`, as the day's mean and its
+  busiest hour against the host's own 14 days. Only a rise at or above the new
+  `swap_in_floor_bytes_per_second` (262,144 B/s, 64 pages a second) is
+  reported; counter gaps over 90 minutes are left out. The next deploy rewrites the pack script and its config.
+- logyard vector: traefik file sources take `websocket_routes` (`{router,
+  path}`, default none). On those endpoints an HTTP/1.1 `GET` with status 0
+  (Traefik's log line for a closed WebSocket) ships at level `info` instead of
+  `error`; status 0 on any other router, path, method or protocol, and a
+  missing or unreadable status, stays an error. With routes, the common log
+  format's literal status `0` parses (it was an unparsed line before), and a
+  `min_level` above `info` is refused (it would drop those lines). Without routes the rendered fragment is unchanged (obs-2026-11-29-1:
+  an open OpenClaw tab produced about 2,900 error lines a day).
+- mail_spam: `local.d/neural.conf` turns the neural module off
+  (`neural_enabled`, default `false`). With the default training thresholds a
+  low-volume host never trains a network, so the module contributed nothing and
+  logged about 750 warnings a day (obs-2026-11-27-4). Its Redis keys stay. A
+  host with a trained network loses its `NEURAL_*` scores unless it sets
+  `neural_enabled: true`. The next deploy writes the file and restarts Rspamd
+  once.
+
 - tailscale metrics: optional mdraid scrub consistency
   (`require_mdraid_consistent`, per-array `mdraid_mismatch_max`) and SATA
   SMART health (`ata_devices` with per-disk `max_reallocated` /

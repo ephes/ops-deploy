@@ -235,7 +235,7 @@ written for `file_ignore_older_secs` (7 days) are not watched. Fields:
 | `min_level` | floor like `min_levels` |
 | `fingerprint` | `checksum` (default, of the first line) follows rename-and-create (logrotate `create`) and copy-and-truncate rotation (`darwin_log_trim`, logrotate `copytruncate`). `inode` misreads copy-and-truncate as a continuation of the old file, and after rename-and-create the new file can get a freed inode back (logrotate's `delaycompress` frees the `.1` file's inode right before it creates the new log): Vector then matches the stale checkpoint of that older file, resumes at its offset and ships nothing until the new file has grown past it (rspamd on macmini, 2026-11-21). Use `inode` only for files whose first line repeats across rotations |
 | `acl` | Linux only: `dir` grants the Vector user (`vector_user`) `r-x` on the parent directory (files already world-readable in a closed directory), `files` also `r--` on the matching files there now and, as the directory's default ACL, on files created there later. A directory's first default ACL is explicit and tight (`d:u::rwx,d:g::---,d:o::---,d:m::r--` plus Vector's read): Linux ignores the creator's umask once a default ACL exists, so files created there later are readable by their owner and Vector only, whatever their mode asks for group and others. Vector's read still needs group read in the creation mode (the mode's group bits cap the mask), so a rotated log must be created like logrotate's `create 0640`, not `0600`. The directories must be literal (globs in file names only); `setfacl`/`getfacl` must be installed |
-| `sample_rate`, `slow_ms` | `traefik` only, below |
+| `sample_rate`, `slow_ms`, `websocket_routes` | `traefik` only, below |
 
 The kinds:
 
@@ -260,6 +260,16 @@ The kinds:
   requests no router matched) is sampled one in `sample_rate` (1 ships
   all); Vector marks those lines with `sample_rate`. `level`: `error` for
   5xx and status 0, `warning` for other 4xx except 499, else `info`.
+  Traefik writes a WebSocket connection to the log only when it closes, with
+  status 0 (no response status after the upgrade). `websocket_routes` lists
+  WebSocket endpoints as `{router, path}` (the router name as logged, such as
+  `openclaw@file`, and the exact path without the query): an HTTP/1.1 `GET`
+  with status 0 on one of them is a closed connection and ships at level
+  `info` (still always shipped, with its duration). Status 0 on any other
+  path, router, method or protocol, and a missing (`-`) or unreadable status,
+  stays an `error`. With routes the common log format's literal status `0`
+  parses too, and `min_level` must be `info`, `debug` or unset (a higher floor
+  would drop these lines). Empty by default.
 - `postgres`: PostgreSQL's stderr log (`<time> <zone> [<pid>] [user@db
   ]SEVERITY:  text`). Continuation lines and `DETAIL`, `STATEMENT`,
   `QUERY`, `CONTEXT`, `HINT` and `LOCATION` lines (which can carry row

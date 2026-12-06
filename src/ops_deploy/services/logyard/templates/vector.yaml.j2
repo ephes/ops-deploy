@@ -307,6 +307,12 @@ transforms:
       client = ""
       user = "-"
       agent = ""
+{% if f.websocket_routes %}
+      protocol = ""
+      # Set only when the line states status 0 itself, not for a missing or
+      # unreadable status (which also ends up as 0 above).
+      zero_status = false
+{% endif %}
       parsed = false
       keep = false
       if starts_with(raw, "{") {
@@ -321,9 +327,13 @@ transforms:
           router = string(j.RouterName) ?? ""
           client = string(j.ClientHost) ?? ""
           user = string(j.ClientUsername) ?? "-"
+{% if f.websocket_routes %}
+          protocol = string(j.RequestProtocol) ?? ""
+          zero_status = j.DownstreamStatus == 0
+{% endif %}
         }
       } else {
-        c = parse_regex(raw, r'^(?P<client>\S+) \S+ (?P<user>\S+) \[[^\]]+\] "(?P<method>\S+) (?P<target>\S+) [^"]*" (?P<status>[0-9]{3}|-) \S+ "[^"]*" "(?P<agent>[^"]*)" [0-9]+ "(?P<router>[^"]*)" "[^"]*" (?P<duration>[0-9]+)ms$') ?? {}
+        c = parse_regex(raw, r'^(?P<client>\S+) \S+ (?P<user>\S+) \[[^\]]+\] "(?P<method>\S+) (?P<target>\S+) {% if f.websocket_routes %}(?P<protocol>[^"]*){% else %}[^"]*{% endif %}" (?P<status>[0-9]{3}|{% if f.websocket_routes %}0|{% endif %}-) \S+ "[^"]*" "(?P<agent>[^"]*)" [0-9]+ "(?P<router>[^"]*)" "[^"]*" (?P<duration>[0-9]+)ms$') ?? {}
         if exists(c.method) {
           parsed = true
           method = string(c.method) ?? ""
@@ -334,6 +344,10 @@ transforms:
           client = string(c.client) ?? ""
           user = string(c.user) ?? "-"
           agent = string(c.agent) ?? ""
+{% if f.websocket_routes %}
+          protocol = string(c.protocol) ?? ""
+          zero_status = c.status == "0"
+{% endif %}
         }
       }
       if !parsed {
@@ -348,6 +362,13 @@ transforms:
         }
         parts = split(target, "?", limit: 2)
         path = string(parts[0]) ?? ""
+{% if f.websocket_routes %}
+        # A WebSocket closes with status 0 in Traefik's log (the connection was
+        # handed over after the upgrade; the common log format writes a literal
+        # 0): on the listed endpoints (router and exact path, before masking) an
+        # HTTP/1.1 GET with status 0 is no error.
+        websocket = zero_status && method == "GET" && protocol == "HTTP/1.1" && includes([{% for route in f.websocket_routes %}"{{ route }}"{% if not loop.last %}, {% endif %}{% endfor %}], router + " " + path)
+{% endif %}
         query_keys = []
         if length(parts) > 1 {
           found = parse_regex_all(string(parts[1]) ?? "", r'(?:^|&)(?P<k>[^=&]{1,64})=') ?? []
@@ -392,7 +413,7 @@ transforms:
         # Client aborts (499, long polls), unrouted scanner 404s and
         # ordinary requests are sampled.
         keep = status >= 500 || status == 0 || includes([401, 403, 407, 429], status) || (status >= 400 && status != 499 && router != "-") || (duration_ms >= {{ f.slow_ms }} && status >= 200 && status != 499)
-        if status >= 500 || status == 0 {
+        if status >= 500 || {% if f.websocket_routes %}(status == 0 && !websocket){% else %}status == 0{% endif %} {
           level = "error"
         } else if status >= 400 && status != 499 {
           level = "warning"

@@ -111,6 +111,13 @@ IDENTITY_TAGS = ("subject_id", "service", "mountpoint", "pool", "sensor_label", 
 # Short-lived network interfaces (containers, bridges, tunnels) come and go by design.
 EPHEMERAL_DEVICES = re.compile(r"^(veth|br-|docker|utun|tun|tap|bridge|awdl|llw|anpi|ipsec|gif|stf|cali|flannel|virbr)")
 SKIPPED_METRICS = re.compile(r"^host\.filesystem_inodes_(free|total|used)$")
+# Swap levels are no deviation: a full swap of cold pages costs nothing, and macOS grows and
+# shrinks its swap files (the total) with use. The signal is the swap-in rate (pages read
+# back), derived from the counter below; see swap_in_rates().
+DEVIATION_SKIPPED = re.compile(r"^host\.memory_swap_(free|used|total)_bytes$")
+SWAP_IN_COUNTER = "host.memory_swapped_in_bytes_total"
+SWAP_IN_RATE = "host.memory_swapped_in_bytes_per_second"
+SWAP_IN_FLOOR = 262144  # bytes/s (64 pages of 4 KiB): below it a swap-in rate is no deviation
 # Keys of JSON or logfmt lines whose values vary per event; they become <v> in a template.
 VARIABLE_KEYS = (
     r"[A-Za-z_]*(?:id|ID|Id|object|key|path|url|uri|URI|file|time|ts|timestamp|latency|duration|elapsed|size|bytes|"
@@ -1026,6 +1033,50 @@ def _group_silent(stale: list[tuple[str, str, float]]) -> list[dict[str, Any]]:
     return sorted(groups.values(), key=lambda g: (g["silent_hours"], g["host"], g["subject"]))
 
 
+def swap_in_rates(
+    ctx: Context, hourly: list[dict[str, str]]
+) -> tuple[dict[str, dict[str, list[tuple[float, float]]]], dict[str, dict[str, float]], dict[str, str]]:
+    """Daily and last-24-hour swap-in rates (bytes/s) per host, from hourly maxima of the swap-in counter.
+
+    The rate of an hour is the counter's increase since the previous hour's point; a fall (reboot)
+    or a gap of more than an hour and a half (no points: a sleeping host, a collector outage) is
+    left out, since its increase belongs to no single hour or day. ``mean`` is the increase of the
+    window over the time it covers, ``max`` its busiest hour. Days are the pack's 24-hour windows: day 0 is the last 24 hours (``recent``),
+    days 1 to 14 the baseline. Series are keyed like gauges, under the metric name ``SWAP_IN_RATE``.
+    """
+
+    points: dict[str, list[tuple[float, float]]] = defaultdict(list)
+    names: dict[str, str] = {}
+    for row in hourly:
+        if _skip(row) or row.get("metric") != SWAP_IN_COUNTER or row.get("_value") in (None, ""):
+            continue
+        rated = {**row, "metric": SWAP_IN_RATE}
+        key = series_key(rated)
+        names[key] = series_name(rated)
+        points[key].append((_epoch(row["_time"]), float(row["_value"])))
+    daily: dict[str, dict[str, list[tuple[float, float]]]] = defaultdict(lambda: {"mean": [], "max": []})
+    recent: dict[str, dict[str, float]] = {}
+    for key, series in points.items():
+        days: dict[int, list[tuple[float, float]]] = defaultdict(list)  # day -> [(increase, seconds)]
+        ordered = sorted(series)
+        for (start, before), (end, after) in zip(ordered, ordered[1:], strict=False):
+            # A gap (sleep, collector outage) is skipped: its increase cannot be placed in an hour or a day.
+            if after >= before and 0 < end - start <= 1.5 * HOUR:
+                days[int(max(0.0, ctx.now - end) // DAY)].append((after - before, end - start))
+        for day, hours in days.items():
+            if not 0 <= day <= 14:
+                continue
+            mean = sum(increase for increase, _ in hours) / sum(seconds for _, seconds in hours)
+            busiest = max(increase / seconds for increase, seconds in hours)
+            if day == 0:
+                recent[key] = {"mean": mean, "max": busiest}
+            else:
+                when = ctx.now - day * DAY
+                daily[key]["mean"].append((when, mean))
+                daily[key]["max"].append((when, busiest))
+    return daily, recent, names
+
+
 def section_metrics(ctx: Context) -> dict[str, Any]:
     def series(start_days: float, stop_days: float = 0.0, gauges_only: bool = False) -> str:
         """Every window is fixed to the pack's own clock (``ctx.now``), not InfluxDB's ``now()``."""
@@ -1071,9 +1122,18 @@ def section_metrics(ctx: Context) -> dict[str, Any]:
     recent: dict[str, dict[str, float]] = defaultdict(dict)
     for fn in ("mean", "max"):
         for row in ctx.flux(f"{series(1, gauges_only=True)} |> {fn}()"):
-            if not _skip(row):
+            if not _skip(row) and not DEVIATION_SKIPPED.match(row.get("metric", "")):
                 recent[series_key(row)][fn] = float(row["_value"])
                 names.setdefault(series_key(row), series_name(row))
+    hourly = ctx.flux(
+        f"{series(16)} |> filter(fn: (r) => r.metric == {json.dumps(SWAP_IN_COUNTER)})"
+        f" |> aggregateWindow(every: 1h, offset: {offset % HOUR}s, fn: max, createEmpty: false)"
+    )
+    swap_daily, swap_recent, swap_names = swap_in_rates(ctx, hourly)
+    daily.update(swap_daily)
+    recent.update(swap_recent)
+    names.update(swap_names)
+    swap_floor = float(ctx.config.get("swap_in_floor_bytes_per_second", SWAP_IN_FLOOR))
     strongest: dict[str, dict[str, Any]] = {}
     for key, values in recent.items():
         for fn, value in values.items():
@@ -1082,6 +1142,9 @@ def section_metrics(ctx: Context) -> dict[str, Any]:
                 continue
             z, relative = robust_deviation(value, past)
             if abs(z) < float(ctx.config["deviation_z"]) or abs(relative) < float(ctx.config["deviation_relative"]):
+                continue
+            # Swapping in less is no news, and a few KiB/s on a host that never swaps is noise.
+            if key in swap_recent and (z < 0 or value < swap_floor):
                 continue
             if key in strongest and abs(strongest[key]["z"]) >= abs(z):
                 continue

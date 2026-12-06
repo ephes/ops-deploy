@@ -441,6 +441,93 @@ def test_metrics_report_deviations_silent_and_new_series_and_filling_disks(tmp_p
     ]
 
 
+def swap_rows(swap_in_per_hour: dict[str, Callable[[int], float]]) -> Callable[[str], list[dict[str, str]]]:
+    """A metric feed with a swap level that jumps and a swap-in counter per host.
+
+    ``swap_in_per_hour[host](hours_ago)`` is the counter's increase in the hour ending then.
+    """
+
+    def row(metric: str, value: float, when: float, host: str = "web") -> dict[str, str]:
+        return {"host": host, "metric": metric, "_value": str(value), "_time": pack.iso(when)}
+
+    def rows(query: str) -> list[dict[str, str]]:
+        if pack.SWAP_IN_COUNTER in query:
+            assert "every: 1h" in query
+            assert f"offset: {int(NOW % DAY) % 3600}s" in query
+            assert "fn: max" in query
+            out = []
+            for host, increase in swap_in_per_hour.items():
+                total = 0.0
+                for hours_ago in range(16 * 24, -1, -1):
+                    total = 0.0 if hours_ago == 100 else total + increase(hours_ago)  # a reboot resets the counter
+                    out.append(row(pack.SWAP_IN_COUNTER, total, NOW - hours_ago * 3600, host))
+            return out
+        if "|> last()" in query or "|> first()" in query:
+            return [row("host.memory_swap_free_bytes", 1e8, NOW - 60)]
+        if "aggregateWindow" in query:
+            levels = [("host.memory_swap_free_bytes", 2e9), ("host.memory_swap_total_bytes", 2e9)]
+            return [row(metric, value, NOW - (i + 2) * DAY) for metric, value in levels for i in range(10)]
+        if "|> mean()" in query or "|> max()" in query:
+            return [row("host.memory_swap_free_bytes", 1e8, NOW), row("host.memory_swap_total_bytes", 3e10, NOW)]
+        raise AssertionError(query)
+
+    return rows
+
+
+def test_swap_levels_are_no_deviation_but_a_rising_swap_in_rate_is(tmp_path: Path) -> None:
+    floor = pack.SWAP_IN_FLOOR * 3600
+    section = pack.section_metrics(
+        context(
+            tmp_path,
+            Loki(),
+            swap_rows(
+                {
+                    # Never swapped in, now one busy hour above the floor: news.
+                    "web": lambda h: 2 * floor if h == 3 else 0.0,
+                    # Swaps in steadily (a Mac), today a little more but below the floor: noise.
+                    "mac": lambda h: 1000.0 if h > 24 else 5000.0,
+                    # Swaps in a lot, today far less: no news either.
+                    "busy": lambda h: 3 * floor if h > 24 else 10.0,
+                }
+            ),
+        )
+    )
+
+    assert [(d["series"], d["stat"]) for d in section["deviations"]] == [
+        ("web host.memory_swapped_in_bytes_per_second", "max")
+    ]
+    deviation = section["deviations"][0]
+    assert deviation["last_24h"] == 2 * pack.SWAP_IN_FLOOR
+    assert deviation["median_14d"] == 0
+
+
+def test_a_gap_in_the_swap_in_counter_is_no_busy_hour(tmp_path: Path) -> None:
+    floor = pack.SWAP_IN_FLOOR * 3600
+    feed = swap_rows({"web": lambda h: 2 * floor if 3 < h < 38 else 0.0})
+
+    def with_gap(query: str) -> list[dict[str, str]]:
+        rows = feed(query)
+        if pack.SWAP_IN_COUNTER not in query:
+            return rows
+        # The host slept for 35 hours: no points, then the counter shows the whole increase at once.
+        return [r for r in rows if not NOW - 38 * 3600 < pack._epoch(r["_time"]) < NOW - 3 * 3600]
+
+    section = pack.section_metrics(context(tmp_path, Loki(), with_gap))
+    assert not any("swapped_in" in d["series"] for d in section["deviations"])
+    assert [d["series"] for d in pack.section_metrics(context(tmp_path, Loki(), feed))["deviations"]] == [
+        "web host.memory_swapped_in_bytes_per_second"
+    ]
+
+
+def test_the_swap_in_floor_is_configurable(tmp_path: Path) -> None:
+    ctx = context(tmp_path, Loki(), swap_rows({"mac": lambda h: 1000.0 if h > 24 else 5000.0}))
+    ctx.config["swap_in_floor_bytes_per_second"] = 1
+    section = pack.section_metrics(ctx)
+    assert [d["series"] for d in section["deviations"]] == ["mac host.memory_swapped_in_bytes_per_second"]
+    assert od.ObsDailyConfig().swap_in_floor_bytes_per_second == pack.SWAP_IN_FLOOR
+    assert json.loads(render_config(cfg()))["swap_in_floor_bytes_per_second"] == pack.SWAP_IN_FLOOR
+
+
 def test_robust_deviation_ignores_flat_noise_but_sees_a_jump() -> None:
     z_noise, _ = pack.robust_deviation(100.4, [100.0] * 10)
     z_jump, relative = pack.robust_deviation(400.0, [100.0, 101.0, 99.0, 100.0, 102.0, 98.0, 100.0])

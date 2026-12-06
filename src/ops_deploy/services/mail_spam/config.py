@@ -73,6 +73,7 @@ class MailSpamConfig(BaseServiceConfig):
     resolver_config: str = "/etc/unbound/rspamd-resolver.conf"
     resolver_state_dir: str = "/var/lib/unbound/rspamd"
     external_relay_enabled: StrictBool = False
+    neural_enabled: StrictBool = False
     local_config_path: str = "/etc/rspamd/local.d"
     override_config_path: str = "/etc/rspamd/override.d"
     rspamd_repo_url: str = "https://rspamd.com/apt-stable/"

@@ -73,12 +73,26 @@ DropPattern = Annotated[str, Field(min_length=1, max_length=400, pattern=r"^[^'\
 FileKind = Literal["plain", "traefik", "postgres", "fail2ban", "echoport", "nginx"]
 
 
+class WebSocketRoute(Part):
+    """A Traefik router and the exact request path of a WebSocket endpoint behind it.
+
+    Traefik logs a WebSocket connection only once it closes, with status 0 (the
+    connection was handed over after the 101 upgrade, so no response status was
+    written). On these routes an HTTP/1.1 ``GET`` with status 0 is such a closed
+    WebSocket and ships at level ``info``; anywhere else status 0 stays an error.
+    """
+
+    router: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9@._-]{0,127}$")]
+    path: Annotated[str, Field(pattern=r"^/[A-Za-z0-9/._~-]{0,200}$")]
+
+
 class FileSource(Part):
     """One log file (or a glob of them) shipped under one ``service`` label.
 
     ``kind`` picks the line parser: ``traefik`` (JSON or common log format,
     query values and token-like path segments redacted, ordinary requests
-    sampled 1 in ``sample_rate``), ``postgres`` (prefixed lines only, no
+    sampled 1 in ``sample_rate``, status 0 on ``websocket_routes`` at level
+    info), ``postgres`` (prefixed lines only, no
     DETAIL/STATEMENT/CONTEXT/QUERY/HINT, no checkpoint or autovacuum
     chatter), ``fail2ban`` (no per-attempt "Found" lines), ``echoport``
     (level prefix, no idle scheduler ticks), ``nginx`` (nginx's error log, no
@@ -111,6 +125,8 @@ class FileSource(Part):
     sample_rate: int = Field(default=1, ge=1, le=100000)
     # traefik only: requests at least this slow are always shipped.
     slow_ms: int = Field(default=1000, ge=1)
+    # traefik only: WebSocket endpoints whose status-0 lines are closed connections, not errors.
+    websocket_routes: tuple[WebSocketRoute, ...] = ()
 
     @field_validator("drop")
     @classmethod
@@ -222,8 +238,12 @@ class LogyardVectorConfig(RoleConfig):
         if self.darwin is not None and self.journald:
             raise ValueError("Darwin has no journald: set journald to false")
         for source in self.files:
-            if source.kind != "traefik" and (source.sample_rate != 1 or source.slow_ms != 1000):
-                raise ValueError("sample_rate and slow_ms apply to traefik sources only")
+            traefik_only = source.sample_rate != 1 or source.slow_ms != 1000 or source.websocket_routes
+            if source.kind != "traefik" and traefik_only:
+                raise ValueError("sample_rate, slow_ms and websocket_routes apply to traefik sources only")
+            if source.websocket_routes and source.min_level not in (None, "info", "debug"):
+                # The floor runs after the level: it would drop the closed connections, which ship as info.
+                raise ValueError("websocket_routes ship at level info: min_level must be info, debug or unset")
             if source.acl != "none":
                 if self.darwin is not None:
                     raise ValueError("acl grants are for Linux producers (Vector runs as root on Darwin)")
@@ -273,6 +293,7 @@ def role_vars(cfg: LogyardVectorConfig) -> dict[str, object]:
                 "fingerprint": source.fingerprint,
                 "sample_rate": source.sample_rate,
                 "slow_ms": source.slow_ms,
+                "websocket_routes": [f"{route.router} {route.path}" for route in source.websocket_routes],
             }
             for source in cfg.files
         ],

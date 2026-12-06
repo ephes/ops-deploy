@@ -26,8 +26,23 @@ VECTOR = shutil.which("vector")
 pytestmark = pytest.mark.skipif(VECTOR is None, reason="no vector binary")
 
 SOURCES: list[dict[str, Any]] = [
-    {"service": "traefik-access", "paths": ["/var/log/traefik/access.log"], "kind": "traefik", "sample_rate": 100},
-    {"service": "traefik-clf", "paths": ["/var/log/traefik/clf.log"], "kind": "traefik", "slow_ms": 2000},
+    {
+        "service": "traefik-access",
+        "paths": ["/var/log/traefik/access.log"],
+        "kind": "traefik",
+        "sample_rate": 100,
+        "websocket_routes": [
+            {"router": "openclaw@file", "path": "/"},
+            {"router": "homeassistant@file", "path": "/api/websocket"},
+        ],
+    },
+    {
+        "service": "traefik-clf",
+        "paths": ["/var/log/traefik/clf.log"],
+        "kind": "traefik",
+        "slow_ms": 2000,
+        "websocket_routes": [{"router": "grafana@file", "path": "/api/live/ws"}],
+    },
     {"service": "postgresql", "paths": ["/var/log/postgresql/postgresql-17-main.log"], "kind": "postgres"},
     {"service": "fail2ban", "paths": ["/var/log/fail2ban.log"], "kind": "fail2ban"},
     {"service": "echoport-scheduler", "paths": ["/home/echoport/logs/scheduler.log"], "kind": "echoport"},
@@ -147,6 +162,79 @@ CASES: list[dict[str, Any]] = [
     kept("429 is kept", TRAEFIK, traefik_json(DownstreamStatus=429), {"logyard_keep": True}),
     kept("502 is kept", TRAEFIK, traefik_json(DownstreamStatus=502), {"logyard_keep": True, "level": "error"}),
     kept("no response is kept", TRAEFIK, traefik_json(DownstreamStatus=0), {"logyard_keep": True, "level": "error"}),
+    # Status 0 on a listed WebSocket endpoint is a closed connection, not an error.
+    kept(
+        "a closed websocket on a listed endpoint is info",
+        TRAEFIK,
+        traefik_json(DownstreamStatus=0, RouterName="openclaw@file", RequestPath="/", Duration=58_700_000_000),
+        {"logyard_keep": True, "level": "info", "http_status": 0, "router": "openclaw@file"},
+    ),
+    kept(
+        "a closed websocket with a query on a listed endpoint is info",
+        TRAEFIK,
+        traefik_json(DownstreamStatus=0, RouterName="homeassistant@file", RequestPath="/api/websocket?x=1"),
+        {"logyard_keep": True, "level": "info"},
+    ),
+    kept(
+        "status 0 on another path of a websocket router is an error",
+        TRAEFIK,
+        traefik_json(DownstreamStatus=0, RouterName="openclaw@file", RequestPath="/index.html"),
+        {"logyard_keep": True, "level": "error"},
+    ),
+    kept(
+        "status 0 on a listed path of another router is an error",
+        TRAEFIK,
+        traefik_json(DownstreamStatus=0, RouterName="homeassistant@file", RequestPath="/"),
+        {"logyard_keep": True, "level": "error"},
+    ),
+    kept(
+        "status 0 over HTTP/2 on a listed endpoint is an error",
+        TRAEFIK,
+        traefik_json(DownstreamStatus=0, RouterName="openclaw@file", RequestPath="/", RequestProtocol="HTTP/2.0"),
+        {"logyard_keep": True, "level": "error"},
+    ),
+    kept(
+        "a status-0 POST on a listed endpoint is an error",
+        TRAEFIK,
+        traefik_json(DownstreamStatus=0, RouterName="openclaw@file", RequestPath="/", RequestMethod="POST"),
+        {"logyard_keep": True, "level": "error"},
+    ),
+    kept(
+        "a 502 on a listed endpoint is still an error",
+        TRAEFIK,
+        traefik_json(DownstreamStatus=502, RouterName="openclaw@file", RequestPath="/"),
+        {"logyard_keep": True, "level": "error"},
+    ),
+    kept(
+        "a listed websocket line without a status is an error",
+        TRAEFIK,
+        traefik_json(DownstreamStatus=None, RouterName="openclaw@file", RequestPath="/"),
+        {"logyard_keep": True, "level": "error", "http_status": 0},
+    ),
+    kept(
+        "a listed websocket line with an unreadable status is an error",
+        TRAEFIK,
+        traefik_json(DownstreamStatus="n/a", RouterName="openclaw@file", RequestPath="/"),
+        {"logyard_keep": True, "level": "error", "http_status": 0},
+    ),
+    kept(
+        "a closed websocket in common log format (literal 0) is info",
+        "traefik-clf",
+        clf("/api/live/ws", status="0", router="grafana@file", ms=29_000),
+        {"logyard_keep": True, "level": "info", "http_status": 0, "duration_ms": 29_000},
+    ),
+    kept(
+        "status 0 in common log format elsewhere is an error",
+        "traefik-clf",
+        clf("/api/live/push", status="0", router="grafana@file"),
+        {"logyard_keep": True, "level": "error", "http_status": 0},
+    ),
+    kept(
+        "a missing status (-) on a listed endpoint is an error",
+        "traefik-clf",
+        clf("/api/live/ws", status="-", router="grafana@file"),
+        {"logyard_keep": True, "level": "error", "http_status": 0},
+    ),
     kept(
         "client abort of a long poll is sampled",
         TRAEFIK,

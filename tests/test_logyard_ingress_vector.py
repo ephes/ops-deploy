@@ -524,6 +524,40 @@ def test_file_sources_reach_the_fragment_with_their_own_sink() -> None:
     assert fragment["sinks"]["logyard_loki"]["labels"]["source_type"] == "journald"
 
 
+TRAEFIK_SOURCE: dict[str, Any] = {
+    "service": "traefik-access",
+    "paths": ("/var/log/traefik/access.log",),
+    "kind": "traefik",
+}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {**TRAEFIK_SOURCE, "kind": "plain", "websocket_routes": ({"router": "x@file", "path": "/"},)},
+        {**TRAEFIK_SOURCE, "websocket_routes": ({"router": "x@file", "path": "ws"},)},
+        {**TRAEFIK_SOURCE, "websocket_routes": ({"router": "x@file", "path": '/a"b'},)},
+        {**TRAEFIK_SOURCE, "websocket_routes": ({"router": "x file", "path": "/"},)},
+        {**TRAEFIK_SOURCE, "websocket_routes": ({"router": "x@file"},)},
+        {**TRAEFIK_SOURCE, "min_level": "warning", "websocket_routes": ({"router": "x@file", "path": "/"},)},
+    ],
+)
+def test_websocket_routes_are_exact_and_for_traefik_only(bad: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        vector_config(files=(bad,))
+
+
+def test_websocket_routes_reach_the_traefik_parser_only_when_set() -> None:
+    plain = vector_module.render_fragment(vector_config(files=(TRAEFIK_SOURCE,)), True)
+    routes = ({"router": "openclaw@file", "path": "/"}, {"router": "ha@file", "path": "/api/websocket"})
+    listed = vector_module.render_fragment(vector_config(files=({**TRAEFIK_SOURCE, "websocket_routes": routes},)), True)
+
+    assert "websocket" not in plain
+    parser = yaml.safe_load(listed)["transforms"]["logyard_file_traefik_2daccess_parse"]["source"]
+    assert 'includes(["openclaw@file /", "ha@file /api/websocket"], router + " " + path)' in parser
+    assert "(status == 0 && !websocket)" in parser
+
+
 def test_without_file_sources_the_fragment_has_no_file_pipeline() -> None:
     fragment = yaml.safe_load(vector_module.render_fragment(vector_config()))
 

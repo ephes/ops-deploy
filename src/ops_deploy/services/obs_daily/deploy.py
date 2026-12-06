@@ -99,7 +99,9 @@ class ObsDailyConfig(BaseServiceConfig):
     the pack checks. ``sample_lines_per_window`` lines per service and
     6-hour window go into ``logs.samples``, which shrinks its detail to fit
     ``sample_budget_bytes``; ``pack_max_bytes`` bounds the whole pack (the
-    triage model reads it in one go).
+    triage model reads it in one go). ``swap_in_floor_bytes_per_second``
+    is the swap-in rate below which a rise against the host's own past is
+    not reported (swap levels are never a deviation).
     """
 
     service_name: ServiceName = "obs-daily"
@@ -126,6 +128,7 @@ class ObsDailyConfig(BaseServiceConfig):
     new_signature_min: Positive = 3
     deviation_z: Annotated[StrictFloat, Field(ge=2)] = 6.0
     deviation_relative: Annotated[StrictFloat, Field(gt=0)] = 0.3
+    swap_in_floor_bytes_per_second: Annotated[StrictInt, Field(ge=4096)] = 262_144
     pack_retention_days: Annotated[StrictInt, Field(ge=7, le=400)] = 35
     signature_retention_days: Annotated[StrictInt, Field(ge=7, le=90)] = 30
     loop_window_seconds: Annotated[StrictInt, Field(ge=300, le=86400)] = 3600
@@ -221,6 +224,7 @@ def render_config(cfg: ObsDailyConfig) -> str:
         "new_signature_min": cfg.new_signature_min,
         "deviation_z": cfg.deviation_z,
         "deviation_relative": cfg.deviation_relative,
+        "swap_in_floor_bytes_per_second": cfg.swap_in_floor_bytes_per_second,
         "pack_retention_days": cfg.pack_retention_days,
         "signature_retention_days": cfg.signature_retention_days,
         "status_listen": cfg.status_listen,
