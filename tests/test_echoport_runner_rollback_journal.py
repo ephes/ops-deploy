@@ -3,8 +3,10 @@
 A writer that dies in the middle of a transaction leaves ``<db>-journal``
 next to a database file that may already hold the transaction's pages. The
 backup must copy that journal too, so the local ``sqlite3 .backup`` rolls the
-transaction back; a journal that exists but does not arrive, or an existence
-check the guard refuses, fails the run.
+transaction back. The copy (``scp -f``) is also the existence check: only
+scp's own "No such file or directory" for the journal means absent; any other
+failure (a guard refusal, another lookup error, a lost connection) or a
+journal that does not arrive fails the run.
 
 The rendered script runs in-process against a fake host: a directory that
 stands for the remote filesystem, with ``ssh``/``scp`` replaced by file
@@ -39,7 +41,6 @@ class FakeHost:
         self.root = root
         self.calls: list[str] = []
         self.running = True
-        self.refuse: list[str] = []
 
     def local(self, remote: str) -> Path:
         return self.root / remote.lstrip("/")
@@ -47,8 +48,6 @@ class FakeHost:
     def ssh(self, cmd: str) -> subprocess.CompletedProcess[str]:
         self.calls.append(cmd)
         argv = shlex.split(cmd)
-        if any(cmd.startswith(prefix) for prefix in self.refuse):
-            return subprocess.CompletedProcess(argv, 1, "", REFUSED + "\n")
         if argv[0] == "systemctl":
             self.running = argv[1] == "start"
             return subprocess.CompletedProcess(argv, 0, "", "")
@@ -192,14 +191,88 @@ def test_a_hot_journal_is_copied_and_rolled_back(tmp_path: Path, host: FakeHost)
     assert host.running
 
 
-def test_without_a_journal_nothing_more_is_copied(tmp_path: Path, host: FakeHost) -> None:
+def test_a_missing_journal_is_told_by_scp_and_skipped(tmp_path: Path, host: FakeHost) -> None:
     _clean_database(host.local(DB))
     runner = _runner(tmp_path, host)
 
     assert _backup(runner) == 0
-    assert f"test -e {DB}-journal" in host.calls
-    assert f"scp-from {DB}-journal" not in host.calls
+    assert f"scp-from {DB}-journal" in host.calls
+    assert not any(call.startswith("test -e") for call in host.calls)
     assert _archived_rows(tmp_path, runner) == ["committed"]
+
+
+def _failing_journal_copy(runner: Any, returncode: int, stderr: str) -> None:
+    real = runner.scp_from_remote
+
+    def failing(remote_host: str, remote_user: str, remote_path: str, local_path: str) -> None:
+        if remote_path == f"{DB}-journal":
+            runner.journal_attempts = getattr(runner, "journal_attempts", 0) + 1
+            raise subprocess.CalledProcessError(returncode, "scp", "", stderr)
+        real(remote_host, remote_user, remote_path, local_path)
+
+    runner.scp_from_remote = failing
+
+
+WARNING = "** WARNING: connection is not using a post-quantum key exchange algorithm.\n"
+ENOENT = f"scp: {DB}-journal: No such file or directory\n"
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stderr"),
+    [
+        pytest.param(1, ENOENT, id="enoent"),
+        pytest.param(1, WARNING + ENOENT, id="enoent-after-openssh-warning"),
+        pytest.param(1, ENOENT + WARNING + "** this session may be decrypted later\n", id="enoent-before-warnings"),
+    ],
+)
+def test_only_scps_enoent_for_the_journal_means_absent(
+    tmp_path: Path, host: FakeHost, returncode: int, stderr: str
+) -> None:
+    _clean_database(host.local(DB))
+    runner = _runner(tmp_path, host)
+    _failing_journal_copy(runner, returncode, stderr)
+
+    assert _backup(runner) == 0
+    assert runner.journal_attempts == 1
+    assert _archived_rows(tmp_path, runner) == ["committed"]
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stderr"),
+    [
+        pytest.param(1, f"scp: {DB}-journal: Permission denied\n", id="eacces"),
+        pytest.param(1, f"scp: {DB}-journal: Too many levels of symbolic links\n", id="eloop"),
+        pytest.param(1, f"scp: {DB}-journal: Input/output error\n", id="eio"),
+        pytest.param(1, "", id="exit-1-without-a-word"),
+        pytest.param(1, WARNING, id="only-an-openssh-warning"),
+        pytest.param(1, REFUSED + "\n", id="guard-refusal"),
+        pytest.param(1, "echoport-remote-command-guard: policy error\n", id="guard-policy-error"),
+        pytest.param(127, "echoport-remote-command-guard: cannot run scp: No such file or directory\n", id="no-scp"),
+        pytest.param(1, "scp: /home/marina/site/other-journal: No such file or directory\n", id="enoent-other-path"),
+        pytest.param(1, ENOENT + "lost connection\n", id="enoent-plus-more"),
+        pytest.param(2, ENOENT, id="enoent-wrong-exit"),
+        pytest.param(255, "Connection reset by peer\n", id="lost-connection"),
+    ],
+)
+def test_any_other_failure_fails_the_backup(tmp_path: Path, host: FakeHost, returncode: int, stderr: str) -> None:
+    _clean_database(host.local(DB))
+    runner = _runner(tmp_path, host)
+    _failing_journal_copy(runner, returncode, stderr)
+
+    assert _backup(runner) == 1
+    assert not (runner.bucket / "x.tar.gz").exists()
+    assert host.running
+
+
+def test_a_present_journal_that_cannot_be_looked_up_fails_the_backup(tmp_path: Path, host: FakeHost) -> None:
+    """The review's case: `test -e` read an EACCES lookup as "absent"."""
+    _crashed_database(host.local(DB))
+    runner = _runner(tmp_path, host)
+    _failing_journal_copy(runner, 1, f"scp: {DB}-journal: Permission denied\n")
+
+    assert _backup(runner) == 1
+    assert not (runner.bucket / "x.tar.gz").exists()
+    assert host.running
 
 
 def test_a_journal_that_does_not_arrive_fails_the_backup(tmp_path: Path, host: FakeHost) -> None:
@@ -207,69 +280,12 @@ def test_a_journal_that_does_not_arrive_fails_the_backup(tmp_path: Path, host: F
     runner = _runner(tmp_path, host)
     real = runner.scp_from_remote
 
-    def flaky(remote_host: str, remote_user: str, remote_path: str, local_path: str) -> None:
+    def silent(remote_host: str, remote_user: str, remote_path: str, local_path: str) -> None:
         if remote_path.endswith("-journal"):
-            raise subprocess.CalledProcessError(1, "scp", "", "lost connection")
+            return  # exit 0, nothing written
         real(remote_host, remote_user, remote_path, local_path)
 
-    runner.scp_from_remote = flaky
+    runner.scp_from_remote = silent
     assert _backup(runner) == 1
     assert not (runner.bucket / "x.tar.gz").exists()
-    assert host.running
-
-
-def test_a_refused_existence_check_fails_instead_of_skipping(tmp_path: Path, host: FakeHost) -> None:
-    _clean_database(host.local(DB))
-    host.refuse.append(f"test -e {DB}-journal")
-    runner = _runner(tmp_path, host)
-
-    assert _backup(runner) == 1
-    assert not (runner.bucket / "x.tar.gz").exists()
-    assert host.running
-
-
-def test_a_guard_policy_error_fails_instead_of_skipping(tmp_path: Path, host: FakeHost) -> None:
-    _crashed_database(host.local(DB))
-    runner = _runner(tmp_path, host)
-    real = runner.ssh
-
-    def policy_error(remote_host: str, remote_user: str, cmd: str, check: bool = True) -> Any:
-        if cmd == f"test -e {DB}-journal":
-            return subprocess.CompletedProcess(cmd, 1, "", "echoport-remote-command-guard: policy error\n")
-        return real(remote_host, remote_user, cmd, check)
-
-    runner.ssh = policy_error
-    assert _backup(runner) == 1
-    assert not (runner.bucket / "x.tar.gz").exists()
-    assert host.running
-
-
-def test_openssh_warnings_alone_still_mean_absent(tmp_path: Path, host: FakeHost) -> None:
-    _clean_database(host.local(DB))
-    runner = _runner(tmp_path, host)
-    real = runner.ssh
-
-    def warning(remote_host: str, remote_user: str, cmd: str, check: bool = True) -> Any:
-        if cmd == f"test -e {DB}-journal":
-            text = "** WARNING: connection is not using a post-quantum key exchange algorithm.\n"
-            return subprocess.CompletedProcess(cmd, 1, "", text)
-        return real(remote_host, remote_user, cmd, check)
-
-    runner.ssh = warning
-    assert _backup(runner) == 0
-    assert _archived_rows(tmp_path, runner) == ["committed"]
-
-
-def test_a_lost_connection_on_the_check_fails_the_backup(tmp_path: Path, host: FakeHost) -> None:
-    _clean_database(host.local(DB))
-    runner = _runner(tmp_path, host)
-    real = runner.ssh
-
-    def dropping(remote_host: str, remote_user: str, cmd: str, check: bool = True) -> Any:
-        if cmd == f"test -e {DB}-journal":
-            return subprocess.CompletedProcess(cmd, 255, "", "Connection reset")
-        return real(remote_host, remote_user, cmd, check)
-
-    runner.ssh = dropping
-    assert _backup(runner) == 1
     assert host.running

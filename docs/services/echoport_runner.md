@@ -72,12 +72,16 @@ marina-production, durchreiche-production) backs up a database in SQLite's
 rollback-journal mode with the unit stopped. A writer that died in the middle
 of a transaction leaves `<db>-journal`, and the database file may already
 hold that transaction's pages. After the copy of `<db>` (and `-wal`/`-shm`)
-the backup asks `test -e <db>-journal`: exit 0 copies the journal next to the
-copy, so the local `sqlite3 .backup` rolls the transaction back; exit 1
-with nothing on stderr (OpenSSH's own `** ` warning lines aside) means there
-is none. The pinned guard also exits 1 when it refuses a command or cannot
-read its policy, but says so on stderr: that, any other answer, or a journal
-that does not arrive fails the run (the unit is started again as before). The restore does not handle a
+the backup copies `<db>-journal` with `scp -f`, which the pinned guard
+already allows for a missing file too; the copy is the existence check
+(`test -e` also exits 1, silently, when the lookup fails, e.g. EACCES or
+ELOOP). A journal that arrives sits next to the copy, so the local
+`sqlite3 .backup` rolls the transaction back. Only exit 1 with scp's own
+`scp: <db>-journal: No such file or directory` as the one line on stderr
+(OpenSSH's own `** ` warning lines aside) means there is none. A guard
+refusal or policy error (the guard exits 1 and says so on stderr), any other
+lookup error, a lost connection, or a journal that does not arrive fails the
+run (the unit is started again as before). The restore does not handle a
 journal: it still removes only `-wal`/`-shm` (the pinned guard's `rm` rule),
 so a live restore over a database that has a hot journal is unsafe.
 `tests/test_echoport_runner_rollback_journal.py` runs the rendered script

@@ -4,14 +4,16 @@
 
 - `marina_staging_backup.py.j2` (marina-staging, marina-production,
   durchreiche-production): a backup also copies a hot rollback journal
-  (`<db>-journal`, left by a writer that died mid-transaction) after
-  `test -e`, so the local `sqlite3 .backup` rolls the cut-off transaction back
-  instead of archiving its pages. Only exit 1 with an empty stderr counts as
-  absent; a journal that exists but does not arrive, or a check the guard
-  refuses (or answers with a policy error) or that gets no answer, fails the
-  run. Takes
-  effect when a runner is registered again. The template is in
-  `render.FORKED` now. docs/services/echoport_runner.md.
+  (`<db>-journal`, left by a writer that died mid-transaction), so the local
+  `sqlite3 .backup` rolls the cut-off transaction back instead of archiving
+  its pages. The `scp -f` of the journal is also the existence check (the
+  pinned guard already allows it; `test -e` cannot tell a missing file from a
+  failed lookup): only exit 1 with scp's own `scp: <db>-journal: No such file
+  or directory` as the one stderr line (OpenSSH `** ` warnings aside) means
+  absent. A guard refusal or policy error, any other lookup error, a lost
+  connection or a journal that does not arrive fails the run. Takes effect
+  when a runner is registered again. The template is in `render.FORKED` now.
+  docs/services/echoport_runner.md.
 
 - tailscale metrics: optional mdraid scrub consistency
   (`require_mdraid_consistent`, per-array `mdraid_mismatch_max`) and SATA
