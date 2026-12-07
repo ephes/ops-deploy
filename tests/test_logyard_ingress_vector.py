@@ -548,9 +548,9 @@ def test_websocket_routes_are_exact_and_for_traefik_only(bad: dict[str, Any]) ->
 
 
 def test_websocket_routes_reach_the_traefik_parser_only_when_set() -> None:
-    plain = vector_module.render_fragment(vector_config(files=(TRAEFIK_SOURCE,)), True)
+    plain = vector_module.render_fragment(vector_config(files=(TRAEFIK_SOURCE,)))
     routes = ({"router": "openclaw@file", "path": "/"}, {"router": "ha@file", "path": "/api/websocket"})
-    listed = vector_module.render_fragment(vector_config(files=({**TRAEFIK_SOURCE, "websocket_routes": routes},)), True)
+    listed = vector_module.render_fragment(vector_config(files=({**TRAEFIK_SOURCE, "websocket_routes": routes},)))
 
     assert "websocket" not in plain
     parser = yaml.safe_load(listed)["transforms"]["logyard_file_traefik_2daccess_parse"]["source"]
