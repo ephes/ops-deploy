@@ -27,19 +27,29 @@ statistics RRD updates are normal daemon activity and can change file digests
 through its shared mapping without metadata changes; a zero-managed-change deploy
 is not a claim that all physical filesystem bytes remain fixed.
 
-The neural module is off by default (`local.d/neural.conf`, `enabled = false;`,
-`neural_enabled`). With Rspamd's defaults (`learn_mode` balanced, `max_trains`
-1000 per class) a low-volume host collects too few spam vectors to ever train a
-network: on macmini at about four spam vectors a day it would take more than 200
-days, so the module contributed nothing and only logged "no trained blob"
-warnings. There, disabling it does not change detection. On a host whose
-module has a trained network, the default removes `NEURAL_*` scores from
-classification: set `neural_enabled: true` before deploying this version there
-(check with `redis-cli --scan --pattern 'rn_*'` for a key without a `_spam_set`
-or `_ham_set` suffix). The deploy leaves its Redis
-keys (the profile entry and the collected vectors) as they are; deleting the
-profile entry would make Rspamd start a new profile and lose the vectors. To
-turn it back on, set `neural_enabled: true` and deploy again.
+`neural_enabled` controls the neural module through `local.d/neural.conf`. Unset
+(`null`, the default) the role leaves that file alone, so a host keeps whatever
+neural configuration it has. `false` writes `enabled = false;`, `true` writes
+`enabled = true;` (Rspamd's defaults otherwise). The generated file carries the
+line `# Managed by ops-deploy: mail_spam neural_enabled`; when a `neural.conf`
+without that line already exists (own rules, Redis servers or profiles), the
+deploy stops before changing anything instead of replacing it: carry its
+settings over or move it away first.
+
+macmini sets `false`. With Rspamd's defaults (`learn_mode` balanced,
+`max_trains` 1000 per class) a low-volume host collects too few spam vectors to
+ever train a network: on macmini at about four spam vectors a day it would take
+more than 200 days, so the module contributed nothing and only logged "no
+trained blob" warnings. There, disabling it does not change detection. On a
+host whose module has a trained network, `false` removes the `NEURAL_*` scores
+from classification. A trained network is a Redis hash under the `rn_` prefix
+that has the field `ann` (`HEXISTS <key> ann` answers 1) in the Redis instance
+Rspamd uses; a hash with only `lock` and `hostname` is a training lock, and the
+`_spam_set`/`_ham_set` keys hold collected vectors, not a network. The deploy
+leaves the Redis keys (the profile entry and the collected vectors) as they
+are; deleting the profile entry would make Rspamd start a new profile and lose
+the vectors. To turn the module back on, set `neural_enabled: true` and deploy
+again.
 
 These APIs translate the existing role variables and packaged templates. Package
 operations ensure presence; an installed package is not opportunistically upgraded.
@@ -122,7 +132,7 @@ role prefix is omitted). `null` keeps the corresponding optional role behavior.
 | `resolver_config` | `"/etc/unbound/rspamd-resolver.conf"` |
 | `resolver_state_dir` | `"/var/lib/unbound/rspamd"` |
 | `external_relay_enabled` | `false` |
-| `neural_enabled` | `false` |
+| `neural_enabled` | `null` |
 | `local_config_path` | `"/etc/rspamd/local.d"` |
 | `override_config_path` | `"/etc/rspamd/override.d"` |
 | `rspamd_repo_url` | `"https://rspamd.com/apt-stable/"` |

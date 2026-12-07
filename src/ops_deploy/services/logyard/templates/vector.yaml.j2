@@ -330,10 +330,14 @@ transforms:
 {% if f.websocket_routes %}
           protocol = string(j.RequestProtocol) ?? ""
           zero_status = j.DownstreamStatus == 0
+          # Only a JSON integer is a status (to_int would make true a 1).
+          if !is_integer(j.DownstreamStatus) {
+            status = 0
+          }
 {% endif %}
         }
       } else {
-        c = parse_regex(raw, r'^(?P<client>\S+) \S+ (?P<user>\S+) \[[^\]]+\] "(?P<method>\S+) (?P<target>\S+) {% if f.websocket_routes %}(?P<protocol>[^"]*){% else %}[^"]*{% endif %}" (?P<status>[0-9]{3}|{% if f.websocket_routes %}0|{% endif %}-) \S+ "[^"]*" "(?P<agent>[^"]*)" [0-9]+ "(?P<router>[^"]*)" "[^"]*" (?P<duration>[0-9]+)ms$') ?? {}
+        c = parse_regex(raw, r'^(?P<client>\S+) \S+ (?P<user>\S+) \[[^\]]+\] "(?P<method>\S+) (?P<target>\S+) {% if f.websocket_routes %}(?P<protocol>[^"]*){% else %}[^"]*{% endif %}" (?P<status>{% if f.websocket_routes %}\S+{% else %}[0-9]{3}|-{% endif %}) \S+ "[^"]*" "(?P<agent>[^"]*)" [0-9]+ "(?P<router>[^"]*)" "[^"]*" (?P<duration>[0-9]+)ms$') ?? {}
         if exists(c.method) {
           parsed = true
           method = string(c.method) ?? ""
@@ -350,6 +354,14 @@ transforms:
 {% endif %}
         }
       }
+{% if f.websocket_routes %}
+      # A status outside 100-599 (other than the literal 0 above), a missing or
+      # an unreadable one (CLF "-" or "n/a") counts as no response: an error,
+      # always shipped.
+      if !zero_status && (status < 100 || status > 599) {
+        status = 0
+      }
+{% endif %}
       if !parsed {
         # Not an access line Traefik's formats produce (a header value with a
         # quote, a garbled request): its text could hold the referer or query

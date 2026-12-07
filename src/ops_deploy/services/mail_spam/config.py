@@ -73,7 +73,8 @@ class MailSpamConfig(BaseServiceConfig):
     resolver_config: str = "/etc/unbound/rspamd-resolver.conf"
     resolver_state_dir: str = "/var/lib/unbound/rspamd"
     external_relay_enabled: StrictBool = False
-    neural_enabled: StrictBool = False
+    # None leaves local.d/neural.conf alone; True/False writes it (see deploy.NEURAL_MARKER).
+    neural_enabled: StrictBool | None = None
     local_config_path: str = "/etc/rspamd/local.d"
     override_config_path: str = "/etc/rspamd/override.d"
     rspamd_repo_url: str = "https://rspamd.com/apt-stable/"

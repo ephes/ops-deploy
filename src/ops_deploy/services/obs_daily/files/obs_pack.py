@@ -113,7 +113,9 @@ EPHEMERAL_DEVICES = re.compile(r"^(veth|br-|docker|utun|tun|tap|bridge|awdl|llw|
 SKIPPED_METRICS = re.compile(r"^host\.filesystem_inodes_(free|total|used)$")
 # Swap levels are no deviation: a full swap of cold pages costs nothing, and macOS grows and
 # shrinks its swap files (the total) with use. The signal is the swap-in rate (pages read
-# back), derived from the counter below; see swap_in_rates().
+# back), derived from the counter below for the configured swap_in_hosts only; see
+# swap_in_rates(). Those are Linux hosts, where Vector reads the counter from pswpin; on
+# macOS it is Mach pageins, which include file-backed paging and are no swap measure.
 DEVIATION_SKIPPED = re.compile(r"^host\.memory_swap_(free|used|total)_bytes$")
 SWAP_IN_COUNTER = "host.memory_swapped_in_bytes_total"
 SWAP_IN_RATE = "host.memory_swapped_in_bytes_per_second"
@@ -1038,6 +1040,9 @@ def swap_in_rates(
 ) -> tuple[dict[str, dict[str, list[tuple[float, float]]]], dict[str, dict[str, float]], dict[str, str]]:
     """Daily and last-24-hour swap-in rates (bytes/s) per host, from hourly maxima of the swap-in counter.
 
+    Only hosts in ``swap_in_hosts`` (Linux, where the counter is ``pswpin``) count; every other
+    host's counter, a Mac's page-ins above all, is left out.
+
     The rate of an hour is the counter's increase since the previous hour's point; a fall (reboot)
     or a gap of more than an hour and a half (no points: a sleeping host, a collector outage) is
     left out, since its increase belongs to no single hour or day. ``mean`` is the increase of the
@@ -1045,10 +1050,13 @@ def swap_in_rates(
     days 1 to 14 the baseline. Series are keyed like gauges, under the metric name ``SWAP_IN_RATE``.
     """
 
+    swap_hosts = set(ctx.config.get("swap_in_hosts") or ())
     points: dict[str, list[tuple[float, float]]] = defaultdict(list)
     names: dict[str, str] = {}
     for row in hourly:
         if _skip(row) or row.get("metric") != SWAP_IN_COUNTER or row.get("_value") in (None, ""):
+            continue
+        if row.get("host") not in swap_hosts:
             continue
         rated = {**row, "metric": SWAP_IN_RATE}
         key = series_key(rated)
@@ -1125,9 +1133,13 @@ def section_metrics(ctx: Context) -> dict[str, Any]:
             if not _skip(row) and not DEVIATION_SKIPPED.match(row.get("metric", "")):
                 recent[series_key(row)][fn] = float(row["_value"])
                 names.setdefault(series_key(row), series_name(row))
-    hourly = ctx.flux(
-        f"{series(16)} |> filter(fn: (r) => r.metric == {json.dumps(SWAP_IN_COUNTER)})"
-        f" |> aggregateWindow(every: 1h, offset: {offset % HOUR}s, fn: max, createEmpty: false)"
+    hourly = (
+        ctx.flux(
+            f"{series(16)} |> filter(fn: (r) => r.metric == {json.dumps(SWAP_IN_COUNTER)})"
+            f" |> aggregateWindow(every: 1h, offset: {offset % HOUR}s, fn: max, createEmpty: false)"
+        )
+        if ctx.config.get("swap_in_hosts")
+        else []
     )
     swap_daily, swap_recent, swap_names = swap_in_rates(ctx, hourly)
     daily.update(swap_daily)

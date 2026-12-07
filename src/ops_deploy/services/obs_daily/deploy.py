@@ -99,9 +99,14 @@ class ObsDailyConfig(BaseServiceConfig):
     the pack checks. ``sample_lines_per_window`` lines per service and
     6-hour window go into ``logs.samples``, which shrinks its detail to fit
     ``sample_budget_bytes``; ``pack_max_bytes`` bounds the whole pack (the
-    triage model reads it in one go). ``swap_in_floor_bytes_per_second``
-    is the swap-in rate below which a rise against the host's own past is
-    not reported (swap levels are never a deviation).
+    triage model reads it in one go). ``swap_in_hosts`` are the Linux hosts
+    whose swap-in rate the pack judges: there Vector's
+    ``memory_swapped_in_bytes_total`` counts pages read back from swap
+    (``pswpin``). On macOS it counts every page-in, file-backed paging
+    included, so a Mac must not be listed; without hosts there is no swap-in
+    check. ``swap_in_floor_bytes_per_second`` is the swap-in rate below which
+    a rise against the host's own past is not reported (swap levels are never
+    a deviation).
     """
 
     service_name: ServiceName = "obs-daily"
@@ -121,6 +126,7 @@ class ObsDailyConfig(BaseServiceConfig):
     sleeping_hosts: tuple[Name, ...] = ()
     log_hosts: tuple[Name, ...] = ()
     non_systemd_hosts: tuple[Name, ...] = ()
+    swap_in_hosts: tuple[Name, ...] = ()
     tls_hosts: tuple[TlsHost, ...] = ()
     loki_exclude_lines: tuple[LineFilter, ...] = ('"syslog_identifier":"logyard-loki"',)
     caps: Caps = Caps()
@@ -140,7 +146,7 @@ class ObsDailyConfig(BaseServiceConfig):
 
     @model_validator(mode="after")
     def _distinct(self) -> ObsDailyConfig:
-        for name in ("sleeping_hosts", "tls_hosts", "log_hosts", "non_systemd_hosts"):
+        for name in ("sleeping_hosts", "tls_hosts", "log_hosts", "non_systemd_hosts", "swap_in_hosts"):
             values = getattr(self, name)
             if len(set(values)) != len(values):
                 raise ValueError(f"{name} must be distinct")
@@ -217,6 +223,7 @@ def render_config(cfg: ObsDailyConfig) -> str:
         "sleeping_hosts": list(cfg.sleeping_hosts),
         "log_hosts": list(cfg.log_hosts),
         "non_systemd_hosts": list(cfg.non_systemd_hosts),
+        "swap_in_hosts": list(cfg.swap_in_hosts),
         "tls_hosts": list(cfg.tls_hosts),
         "loki_exclude_lines": list(cfg.loki_exclude_lines),
         "caps": cfg.caps.model_dump(mode="json"),

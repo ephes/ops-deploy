@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from pydantic import SecretStr
-from pyinfra.api import deploy
+from pyinfra.api import DeployError, deploy
 from pyinfra.api.operation import OperationMeta
 
 from ops_deploy.core.config import ConfigValidationError
@@ -17,7 +17,7 @@ from ops_deploy.services.mail_backend.config import DomainAlias
 from ops_deploy.services.mail_backend.deploy import _catalog
 from ops_deploy.services.mail_spam import MailSpamConfig
 from ops_deploy.services.mail_spam.config import MonitoringProbe
-from ops_deploy.services.mail_spam.deploy import LOCAL_FILES
+from ops_deploy.services.mail_spam.deploy import LOCAL_FILES, NEURAL_MARKER, neural_conf_is_foreign, neural_conf_path
 from ops_deploy.services.mail_spam.render import render_role
 from ops_deploy.testing import run_deploy_fake
 
@@ -41,14 +41,60 @@ def test_spam_probe_external_source_is_admitted() -> None:
     assert config.monitoring_probe is not None
 
 
-def test_neural_is_off_unless_enabled() -> None:
+def test_neural_conf_renders_the_setting_and_the_marker() -> None:
     secrets = SecretValues(SecretRef("mail-secrets.yml"), {"redis_password": ""})
-    assert "neural.conf" in LOCAL_FILES
-    assert MailSpamConfig().neural_enabled is False
-    lines = render_role("local.d/neural.conf.j2", MailSpamConfig(), secrets).splitlines()
+    assert "neural.conf" not in LOCAL_FILES
+    assert MailSpamConfig().neural_enabled is None
+    lines = render_role("local.d/neural.conf.j2", MailSpamConfig(neural_enabled=False), secrets).splitlines()
     assert [line for line in lines if line and not line.startswith("#")] == ["enabled = false;"]
+    assert "# " + NEURAL_MARKER in lines
     enabled = render_role("local.d/neural.conf.j2", MailSpamConfig(neural_enabled=True), secrets)
     assert "enabled = true;" in enabled.splitlines()
+
+
+NEURAL_CONF = "/etc/rspamd/local.d/neural.conf"
+
+
+def _neural_path(cfg: MailSpamConfig, found: str | None) -> tuple[list[str | None], Any]:
+    paths: list[str | None] = []
+
+    @deploy("Neural conf")
+    def check() -> None:
+        paths.append(neural_conf_path(cfg))
+
+    responses = {} if found is None else {NEURAL_CONF: found}
+    run = run_deploy_fake(check, responses=responses)
+    return paths, run
+
+
+def test_neural_conf_is_left_alone_while_unset() -> None:
+    paths, run = _neural_path(MailSpamConfig(), "anything")
+    assert run.error is None
+    assert paths == [None]
+    assert not any("neural" in command for command in run.fact_commands)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_neural_conf_is_written_when_absent_or_ours(enabled: bool) -> None:
+    absent, run = _neural_path(MailSpamConfig(neural_enabled=enabled), None)
+    assert run.error is None
+    assert absent == [NEURAL_CONF]
+    ours, run = _neural_path(MailSpamConfig(neural_enabled=enabled), "# " + NEURAL_MARKER)
+    assert run.error is None
+    assert ours == [NEURAL_CONF]
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_a_foreign_neural_conf_stops_the_deploy(enabled: bool) -> None:
+    # grep found no marker line; FindInFile's exists flag says the file is there. And the marker
+    # only counts as a whole line: a rule quoting it is still someone else's file.
+    for found in ("__pyinfra_exists_" + NEURAL_CONF, 'note = "' + NEURAL_MARKER + '";'):
+        paths, run = _neural_path(MailSpamConfig(neural_enabled=enabled), found)
+        assert isinstance(run.error, DeployError)
+        assert "not written by ops-deploy" in str(run.error)
+        assert paths == []
+    assert not neural_conf_is_foreign(None)
+    assert neural_conf_is_foreign([])
 
 
 def test_legacy_domain_alias_needs_hosted_alias_domain() -> None:

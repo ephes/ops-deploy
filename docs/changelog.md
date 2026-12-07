@@ -39,22 +39,29 @@
   maxima of `host.memory_swapped_in_bytes_total`, as the day's mean and its
   busiest hour against the host's own 14 days. Only a rise at or above the new
   `swap_in_floor_bytes_per_second` (262,144 B/s, 64 pages a second) is
-  reported; counter gaps over 90 minutes are left out. The next deploy rewrites the pack script and its config.
+  reported; counter gaps over 90 minutes are left out. The rate is formed only
+  for the hosts in the new `swap_in_hosts` (default none: no swap-in check).
+  List Linux hosts only: there Vector reads the counter from `pswpin`, on macOS
+  it counts Mach page-ins including file-backed paging. The next deploy
+  rewrites the pack script and its config.
 - logyard vector: traefik file sources take `websocket_routes` (`{router,
   path}`, default none). On those endpoints an HTTP/1.1 `GET` with status 0
   (Traefik's log line for a closed WebSocket) ships at level `info` instead of
   `error`; status 0 on any other router, path, method or protocol, and a
   missing or unreadable status, stays an error. With routes, the common log
-  format's literal status `0` parses (it was an unparsed line before), and a
+  format's literal status `0` parses (it was an unparsed line before), a
+  status that is no JSON integer or no number from 100 to 599 (`true`, `1`,
+  `n/a`) counts as 0, an error that is always shipped, and a
   `min_level` above `info` is refused (it would drop those lines). Without routes the rendered fragment is unchanged (obs-2026-11-29-1:
   an open OpenClaw tab produced about 2,900 error lines a day).
-- mail_spam: `local.d/neural.conf` turns the neural module off
-  (`neural_enabled`, default `false`). With the default training thresholds a
-  low-volume host never trains a network, so the module contributed nothing and
-  logged about 750 warnings a day (obs-2026-11-27-4). Its Redis keys stay. A
-  host with a trained network loses its `NEURAL_*` scores unless it sets
-  `neural_enabled: true`. The next deploy writes the file and restarts Rspamd
-  once.
+- mail_spam: `neural_enabled` (default unset: `local.d/neural.conf` is left
+  alone) writes `local.d/neural.conf` with `enabled = false;` or `true`. A
+  `neural.conf` the role did not write (no `# Managed by ops-deploy: mail_spam
+  neural_enabled` line) stops the deploy instead of being replaced. macmini
+  sets `false`: with the default training thresholds a low-volume host never
+  trains a network, so the module contributed nothing and logged about 750
+  warnings a day (obs-2026-11-27-4). Its Redis keys stay. The first deploy with
+  the setting writes the file and restarts Rspamd once.
 
 - tailscale metrics: optional mdraid scrub consistency
   (`require_mdraid_consistent`, per-array `mdraid_mismatch_max`) and SATA

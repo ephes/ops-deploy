@@ -14,7 +14,7 @@ from pyinfra import host
 from pyinfra.api import DeployError, StringCommand, deploy, operation
 from pyinfra.api.operation import OperationMeta
 from pyinfra.facts.deb import DebPackages
-from pyinfra.facts.files import File
+from pyinfra.facts.files import File, FindInFile
 from pyinfra.facts.server import LinuxDistribution
 from pyinfra.operations import apt, files, server, systemd
 from pyinfra.operations.util import any_changed
@@ -33,7 +33,8 @@ CONTROLLER = (Path(__file__).parent / "files" / "mail_spam_controller.py").read_
 PASSWORD_MARKER = "__OPS_DEPLOY_STABLE_CONTROLLER_PASSWORD__"
 
 
-# The local.d files written on every deploy (redis.conf and classifier-bayes.conf only with Redis).
+# The local.d files written on every deploy (redis.conf and classifier-bayes.conf only with Redis;
+# neural.conf only with neural_enabled set, see NEURAL_MARKER).
 LOCAL_FILES = (
     "options.inc",
     "external_relay.conf",
@@ -43,8 +44,36 @@ LOCAL_FILES = (
     "actions.conf",
     "greylist.conf",
     "milter_headers.conf",
-    "neural.conf",
 )
+# A line of the generated local.d/neural.conf. A neural.conf without it was written by someone
+# else (its own rules, Redis servers or profiles): the deploy refuses rather than replace it.
+NEURAL_MARKER = "Managed by ops-deploy: mail_spam neural_enabled"
+
+
+def neural_conf_is_foreign(found: list[str] | None) -> bool:
+    """Whether ``FindInFile(path, NEURAL_MARKER)`` describes a neural.conf this role did not write.
+
+    ``None`` is an absent file, ``[]`` one (or a directory) without the marker line.
+    """
+
+    return found is not None and not any(line.strip() == "# " + NEURAL_MARKER for line in found)
+
+
+def neural_conf_path(cfg: MailSpamConfig) -> str | None:
+    """The local.d/neural.conf to write, or ``None`` while ``neural_enabled`` is unset.
+
+    Raises before anything changes when the file exists but this role did not write it.
+    """
+
+    if cfg.neural_enabled is None:
+        return None
+    path = cfg.local_config_path + "/neural.conf"
+    if neural_conf_is_foreign(host.get_fact(FindInFile, path=path, pattern=NEURAL_MARKER)):
+        raise DeployError(
+            f"mail_spam: {path} exists and was not written by ops-deploy; it is left as it is."
+            " Carry its settings over or move it away, or leave neural_enabled unset"
+        )
+    return path
 
 
 def controller_command(mode: str) -> str:
@@ -104,6 +133,7 @@ def deploy_mail_spam(cfg: MailSpamConfig, secrets: SecretValues) -> None:
     release = distribution.get("release_meta", {}).get("VERSION_CODENAME", "")
     if not re.fullmatch(r"[a-z][a-z0-9-]*", release):
         raise ValueError("Rspamd package repository requires the host distribution codename")
+    neural = neural_conf_path(cfg)  # before any operation: a foreign neural.conf stops the deploy here
     apt.packages(name="Ensure Rspamd repository transport dependencies", packages=["ca-certificates", "gnupg"])
     files.directory(
         name="Ensure Rspamd scoped keyring directory",
@@ -227,6 +257,8 @@ def deploy_mail_spam(cfg: MailSpamConfig, secrets: SecretValues) -> None:
         rspamd_inputs.append(
             put("local.d/" + name + ".j2", cfg.local_config_path + "/" + name, secret=name == "settings.conf")
         )
+    if neural is not None:
+        rspamd_inputs.append(put("local.d/neural.conf.j2", neural))
     if cfg.redis_enabled:
         rspamd_inputs += [
             put("local.d/redis.conf.j2", cfg.local_config_path + "/redis.conf", secret=True, mode="0640"),

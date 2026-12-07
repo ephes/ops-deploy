@@ -474,24 +474,25 @@ def swap_rows(swap_in_per_hour: dict[str, Callable[[int], float]]) -> Callable[[
     return rows
 
 
+def swap_context(tmp_path: Path, feed: Callable[[str], list[dict[str, str]]], *hosts: str) -> Any:
+    ctx = context(tmp_path, Loki(), feed)
+    ctx.config["swap_in_hosts"] = list(hosts)
+    return ctx
+
+
 def test_swap_levels_are_no_deviation_but_a_rising_swap_in_rate_is(tmp_path: Path) -> None:
     floor = pack.SWAP_IN_FLOOR * 3600
-    section = pack.section_metrics(
-        context(
-            tmp_path,
-            Loki(),
-            swap_rows(
-                {
-                    # Never swapped in, now one busy hour above the floor: news.
-                    "web": lambda h: 2 * floor if h == 3 else 0.0,
-                    # Swaps in steadily (a Mac), today a little more but below the floor: noise.
-                    "mac": lambda h: 1000.0 if h > 24 else 5000.0,
-                    # Swaps in a lot, today far less: no news either.
-                    "busy": lambda h: 3 * floor if h > 24 else 10.0,
-                }
-            ),
-        )
+    feed = swap_rows(
+        {
+            # Never swapped in, now one busy hour above the floor: news.
+            "web": lambda h: 2 * floor if h == 3 else 0.0,
+            # Swaps in steadily, today a little more but below the floor: noise.
+            "steady": lambda h: 1000.0 if h > 24 else 5000.0,
+            # Swaps in a lot, today far less: no news either.
+            "busy": lambda h: 3 * floor if h > 24 else 10.0,
+        }
     )
+    section = pack.section_metrics(swap_context(tmp_path, feed, "web", "steady", "busy"))
 
     assert [(d["series"], d["stat"]) for d in section["deviations"]] == [
         ("web host.memory_swapped_in_bytes_per_second", "max")
@@ -512,20 +513,45 @@ def test_a_gap_in_the_swap_in_counter_is_no_busy_hour(tmp_path: Path) -> None:
         # The host slept for 35 hours: no points, then the counter shows the whole increase at once.
         return [r for r in rows if not NOW - 38 * 3600 < pack._epoch(r["_time"]) < NOW - 3 * 3600]
 
-    section = pack.section_metrics(context(tmp_path, Loki(), with_gap))
+    section = pack.section_metrics(swap_context(tmp_path, with_gap, "web"))
     assert not any("swapped_in" in d["series"] for d in section["deviations"])
-    assert [d["series"] for d in pack.section_metrics(context(tmp_path, Loki(), feed))["deviations"]] == [
+    assert [d["series"] for d in pack.section_metrics(swap_context(tmp_path, feed, "web"))["deviations"]] == [
         "web host.memory_swapped_in_bytes_per_second"
     ]
 
 
 def test_the_swap_in_floor_is_configurable(tmp_path: Path) -> None:
-    ctx = context(tmp_path, Loki(), swap_rows({"mac": lambda h: 1000.0 if h > 24 else 5000.0}))
+    ctx = swap_context(tmp_path, swap_rows({"steady": lambda h: 1000.0 if h > 24 else 5000.0}), "steady")
     ctx.config["swap_in_floor_bytes_per_second"] = 1
     section = pack.section_metrics(ctx)
-    assert [d["series"] for d in section["deviations"]] == ["mac host.memory_swapped_in_bytes_per_second"]
+    assert [d["series"] for d in section["deviations"]] == ["steady host.memory_swapped_in_bytes_per_second"]
     assert od.ObsDailyConfig().swap_in_floor_bytes_per_second == pack.SWAP_IN_FLOOR
     assert json.loads(render_config(cfg()))["swap_in_floor_bytes_per_second"] == pack.SWAP_IN_FLOOR
+
+
+def test_only_listed_swap_in_hosts_are_judged(tmp_path: Path) -> None:
+    # On macOS the counter is Mach page-ins, file-backed paging included: a Mac that reads
+    # many files today looks like a host swapping hard, so only listed (Linux) hosts count.
+    floor = pack.SWAP_IN_FLOOR * 3600
+    feed = swap_rows({"web": lambda h: 2 * floor if h == 3 else 0.0, "mac": lambda h: 20 * floor if h == 3 else 0.0})
+
+    section = pack.section_metrics(swap_context(tmp_path, feed, "web"))
+    assert [d["series"] for d in section["deviations"]] == ["web host.memory_swapped_in_bytes_per_second"]
+
+    queries: list[str] = []
+
+    def recorded(query: str) -> list[dict[str, str]]:
+        queries.append(query)
+        return feed(query)
+
+    # Without swap_in_hosts (the default) there is no swap-in check and no counter query.
+    assert od.ObsDailyConfig().swap_in_hosts == ()
+    assert json.loads(render_config(cfg(swap_in_hosts=["web"])))["swap_in_hosts"] == ["web"]
+    section = pack.section_metrics(context(tmp_path, Loki(), recorded))
+    assert not any("swapped_in" in d["series"] for d in section["deviations"])
+    assert not any(pack.SWAP_IN_COUNTER in query for query in queries)
+    with pytest.raises(ValueError, match="swap_in_hosts must be distinct"):
+        cfg(swap_in_hosts=["web", "web"])
 
 
 def test_robust_deviation_ignores_flat_noise_but_sees_a_jump() -> None:
