@@ -508,26 +508,29 @@ def _unexplained_stderr(text: str) -> str:
 def copy_rollback_journal(remote_host: str, remote_user: str, db_path: str, work_dir: Path) -> Optional[str]:
     """Copy `<db>-journal` when it exists; None on success or when it is absent.
 
-    `test -e` answers 0 (present) or 1 (absent) and prints nothing. The pinned
-    key's guard also exits 1 when it refuses a command or cannot read its
-    policy, but then writes to stderr, so only an exit 1 with nothing on
-    stderr (beyond OpenSSH's `** ` warnings) counts as "absent". Anything
-    else, and a present journal that does not arrive, is an error: the run
-    must not pass with a database whose last transaction was cut off.
+    The copy itself is the existence check (the pinned guard allows `scp -f`
+    of any file in the root, missing or not; no other command answers
+    "absent" unambiguously: `test -e` also exits 1 when the lookup fails).
+    Only exit 1 with scp's own "No such file or directory" for this path as
+    the one line on stderr (OpenSSH's `** ` warnings aside) means absent. A
+    guard refusal or policy error, any other lookup error (permissions,
+    symlink loops, I/O), a lost connection or a journal that does not arrive
+    is an error: the run must not pass with a database whose last
+    transaction was cut off.
     """
     src = f"{db_path}-journal"
-    probe = ssh(remote_host, remote_user, f"test -e {shlex.quote(src)}", check=False)
-    if probe.returncode == 1 and not _unexplained_stderr(probe.stderr):
-        return None
-    if probe.returncode == 1:
-        return f"Cannot tell whether {src} exists: {_unexplained_stderr(probe.stderr)[:200]}"
-    if probe.returncode != 0:
-        return f"Cannot tell whether {src} exists: {(probe.stderr or '').strip()[:200] or f'exit code {probe.returncode}'}"
-    print(f"[WARN] hot rollback journal {src} found; copying it", file=sys.stderr)
+    dest = work_dir / "db.sqlite3-journal"
     try:
-        scp_from_remote(remote_host, remote_user, src, str(work_dir / "db.sqlite3-journal"))
+        scp_from_remote(remote_host, remote_user, src, str(dest))
     except subprocess.CalledProcessError as e:
-        return f"Failed to copy rollback journal {src}: {(e.stderr or '').strip()[:200]}"
+        lines = [line.strip() for line in _unexplained_stderr(e.stderr).splitlines()]
+        if e.returncode == 1 and lines == [f"scp: {src}: No such file or directory"] and not dest.exists():
+            return None
+        detail = _unexplained_stderr(e.stderr).strip()[:200] or f"exit code {e.returncode}"
+        return f"Failed to copy rollback journal {src}: {detail}"
+    if not dest.is_file():
+        return f"Failed to copy rollback journal {src}: scp reported success but nothing arrived"
+    print(f"[WARN] hot rollback journal {src} found and copied", file=sys.stderr)
     return None
 
 
