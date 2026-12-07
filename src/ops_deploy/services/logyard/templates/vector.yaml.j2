@@ -329,8 +329,9 @@ transforms:
           user = string(j.ClientUsername) ?? "-"
 {% if f.websocket_routes %}
           protocol = string(j.RequestProtocol) ?? ""
-          zero_status = j.DownstreamStatus == 0
-          # Only a JSON integer is a status (to_int would make true a 1).
+          # Only a JSON integer is a status (to_int would make true a 1, and
+          # 0.0 equals 0).
+          zero_status = is_integer(j.DownstreamStatus) && j.DownstreamStatus == 0
           if !is_integer(j.DownstreamStatus) {
             status = 0
           }
@@ -351,6 +352,10 @@ transforms:
 {% if f.websocket_routes %}
           protocol = string(c.protocol) ?? ""
           zero_status = c.status == "0"
+          # Only three digits are a status (to_int would read +200 or 0200 as 200).
+          if !match(string(c.status) ?? "", r'^[0-9]{3}$') {
+            status = 0
+          }
 {% endif %}
         }
       }

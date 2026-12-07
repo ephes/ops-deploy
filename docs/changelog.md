@@ -50,14 +50,18 @@
   `error`; status 0 on any other router, path, method or protocol, and a
   missing or unreadable status, stays an error. With routes, the common log
   format's literal status `0` parses (it was an unparsed line before), a
-  status that is no JSON integer or no number from 100 to 599 (`true`, `1`,
-  `n/a`) counts as 0, an error that is always shipped, and a
+  status that is no JSON integer or no number from 100 to 599 (`true`, `0.0`,
+  `1`, `n/a`; in the common log format only three digits, so `+200` and `0200`
+  too) counts as 0, an error that is always shipped, and a
   `min_level` above `info` is refused (it would drop those lines). Without routes the rendered fragment is unchanged (obs-2026-11-29-1:
   an open OpenClaw tab produced about 2,900 error lines a day).
 - mail_spam: `neural_enabled` (default unset: `local.d/neural.conf` is left
   alone) writes `local.d/neural.conf` with `enabled = false;` or `true`. A
   `neural.conf` the role did not write (no `# Managed by ops-deploy: mail_spam
-  neural_enabled` line) stops the deploy instead of being replaced. macmini
+  neural_enabled` line, exactly) stops the deploy instead of being replaced.
+  Known, accepted limits: the check runs at plan time (a file created before
+  the write is replaced) and reads through a symlink or FIFO at that path.
+  macmini
   sets `false`: with the default training thresholds a low-volume host never
   trains a network, so the module contributed nothing and logged about 750
   warnings a day (obs-2026-11-27-4). Its Redis keys stay. The first deploy with

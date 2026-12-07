@@ -268,8 +268,9 @@ The kinds:
   `info` (still always shipped, with its duration). Status 0 on any other
   path, router, method or protocol, and a missing (`-`) or unreadable status,
   stays an `error`. With routes a status that is no JSON integer, or no number
-  from 100 to 599 (such as `true`, `1` or the common log format's `n/a`),
-  counts as status 0 too: an `error`, always shipped (without routes such a
+  from 100 to 599 (such as `true`, `0.0`, `1`, or the common log format's
+  `n/a`, `+200` or `0200`: there only three digits are a status), counts as
+  status 0 too: an `error`, always shipped (without routes such a
   common log format line is an unparsed line). The literal `0` of the common
   log format parses as a closed connection, and `min_level` must be `info`, `debug` or unset (a higher floor
   would drop these lines). Empty by default.

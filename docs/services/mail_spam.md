@@ -34,7 +34,13 @@ neural configuration it has. `false` writes `enabled = false;`, `true` writes
 line `# Managed by ops-deploy: mail_spam neural_enabled`; when a `neural.conf`
 without that line already exists (own rules, Redis servers or profiles), the
 deploy stops before changing anything instead of replacing it: carry its
-settings over or move it away first.
+settings over or move it away first. The marker must be a whole line exactly as
+written; an indented copy does not count.
+
+Known limits of that check, accepted: it runs while the deploy plans, so a
+`neural.conf` created between planning and the write is replaced; and it reads
+through a symlink (and would wait on a FIFO) at that path. Both need someone
+placing such a file in `local.d` during or before a deploy.
 
 macmini sets `false`. With Rspamd's defaults (`learn_mode` balanced,
 `max_trains` 1000 per class) a low-volume host collects too few spam vectors to

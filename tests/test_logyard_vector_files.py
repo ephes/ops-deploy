@@ -224,6 +224,12 @@ CASES: list[dict[str, Any]] = [
         {"logyard_keep": True, "level": "error", "http_status": 0},
     ),
     kept(
+        "a listed websocket line with a JSON float 0.0 status is an error",
+        TRAEFIK,
+        traefik_json(DownstreamStatus=0.0, RouterName="openclaw@file", RequestPath="/"),
+        {"logyard_keep": True, "level": "error", "http_status": 0},
+    ),
+    kept(
         "a status outside 100-599 is no response: an error",
         TRAEFIK,
         traefik_json(DownstreamStatus=1, RouterName="paperless@file"),
@@ -239,6 +245,18 @@ CASES: list[dict[str, Any]] = [
         "a one-digit status in common log format is an error",
         "traefik-clf",
         clf("/api/live/ws", status="1", router="grafana@file"),
+        {"logyard_keep": True, "level": "error", "http_status": 0},
+    ),
+    kept(
+        "a signed status in common log format is an error, not a 200",
+        "traefik-clf",
+        clf("/api/live/ws", status="+200", router="grafana@file"),
+        {"logyard_keep": True, "level": "error", "http_status": 0},
+    ),
+    kept(
+        "a zero-padded status in common log format is an error, not a 200",
+        "traefik-clf",
+        clf("/api/live/ws", status="0200", router="grafana@file"),
         {"logyard_keep": True, "level": "error", "http_status": 0},
     ),
     kept(

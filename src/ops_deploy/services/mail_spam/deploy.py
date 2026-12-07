@@ -56,7 +56,7 @@ def neural_conf_is_foreign(found: list[str] | None) -> bool:
     ``None`` is an absent file, ``[]`` one (or a directory) without the marker line.
     """
 
-    return found is not None and not any(line.strip() == "# " + NEURAL_MARKER for line in found)
+    return found is not None and not any(line == "# " + NEURAL_MARKER for line in found)
 
 
 def neural_conf_path(cfg: MailSpamConfig) -> str | None:

@@ -88,7 +88,13 @@ def test_neural_conf_is_written_when_absent_or_ours(enabled: bool) -> None:
 def test_a_foreign_neural_conf_stops_the_deploy(enabled: bool) -> None:
     # grep found no marker line; FindInFile's exists flag says the file is there. And the marker
     # only counts as a whole line: a rule quoting it is still someone else's file.
-    for found in ("__pyinfra_exists_" + NEURAL_CONF, 'note = "' + NEURAL_MARKER + '";'):
+    # The marker line must match exactly: an indented or padded copy is no marker either.
+    for found in (
+        "__pyinfra_exists_" + NEURAL_CONF,
+        'note = "' + NEURAL_MARKER + '";',
+        "  # " + NEURAL_MARKER,
+        "# " + NEURAL_MARKER + " ",
+    ):
         paths, run = _neural_path(MailSpamConfig(neural_enabled=enabled), found)
         assert isinstance(run.error, DeployError)
         assert "not written by ops-deploy" in str(run.error)
