@@ -3,8 +3,10 @@
 ## Unreleased
 
 - bounded-httpd (every Python HTTP endpoint, `static_site` included): the
-  listen backlog is `BOUNDED_HTTPD_LISTEN_BACKLOG` (128, as in the Rust
-  `metrics-httpd`) instead of socketserver's default of 5. On staging the
+  listen backlog is set explicitly to `BOUNDED_HTTPD_LISTEN_BACKLOG` (128, as
+  in the Rust `metrics-httpd`) instead of socketserver's
+  `request_queue_size` default (5 on the hosts' Python, observed on staging
+  with `ss -ltn`). On staging the
   static sites `benchmarks-static` (127.0.0.1:10061) and `nina-portfolio`
   (127.0.0.1:10071) logged listen-queue overflows ("Possible SYN flooding",
   `TcpExtListenOverflows`) when a crawler burst of several hundred requests a

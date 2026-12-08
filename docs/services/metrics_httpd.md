@@ -122,8 +122,10 @@ tailnet connection stall every Nyxmon check of the endpoint.
   `BOUNDED_HTTPD_MAX_CONNECTIONS` (32) at once. One more connection is closed
   as soon as it is accepted, so threads stay bounded without a unit
   `TasksMax=` (which would also cap the Rust release behind the same unit).
-- The listen backlog is `BOUNDED_HTTPD_LISTEN_BACKLOG` (128, the Rust
-  release's `LISTEN_BACKLOG`); socketserver's default of 5 overflowed on
+- The listen backlog is set explicitly to `BOUNDED_HTTPD_LISTEN_BACKLOG`
+  (128, the Rust release's `LISTEN_BACKLOG`, below Linux's default
+  `net.core.somaxconn` of 4096); socketserver's default `request_queue_size`
+  (5 on the hosts' Python) overflowed on
   staging's static sites when a crawler burst arrived through Traefik
   (2026-12, kernel "Possible SYN flooding" on 127.0.0.1:10061 and :10071).
 - `BoundedRequestMixin` (the first base of every handler class): each read
