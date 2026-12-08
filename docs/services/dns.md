@@ -53,6 +53,12 @@ unit fails. After an otherwise quiet, successful run the journal then shows
 status file`; after a run that already logged its details (an update, an error
 or a public mismatch) only the error follows the result line.
 
+A run that wrote its status file exits 0 even when it failed (`run_ok=False`):
+Nyxmon's "DDNS public records match WAN" reads `summary.consecutive_failures`
+from the status endpoint and pages after 15 failed runs, so a short nameserver
+outage does not page. Only an unexpected exception or an unwritable status file
+fails the unit (and with it obs_daily's "Systemd restart loops" check).
+
 `ddns-update.timer` runs one minute after boot and after every timer (re)start
 (`OnBootSec`/`OnActiveSec`), then every `ddns_interval` (`OnUnitActiveSec`), with
 an `OnCalendar` backstop `ddns_on_calendar` (default `*:0/5`) and

@@ -619,7 +619,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         config = json.load(handle)
     log = HeldLog(Logger(config.get("log_file"), int(config.get("log_max_bytes", 10 * 1048576))))
     try:
-        code, status = run(config, dict(os.environ), http=http_request, resolve=dig, log=log)
+        _code, status = run(config, dict(os.environ), http=http_request, resolve=dig, log=log)
     except Exception as err:  # noqa: BLE001 - any crash must fail the unit loudly
         log.say(f"ERROR: unexpected {type(err).__name__}: {err}")
         return 1
@@ -628,7 +628,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     except OSError as err:
         log.say(f"ERROR: cannot write status file: {err}")
         return 1
-    return code
+    # A run that wrote its status exits 0 even when it failed: status.json carries
+    # ``consecutive_failures`` to Nyxmon's "DDNS public records match WAN" check,
+    # which tolerates a short nameserver outage. A failed unit would also page
+    # through obs_daily's "Systemd restart loops" (one cause, two pages).
+    return 0
 
 
 if __name__ == "__main__":

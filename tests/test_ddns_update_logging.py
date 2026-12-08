@@ -118,3 +118,18 @@ def test_main_writes_the_held_lines_before_its_own_error(tmp_path: Path, monkeyp
     assert lines[1].startswith("DDNS run: provider=gandi")
     assert f"unchanged AAAA *.home.{ZONE} = {NEW6}" in lines
     assert lines[-1].startswith("ERROR: cannot write status file:")
+
+
+def test_main_exits_0_after_a_failed_run_that_wrote_its_status(tmp_path: Path, monkeypatch: Any) -> None:
+    # The status endpoint reports the failure to Nyxmon; a failed unit would page a second time.
+    def fake_run(config: Any, env: Any, http: Any, resolve: Any, log: Any) -> Any:
+        return 1, {"summary": {"run_ok": False, "consecutive_failures": 1}}
+
+    monkeypatch.setattr(ddns, "run", fake_run)
+    status = tmp_path / "status.json"
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"provider": "gandi", "zone": "wersdörfer.de", "names": ["home"],
+                                  "status_path": str(status)}))  # fmt: skip
+
+    assert ddns.main(["--config", str(config)]) == 0
+    assert json.loads(status.read_text())["summary"]["consecutive_failures"] == 1

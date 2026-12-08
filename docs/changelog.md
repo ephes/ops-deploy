@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- dns (`ddns_update.py`): a run that wrote its status file exits 0 even when
+  it failed (`run_ok=False`); its errors reach Nyxmon through the status
+  endpoint (`summary.consecutive_failures`, critical at 15). On the night of
+  2026-12-08 ns1 timed out for about 40 minutes during a WAN reconnect; the
+  unit failed five times in an hour and paged through obs_daily's "Systemd
+  restart loops" although the DDNS check stayed within its tolerance. An
+  unexpected exception or an unwritable status file still fails the unit.
+  Takes effect with the `dns` deploy (same pattern as the rustfs probe,
+  2026-11-20).
+
 - `marina_staging_backup.py.j2` (marina-staging, marina-production,
   durchreiche-production): a backup also copies a hot rollback journal
   (`<db>-journal`, left by a writer that died mid-transaction), so the local
