@@ -265,7 +265,7 @@
       "mode": "0755"
     },
     "/usr/local/bin/openclaw_metrics_httpd.py": {
-      "sha256": "242011ccbbf50716141613e387a124d664d5c85d8fb68e2543e967687c28ee07",
+      "sha256": "de51c5555d196642d1866a3c5aebe2498b805c54b487fa6d277d3bb0aeb16201",
       "owner": "root",
       "group": "root",
       "mode": "0755"

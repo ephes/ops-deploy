@@ -354,6 +354,26 @@ def test_connections_beyond_the_cap_are_closed_and_slots_come_back(canonical_ser
     assert scrape(port).status == 200
 
 
+def test_a_burst_of_connections_fits_the_listen_backlog() -> None:
+    """socketserver's default backlog of 5 overflowed on staging (static sites behind Traefik)."""
+    import http.server
+
+    scope = _canonical_scope(max_connections=32)
+    server_class: Any = scope["BoundedThreadingTCPServer"]
+    assert server_class.request_queue_size == scope["BOUNDED_HTTPD_LISTEN_BACKLOG"] == 128
+    # Nothing accepts: every connection of the burst has to wait in the kernel's queue.
+    server = server_class(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
+    clients: list[socket.socket] = []
+    try:
+        for _ in range(64):
+            clients.append(socket.create_connection(server.server_address, timeout=2))
+    finally:
+        for sock in clients:
+            sock.close()
+        server.server_close()
+    assert len(clients) == 64
+
+
 def test_an_idle_keep_alive_connection_is_closed_after_its_deadline(canonical_server: int) -> None:
     port = canonical_server
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)

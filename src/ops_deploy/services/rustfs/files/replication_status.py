@@ -36,6 +36,8 @@ STATUS_FIELDS = ("level", "lag_seconds", "parity_ok", "queued_count", "object_de
 # request line and headers must arrive within BOUNDED_HTTPD_HEADER_DEADLINE seconds
 # in total, so a client that drips one byte just inside the read timeout is cut off
 # too. The deadline is armed again for every request of a keep-alive connection.
+# The listen backlog is BOUNDED_HTTPD_LISTEN_BACKLOG, as in the Rust release:
+# socketserver's default of 5 overflowed behind Traefik on a burst of requests.
 import io as _bounded_io
 import socket as _bounded_socket
 import socketserver as _bounded_socketserver
@@ -45,12 +47,14 @@ import time as _bounded_time
 BOUNDED_HTTPD_READ_TIMEOUT = 10
 BOUNDED_HTTPD_HEADER_DEADLINE = 15
 BOUNDED_HTTPD_MAX_CONNECTIONS = 32
+BOUNDED_HTTPD_LISTEN_BACKLOG = 128
 
 
 class BoundedThreadingTCPServer(_bounded_socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
     block_on_close = False
+    request_queue_size = BOUNDED_HTTPD_LISTEN_BACKLOG
 
     def __init__(self, *args, **kwargs):
         self.connection_slots = _bounded_threading.BoundedSemaphore(BOUNDED_HTTPD_MAX_CONNECTIONS)

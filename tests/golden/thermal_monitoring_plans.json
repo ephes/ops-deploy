@@ -2527,7 +2527,7 @@
    ],
    [
     "/usr/local/bin/thermal_metrics_httpd.py",
-    "5d88ded91a140f30e953dbd7e8fd6ac6e95d7ddbcf836b4fc18935a9e4bd44b6"
+    "84dce40551c7a952c9a3f9e6921af21a04e5a47cdd8dd989b1462d598d625fbb"
    ],
    [
     "/etc/systemd/system/thermal-metrics-collector.service",

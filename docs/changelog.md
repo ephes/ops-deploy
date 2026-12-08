@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- bounded-httpd (every Python HTTP endpoint, `static_site` included): the
+  listen backlog is `BOUNDED_HTTPD_LISTEN_BACKLOG` (128, as in the Rust
+  `metrics-httpd`) instead of socketserver's default of 5. On staging the
+  static sites `benchmarks-static` (127.0.0.1:10061) and `nina-portfolio`
+  (127.0.0.1:10071) logged listen-queue overflows ("Possible SYN flooding",
+  `TcpExtListenOverflows`) when a crawler burst of several hundred requests a
+  second arrived through Traefik. Takes effect with each service's next
+  deploy, which rewrites the script and restarts the unit.
+
 - dns (`ddns_update.py`): a run that wrote its status file exits 0 even when
   it failed (`run_ok=False`); its errors reach Nyxmon through the status
   endpoint (`summary.consecutive_failures`, critical at 15). On the night of
