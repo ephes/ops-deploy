@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Marina-template live restores check the backup image before stopping the
+  service and let SQLite recover any old rollback journal or WAL against its
+  own database. The runner installs the verified image by atomic rename only
+  when the old sidecars are absent and holds the service stopped if the
+  database generation is uncertain. Apply the exact destination guard
+  policy before re-registering the runner. See
+  [Live SQLite restore](services/echoport_runner.md#live-sqlite-restore-in-the-marina-template).
+
 - bounded-httpd (every Python HTTP endpoint, `static_site` included): the
   listen backlog is set explicitly to `BOUNDED_HTTPD_LISTEN_BACKLOG` (128, as
   in the Rust `metrics-httpd`) instead of socketserver's

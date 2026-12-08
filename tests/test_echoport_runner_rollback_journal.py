@@ -16,16 +16,20 @@ operations on it and ``mc`` by a local "bucket" directory.
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import json
 import shlex
 import shutil
 import sqlite3
 import subprocess
+import tarfile
 import types
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from ops_deploy.base.echoport_command_guard import _guard_module
 from ops_deploy.services._echoport_runner.render import render_runner
 from tests.echoport_runner_data import INPUTS
 
@@ -57,6 +61,18 @@ class FakeHost:
             path = self.local(argv[2])
             ok = path.is_dir() if argv[1] == "-d" else path.exists()
             return subprocess.CompletedProcess(argv, 0 if ok else 1, "", "")
+        if argv[0] == "rm" and argv[1] == "-f":
+            for path_name in argv[2:]:
+                self.local(path_name).unlink(missing_ok=True)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[0] == "mv":
+            self.local(argv[1]).replace(self.local(argv[2]))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[0] == "chown":
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[0] == "mkdir":
+            self.local(argv[2]).mkdir(exist_ok=True)
+            return subprocess.CompletedProcess(argv, 0, "", "")
         raise AssertionError(f"unexpected remote command: {argv}")
 
 
@@ -86,19 +102,27 @@ def _runner(tmp_path: Path, host: FakeHost) -> Any:
             raise subprocess.CalledProcessError(1, "scp", "", f"scp: {remote_path}: No such file or directory")
         shutil.copyfile(source, local_path)
 
+    def scp_to_remote(remote_host: str, remote_user: str, local_path: str, remote_path: str) -> None:
+        host.calls.append(f"scp-to {remote_path}")
+        shutil.copyfile(local_path, host.local(remote_path))
+
     real_run = subprocess.run
 
     def run(argv: Any, *args: Any, **kwargs: Any) -> Any:
         if argv and argv[0] == module.MC_PATH:
             host.calls.append(f"mc {argv[1]}")
             if argv[1] == "cp":
-                shutil.copyfile(argv[2], bucket / Path(argv[3]).name)
+                if Path(argv[2]).is_file():
+                    shutil.copyfile(argv[2], bucket / Path(argv[3]).name)
+                else:
+                    shutil.copyfile(bucket / Path(argv[2]).name, argv[3])
             return subprocess.CompletedProcess(argv, 0, "", "")
         return real_run(argv, *args, **kwargs)
 
     module.open_run_dir = open_run_dir
     module.ssh = ssh
     module.scp_from_remote = scp_from_remote
+    module.scp_to_remote = scp_to_remote
     module.subprocess = types.SimpleNamespace(**{**vars(subprocess), "run": run})
     module.emit_step = lambda name, state, message="": None
     module.emit_result = lambda **kw: None
@@ -161,6 +185,265 @@ def _rows(path: Path) -> list[str]:
         return [row[0] for row in connection.execute("SELECT v FROM t ORDER BY rowid")]
     finally:
         connection.close()
+
+
+class RestoreHost(FakeHost):
+    """Run each simulated SSH/SCP action through the installed guard's policy."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.started_rows: list[str] | None = None
+        self.guard = _guard_module()
+        self.policy_values: dict[str, Any] = {
+            "units": ["marina.service"],
+            "path_roots": [{"path": "/home/marina/site", "owner": "marina:marina"}],
+            "sqlite_snapshots": [
+                {
+                    "database": DB,
+                    "owner": "marina:marina",
+                    "temp_dir": "/var/tmp/echoport-marina-restore.XXXXXX",
+                }
+            ],
+        }
+
+    def check(self, cmd: str) -> None:
+        try:
+            self.guard.check(
+                cmd,
+                self.guard.Policy.from_dict(self.policy_values),
+                realpath=self.realpath,
+                lstat=lambda path: self.local(path).lstat(),
+            )
+        except self.guard.Refused as exc:
+            raise subprocess.CalledProcessError(1, cmd, "", REFUSED) from exc
+
+    def realpath(self, path: str) -> str:
+        return "/" + self.local(path).resolve().relative_to(self.root.resolve()).as_posix()
+
+    def ssh(self, cmd: str) -> subprocess.CompletedProcess[str]:
+        self.check(cmd)
+        argv = shlex.split(cmd)
+        if argv[0] == "readlink":
+            self.calls.append(cmd)
+            canonical = self.realpath(argv[2])
+            return subprocess.CompletedProcess(argv, 0, canonical + "\n", "")
+        if argv[0] == "mktemp":
+            self.calls.append(cmd)
+            name = argv[2].removesuffix("XXXXXX") + "abc123"
+            self.local(name).mkdir(mode=0o700, parents=True)
+            return subprocess.CompletedProcess(argv, 0, name + "\n", "")
+        if argv[0] == "runuser":
+            self.calls.append(cmd)
+            remote_dest = shlex.split(argv[7])[1]
+            local = [argv[4], str(self.local(argv[5])), argv[6], f".backup '{self.local(remote_dest)}'"]
+            return subprocess.run(local, capture_output=True, text=True, check=False)
+        if argv[:3] == ["rm", "-rf", "--"]:
+            self.calls.append(cmd)
+            shutil.rmtree(self.local(argv[3]))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[:2] == ["systemctl", "start"]:
+            self.started_rows = _rows(self.local(DB))
+        return super().ssh(cmd)
+
+
+@pytest.fixture
+def restore_host(tmp_path: Path) -> RestoreHost:
+    return RestoreHost(tmp_path / "remote")
+
+
+def _restore_runner(tmp_path: Path, host: RestoreHost) -> Any:
+    runner = _runner(tmp_path, host)
+    for mode, name, path_index in (("-f", "scp_from_remote", 2), ("-t", "scp_to_remote", 3)):
+        real = getattr(runner, name)
+
+        def guarded(*args: str, mode: str = mode, path_index: int = path_index, real: Any = real) -> None:
+            host.check(f"scp {mode} {shlex.quote(args[path_index])}")
+            real(*args)
+
+        setattr(runner, name, guarded)
+    return runner
+
+
+RESTORED = ["restored!"] * ROWS
+
+
+def _restore_archive(tmp_path: Path, runner: Any, *, media: bool = False, invalid: str = "") -> Path:
+    source = tmp_path / "source.sqlite3"
+    with contextlib.closing(sqlite3.connect(source)) as db:
+        db.execute("PRAGMA page_size=1024")
+        db.execute("CREATE TABLE t (v TEXT)")
+        db.executemany("INSERT INTO t VALUES (?)", [("restored!",)] * ROWS)
+        db.commit()
+    if invalid == "corrupt":
+        source.write_bytes(b"not SQLite" * 100)
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "database": {"filename": "db_backup.sqlite3"},
+                "files": ["/home/marina/site/media"] if media else [],
+            }
+        )
+    )
+    archive = runner.bucket / "restore.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(source, arcname="db_backup.sqlite3")
+        tar.add(manifest, arcname=manifest.name)
+        if invalid == "sidecar":
+            tar.add(source, arcname="db_backup.sqlite3-wal")
+        if media:
+            (tmp_path / "media").mkdir()
+            tar.add(tmp_path / "media", arcname="media")
+    return Path(archive)
+
+
+def _restore(runner: Any, archive: Path) -> int:
+    result: int = runner.restore(
+        "marina.example.invalid",
+        "root",
+        DB,
+        [],
+        "marina.service",
+        "marina:marina",
+        "backups",
+        f"marina-production/{archive.name}",
+        hashlib.sha256(archive.read_bytes()).hexdigest(),
+    )
+    return result
+
+
+def test_restore_reopens_only_rows_from_backup(tmp_path: Path, restore_host: RestoreHost) -> None:
+    target = restore_host.local(DB)
+    _crashed_database(target)
+    runner = _restore_runner(tmp_path, restore_host)
+
+    assert _restore(runner, _restore_archive(tmp_path, runner)) == 0
+    assert restore_host.running
+    assert restore_host.started_rows == RESTORED
+    assert _rows(target) == RESTORED
+    assert not Path(f"{target}-journal").exists()
+
+
+@pytest.mark.parametrize("invalid", ["sidecar", "corrupt"])
+def test_restore_rejects_an_invalid_image_before_contacting_host(
+    tmp_path: Path, restore_host: RestoreHost, invalid: str
+) -> None:
+    runner = _restore_runner(tmp_path, restore_host)
+
+    assert _restore(runner, _restore_archive(tmp_path, runner, invalid=invalid)) == 1
+    assert restore_host.calls == ["mc cp"]
+    assert restore_host.running
+
+
+def test_restore_leaves_the_old_generation_intact_if_recovery_is_refused(
+    tmp_path: Path, restore_host: RestoreHost
+) -> None:
+    target = restore_host.local(DB)
+    _crashed_database(target)
+    journal = Path(f"{target}-journal")
+    old_files = target.read_bytes(), journal.read_bytes()
+    runner = _restore_runner(tmp_path, restore_host)
+    del restore_host.policy_values["sqlite_snapshots"]
+
+    assert _restore(runner, _restore_archive(tmp_path, runner)) == 1
+    assert (target.read_bytes(), journal.read_bytes()) == old_files
+    assert not restore_host.running
+    assert not any(call.startswith(("mv ", "scp-to ")) for call in restore_host.calls)
+
+
+def test_restore_refuses_an_orphaned_sidecar(tmp_path: Path, restore_host: RestoreHost) -> None:
+    target = restore_host.local(DB)
+    _crashed_database(target)
+    target.unlink()
+    runner = _restore_runner(tmp_path, restore_host)
+
+    assert _restore(runner, _restore_archive(tmp_path, runner)) == 1
+    assert Path(f"{target}-journal").is_file()
+    assert not target.exists()
+    assert not restore_host.running
+
+
+def test_restore_to_a_missing_database_without_sidecars(tmp_path: Path, restore_host: RestoreHost) -> None:
+    restore_host.local(DB).parent.mkdir(parents=True)
+    runner = _restore_runner(tmp_path, restore_host)
+
+    assert _restore(runner, _restore_archive(tmp_path, runner)) == 0
+    assert restore_host.started_rows == RESTORED
+
+
+@pytest.mark.parametrize("when", ["before-switch", "lost-reply", "after-switch"])
+def test_restore_restart_after_switch_failure(tmp_path: Path, restore_host: RestoreHost, when: str) -> None:
+    target = restore_host.local(DB)
+    _crashed_database(target)
+    runner = _restore_runner(tmp_path, restore_host)
+    real = runner.ssh
+
+    def ssh(remote_host: str, remote_user: str, cmd: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        if when == "before-switch" and cmd.startswith("chown marina:marina /home/marina/site/db.sqlite3.tmp"):
+            raise subprocess.CalledProcessError(1, cmd, "", REFUSED)
+        if when == "after-switch" and cmd.startswith("mkdir -p "):
+            raise subprocess.CalledProcessError(1, cmd, "", REFUSED)
+        result: subprocess.CompletedProcess[str] = real(remote_host, remote_user, cmd, check=check)
+        if when == "lost-reply" and cmd.startswith("mv "):
+            raise subprocess.CalledProcessError(255, cmd, "", "Connection reset by peer")
+        return result
+
+    runner.ssh = ssh
+    archive = _restore_archive(tmp_path, runner, media=when == "after-switch")
+    assert _restore(runner, archive) == 1
+    expected = COMMITTED if when == "before-switch" else RESTORED
+    assert _rows(target) == expected
+    assert restore_host.running is (when != "lost-reply")
+    assert restore_host.started_rows == (None if when == "lost-reply" else expected)
+
+
+def test_restore_refuses_to_discard_a_remaining_wal(tmp_path: Path, restore_host: RestoreHost) -> None:
+    source = tmp_path / "source-wal.sqlite3"
+    target = restore_host.local(DB)
+    target.parent.mkdir(parents=True)
+    with contextlib.closing(sqlite3.connect(source)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("CREATE TABLE t (v TEXT)")
+        db.commit()
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        db.execute("INSERT INTO t VALUES ('committed-in-wal')")
+        db.commit()
+        for suffix in ("", "-wal", "-shm"):
+            shutil.copyfile(f"{source}{suffix}", f"{target}{suffix}")
+    runner = _restore_runner(tmp_path, restore_host)
+
+    failures: list[str] = []
+
+    def emit_step(name: str, state: str, message: str = "") -> None:
+        if name == "clean_wal" and state == "failure":
+            failures.append(message)
+
+    runner.emit_step = emit_step
+    with contextlib.closing(sqlite3.connect(target)) as reader:
+        # A connection still holding a read lock keeps the old WAL in place.
+        reader.execute("BEGIN")
+        assert reader.execute("SELECT v FROM t").fetchall() == [("committed-in-wal",)]
+        assert _restore(runner, _restore_archive(tmp_path, runner)) == 1
+        assert Path(f"{target}-wal").is_file()
+    assert len(failures) == 1
+    assert "SQLite sidecars remain after recovery" in failures[0]
+    assert not restore_host.running
+    assert not any(call.startswith(("mv ", "scp-to ")) for call in restore_host.calls)
+    assert _rows(target) == ["committed-in-wal"]
+
+
+def test_live_operations_share_the_runner_lock(tmp_path: Path, host: FakeHost) -> None:
+    runner = _runner(tmp_path, host)
+    runner.WORK_DIR = str(tmp_path)
+    runner.prepare_work_dir = lambda: tmp_path.stat().st_dev
+
+    def first_operation() -> int:
+        with pytest.raises(RuntimeError, match="already running"):
+            runner.run_live(lambda: pytest.fail("overlapping operation ran"))
+        return 0
+
+    assert runner.run_live(first_operation) == 0
+    assert runner.run_live(lambda: 0) == 0
 
 
 def _backup(runner: Any) -> int:

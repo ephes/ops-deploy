@@ -81,9 +81,7 @@ ELOOP). A journal that arrives sits next to the copy, so the local
 (OpenSSH's own `** ` warning lines aside) means there is none. A guard
 refusal or policy error (the guard exits 1 and says so on stderr), any other
 lookup error, a lost connection, or a journal that does not arrive fails the
-run (the unit is started again as before). The restore does not handle a
-journal: it still removes only `-wal`/`-shm` (the pinned guard's `rm` rule),
-so a live restore over a database that has a hot journal is unsafe.
+run (the unit is started again as before).
 `tests/test_echoport_runner_rollback_journal.py` runs the rendered script
 against a fake host with a database caught mid-transaction.
 `render.render_runner(template, variables)` renders one as Ansible's
@@ -93,6 +91,63 @@ against a fake host with a database caught mid-transaction.
 name the template reads with `default(...)` may be left out.
 `render.render_text` renders a playbook's inline text (a task's `content:`)
 the same way, including the old `quote` filter's behavior (`shlex.quote`).
+
+### Live SQLite restore in the marina template
+
+The runner checks the archived SQLite file on macmini with
+`PRAGMA integrity_check` before stopping the unit. It requires a standalone
+database and opens it without applying any sidecars. The live restore uses
+the configured database, unit and owner. Live backup and restore invocations
+for one registration share a lock on macmini and a second invocation fails
+while the first holds it. During a live restore, other clients and maintenance
+jobs must leave the database closed.
+
+After the stop, the runner verifies the canonical paths of the database and
+its rollback journal, WAL and SHM. It distinguishes missing files from
+lookup failures using the guarded SCP copy. If any sidecar exists, SQLite on
+the destination opens the old database under its service account and takes
+a temporary snapshot. This lets SQLite recover a hot rollback journal or
+checkpoint a WAL against the database that created it. The temporary
+snapshot is then removed. The runner requires all three live sidecars to be
+absent before uploading the checked image to `<db>.tmp`. It sets ownership
+on the upload and atomically renames it over the live database.
+
+An upload or ownership failure before the rename starts the old unit if the
+old generation was verified. After an acknowledged rename, a later media
+failure starts the unit with the restored database. The result still reports
+the media failure. If sidecar absence cannot be verified, the old database
+is missing before a failed switch, or the rename result is uncertain, the
+unit stays stopped. For example, a persistent rollback journal that SQLite
+leaves in place requires operator inspection. Before starting the unit,
+confirm any outstanding restore command has ended and check the database
+together with its sidecars. A live restore replaces the old database and
+does not retain a rollback copy.
+
+Install the destination's distribution `sqlite3` if needed. The existing
+guard permits recovery when `echoport_remote_command_guard_policy` includes
+an exact `sqlite_snapshots` entry for the database.
+
+```yaml
+sqlite_snapshots:
+  - database: /home/marina/site/db.sqlite3
+    owner: marina:marina
+    temp_dir: /var/tmp/echoport-marina-restore.XXXXXX
+```
+
+In ops-control, set this entry in `inventories/prod/host_vars/marina.yml`
+and `staging.yml` for their Marina registrations.
+For Durchreiche on `production`, append an entry with
+`/home/durchreiche/data/db.sqlite3`, `durchreiche:durchreiche` and the same
+temporary directory template in `production.yml`, preserving the existing
+GoToSocial entry. Update the no-snapshots assertion in ops-control's
+`tests/test_marina_production_backup.py` to check the exact Marina entry.
+
+Integrate ops-deploy before updating the ops-control pin. Run
+`just pin-deploy-backup-key <host> 1` for the dry run and apply the relevant
+guard policy before re-registering the corresponding backup runner on
+macmini. Keep FastDeploy's existing live restore permissions. Verify a new
+backup with the scratch restore or the read-only production restore check.
+A live production drill requires separate authorization.
 
 ## Object-store access (`access.minio_access`)
 

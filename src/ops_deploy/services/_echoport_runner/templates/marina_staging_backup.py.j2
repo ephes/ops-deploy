@@ -15,6 +15,7 @@ Architecture:
 
 Deployed by ops-deploy (pyinfra) from ops-control.
 """
+import fcntl
 import hashlib
 import json
 import os
@@ -40,6 +41,11 @@ WORK_DIR = "{{ marina_staging_backup_work_dir | default('/mnt/cryptdata/backups/
 WORK_MOUNT = "{{ marina_staging_backup_work_mount | default('/mnt/cryptdata') }}"
 WORK_RETENTION_HOURS = max(1, {{ marina_staging_backup_work_retention_hours | default(24) | int(24) }})
 RUN_DIR_PREFIXES = ("marina-backup-", "marina-restore-")
+SQLITE_SIDECARS = ("-journal", "-wal", "-shm")
+RESTORE_RECOVERY_DIR = "/var/tmp/echoport-marina-restore.XXXXXX"
+LIVE_DB_PATH = "{{ marina_staging_backup_default_db_path | default('/home/marina/site/db.sqlite3') }}"
+LIVE_SERVICE = "{{ marina_staging_backup_service_name | default('marina.service') }}"
+LIVE_OWNER = "{{ marina_staging_backup_restore_owner | default('marina:marina') }}"
 # The runner runs as the deploy user (no sudo to root): WORK_DIR must belong
 # to that user. ops-control provisions it (register-marina-staging-backup.yml).
 WORK_OWNER_UID = os.geteuid()
@@ -162,6 +168,21 @@ def open_run_dir(prefix: str, label: str) -> Optional[Path]:
         finish_stdout("failure", f"{label} refused: {error_msg}")
         return None
 
+
+def run_live(operation, **kwargs) -> int:
+    """Serialize actions that stop or start the same service on the runner host."""
+    prepare_work_dir()
+    fd = os.open(Path(WORK_DIR) / ".live.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as e:
+            raise RuntimeError("A live backup or restore is already running") from e
+        return operation(**kwargs)
+    finally:
+        os.close(fd)
+
+
 def _validate_ssh_identifier(value: str, name: str) -> None:
     """
     Validate that a value is safe for use in SSH commands.
@@ -181,9 +202,9 @@ def ssh(
     """Execute command on remote host via SSH."""
     _validate_ssh_identifier(remote_host, "remote_host")
     _validate_ssh_identifier(remote_user, "remote_user")
-    full_cmd = f"ssh {SSH_OPTS} {remote_user}@{remote_host} {cmd}"
+    full_cmd = ["ssh", *shlex.split(SSH_OPTS), f"{remote_user}@{remote_host}", cmd]
     print(f"[SSH] {cmd}", file=sys.stderr)
-    result = subprocess.run(full_cmd, shell=True, capture_output=True, text=True)
+    result = subprocess.run(full_cmd, capture_output=True, text=True)
     if check and result.returncode != 0:
         raise subprocess.CalledProcessError(
             result.returncode, full_cmd, result.stdout, result.stderr
@@ -505,32 +526,29 @@ def _unexplained_stderr(text: str) -> str:
     return "\n".join(line for line in (text or "").splitlines() if line.strip() and not line.startswith("** "))
 
 
-def copy_rollback_journal(remote_host: str, remote_user: str, db_path: str, work_dir: Path) -> Optional[str]:
-    """Copy `<db>-journal` when it exists; None on success or when it is absent.
-
-    The copy itself is the existence check (the pinned guard allows `scp -f`
-    of any file in the root, missing or not; no other command answers
-    "absent" unambiguously: `test -e` also exits 1 when the lookup fails).
-    Only exit 1 with scp's own "No such file or directory" for this path as
-    the one line on stderr (OpenSSH's `** ` warnings aside) means absent. A
-    guard refusal or policy error, any other lookup error (permissions,
-    symlink loops, I/O), a lost connection or a journal that does not arrive
-    is an error: the run must not pass with a database whose last
-    transaction was cut off.
-    """
-    src = f"{db_path}-journal"
-    dest = work_dir / "db.sqlite3-journal"
+def copy_optional_remote_file(remote_host: str, remote_user: str, src: str, dest: Path) -> bool:
+    """Return False only for scp's ENOENT on the exact requested path."""
     try:
         scp_from_remote(remote_host, remote_user, src, str(dest))
     except subprocess.CalledProcessError as e:
         lines = [line.strip() for line in _unexplained_stderr(e.stderr).splitlines()]
         if e.returncode == 1 and lines == [f"scp: {src}: No such file or directory"] and not dest.exists():
-            return None
+            return False
         detail = _unexplained_stderr(e.stderr).strip()[:200] or f"exit code {e.returncode}"
-        return f"Failed to copy rollback journal {src}: {detail}"
+        raise RuntimeError(f"{src}: {detail}") from e
     if not dest.is_file():
-        return f"Failed to copy rollback journal {src}: scp reported success but nothing arrived"
-    print(f"[WARN] hot rollback journal {src} found and copied", file=sys.stderr)
+        raise RuntimeError(f"{src}: scp reported success but nothing arrived")
+    return True
+
+
+def copy_rollback_journal(remote_host: str, remote_user: str, db_path: str, work_dir: Path) -> Optional[str]:
+    """Keep the original rollback journal beside the copy used for SQLite .backup."""
+    src = f"{db_path}-journal"
+    try:
+        if copy_optional_remote_file(remote_host, remote_user, src, work_dir / "db.sqlite3-journal"):
+            print(f"[WARN] hot rollback journal {src} found and copied", file=sys.stderr)
+    except RuntimeError as e:
+        return f"Failed to copy rollback journal {e}"
     return None
 
 
@@ -790,6 +808,53 @@ def backup(
     return 1  # Should not reach here, but return failure as safety
 
 
+def prepare_database_switch(remote_host: str, remote_user: str, db_path: str, owner: str, work_dir: Path) -> bool:
+    """Return whether the stopped service has an old DB safe to restart.
+
+    Only SQLite can reconcile its old database with its sidecars. Use the
+    guard's path-scoped snapshot as the read/write open that does recovery.
+    No live file is discarded before the atomic rename.
+    """
+    def remote(*argv: str, check: bool = True) -> subprocess.CompletedProcess:
+        return ssh(remote_host, remote_user, shlex.join(argv), check=check)
+
+    def require_canonical(path: str) -> None:
+        # Also rejects a dangling symlink which scp could report as ENOENT.
+        if remote("readlink", "-f", path).stdout.strip() != path:
+            raise RuntimeError(f"SQLite restore path is not canonical: {path}")
+
+    def present(path: str) -> bool:
+        require_canonical(path)
+        probe = work_dir / "presence-probe"
+        try:
+            return copy_optional_remote_file(remote_host, remote_user, path, probe)
+        finally:
+            probe.unlink(missing_ok=True)
+
+    def sidecars() -> list[str]:
+        return [db_path + suffix for suffix in SQLITE_SIDECARS if present(db_path + suffix)]
+
+    require_canonical(db_path)
+    # A positive test avoids pulling the entire old database. A negative test
+    # can also mean a lookup error, so confirm absence through the guarded copy.
+    old_exists = remote("test", "-f", db_path, check=False).returncode == 0 or present(db_path)
+    if sidecars():
+        if not old_exists:
+            raise RuntimeError("SQLite sidecars exist without their database")
+        temp_dir = remote("mktemp", "-d", RESTORE_RECOVERY_DIR).stdout.strip()
+        if not re.fullmatch(re.escape(RESTORE_RECOVERY_DIR[:-6]) + r"[A-Za-z0-9]{6}", temp_dir):
+            raise RuntimeError(f"Unexpected SQLite recovery directory: {temp_dir!r}")
+        try:
+            remote("chown", owner, temp_dir)
+            remote("runuser", "-u", owner.split(":", 1)[0], "--",
+                   *sqlite_backup_argv(db_path, f"{temp_dir}/recovery.sqlite3"))
+        finally:
+            remote("rm", "-rf", "--", temp_dir)
+        if remaining := sidecars():
+            raise RuntimeError(f"SQLite sidecars remain after recovery: {', '.join(remaining)}")
+    return old_exists
+
+
 def restore(
     remote_host: str,
     remote_user: str,
@@ -809,9 +874,9 @@ def restore(
     2. Verify checksum (fail hard on mismatch)
     3. Extract with safety validation
     4. Validate manifest
-    5. Validate db_path and all restore paths
+    5. Check the standalone SQLite image and validate restore paths
     6. Stop service
-    7. Remove WAL/SHM on staging
+    7. Let SQLite reconcile the old database and verify there are no sidecars
     8. Copy database to temp file (atomic restore)
     9. Atomic rename
     10. Restore backup_files directories
@@ -825,11 +890,14 @@ def restore(
     if work_dir is None:
         return 1
     service_stopped = False
+    restart_safe = False
     restore_success = False
     result_data = {}
 
     try:
         emit_step("init", "running", "Starting restore")
+        if (db_path, service_name, restore_owner) != (LIVE_DB_PATH, LIVE_SERVICE, LIVE_OWNER):
+            raise ValueError("Live SQLite restore must use the configured database, service and owner")
         emit_step("init", "success", "Configuration loaded")
 
         # Download backup from MinIO
@@ -884,11 +952,14 @@ def restore(
 
         db_filename = manifest.get("database", {}).get("filename", "db_backup.sqlite3")
         db_backup_path = extract_dir / db_filename
-        if not db_backup_path.exists():
-            emit_step("extract", "failure", f"Missing database file: {db_filename}")
-            emit_result(success=False, error=f"Missing database file: {db_filename}")
-            finish_stdout("failure", "Invalid backup archive")
-            return 1
+        if (Path(db_filename).name != db_filename or db_backup_path.is_symlink()
+                or not db_backup_path.is_file() or db_backup_path.stat().st_size < 100
+                or any(os.path.lexists(f"{db_backup_path}{suffix}") for suffix in SQLITE_SIDECARS)):
+            raise ValueError(f"Backup must contain a standalone SQLite database: {db_filename}")
+        # Inspect the archive file itself without recovering or creating any sidecars.
+        error = sqlite_integrity_error(db_backup_path.as_uri() + "?immutable=1")
+        if error:
+            raise ValueError(f"Backup database {error}")
 
         emit_step("extract", "success", "Backup extracted")
 
@@ -896,10 +967,19 @@ def restore(
         emit_step("validate_paths", "running", "Validating restore paths")
         try:
             # Validate db_path against allowed roots
-            validate_restore_path(remote_host, remote_user, db_path)
-            # Validate backup_files paths
+            if validate_restore_path(remote_host, remote_user, db_path) != db_path:
+                raise ValueError(f"SQLite restore requires a canonical database path: {db_path}")
+            db_files = [Path(db_path + suffix) for suffix in ("", ".tmp", *SQLITE_SIDECARS)]
+            restore_directories = []
             for restore_path in manifest.get("files", []):
-                validate_restore_path(remote_host, remote_user, restore_path)
+                canonical = validate_restore_path(remote_host, remote_user, restore_path)
+                target = Path(canonical)
+                if any(target.is_relative_to(db_file) or db_file.is_relative_to(target) for db_file in db_files):
+                    raise ValueError(f"Media restore overlaps the SQLite generation: {restore_path}")
+                src = extract_dir / Path(restore_path).name
+                if not src.is_dir():
+                    raise ValueError(f"Backup directory missing: {src.name}")
+                restore_directories.append((src, canonical))
             emit_step("validate_paths", "success", "Restore paths validated")
         except ValueError as e:
             emit_step("validate_paths", "failure", str(e))
@@ -919,19 +999,17 @@ def restore(
             finish_stdout("failure", "Failed to stop service")
             return 1
 
-        # Remove WAL/SHM on staging (before restore)
-        emit_step("clean_wal", "running", "Cleaning WAL/SHM files")
+        # Keep the registered FastDeploy step name for compatibility.
+        emit_step("clean_wal", "running", "Checking the old SQLite generation")
         try:
-            ssh(
-                remote_host,
-                remote_user,
-                f"rm -f {shlex.quote(db_path)}-wal {shlex.quote(db_path)}-shm",
-            )
-            emit_step("clean_wal", "success", "WAL/SHM files cleaned")
-        except subprocess.CalledProcessError as e:
-            emit_step("clean_wal", "failure", f"Failed to clean WAL/SHM: {e.stderr}")
-            emit_result(success=False, error=f"Failed to clean WAL/SHM: {e.stderr}")
-            finish_stdout("failure", "WAL cleanup failed")
+            restart_safe = prepare_database_switch(remote_host, remote_user, db_path, restore_owner, work_dir)
+            emit_step("clean_wal", "success", "Destination SQLite sidecars absent")
+        except (RuntimeError, subprocess.CalledProcessError) as e:
+            detail = sqlite_process_error(e) if isinstance(e, subprocess.CalledProcessError) else str(e)
+            message = f"Old SQLite generation could not be verified: {detail}"
+            emit_step("clean_wal", "failure", message)
+            emit_result(success=False, error=message)
+            finish_stdout("failure", message)
             return 1
 
         # Copy database to temp file (atomic restore)
@@ -939,6 +1017,8 @@ def restore(
         temp_db_path = f"{db_path}.tmp"
         try:
             scp_to_remote(remote_host, remote_user, str(db_backup_path), temp_db_path)
+            ssh(remote_host, remote_user, shlex.join(["chown", restore_owner, temp_db_path]))
+            emit_step("copy_database", "success", "Verified database staged")
         except subprocess.CalledProcessError as e:
             emit_step("copy_database", "failure", f"Failed to copy database: {e.stderr}")
             emit_result(success=False, error=f"Failed to copy database: {e.stderr}")
@@ -947,8 +1027,12 @@ def restore(
 
         # Atomic rename
         emit_step("finalize_database", "running", "Finalizing database")
+        # A lost SSH reply can leave the rename in flight. Restart only after
+        # an acknowledged switch, or on an already verified old DB before it.
+        restart_safe = False
         try:
             ssh(remote_host, remote_user, f"mv {shlex.quote(temp_db_path)} {shlex.quote(db_path)}")
+            restart_safe = True
             emit_step("finalize_database", "success", "Database finalized")
         except subprocess.CalledProcessError as e:
             emit_step("finalize_database", "failure", f"Failed to finalize database: {e.stderr}")
@@ -958,15 +1042,8 @@ def restore(
 
         # Restore backup_files directories (if any)
         files_restored = 1  # DB
-        for restore_path in manifest.get("files", []):
+        for src, restore_path in restore_directories:
             emit_step("restore_files", "running", f"Restoring {restore_path}")
-            src = extract_dir / Path(restore_path).name
-            if not src.exists():
-                emit_step("restore_files", "failure", f"Backup file missing: {Path(restore_path).name}")
-                emit_result(success=False, error=f"Backup file missing: {Path(restore_path).name}")
-                finish_stdout("failure", "File restore failed")
-                return 1
-
             try:
                 # Ensure target directory exists
                 ssh(remote_host, remote_user, f"mkdir -p {shlex.quote(restore_path)}")
@@ -980,13 +1057,11 @@ def restore(
                 return 1
 
         # Fix ownership
-        if restore_owner:
+        if restore_directories:
             emit_step("set_ownership", "running", f"Setting ownership to {restore_owner}")
             try:
-                # Fix DB ownership
-                ssh(remote_host, remote_user, f"chown {shlex.quote(restore_owner)} {shlex.quote(db_path)}")
                 # Fix backup_files ownership
-                for restore_path in manifest.get("files", []):
+                for _, restore_path in restore_directories:
                     ssh(
                         remote_host,
                         remote_user,
@@ -1016,9 +1091,8 @@ def restore(
         finish_stdout("failure", f"Unexpected error: {e}")
         return 1
     finally:
-        # Always restart service before emitting final result
         restart_failed = False
-        if service_stopped:
+        if service_stopped and restart_safe:
             emit_step("start_service", "running", f"Starting {service_name}")
             try:
                 ssh(remote_host, remote_user, f"systemctl start {shlex.quote(service_name)}")
@@ -1026,6 +1100,8 @@ def restore(
             except subprocess.CalledProcessError as e:
                 emit_step("start_service", "failure", f"Failed to restart service: {e.stderr}")
                 restart_failed = True
+        elif service_stopped:
+            emit_step("start_service", "failure", "Service left stopped: verify the SQLite generation before restarting")
 
         # Clean up temp directory
         shutil.rmtree(work_dir, ignore_errors=True)
@@ -1075,15 +1151,15 @@ def main() -> int:
         # ECHOPORT_DB_PATH/ECHOPORT_SERVICE_NAME, which only older runners read.
         return scratch_restore_from_context(
             cenv, remote_host, remote_user,
-            "{{ marina_staging_backup_restore_owner | default('marina:marina') }}", DEFAULT_BUCKET,
+            LIVE_OWNER, DEFAULT_BUCKET,
             # Raises on a refused work dir (the include reports it scratch-shaped).
             lambda: create_run_dir("marina-restore-"),
-            "{{ marina_staging_backup_default_db_path | default('/home/marina/site/db.sqlite3') }}",
+            LIVE_DB_PATH,
         )
-    db_path = cenv.get("ECHOPORT_DB_PATH", "{{ marina_staging_backup_default_db_path | default('/home/marina/site/db.sqlite3') }}")
+    db_path = cenv.get("ECHOPORT_DB_PATH", LIVE_DB_PATH)
     backup_files_str = cenv.get("ECHOPORT_BACKUP_FILES", "")
     backup_files = [f.strip() for f in backup_files_str.split(",") if f.strip()]
-    service_name = cenv.get("ECHOPORT_SERVICE_NAME", "{{ marina_staging_backup_service_name | default('marina.service') }}")
+    service_name = cenv.get("ECHOPORT_SERVICE_NAME", LIVE_SERVICE)
     bucket = cenv.get("ECHOPORT_BUCKET", DEFAULT_BUCKET)
 
     print(f"Configuration:", file=sys.stderr)
@@ -1098,7 +1174,7 @@ def main() -> int:
     if action == "restore":
         key = cenv.get("ECHOPORT_KEY", "")
         expected_checksum = cenv.get("ECHOPORT_CHECKSUM", "")
-        restore_owner = cenv.get("ECHOPORT_RESTORE_OWNER", "{{ marina_staging_backup_restore_owner | default('marina:marina') }}")
+        restore_owner = cenv.get("ECHOPORT_RESTORE_OWNER", LIVE_OWNER)
 
         if not key:
             error_msg = "No storage key provided for restore"
@@ -1118,7 +1194,8 @@ def main() -> int:
         print(f"  Checksum: {expected_checksum}", file=sys.stderr)
         print(f"  Restore Owner: {restore_owner}", file=sys.stderr)
 
-        return restore(
+        return run_live(
+            restore,
             remote_host=remote_host,
             remote_user=remote_user,
             db_path=db_path,
@@ -1139,7 +1216,8 @@ def main() -> int:
         print(f"  Key Prefix: {key_prefix}", file=sys.stderr)
         print(f"  Timestamp: {timestamp}", file=sys.stderr)
 
-        return backup(
+        return run_live(
+            backup,
             remote_host=remote_host,
             remote_user=remote_user,
             db_path=db_path,
