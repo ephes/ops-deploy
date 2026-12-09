@@ -179,6 +179,63 @@ def test_control_default_env_leaves_parakeet_model_dir_unset(tmp_path: Path) -> 
     assert "VOXHELM_PARAKEET_MODEL_DIR" not in env
 
 
+WYOMING_LIMITS = {
+    "voxhelm_wyoming_max_connections": "VOXHELM_WYOMING_MAX_CONNECTIONS",
+    "voxhelm_wyoming_max_inference_threads": "VOXHELM_WYOMING_MAX_INFERENCE_THREADS",
+    "voxhelm_wyoming_max_event_data_bytes": "VOXHELM_WYOMING_MAX_EVENT_DATA_BYTES",
+    "voxhelm_wyoming_max_event_payload_bytes": "VOXHELM_WYOMING_MAX_EVENT_PAYLOAD_BYTES",
+    "voxhelm_wyoming_stt_max_audio_seconds": "VOXHELM_WYOMING_STT_MAX_AUDIO_SECONDS",
+}
+
+
+def control_env_lines(cfg: VoxhelmConfig) -> list[str]:
+    content: str = control_payload(cfg, control_secrets())["contents"][cfg.voxhelm_config_dir + "/voxhelm.env"][
+        "content"
+    ]
+    return content.splitlines()
+
+
+def test_control_default_env_leaves_wyoming_limits_to_the_app(tmp_path: Path) -> None:
+    env = control_env_lines(control_config(tmp_path))
+    assert [line for line in env if line.startswith(tuple(f"{var}=" for var in WYOMING_LIMITS.values()))] == []
+
+
+def test_control_wyoming_limits_render_when_set(tmp_path: Path) -> None:
+    cfg = control_config(
+        tmp_path,
+        voxhelm_wyoming_max_connections=4,
+        voxhelm_wyoming_max_inference_threads=2,
+        voxhelm_wyoming_max_event_data_bytes=65536,
+        voxhelm_wyoming_max_event_payload_bytes=1048576,
+    )
+    env = control_env_lines(cfg)
+    assert "VOXHELM_WYOMING_MAX_CONNECTIONS=4" in env
+    assert "VOXHELM_WYOMING_MAX_INFERENCE_THREADS=2" in env
+    assert "VOXHELM_WYOMING_MAX_EVENT_DATA_BYTES=65536" in env
+    assert "VOXHELM_WYOMING_MAX_EVENT_PAYLOAD_BYTES=1048576" in env
+    assert not any(line.startswith("VOXHELM_WYOMING_STT_MAX_AUDIO_SECONDS=") for line in env)
+
+
+def test_control_empty_payload_limit_stays_derived_from_the_audio_cap(tmp_path: Path) -> None:
+    cfg = control_config(
+        tmp_path,
+        voxhelm_wyoming_stt_max_audio_seconds=45,
+        voxhelm_wyoming_max_event_data_bytes=4096,
+        voxhelm_wyoming_max_event_payload_bytes="",
+    )
+    env = control_env_lines(cfg)
+    assert "VOXHELM_WYOMING_STT_MAX_AUDIO_SECONDS=45" in env
+    assert "VOXHELM_WYOMING_MAX_EVENT_DATA_BYTES=4096" in env
+    assert not any(line.startswith("VOXHELM_WYOMING_MAX_EVENT_PAYLOAD_BYTES") for line in env)
+
+
+@pytest.mark.parametrize("name", sorted(WYOMING_LIMITS))
+@pytest.mark.parametrize("value", [0, -1, True, "8", " ", 1.5, None])
+def test_control_wyoming_limits_reject_invalid_numbers(tmp_path: Path, name: str, value: Any) -> None:
+    with pytest.raises(ValidationError):
+        control_config(tmp_path, **{name: value})
+
+
 def test_control_false_component_flags_leave_them_unmanaged(tmp_path: Path) -> None:
     cfg = control_config(tmp_path, voxhelm_worker_enabled=False, voxhelm_wyoming_stt_enabled=False)
     data = control_payload(cfg, control_secrets())

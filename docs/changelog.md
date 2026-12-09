@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- voxhelm: `voxhelm_wyoming_max_connections`, `voxhelm_wyoming_max_inference_threads`,
+  `voxhelm_wyoming_max_event_data_bytes` and `voxhelm_wyoming_max_event_payload_bytes`
+  render the Wyoming sidecar's connection, inference and per-event limits into
+  `voxhelm.env`. All default to `""`, which leaves the variable out (app default; an
+  empty payload limit stays derived from the audio cap), so the default `voxhelm.env`
+  is unchanged. A set value, and now also `voxhelm_wyoming_stt_max_audio_seconds`,
+  must be a positive integer: `0`, negatives, strings and booleans fail validation
+  before connection instead of stopping the sidecar at start (`0` for the audio cap
+  was accepted before). See [Wyoming limits](services/voxhelm.md#wyoming-limits).
+
 - mail_backend: OpenDKIM also signs `List-Unsubscribe-Post`. `SignHeaders`
   is libopendkim's default list plus that field, so a newsletter's
   `List-Unsubscribe` and `List-Unsubscribe-Post` are both covered by the

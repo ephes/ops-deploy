@@ -10,7 +10,7 @@ from typing import Any, Literal, Self
 
 from jinja2 import StrictUndefined, UndefinedError
 from jinja2.nativetypes import NativeEnvironment
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from ops_deploy.base import RoleConfig
 
@@ -123,8 +123,23 @@ class VoxhelmConfig(RoleConfig):
     voxhelm_staged_input_retention_seconds: int | Literal[""] = Field(
         default=DEFAULTS["voxhelm_staged_input_retention_seconds"]
     )
-    voxhelm_wyoming_stt_max_audio_seconds: int | Literal[""] = Field(
+    # Wyoming sidecar limits. "" leaves the variable out of voxhelm.env, so the app
+    # default applies (an empty payload limit is derived from the STT audio cap);
+    # a set value must be a positive integer, as the sidecar refuses to start otherwise.
+    voxhelm_wyoming_stt_max_audio_seconds: StrictInt | Literal[""] = Field(
         default=DEFAULTS["voxhelm_wyoming_stt_max_audio_seconds"]
+    )
+    voxhelm_wyoming_max_connections: StrictInt | Literal[""] = Field(
+        default=DEFAULTS["voxhelm_wyoming_max_connections"]
+    )
+    voxhelm_wyoming_max_inference_threads: StrictInt | Literal[""] = Field(
+        default=DEFAULTS["voxhelm_wyoming_max_inference_threads"]
+    )
+    voxhelm_wyoming_max_event_data_bytes: StrictInt | Literal[""] = Field(
+        default=DEFAULTS["voxhelm_wyoming_max_event_data_bytes"]
+    )
+    voxhelm_wyoming_max_event_payload_bytes: StrictInt | Literal[""] = Field(
+        default=DEFAULTS["voxhelm_wyoming_max_event_payload_bytes"]
     )
     voxhelm_private_url_hosts: list[str] = Field(default=DEFAULTS["voxhelm_private_url_hosts"])
     voxhelm_batch_max_download_bytes: int = Field(default=DEFAULTS["voxhelm_batch_max_download_bytes"])
@@ -310,11 +325,20 @@ class VoxhelmConfig(RoleConfig):
             "voxhelm_source_artifact_retention_seconds",
             "voxhelm_job_metadata_retention_seconds",
             "voxhelm_staged_input_retention_seconds",
-            "voxhelm_wyoming_stt_max_audio_seconds",
         ):
             value = getattr(self, name)
             if value != "" and value < 0:
-                raise ValueError("Optional retention and audio limits must be nonnegative")
+                raise ValueError("Optional retention limits must be nonnegative")
+        for name in (
+            "voxhelm_wyoming_stt_max_audio_seconds",
+            "voxhelm_wyoming_max_connections",
+            "voxhelm_wyoming_max_inference_threads",
+            "voxhelm_wyoming_max_event_data_bytes",
+            "voxhelm_wyoming_max_event_payload_bytes",
+        ):
+            value = getattr(self, name)
+            if value != "" and value <= 0:
+                raise ValueError("Optional Wyoming limits must be empty or a positive integer")
         if self.voxhelm_prune_interval_seconds < 60 or (
             self.voxhelm_prune_daily_time
             and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", self.voxhelm_prune_daily_time)

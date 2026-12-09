@@ -86,6 +86,10 @@ Batch URL inputs (`VOXHELM_BATCH_MAX_DOWNLOAD_BYTES`, `VOXHELM_BATCH_URL_FETCH_T
 | `voxhelm_job_metadata_retention_seconds` | `""` |
 | `voxhelm_staged_input_retention_seconds` | `""` |
 | `voxhelm_wyoming_stt_max_audio_seconds` | `""` |
+| `voxhelm_wyoming_max_connections` | `""` |
+| `voxhelm_wyoming_max_inference_threads` | `""` |
+| `voxhelm_wyoming_max_event_data_bytes` | `""` |
+| `voxhelm_wyoming_max_event_payload_bytes` | `""` |
 | `voxhelm_private_url_hosts` | `[]` |
 | `voxhelm_batch_max_download_bytes` | `17179869184` |
 | `voxhelm_batch_url_fetch_timeout_seconds` | `3600` |
@@ -224,3 +228,25 @@ the `parakeet` extra, and `voxhelm_parakeet_model_dir` (absolute, required with
 that backend) renders `VOXHELM_PARAKEET_MODEL_DIR`. A turn falls back to
 mlx-whisper when the package, the model or the language is unavailable.
 `mlx` switches back.
+
+## Wyoming limits
+
+Five optional inputs set the Wyoming sidecar's limits. Each is `""` by default, which leaves
+its variable out of `voxhelm.env`, so the app default applies and a default deployment renders
+the same file as before. A set value must be a positive integer (not a string or a boolean); `0`,
+a negative number or another type fails validation before anything is rendered or applied, since
+the sidecar refuses to start on them.
+
+| Input | Renders | App default |
+| --- | --- | --- |
+| `voxhelm_wyoming_max_connections` | `VOXHELM_WYOMING_MAX_CONNECTIONS` | 16 open connections |
+| `voxhelm_wyoming_max_inference_threads` | `VOXHELM_WYOMING_MAX_INFERENCE_THREADS` | 4 concurrent inferences |
+| `voxhelm_wyoming_max_event_data_bytes` | `VOXHELM_WYOMING_MAX_EVENT_DATA_BYTES` | 262144 bytes per event header data |
+| `voxhelm_wyoming_max_event_payload_bytes` | `VOXHELM_WYOMING_MAX_EVENT_PAYLOAD_BYTES` | derived from the STT audio cap |
+| `voxhelm_wyoming_stt_max_audio_seconds` | `VOXHELM_WYOMING_STT_MAX_AUDIO_SECONDS` | 120 s |
+
+An empty payload limit and `0` differ: `""` keeps the payload limit derived from the audio cap,
+`0` is rejected. The connection and inference limits need voxhelm from `73eda33` on, the event
+limits from `0e966f5` on; older trees ignore the variables. A changed limit rewrites
+`voxhelm.env`, so the next deploy restarts the managed units (API, worker, Wyoming sidecar),
+as for any other `voxhelm.env` change.
