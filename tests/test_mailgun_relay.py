@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import urlunsplit
 
 import pytest
+import yaml
 from pyinfra.api import deploy
 
 from ops_deploy.core.secrets import SecretRef, SecretValues
@@ -58,6 +59,9 @@ def config(**changes: Any) -> MailgunRelayConfig:
 @pytest.mark.parametrize(
     "change",
     [
+        {"ingress_allowed_ip_ranges": []},
+        {"ingress_allowed_ip_ranges": ["not-a-network"]},
+        {"ingress_allowed_ip_ranges": ["fe80::1%test/128"]},
         {"impl": "rust"},
         {"rust_version": "../1.2.3"},
         {"rust_version": "1.2.3"},
@@ -118,6 +122,20 @@ def test_role_defaults_and_templates() -> None:
     assert "basicAuth" not in route
     assert "stsPreload" not in route
     assert "maxRequestBodyBytes: 26214400" in route
+
+
+@pytest.mark.parametrize(
+    ("ranges", "suffix"),
+    [
+        (None, ""),
+        (["192.0.2.0/24", "2001:db8::1/128"], " && (ClientIP(`192.0.2.0/24`) || ClientIP(`2001:db8::1/128`))"),
+    ],
+)
+def test_ingress_source_rule_on_every_router(ranges: list[str] | None, suffix: str) -> None:
+    cfg = config(ingress_enabled=True, ingress_host="relay.example.test", ingress_allowed_ip_ranges=ranges)
+    routers = yaml.safe_load(render_role("traefik-mailgun-relay.yml.j2", cfg))["http"]["routers"]
+    assert set(routers) == {"mailgun-relay-http", "mailgun-relay-secure"}
+    assert {router["rule"] for router in routers.values()} == {"Host(`relay.example.test`)" + suffix}
 
 
 def test_ingress_guards_changed_route_and_skips_unchanged() -> None:

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Mailgun relay ingress accepts `ingress_allowed_ip_ranges` to restrict both Traefik routers to the listed source networks.
+
 - django_site: `route.auth` (`RouteAuth(internal_ip_ranges)`) puts a Wagtail
   route behind the dual router: no Basic Auth from the internal ranges
   (priority 120, canonical CIDRs), Basic Auth from the secrets

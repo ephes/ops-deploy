@@ -49,6 +49,7 @@ cfg = MailgunRelayConfig(
     rust_sha256="<verified lowercase archive sha256>",
     ingress_enabled=True,
     ingress_host="relay.example.test",
+    ingress_allowed_ip_ranges=("192.0.2.10/32", "2001:db8::10/128"),
     ingress_traefik_cert_resolver="letsencrypt",
 )
 # The private controller decrypts/maps SecretValues, then:
@@ -78,6 +79,7 @@ Versions are operator pins; this service never chooses the newest release.
 | `max_recipients`, `max_header_value_length`, `log_level` | 100, 998, INFO |
 | `healthcheck_enabled`, `healthcheck_retries`, `healthcheck_delay_seconds`, `healthcheck_timeout_seconds`, `healthcheck_url` | true, 20, 1, 5, derived bind `/health` URL |
 | `ingress_enabled`, `ingress_host`, `ingress_backend_url` | false, `mailgun.home.xn--wersdrfer-47a.de`, `http://127.0.0.1:8085` |
+| `ingress_allowed_ip_ranges` | Unset by default (host-only rule). Supply a nonempty list of IPv4/IPv6 networks to restrict both the HTTP redirect and HTTPS backend by client IP. |
 | `ingress_traefik_config_path`, `ingress_traefik_cert_resolver`, `ingress_max_request_body_bytes` | `/etc/traefik/dynamic/mailgun-relay.yml`, empty (existing TLS), 26214400 |
 
 ## Secrets and ingress

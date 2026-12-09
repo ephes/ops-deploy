@@ -1,12 +1,15 @@
 {% import "_edge.j2" as edge -%}
-# Managed by Ansible (mailgun_relay_ingress_deploy) — do not edit manually.
+# Managed by ops-deploy — do not edit manually.
 # The mailgun-relay service handles its own HTTP Basic auth; this file only
-# wires TLS termination and request forwarding.
+# handles source restrictions, TLS termination and forwarding.
 
+{% set relay_rule -%}
+Host(`{{ mailgun_relay_ingress_host }}`){% if mailgun_relay_ingress_allowed_ip_ranges %} && ({% for network in mailgun_relay_ingress_allowed_ip_ranges %}ClientIP(`{{ network }}`){{ ' || ' if not loop.last else '' }}{% endfor %}){% endif %}
+{%- endset %}
 http:
   routers:
     mailgun-relay-secure:
-      rule: "Host(`{{ mailgun_relay_ingress_host }}`)"
+      rule: "{{ relay_rule }}"
       entryPoints:
         - web-secure
       middlewares:
@@ -21,7 +24,7 @@ http:
 {% endif %}
 
     mailgun-relay-http:
-      rule: "Host(`{{ mailgun_relay_ingress_host }}`)"
+      rule: "{{ relay_rule }}"
       entryPoints:
         - web
       middlewares:
