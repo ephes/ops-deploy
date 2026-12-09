@@ -104,13 +104,15 @@ class FastdeployConfig(BaseServiceConfig):
     site_path: PurePosixPath = PurePosixPath("/home/fastdeploy/site")
     # A FastDeploy checkout, synced to the site root as a whole.
     source_path: Path
-    # Never shipped (the role's fastdeploy_rsync_excludes).
     source_excludes: tuple[str, ...] = (
         ".vault_password",
         "*.pyc",
         ".env",
         "venv",
         "databases",
+        # Anchor these to the checkout root so frontend/tests reaches the type check.
+        "/notebooks/",
+        "/tests/",
         "frontend/node_modules",
         "frontend/dist",
         ".mypy_cache",

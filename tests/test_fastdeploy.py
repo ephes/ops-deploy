@@ -2,13 +2,16 @@
 
 import hashlib
 import json
+import shutil
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from ops_deploy.core import ConfigValidationError, SecretRef, SecretValues
+from ops_deploy.core.rsync import RsyncResult, RsyncRunner, subprocess_rsync_runner
 from ops_deploy.core.templates import render
 from ops_deploy.helpers.postgres import scram_verifier, state_command
 from ops_deploy.helpers.probes import FAILED
@@ -143,7 +146,7 @@ def deploy(
     cfg: FastdeployConfig,
     secrets: SecretValues,
     responses: dict[str, Any] | None = None,
-    rsync: RecordingRsyncRunner | None = None,
+    rsync: RsyncRunner | None = None,
 ) -> FakeRun:
     run = run_deploy_fake(
         deploy_fastdeploy, cfg, secrets, rsync=rsync or RecordingRsyncRunner(), responses=responses or first_host()
@@ -398,6 +401,45 @@ def test_sync_protects_host_state(cfg: FastdeployConfig, secrets: SecretValues) 
     protected = ("/services/", "/.env.shell", "/bin/", "/logs/", "/db.sqlite3", ".env", "databases")
     for pattern in (*protected, "frontend/node_modules", "frontend/dist", ".git", ".venv", ".ops-deploy-*"):
         assert f"--exclude={pattern}" in sync
+
+
+@pytest.mark.skipif(shutil.which("rsync") is None, reason="needs rsync")
+def test_source_sync_on_install_and_redeploy(cfg: FastdeployConfig, secrets: SecretValues, tmp_path: Path) -> None:
+    site = tmp_path / "site"
+    app = "src/deploy/entrypoints/fastapi_app.py"
+    callback = "ansible/callback_plugins/json_cb.py"
+    frontend_test = "frontend/tests/build.test.ts"
+    notebook = "notebooks/example.ipynb"
+    backend_test = "tests/unit/example_test.py"
+    for name in (app, callback, frontend_test, notebook, backend_test):
+        path = cfg.source_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name)
+
+    def local_rsync(argv: Sequence[str]) -> RsyncResult:
+        # Use the deploy's filters and source, with a local receiver and no service account.
+        flags = [arg for arg in argv[: argv.index("-e")] if not arg.startswith("--chown=")]
+        return subprocess_rsync_runner([*flags, argv[-2], f"{site}/"])
+
+    deploy(cfg, secrets, rsync=local_rsync)
+
+    for name in (app, callback, "frontend/src/main.ts", frontend_test):
+        assert (site / name).read_bytes() == (cfg.source_path / name).read_bytes()
+    assert not (site / "notebooks").exists()
+    assert not (site / "tests").exists()
+
+    # An upgraded site can also have notebooks and tests from an earlier release.
+    preserved = ("services/example/config.json", "logs/example.log", notebook, backend_test)
+    for name in preserved:
+        path = site / name
+        path.parent.mkdir(parents=True)
+        path.write_text("existing on host\n")
+    (cfg.source_path / app).write_text("updated app\n")
+    deploy(cfg, secrets, converged(cfg, secrets), rsync=local_rsync)
+
+    assert (site / app).read_text() == "updated app\n"
+    for name in preserved:
+        assert (site / name).read_text() == "existing on host\n"
 
 
 @pytest.mark.parametrize("scenario", ["first", "converged", "rotated"])

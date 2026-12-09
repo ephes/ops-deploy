@@ -41,7 +41,7 @@ Defaults follow the role's `defaults/main.yml`.
 | `source_path` | required | FastDeploy checkout; must contain `commands.py`, `pyproject.toml`, `uv.lock`, `src/deploy`, `frontend/package.json` |
 | `service_name`, `user`, `deploy_user` | `fastdeploy`, `fastdeploy`, `deploy` | `deploy` runs registered services' `deploy.sh` via sudo |
 | `site_path` | `/home/fastdeploy/site` | home is `/home/<user>`, services in `<site>/services` |
-| `source_excludes` | the role's `fastdeploy_rsync_excludes` | never shipped |
+| `source_excludes` | the role's `fastdeploy_rsync_excludes` plus `/notebooks/` and `/tests/` | rsync skips matching source paths |
 | `persistent_excludes` | see below | host-side state the sync never deletes |
 | `environment` | `production` | `DEPLOY_ENV` |
 | `python_version` | `3.14` | `uv sync --frozen --python` |
@@ -75,6 +75,17 @@ bytes match the role's `fastdeploy_service_token_admin_users` and
 `fastdeploy_restore_policies` (ops-library 2.59.0); the former role took the initial
 user by name, so the playbook listed `{{ secrets.initial_user_name }}` where the
 config sets `service_token_admin_initial_user`.
+
+### Source sync (`source_excludes`)
+
+The default `/notebooks/` and `/tests/` filters match directories at the
+checkout root. A fresh install skips the notebooks and Python backend tests.
+`frontend/tests/*.ts` ships alongside the frontend sources because the
+frontend type check includes those files.
+
+On subsequent deploys, rsync's excludes also protect matching files on the
+receiver from `--delete`. Review any previously shipped `notebooks/` and
+`tests/` under the site root separately before removing them.
 
 ### Host-side state (`persistent_excludes`)
 

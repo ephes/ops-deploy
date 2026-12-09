@@ -7,6 +7,10 @@
   updated role on hosts using this source to restore signed index updates.
   See [Vector APT installation](infra.md#vector_apt_install).
 
+- FastDeploy skips the checkout's top-level `notebooks/` and backend `tests/`
+  on source sync. Frontend tests still ship for the type check. Previously
+  shipped copies require separate review. See [Source sync](services/fastdeploy.md#source-sync-source_excludes).
+
 - django_site: `route.auth` (`RouteAuth(internal_ip_ranges)`) puts a Wagtail
   route behind the dual router: no Basic Auth from the internal ranges
   (priority 120, canonical CIDRs), Basic Auth from the secrets
