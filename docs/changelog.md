@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Vector APT installs the December 2026 signing key alongside the existing
+  Datadog keyring before refreshing the configured repository. Roll out the
+  updated role on hosts using this source to restore signed index updates.
+  See [Vector APT installation](infra.md#vector_apt_install).
+
 - django_site: `route.auth` (`RouteAuth(internal_ip_ranges)`) puts a Wagtail
   route behind the dual router: no Basic Auth from the internal ranges
   (priority 120, canonical CIDRs), Basic Auth from the secrets

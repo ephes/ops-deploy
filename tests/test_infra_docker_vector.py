@@ -1,5 +1,6 @@
 """``deploy_docker_install`` and ``deploy_vector_apt_install`` against the fake connector."""
 
+import hashlib
 import json
 from typing import Any
 
@@ -14,7 +15,7 @@ from ops_deploy.infra import (
 )
 from ops_deploy.infra._common import deb822_sources
 from ops_deploy.infra.docker_install import daemon_json
-from ops_deploy.infra.vector_apt_install import repository_line
+from ops_deploy.infra.vector_apt_install import VECTOR_KEY, repository_line
 from ops_deploy.testing import FakeRun, run_deploy_fake
 from tests import fakehost
 
@@ -178,18 +179,23 @@ def test_docker_config_rejects_bad_inputs(bad: dict[str, Any]) -> None:
 # -- vector_apt_install ---------------------------------------------------------------
 
 VECTOR = VectorAptInstallConfig()
+VECTOR_KEYRING = "/usr/share/keyrings/vector-packages.asc"
+VECTOR_KEY_SHA256 = "7d48a7cf9516a530f482194e08afca5e18f91a928c922c99e8f92f9abb699168"
+LEGACY_VECTOR_LINE = (
+    "deb [signed-by=/usr/share/keyrings/datadog-archive-keyring.gpg] https://apt.vector.dev/ stable vector-0\n"
+)
 
 
-def vector_converged(cfg: VectorAptInstallConfig = VECTOR) -> dict[str, Any]:
+def vector_converged(cfg: VectorAptInstallConfig = VECTOR, *, legacy: bool = False) -> dict[str, Any]:
     return {
         **fakehost.UBUNTU,
         **fakehost.apt_cache_fresh(),
         **fakehost.deb_installed("apt-transport-https", "ca-certificates", "curl", "gnupg", "vector"),
         **fakehost.directory("/usr/share/keyrings"),
-        **fakehost.file(cfg.repo_key_tmp, "armored key"),
+        **({} if legacy else fakehost.file(VECTOR_KEYRING, VECTOR_KEY.read_text())),
         **fakehost.file(cfg.repo_keyring_path, "binary keyring"),
         **fakehost.directory("/etc/apt/sources.list.d"),
-        **fakehost.file(cfg.repo_list_file, repository_line(cfg)),
+        **fakehost.file(cfg.repo_list_file, LEGACY_VECTOR_LINE if legacy else repository_line(cfg)),
     }
 
 
@@ -199,9 +205,10 @@ def run_vector(responses: dict[str, Any], cfg: VectorAptInstallConfig = VECTOR) 
     return result
 
 
-def test_vector_repository_line_is_the_roles() -> None:
+def test_vector_repository_scopes_both_signing_keys() -> None:
     assert repository_line(VECTOR) == (
-        "deb [signed-by=/usr/share/keyrings/datadog-archive-keyring.gpg] https://apt.vector.dev/ stable vector-0\n"
+        "deb [signed-by=/usr/share/keyrings/datadog-archive-keyring.gpg,/usr/share/keyrings/vector-packages.asc]"
+        " https://apt.vector.dev/ stable vector-0\n"
     )
 
 
@@ -210,13 +217,32 @@ def test_vector_on_a_fresh_host_adds_key_repository_and_package() -> None:
 
     commands = result.executed_commands
     assert any("keys.datadoghq.com/DATADOG_APT_KEY_CURRENT.public" in c for c in commands)
-    assert (
-        "gpg --dearmor --yes --output /usr/share/keyrings/datadog-archive-keyring.gpg "
-        "/tmp/vector-datadog-archive-keyring.public"
-    ) in commands
+    writes = [event.value for event in result.executed]
+    dearmor = next(i for i, cmd in enumerate(writes) if "gpg --dearmor" in cmd)
+    assert VECTOR.repo_key_tmp in writes[dearmor]
+    assert writes[dearmor].endswith(f" {VECTOR.repo_keyring_path}")
+    assert dearmor < writes.index(VECTOR.repo_list_file)
+    assert writes.index(VECTOR_KEYRING) < writes.index(VECTOR.repo_list_file)
+    assert writes.index(VECTOR.repo_list_file) < max(i for i, cmd in enumerate(writes) if cmd == "apt-get update")
+    assert hashlib.sha256(result.upload(VECTOR_KEYRING)).hexdigest() == VECTOR_KEY_SHA256
     assert result.upload(VECTOR.repo_list_file).decode() == repository_line(VECTOR)
-    assert commands.count("apt-get update") >= 1
     assert any(c.endswith("install vector") for c in commands)
+
+
+@pytest.mark.parametrize("fresh_cache", [False, True])
+def test_vector_rotates_existing_source_before_its_first_refresh(fresh_cache: bool) -> None:
+    responses = vector_converged(legacy=True)
+    if not fresh_cache:
+        responses.update(fakehost.stat("/var/lib/apt/periodic/update-success-stamp", mtime=1))
+
+    result = run_vector(responses)
+
+    events = [event.value for event in result.executed]
+    assert events.index(VECTOR_KEYRING) < events.index(VECTOR.repo_list_file) < events.index("apt-get update")
+    assert events.count("apt-get update") == 1
+    assert hashlib.sha256(result.upload(VECTOR_KEYRING)).hexdigest() == VECTOR_KEY_SHA256
+    assert result.upload(VECTOR.repo_list_file).decode() == repository_line(VECTOR)
+    assert not any("gpg --dearmor" in c for c in result.executed_commands)
 
 
 def test_vector_second_run_changes_nothing() -> None:
@@ -224,7 +250,7 @@ def test_vector_second_run_changes_nothing() -> None:
 
     assert result.mutating_changed_ops == []
     assert result.uploaded_paths == []
-    assert not any("gpg" in c for c in result.executed_commands)
+    assert "apt-get update" not in result.executed_commands
 
 
 def test_missing_keyring_is_converted_from_the_downloaded_key() -> None:
@@ -232,6 +258,7 @@ def test_missing_keyring_is_converted_from_the_downloaded_key() -> None:
     for key in [k for k in responses if VECTOR.repo_keyring_path in k]:
         del responses[key]
 
+    responses.update(fakehost.file(VECTOR.repo_key_tmp, "armored key"))
     result = run_vector(responses)
 
     assert any("gpg --dearmor" in c for c in result.executed_commands)

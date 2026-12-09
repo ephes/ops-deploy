@@ -225,14 +225,24 @@ Containers, images, volumes and networks are never touched.
 
 ## vector_apt_install
 
-`deploy_vector_apt_install(cfg)`: the key is downloaded once to
-`repo_key_tmp`, converted with `gpg --dearmor` into `repo_keyring_path` (when
-the key was just downloaded or the keyring is missing), `vector.list` holds the
-role's single line, and the unpinned package comes from the `vector-0`
-channel. Fields are the role's (`package_name`, `repo_url`, `repo_channel`,
-`repo_version`, `repo_key_url`, `repo_key_tmp`, `repo_keyring_path`,
-`repo_list_file`).
+`deploy_vector_apt_install(cfg)` installs the unpinned Vector package from
+`https://apt.vector.dev/ stable vector-0` by default. For the December 8,
+2026 signing-key rotation, the deploy installs the publisher's ASCII-armored
+key at `/usr/share/keyrings/vector-packages.asc`. Its primary fingerprint is
+`FBC8 3025 C7F2 6E39 DBCC DCD9 ED51 8768 DAA6 1968`.
+[Vector migration instructions](https://vector.dev/deprecations/) ·
+[Public key](https://install.datadoghq.com/vector/keys/vector-packages.asc)
 
+The deploy keeps the existing Datadog keyring at `repo_keyring_path`.
+If it is missing, the deploy downloads `repo_key_url` to `repo_key_tmp`
+(or uses the cached download) and converts it with `gpg --dearmor`.
+The `signed-by` option in `repo_list_file` names both keyrings. An existing
+source receives the new key and source line before its first index refresh,
+even with an expired cache. A fresh host can refresh distribution indexes
+to install prerequisites before enabling the Vector source. A repeat run
+with current files and a fresh cache skips the key writes and index refresh.
+`package_name`, `repo_url`, `repo_channel` and `repo_version` select the
+package and repository as before.
 
 ## certbot_dns
 
