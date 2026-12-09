@@ -44,7 +44,7 @@ Defaults follow the role's `defaults/main.yml`.
 | `source_excludes` | the role's `fastdeploy_rsync_excludes` plus `/notebooks/` and `/tests/` | rsync skips matching source paths |
 | `persistent_excludes` | see below | host-side state the sync never deletes |
 | `environment` | `production` | `DEPLOY_ENV` |
-| `python_version` | `3.14` | `uv sync --frozen --python` |
+| `python_version` | `3.14` | `uv sync --frozen --no-dev --python` |
 | `nodejs_version` | `24` | NodeSource major installed when `node` is missing or older |
 | `app_host`, `app_port` | `127.0.0.1`, `9999` | uvicorn |
 | `forwarded_allow_ips` | `("127.0.0.1",)` | literal addresses only |
@@ -119,8 +119,14 @@ are removed from the host.
 4. `sync_tree`: the checkout to `site/`, owned by the service user.
 5. `.env` (systemd format) and `.env.shell` (double-quoted for `sh`) through
    `secret_file`, `0600`.
-6. `uv sync --frozen --python 3.14` if the source changed, the venv is missing,
-   or its interpreter is another Python version (probed as the service user).
+6. `uv sync --frozen --no-dev --python 3.14` if the source changed, the venv
+   is missing, its interpreter is another Python version, or a read-only
+   `uv sync --frozen --no-dev --check` finds the venv out of step with the lock
+   (all probed as the service user). Only runtime dependencies are installed:
+   the dev group (jupyterlab, notebook, nbconvert, ansible-core, pytest,
+   mkdocs, ...) stays out, and the exact sync removes it from a venv an older
+   deploy filled with it. Nothing FastDeploy runs imports the dev group
+   (`commands.py`, `src/deploy`, the rollout and token-user scripts).
    Before any operation, a `uv.lock` in the source that locks certifi or pip
    below the [security floors](../concepts/helpers.md#certifipip-security-floors-ops_deployhelperspython_security)
    fails the deploy; after this step `verify_trust` checks the venv read-only
@@ -165,12 +171,44 @@ line of its output (the verdict or the exception) is shown. It retries until
 it gets HTTP 200 with the right user name; the role's list of accepted interim
 status codes is not needed.
 
+### Unit hardening
+
+FastDeploy starts every registered runner through `sudo` (as `deploy`, most
+then as root). The runners are children of `fastdeploy.service`, so they
+inherit its namespaces, seccomp filters and capability bounding set. The
+unit therefore only sets what no runner needs:
+
+| Setting | Why it fits |
+|---|---|
+| `NoNewPrivileges=false`, `PrivateTmp=false` | unchanged: sudo must work, runners share `/tmp` |
+| `PrivateDevices=yes` | runners use no device beyond `/dev/null`, `/dev/stdin` and ptys |
+| `ProtectKernelModules=yes`, `ProtectKernelLogs=yes`, `ProtectKernelTunables=yes` | no runner loads modules, reads the kernel log or writes `/proc/sys` or `/sys` |
+| `ProtectControlGroups=yes`, `ProtectHostname=yes` | services are stopped and started through systemd over D-Bus, never by writing cgroups; nothing sets the hostname |
+| `LockPersonality=yes`, `RestrictRealtime=yes` | no runner changes its execution domain or asks for real-time scheduling |
+| `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK` | Unix sockets (Docker, PostgreSQL, D-Bus), TCP/UDP (S3, HTTP checks), netlink (sudo's audit, address lookup) |
+
+systemd installs the filters before it switches to the service user, so they
+do not imply `NoNewPrivileges` (checked with systemd 255 on macmini: sudo
+still runs). Left out on purpose: `ProtectSystem=`, `ProtectHome=` and
+`ReadWritePaths=` (root runners restore data into `/etc`, `/home`, `/var` and
+the work mount), `RestrictNamespaces=`, `UMask=` (sudo would pass a stricter
+umask on to restored files), `RestrictSUIDSGID=` and capability limits beyond
+what the settings above drop. The way back is the previous ops-deploy pin.
+
+The basis for this list (2026-12-09, macmini): 30 registered runners, all
+Echoport backup runners (`/usr/local/libexec/fastdeploy/<name>/backup.py` and
+`/usr/local/libexec/daybook-operations-backup`), run as `deploy` and, through
+16 rules, as root. They call `systemctl`, `chown`, `sqlite3`, `rsync`, `sudo`,
+`runuser`, `psql`, `pg_dump`, `docker`, `curl` and `mc`. A runner that needs
+more must change this list first.
+
 ## Parity with the role
 
-The `.env`, `.env.shell` and unit files are **byte-identical** to the
-retired role's output, so hosts the role set up were taken over without
-rewriting them; `tests/test_fastdeploy_golden.py` keeps them so (goldens
-recorded while they equalled the role's, `tests/golden/fastdeploy`). The
+The `.env` and `.env.shell` files are **byte-identical** to the retired
+role's output, so hosts the role set up were taken over without rewriting
+them; `tests/test_fastdeploy_golden.py` keeps them so (goldens recorded while
+they equalled the role's, `tests/golden/fastdeploy`). The unit file was too
+until the hardening above was added; its goldens now hold that version. The
 Traefik route differs in comments only (see
 [helpers](../concepts/helpers.md#parity-differences-from-the-ansible-roles)).
 
@@ -310,7 +348,9 @@ role: the database is dropped with `dropdb`. The former role used
 - `tests/test_fastdeploy.py` (fake connector): first run, converged second run
   (only the restart), code change (sync, `uv sync`, `syncservices`, no build),
   frontend and build-URL changes (build), old Node.js, secret and database
-  password rotation, role without login or with a non-SCRAM password, wrong
+  password rotation, a venv with dev packages and an unchanged source (synced
+  with `--no-dev`), a failed dependency probe, the unit's hardening settings,
+  role without login or with a non-SCRAM password, wrong
   owners, missing initial and legacy users, unit drift, the retired wildcard
   sudoers rule removed and no sudoers rule installed, basic-auth rotation
   without a Traefik restart, protected host state, leak checks (no secret in commands, op names/args or uploads),

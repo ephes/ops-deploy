@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- fastdeploy: the production venv is synced with `uv sync --frozen --no-dev`,
+  so the dev group (jupyterlab, notebook, nbconvert, ansible-core, pytest,
+  mkdocs, ...) no longer lands in it. A read-only `uv sync --check` also
+  triggers the sync when the source is unchanged, so the first deploy after
+  this change removes the dev packages from an existing venv. The unit gains
+  hardening that leaves the sudo-run runners working: `PrivateDevices`,
+  `ProtectKernelModules`, `ProtectKernelLogs`, `ProtectKernelTunables`,
+  `ProtectControlGroups`, `ProtectHostname`, `LockPersonality`,
+  `RestrictRealtime` and `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+  AF_NETLINK` (no `ProtectSystem`/`ProtectHome`: root runners restore across
+  the file system). The unit file changes, so the deploy reloads systemd and
+  restarts FastDeploy as on every deploy. Deploy `fastdeploy` to apply; the way
+  back is the previous pin. See [Unit hardening](services/fastdeploy.md#unit-hardening).
+
+- systemd_unit_masks: `root_excluded_user_units` keeps user units out of
+  root's user manager with a `ConditionUser=!root` drop-in under
+  `/etc/systemd/user/<unit>.d/`; other accounts start them unchanged, and an
+  entry dropped from the list has its drop-in removed. For PipeWire's
+  `wireplumber.service` and `filter-chain.service`, which logged
+  `Dependency failed` on every root SSH login. Deploy `unit_masks` to apply.
+  See [User units root's user manager must not start](base.md#user-units-roots-user-manager-must-not-start).
+
 - voxhelm: `voxhelm_wyoming_max_connections`, `voxhelm_wyoming_max_inference_threads`,
   `voxhelm_wyoming_max_event_data_bytes` and `voxhelm_wyoming_max_event_payload_bytes`
   render the Wyoming sidecar's connection, inference and per-event limits into

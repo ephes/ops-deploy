@@ -44,6 +44,7 @@ SUDOERS = "/etc/sudoers.d/fastdeploy"
 STAMP = f"{SITE}/frontend/dist/{BUILD_STAMP}"
 USERS_FACT = "runuser -u postgres -- psql -XAtq -d fastdeploy -c 'select encode(sha256"
 PYTHON_PROBE = f"runuser -u fastdeploy -- env HOME=/home/fastdeploy {SITE}/.venv/bin/python -c"
+DEPS_CHECK = "/usr/local/bin/uv sync --frozen --no-dev --python 3.14 --check"
 ITEMIZED_CHANGE = [">f.st...... src/deploy/views.py"]
 SALT = b"fixture-salt-16b"
 _HASH = hash_password(SECRET_VALUES["basic_auth_password"])
@@ -103,6 +104,7 @@ def converged(cfg: FastdeployConfig, secrets: SecretValues, **drift: str) -> dic
     }
     content.update(drift)
     responses: dict[str, Any] = {
+        DEPS_CHECK: ["current"],
         **fakehost.LINUX,
         state_command("fastdeploy", "fastdeploy", "postgres"): postgres_state(secrets["postgres_password"]),
         USERS_FACT: [digest(name) for name in (secrets["initial_user_name"], *LEGACY, "someone-else")],
@@ -165,7 +167,7 @@ def test_first_run_installs_everything(cfg: FastdeployConfig, secrets: SecretVal
     assert "useradd -d /home/deploy -s /bin/bash -g deploy -G fastdeploy -c 'Deployment Service Account' -m deploy" in (
         commands
     )
-    uv = next(c for c in commands if "/usr/local/bin/uv sync --frozen --python 3.14" in c)
+    uv = next(c for c in commands if "/usr/local/bin/uv sync --frozen --no-dev --python 3.14" in c)
     build = next(c for c in commands if "npm run build" in c)
     createuser = next(c for c in commands if "commands.py createuser" in c)
     start = commands.index("systemctl start fastdeploy.service")
@@ -301,6 +303,59 @@ def test_python_version_change_syncs_the_venv(cfg: FastdeployConfig, secrets: Se
         "Deploy fastdeploy | Sync services from filesystem",
         *ALWAYS,
     ]
+
+
+def test_venv_with_dev_packages_is_synced_without_them(cfg: FastdeployConfig, secrets: SecretValues) -> None:
+    # No source change, but the venv still holds the dev group a former
+    # ``uv sync --frozen`` installed: ``--check`` reports it pending.
+    responses = {**converged(cfg, secrets), DEPS_CHECK: ["pending"]}
+
+    run = deploy(cfg, secrets, responses)
+
+    assert run.mutating_changed_ops == [
+        "Deploy fastdeploy | uv sync /home/fastdeploy/site",
+        "Deploy fastdeploy | Sync services from filesystem",
+        *ALWAYS,
+    ]
+    sync = next(c for c in run.executed_commands if "uv sync" in c)
+    assert "UV_PROJECT_ENVIRONMENT=/home/fastdeploy/site/.venv /usr/local/bin/uv sync --frozen --no-dev" in sync
+    assert "--check" not in sync
+    # The check itself is a fact as the service user, never an operation.
+    check = next(c for c in run.fact_commands if DEPS_CHECK in c)
+    assert "runuser -u fastdeploy --" in check
+    assert f"test -e {SITE}/.venv/bin/python && test -e {SITE}/uv.lock" in check
+
+
+def test_failed_dependency_probe_syncs_and_verifies(cfg: FastdeployConfig, secrets: SecretValues) -> None:
+    responses = {**converged(cfg, secrets), DEPS_CHECK: [FAILED]}
+
+    run = deploy(cfg, secrets, responses)
+
+    assert "Deploy fastdeploy | uv sync /home/fastdeploy/site" in run.mutating_changed_ops
+    assert "Deploy fastdeploy | Probe again: FastDeploy dependencies" in [op.name for op in run.ops if op.read_only]
+
+
+def test_unit_hardening_leaves_sudo_and_writes_to_runners(cfg: FastdeployConfig) -> None:
+    unit = render(TEMPLATE_PACKAGE, "fastdeploy.service.j2", cfg=cfg)
+    settings = {line.split("=", 1)[0]: line.split("=", 1)[1] for line in unit.splitlines() if "=" in line}
+
+    # Runners need sudo (no NoNewPrivileges), the shared /tmp, and write
+    # access across the file system for restores.
+    assert settings["NoNewPrivileges"] == "false"
+    assert settings["PrivateTmp"] == "false"
+    assert not {"ProtectSystem", "ProtectHome", "ReadWritePaths", "RestrictNamespaces", "UMask"} & settings.keys()
+    for option in (
+        "PrivateDevices",
+        "ProtectKernelModules",
+        "ProtectKernelLogs",
+        "ProtectKernelTunables",
+        "ProtectControlGroups",
+        "ProtectHostname",
+        "LockPersonality",
+        "RestrictRealtime",
+    ):
+        assert settings[option] == "yes", option
+    assert settings["RestrictAddressFamilies"] == "AF_UNIX AF_INET AF_INET6 AF_NETLINK"
 
 
 def test_database_and_schema_owners_are_fixed(cfg: FastdeployConfig, secrets: SecretValues) -> None:

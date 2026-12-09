@@ -21,6 +21,20 @@ NoNewPrivileges=false
 # PrivateTmp disabled to allow subprocess with sudo to access config files
 # The subprocess runs as 'deploy' user and needs to read config files created by 'fastdeploy' user
 PrivateTmp=false
+# Runners run through sudo (as deploy, then root) inside this unit's
+# namespaces and filters: only settings no runner needs to escape. systemd
+# installs the filters before it drops to the service user, so they do not
+# imply NoNewPrivileges. Runners restore data across /etc, /home and /var,
+# so there is no ProtectSystem=, ProtectHome= or ReadWritePaths= here.
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 
 [Install]
 WantedBy=multi-user.target

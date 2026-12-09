@@ -3,7 +3,8 @@
 The goldens under ``tests/golden/fastdeploy`` were recorded when these
 renders still equalled the retired fastdeploy_deploy role's output;
 identical bytes mean the next deploy rewrites nothing and restarts nothing
-(see tests/goldens.py).
+(see tests/goldens.py). The unit goldens were re-recorded once, when the unit
+gained its hardening settings (docs/services/fastdeploy.md, "Unit hardening").
 """
 
 from pathlib import Path
