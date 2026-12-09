@@ -97,7 +97,7 @@ def test_runtime_mask_gets_a_persistent_mask() -> None:
 
 WIREPLUMBER = "/etc/systemd/user/wireplumber.service.d/ops-deploy-not-root.conf"
 FILTER_CHAIN = "/etc/systemd/user/filter-chain.service.d/ops-deploy-not-root.conf"
-STALE_LIST = "find /etc/systemd/user -mindepth 2 -maxdepth 2 -path '*.d/ops-deploy-not-root.conf'"
+STALE_LIST = "find -H /etc/systemd/user -mindepth 2 -maxdepth 2 -path '*.d/ops-deploy-not-root.conf'"
 
 
 def user_units_cfg() -> SystemdUnitMasksConfig:
@@ -176,6 +176,7 @@ def test_only_drop_ins_this_deploy_can_write_are_removed() -> None:
             "/etc/systemd/user/old unit.service.d/ops-deploy-not-root.conf",
             "/etc/systemd/user/.hidden.service.d/ops-deploy-not-root.conf",
             "/etc/systemd/user/worker-.service.d/ops-deploy-not-root.conf",
+            "/etc/systemd/user/worker-@x.service.d/ops-deploy-not-root.conf",
             "/etc/systemd/user/gone@.service.d/ops-deploy-not-root.conf",
         ],
     }
@@ -189,14 +190,26 @@ def test_only_drop_ins_this_deploy_can_write_are_removed() -> None:
     ]
 
 
-@pytest.mark.parametrize("unit", ["wireplumber@.service", "x.service", "a-b.service", "a.b-c.socket"])
+@pytest.mark.parametrize(
+    "unit",
+    ["wireplumber@.service", "x.service", "a-b.service", "a.b-c.socket", "-worker.service", "worker@special-.service"],
+)
 def test_accepts_plain_and_template_user_units(unit: str) -> None:
     assert RootExcludedUserUnit(unit=unit).unit == unit
 
 
 @pytest.mark.parametrize(
     "unit",
-    ["wireplumber", "../x.service", "a/b.service", ".hidden.service", "worker-.service", "-.service", "-a.service"],
+    [
+        "wireplumber",
+        "../x.service",
+        "a/b.service",
+        ".hidden.service",
+        "worker-.service",
+        "-.service",
+        "worker-@.service",
+        "worker-@special.service",
+    ],
 )
 def test_rejects_user_units_that_are_hidden_prefix_drop_ins_or_paths(unit: str) -> None:
     with pytest.raises(ValidationError):

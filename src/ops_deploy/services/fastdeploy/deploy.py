@@ -339,9 +339,10 @@ def _deps_check(cfg: FastdeployConfig) -> str:
     """Probe: ``current`` when the venv matches the site's lock without the dev group, else ``pending``.
 
     ``pending`` without a venv or a lock (first deploy). Runs ``uv sync --check``
-    as the service user, so it changes nothing: ``--no-python-downloads`` keeps
-    it from installing a missing interpreter while planning (the check then
-    fails, and the sync installs it).
+    as the service user: it installs and removes no package (uv may write its
+    ``.venv/.lock`` and the user's cache, as in the other services' checks),
+    and ``--no-python-downloads`` keeps it from installing a missing
+    interpreter while planning (the check then fails, and the sync installs it).
     """
 
     env = {"UV_PROJECT_ENVIRONMENT": str(cfg.venv_path), "PYTHONDONTWRITEBYTECODE": "1"}

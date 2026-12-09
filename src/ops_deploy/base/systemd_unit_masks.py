@@ -14,7 +14,7 @@ from io import StringIO
 from pathlib import PurePosixPath
 from typing import Annotated
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pyinfra import host
 from pyinfra.api import deploy
 from pyinfra.facts.server import Command
@@ -42,20 +42,40 @@ USER_UNIT_DIR = PurePosixPath("/etc/systemd/user")
 # The drop-in's file name: the deploy owns every file of this name in a
 # ``<unit>.d`` directory of USER_UNIT_DIR and removes the ones no longer configured.
 NOT_ROOT_DROPIN = "ops-deploy-not-root.conf"
-# A unit name that names exactly one unit's drop-in directory: no leading dot
-# (hidden), and no stem ending in ``-``, which systemd applies as a prefix
-# drop-in to every ``<stem>*`` unit. A template (``name@.service``) still
-# covers all its instances, as systemd intends.
-_USER_UNIT = r"[A-Za-z0-9_@:\\][A-Za-z0-9_.@:\\-]*[A-Za-z0-9_.@:\\]\.[a-z]+|[A-Za-z0-9_@:\\]\.[a-z]+"
-UserUnit = Annotated[str, Field(pattern=rf"^({_USER_UNIT})$")]
-_OWNED_DROPIN = re.compile(rf"{re.escape(str(USER_UNIT_DIR))}/({_USER_UNIT})\.d/{re.escape(NOT_ROOT_DROPIN)}")
+_OWNED_DROPIN = re.compile(rf"{re.escape(str(USER_UNIT_DIR))}/(?P<unit>[^/]+)\.d/{re.escape(NOT_ROOT_DROPIN)}")
+
+
+def user_unit_problem(unit: str) -> str | None:
+    """Why ``unit``'s drop-in directory would not belong to that unit alone, or ``None``.
+
+    systemd also reads ``<prefix>-.<type>.d`` for every unit whose name (the
+    part before ``@`` for templates and instances) starts with ``<prefix>-``,
+    so a prefix ending in ``-`` would reach other units. A leading dot would
+    make the directory hidden. A template (``name@.service``) covers all its
+    instances, as systemd intends.
+    """
+
+    if unit.startswith("."):
+        return "a user unit may not start with a dot"
+    stem = unit.rsplit(".", 1)[0]
+    if stem.split("@", 1)[0].endswith("-"):
+        return "a user unit whose name before '@' or the type ends in '-' is a prefix drop-in for other units"
+    return None
 
 
 class RootExcludedUserUnit(RoleConfig):
     """A user unit root's user manager must not start (``ConditionUser=!root``)."""
 
-    unit: UserUnit
+    unit: MaskedUnit
     reason: Reason = ""
+
+    @field_validator("unit")
+    @classmethod
+    def _names_one_unit(cls, value: str) -> str:
+        problem = user_unit_problem(value)
+        if problem:
+            raise ValueError(problem)
+        return value
 
 
 class SystemdUnitMasksConfig(RoleConfig):
@@ -82,6 +102,14 @@ class SystemdUnitMasksConfig(RoleConfig):
         if len(names) != len(set(names)):
             raise ValueError("a user unit is listed twice in root_excluded_user_units")
         return self
+
+
+def _is_owned(path: str) -> bool:
+    match = _OWNED_DROPIN.fullmatch(path)
+    if match is None:
+        return False
+    unit = match["unit"]
+    return re.fullmatch(r"[A-Za-z0-9_.@:\\-]+\.[a-z]+", unit) is not None and user_unit_problem(unit) is None
 
 
 def not_root_dropin(unit: str) -> PurePosixPath:
@@ -143,9 +171,10 @@ def _root_excluded_user_units(entries: tuple[RootExcludedUserUnit, ...]) -> None
     # One path per line, hidden directories included. Only paths this deploy
     # can have written are removed; anything else of that name is left alone.
     directory = shlex.quote(str(USER_UNIT_DIR))
-    listing = f"find {directory} -mindepth 2 -maxdepth 2 -path '*.d/{NOT_ROOT_DROPIN}' -print 2>/dev/null || true"
+    # -H: follow the start directory if it is a symlink, as the writes do.
+    listing = f"find -H {directory} -mindepth 2 -maxdepth 2 -path '*.d/{NOT_ROOT_DROPIN}' -print 2>/dev/null || true"
     present = host.get_fact(Command, command=listing) or ""
-    owned = {line for line in present.splitlines() if _OWNED_DROPIN.fullmatch(line)}
+    owned = {line for line in present.splitlines() if _is_owned(line)}
     for stale in sorted(owned - wanted):
         quoted = shlex.quote(stale)
         folder = shlex.quote(str(PurePosixPath(stale).parent))

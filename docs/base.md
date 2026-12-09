@@ -105,9 +105,11 @@ file lives in `/etc/systemd/system`; masking is for packaged units.
 |---|---|---|
 | `root_excluded_user_units` | `()` | `RootExcludedUserUnit(unit=..., reason=...)`: a user unit (`systemctl --user`) with its type suffix; `reason` is one line |
 
-The unit name may not start with a dot or end its stem in `-` (`worker-.service`):
-systemd would apply such a drop-in to every unit with that prefix. A template
-(`name@.service`) covers all its instances.
+The unit name may not start with a dot, and its name before `@` (or before the
+type) may not end in `-` (`worker-.service`, `worker-@.service`): systemd would
+apply such a drop-in to every unit with that prefix. A template
+(`name@.service`) covers all its instances. Stale drop-ins are found with
+`find -H` (a symlinked `/etc/systemd/user` included).
 
 Each entry gets a drop-in `/etc/systemd/user/<unit>.d/ops-deploy-not-root.conf`
 (`root:root 0644`, directory `0755`) with `ConditionUser=!root`. Root's user
