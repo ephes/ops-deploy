@@ -107,7 +107,8 @@ file lives in `/etc/systemd/system`; masking is for packaged units.
 
 The unit name may not start with a dot, and its name before `@` (or before the
 type) may not end in `-` (`worker-.service`, `worker-@.service`): systemd would
-apply such a drop-in to every unit with that prefix. A template
+also apply such a drop-in to other units, such as `worker-api.service` or the
+instance `worker-helper@x.service`. A template
 (`name@.service`) covers all its instances. Stale drop-ins are found with
 `find -H` (a symlinked `/etc/systemd/user` included).
 

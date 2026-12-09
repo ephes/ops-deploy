@@ -120,9 +120,11 @@ are removed from the host.
 5. `.env` (systemd format) and `.env.shell` (double-quoted for `sh`) through
    `secret_file`, `0600`.
 6. `uv sync --frozen --no-dev --python 3.14` if the source changed, the venv
-   is missing, its interpreter is another Python version, or a read-only
+   is missing, its interpreter is another Python version, or
    `uv sync --frozen --no-dev --check` finds the venv out of step with the lock
-   (all probed as the service user; the check never downloads a Python). Only runtime dependencies are installed:
+   (all probed as the service user while planning; the check installs or
+   removes no package and never downloads a Python, but uv may write
+   `.venv/.lock` and its cache). Only runtime dependencies are installed:
    the dev group (jupyterlab, notebook, nbconvert, ansible-core, pytest,
    mkdocs, ...) stays out, and the exact sync removes it from a venv an older
    deploy filled with it. Nothing FastDeploy runs imports the dev group

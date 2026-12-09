@@ -4,7 +4,8 @@
 
 - fastdeploy: the production venv is synced with `uv sync --frozen --no-dev`,
   so the dev group (jupyterlab, notebook, nbconvert, ansible-core, pytest,
-  mkdocs, ...) no longer lands in it. A read-only `uv sync --check` also
+  mkdocs, ...) no longer lands in it. A `uv sync --check` while planning
+  (changes no package; uv may write `.venv/.lock` and its cache) also
   triggers the sync when the source is unchanged, so the first deploy after
   this change removes the dev packages from an existing venv. The unit gains
   hardening that leaves the sudo-run runners working: `PrivateDevices`,
