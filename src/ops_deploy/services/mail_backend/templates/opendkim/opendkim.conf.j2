@@ -39,5 +39,12 @@ SignatureAlgorithm      rsa-sha256
 AutoRestart             yes
 AutoRestartRate         10/1h
 
-# Don't oversign headers
+# Header fields signed when present: libopendkim's default list (OpenDKIM
+# 2.11, RFC 6376 section 5.4.1) plus List-Unsubscribe-Post, which RFC 8058
+# section 4 requires in the signature next to List-Unsubscribe. An explicit
+# list replaces the default one, so it repeats every default field.
+SignHeaders             From,Reply-To,Subject,Date,To,Cc,Resent-Date,Resent-From,Resent-Sender,Resent-To,Resent-Cc,In-Reply-To,References,List-Id,List-Help,List-Unsubscribe,List-Subscribe,List-Post,List-Owner,List-Archive,List-Unsubscribe-Post
+
+# Oversign only From: an oversigned field absent from a message still enters
+# h=, so a mailing list adding List-* headers would break the signature.
 OversignHeaders         From

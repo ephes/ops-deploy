@@ -75,6 +75,51 @@ by their existing services. Plaintext credentials use protected stdin, never arg
 or environment; fixed diagnostics do not disclose secrets or stored verifiers.
 
 
+## DKIM signed header fields
+
+`opendkim.conf` sets `SignHeaders` to libopendkim's default list (OpenDKIM
+2.11, RFC 6376 section 5.4.1: From, Reply-To, Subject, Date, To, Cc, the five
+Resent-* fields, In-Reply-To, References and the seven List-* fields of RFC
+2369/2919) plus `List-Unsubscribe-Post`. RFC 8058 section 4 requires a valid
+DKIM signature over both `List-Unsubscribe` and `List-Unsubscribe-Post` for
+one-click unsubscribe; the default list signs only the first. Each field is
+signed when the message carries it, so ordinary mail keeps exactly the fields
+it was signed with before (Message-ID, MIME-Version, Content-Type and Sender
+remain unsigned, as with the default list). An explicit `SignHeaders` replaces
+the default list instead of extending it, which is why the line repeats every
+default field. `OversignHeaders` stays `From`: an oversigned field enters `h=`
+even when the message lacks it, so oversigning List-* would break the
+signature of any post a mailing list relays with its own List-* fields.
+
+`tests/test_mail_backend_opendkim.py` checks the rendered line on every run.
+Its signing test is skipped unless `MAIL_BACKEND_OPENDKIM_DOCKER_CONTAINER`
+holds the full ID of a running container named
+`ops-deploy-mail-backend-opendkim-20261209`, labelled
+`ops-deploy.fixture=mail-backend-opendkim`, with `--network none`, not
+privileged, no added capabilities and no mounts, ports or devices. Build and
+start it (any Docker host; the image needs the network once for `apt`):
+
+```bash
+printf 'FROM ubuntu:24.04\nRUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends opendkim opendkim-tools openssl miltertest python3-dkim && rm -rf /var/lib/apt/lists/*\n' \
+  | docker build -t ops-deploy-mail-backend-opendkim:20261209 -
+docker run -d --init --network none --name ops-deploy-mail-backend-opendkim-20261209 \
+  --label ops-deploy.fixture=mail-backend-opendkim ops-deploy-mail-backend-opendkim:20261209 sleep infinity
+MAIL_BACKEND_OPENDKIM_DOCKER_CONTAINER=$(docker inspect -f '{{.Id}}' ops-deploy-mail-backend-opendkim-20261209) \
+  uv run pytest tests/test_mail_backend_opendkim.py
+```
+
+The test makes a throwaway 2048-bit key below `/srv` in the container (OpenDKIM
+refuses keys below the world-writable `/tmp`), runs the milter twice, once on
+the rendered `opendkim.conf` and once on the same file without its
+`SignHeaders` line, each with only its paths, socket, PID file and daemon
+handling moved, and drives it with `miltertest`. dkimpy verifies every
+signature against that key. It asserts that the baseline signs
+`List-Unsubscribe` but not `List-Unsubscribe-Post` (the gap), that the rendered
+configuration signs each of the two exactly once in a newsletter message, and
+that a Django error mail and a control message carrying every default field get
+the same `h=` from both configurations. Run on 2026-12-09 with Ubuntu 24.04's
+`2.11.0~beta2-9build4`, the package installed on the backend.
+
 ## Dovecot and the clock at boot
 
 Dovecot kills its processes and restarts when the clock jumps backwards

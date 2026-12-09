@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- mail_backend: OpenDKIM also signs `List-Unsubscribe-Post`. `SignHeaders`
+  is libopendkim's default list plus that field, so a newsletter's
+  `List-Unsubscribe` and `List-Unsubscribe-Post` are both covered by the
+  signature (RFC 8058 section 4). Ordinary mail keeps the same signed fields;
+  `OversignHeaders` stays `From`. Verified with a throwaway key against
+  OpenDKIM 2.11.0~beta2 in an owned Docker fixture. Deploy `mail_backend` to
+  apply (OpenDKIM restarts). See [DKIM signed header fields](services/mail_backend.md#dkim-signed-header-fields).
+
 - Mailgun relay ingress accepts `ingress_allowed_ip_ranges` to restrict both Traefik routers to the listed source networks.
 
 - Vector APT installs the December 2026 signing key alongside the existing
