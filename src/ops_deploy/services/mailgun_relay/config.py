@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from ipaddress import ip_network
 from pathlib import Path, PurePosixPath
 from typing import Annotated, ClassVar, Literal, Self
 from urllib.parse import urlsplit
@@ -94,11 +95,21 @@ class MailgunRelayConfig(BaseServiceConfig):
     healthcheck_timeout_seconds: Positive = 5
     healthcheck_url: str | None = None
     ingress_enabled: bool = False
+    ingress_allowed_ip_ranges: Annotated[tuple[str, ...], Field(min_length=1)] | None = None
     ingress_host: Host = "mailgun.home.xn--wersdrfer-47a.de"
     ingress_backend_url: str = "http://127.0.0.1:8085"
     ingress_traefik_cert_resolver: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]*$")] = ""
     ingress_traefik_config_path: PlainPath = PurePosixPath("/etc/traefik/dynamic/mailgun-relay.yml")
     ingress_max_request_body_bytes: Positive = 26214400
+
+    @field_validator("ingress_allowed_ip_ranges")
+    @classmethod
+    def _ingress_networks(cls, value: tuple[str, ...] | None) -> tuple[str, ...] | None:
+        if value is None:
+            return None
+        if any("%" in item for item in value):
+            raise ValueError("ClientIP requires unscoped IP networks")
+        return tuple(str(ip_network(item)) for item in value)
 
     @field_validator("rust_version")
     @classmethod

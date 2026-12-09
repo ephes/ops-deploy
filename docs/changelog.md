@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Mailgun relay ingress accepts `ingress_allowed_ip_ranges` to restrict both Traefik routers to the listed source networks.
+
 - Vector APT installs the December 2026 signing key alongside the existing
   Datadog keyring before refreshing the configured repository. Roll out the
   updated role on hosts using this source to restore signed index updates.
