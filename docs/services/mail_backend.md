@@ -78,9 +78,10 @@ or environment; fixed diagnostics do not disclose secrets or stored verifiers.
 ## DKIM signed header fields
 
 `opendkim.conf` sets `SignHeaders` to libopendkim's default list (OpenDKIM
-2.11, RFC 6376 section 5.4.1: From, Reply-To, Subject, Date, To, Cc, the five
-Resent-* fields, In-Reply-To, References and the seven List-* fields of RFC
-2369/2919) plus `List-Unsubscribe-Post`. RFC 8058 section 4 requires a valid
+2.11: From, Reply-To, Subject, Date, To, Cc, Resent-Date, Resent-From,
+Resent-Sender, Resent-To, Resent-Cc, In-Reply-To, References and the seven
+List-* fields of RFC 2369/2919; that is RFC 6376 section 5.4.1's list plus
+Resent-Sender) plus `List-Unsubscribe-Post`. RFC 8058 section 4 requires a valid
 DKIM signature over both `List-Unsubscribe` and `List-Unsubscribe-Post` for
 one-click unsubscribe; the default list signs only the first. Each field is
 signed when the message carries it, so ordinary mail keeps exactly the fields

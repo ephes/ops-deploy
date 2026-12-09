@@ -25,7 +25,8 @@ from ops_deploy.services.mail_backend import MailBackendConfig
 from ops_deploy.services.mail_backend.render import render_role
 
 # libopendkim 2.11 (Ubuntu 24.04 2.11.0~beta2) signs these when no SignHeaders
-# is set: RFC 6376 section 5.4.1. Read from the library's string table.
+# is set: RFC 6376 section 5.4.1's list plus Resent-Sender. Read from the
+# library's string table.
 LIBOPENDKIM_DEFAULT_SIGN_HEADERS = [
     "From",
     "Reply-To",
@@ -214,6 +215,8 @@ class Fixture:
         assert info["Name"] == NAME
         assert info["State"]["Running"]
         assert info["Config"]["Labels"]["ops-deploy.fixture"] == "mail-backend-opendkim"
+        # The effective mounts, including volumes an image declares.
+        assert not info["Mounts"]
         host = info["HostConfig"]
         assert host["NetworkMode"] == "none"
         assert host["Privileged"] is False
