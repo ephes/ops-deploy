@@ -27,7 +27,7 @@ change.
 |---|---|---|---|
 | `hostname` | `hostname_set` | `HostnameConfig` | `deploy_hostname` |
 | `headless_mode` | `headless_mode` | `HeadlessModeConfig` | `deploy_headless_mode` |
-| `systemd_unit_masks` | `systemd_unit_masks` | `SystemdUnitMasksConfig`, `UnitMask` | `deploy_systemd_unit_masks` |
+| `systemd_unit_masks` | `systemd_unit_masks` | `SystemdUnitMasksConfig`, `UnitMask`, `RootExcludedUserUnit` | `deploy_systemd_unit_masks` |
 | `journald_config` | `journald_config` | `JournaldConfig` | `deploy_journald_config` |
 | `ssh_authorized_keys` | `ssh_authorized_keys_manage` | `SshAuthorizedKeysConfig`, `AuthorizedKey` | `deploy_ssh_authorized_keys` |
 | `ssh_authorized_key_entries` | none (pyinfra only) | `SshAuthorizedKeyEntriesConfig`, `AuthorizedKey` | `deploy_ssh_authorized_key_entries` |
@@ -98,6 +98,30 @@ stopped (a failing stop is ignored, as in the role), masked and its failed
 state cleared; one that is in the failed state gets `reset-failed`.
 `systemctl mask` (and so the deploy, like the role) fails for a unit whose
 file lives in `/etc/systemd/system`; masking is for packaged units.
+
+### User units root's user manager must not start
+
+| Field | Default | |
+|---|---|---|
+| `root_excluded_user_units` | `()` | `RootExcludedUserUnit(unit=..., reason=...)`: a user unit (`systemctl --user`) with its type suffix; `reason` is one line |
+
+Each entry gets a drop-in `/etc/systemd/user/<unit>.d/ops-deploy-not-root.conf`
+(`root:root 0644`, directory `0755`) with `ConditionUser=!root`. Root's user
+manager then skips the unit; every other account's user manager starts it as
+before. An entry dropped from the list has its drop-in removed (and the
+`.d` directory, when empty) on the next deploy: the deploy owns every file of
+that name below `/etc/systemd/user`. A converged host changes nothing.
+
+No reload is needed: a user manager reads unit files when it starts, and
+root's starts with each root login and stops after the last one ends (unless
+root lingers).
+
+Use it for packaged user units that fail under root. Example: on Ubuntu,
+`pipewire.service`, `pipewire.socket` and `pipewire-pulse.*` already carry
+`ConditionUser=!root`, but `wireplumber.service` and `filter-chain.service`
+are bound to `pipewire.service` (`BindsTo=`). With every root SSH login they
+log `Dependency failed` and three more lines each. With the drop-in they are
+skipped like PipeWire itself (one info line each, no warning).
 
 ## journald_config
 

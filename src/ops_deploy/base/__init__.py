@@ -52,7 +52,12 @@ from ops_deploy.base.stale_exe_restart import (
     StaleExeUnit,
     deploy_stale_exe_restart,
 )
-from ops_deploy.base.systemd_unit_masks import SystemdUnitMasksConfig, UnitMask, deploy_systemd_unit_masks
+from ops_deploy.base.systemd_unit_masks import (
+    RootExcludedUserUnit,
+    SystemdUnitMasksConfig,
+    UnitMask,
+    deploy_systemd_unit_masks,
+)
 from ops_deploy.base.tlshd import TlshdConfig, deploy_tlshd, tlshd_operations
 from ops_deploy.base.unattended_upgrades import UnattendedUpgradesConfig, deploy_unattended_upgrades
 from ops_deploy.base.uv_install import UvAliasConfig, UvInstallConfig, deploy_uv_install
@@ -81,6 +86,7 @@ __all__ = [
     "NodejsInstallConfig",
     "RemoteLuksUnlockConfig",
     "RoleConfig",
+    "RootExcludedUserUnit",
     "ShellBasicsConfig",
     "SshAuthorizedKeyEntriesConfig",
     "SshAuthorizedKeysConfig",
