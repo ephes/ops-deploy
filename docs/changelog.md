@@ -8,9 +8,12 @@
   `voxhelm.env`. All default to `""`, which leaves the variable out (app default; an
   empty payload limit stays derived from the audio cap), so the default `voxhelm.env`
   is unchanged. A set value, and now also `voxhelm_wyoming_stt_max_audio_seconds`,
-  must be a positive integer: `0`, negatives, strings and booleans fail validation
-  before connection instead of stopping the sidecar at start (`0` for the audio cap
-  was accepted before). See [Wyoming limits](services/voxhelm.md#wyoming-limits).
+  must be a positive integer: `0` and negatives fail validation before connection
+  instead of stopping the sidecar at start (`0` for the audio cap was accepted
+  before). Breaking for the audio cap: strings, booleans and floats such as `"8"`,
+  `true` or `8.0`, which the role used to coerce into a valid setting, are now
+  rejected; write a plain integer. A changed limit restarts the enabled units like
+  any `voxhelm.env` change. See [Wyoming limits](services/voxhelm.md#wyoming-limits).
 
 - mail_backend: OpenDKIM also signs `List-Unsubscribe-Post`. `SignHeaders`
   is libopendkim's default list plus that field, so a newsletter's

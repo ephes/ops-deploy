@@ -233,9 +233,10 @@ mlx-whisper when the package, the model or the language is unavailable.
 
 Five optional inputs set the Wyoming sidecar's limits. Each is `""` by default, which leaves
 its variable out of `voxhelm.env`, so the app default applies and a default deployment renders
-the same file as before. A set value must be a positive integer (not a string or a boolean); `0`,
-a negative number or another type fails validation before anything is rendered or applied, since
-the sidecar refuses to start on them.
+the same file as before. A set value must be a positive integer of integer type. `0` and negative
+numbers fail validation before anything is rendered or applied, since the sidecar refuses to start
+on them. Strings, booleans and floats (`"8"`, `true`, `8.0`) are rejected too, although the role
+used to coerce them for `voxhelm_wyoming_stt_max_audio_seconds`; write a plain integer instead.
 
 | Input | Renders | App default |
 | --- | --- | --- |
@@ -248,5 +249,5 @@ the sidecar refuses to start on them.
 An empty payload limit and `0` differ: `""` keeps the payload limit derived from the audio cap,
 `0` is rejected. The connection and inference limits need voxhelm from `73eda33` on, the event
 limits from `0e966f5` on; older trees ignore the variables. A changed limit rewrites
-`voxhelm.env`, so the next deploy restarts the managed units (API, worker, Wyoming sidecar),
-as for any other `voxhelm.env` change.
+`voxhelm.env`, so the next deploy restarts every enabled long-running unit (API, worker,
+Wyoming sidecar, WhisperKit), as for any other `voxhelm.env` change.
