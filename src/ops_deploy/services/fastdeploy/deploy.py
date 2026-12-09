@@ -339,11 +339,21 @@ def _deps_check(cfg: FastdeployConfig) -> str:
     """Probe: ``current`` when the venv matches the site's lock without the dev group, else ``pending``.
 
     ``pending`` without a venv or a lock (first deploy). Runs ``uv sync --check``
-    as the service user, so it changes nothing.
+    as the service user, so it changes nothing: ``--no-python-downloads`` keeps
+    it from installing a missing interpreter while planning (the check then
+    fails, and the sync installs it).
     """
 
     env = {"UV_PROJECT_ENVIRONMENT": str(cfg.venv_path), "PYTHONDONTWRITEBYTECODE": "1"}
-    argv = [str(DEFAULT_UV), "sync", *UV_SYNC_ARGS, "--python", cfg.python_version, "--check"]
+    argv = [
+        str(DEFAULT_UV),
+        "sync",
+        *UV_SYNC_ARGS,
+        "--python",
+        cfg.python_version,
+        "--no-python-downloads",
+        "--check",
+    ]
     check = f"cd {shlex.quote(str(cfg.site_path))} && {_as_user(cfg.user, cfg.home, env, argv)}"
     return when_present([cfg.venv_bin / "python", cfg.site_path / "uv.lock"], uv_sync_state(check), otherwise="pending")
 

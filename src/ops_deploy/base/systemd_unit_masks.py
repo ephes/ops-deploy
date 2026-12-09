@@ -8,6 +8,7 @@ them unchanged.
 
 from __future__ import annotations
 
+import re
 import shlex
 from io import StringIO
 from pathlib import PurePosixPath
@@ -38,15 +39,22 @@ class UnitMask(RoleConfig):
 Reason = Annotated[str, Field(pattern=r"^[^\x00-\x1f\x7f]*$")]
 
 USER_UNIT_DIR = PurePosixPath("/etc/systemd/user")
-# The drop-in's file name: the deploy owns every file of this name below
-# USER_UNIT_DIR and removes the ones no longer configured.
+# The drop-in's file name: the deploy owns every file of this name in a
+# ``<unit>.d`` directory of USER_UNIT_DIR and removes the ones no longer configured.
 NOT_ROOT_DROPIN = "ops-deploy-not-root.conf"
+# A unit name that names exactly one unit's drop-in directory: no leading dot
+# (hidden), and no stem ending in ``-``, which systemd applies as a prefix
+# drop-in to every ``<stem>*`` unit. A template (``name@.service``) still
+# covers all its instances, as systemd intends.
+_USER_UNIT = r"[A-Za-z0-9_@:\\][A-Za-z0-9_.@:\\-]*[A-Za-z0-9_.@:\\]\.[a-z]+|[A-Za-z0-9_@:\\]\.[a-z]+"
+UserUnit = Annotated[str, Field(pattern=rf"^({_USER_UNIT})$")]
+_OWNED_DROPIN = re.compile(rf"{re.escape(str(USER_UNIT_DIR))}/({_USER_UNIT})\.d/{re.escape(NOT_ROOT_DROPIN)}")
 
 
 class RootExcludedUserUnit(RoleConfig):
     """A user unit root's user manager must not start (``ConditionUser=!root``)."""
 
-    unit: MaskedUnit
+    unit: UserUnit
     reason: Reason = ""
 
 
@@ -132,9 +140,13 @@ def _root_excluded_user_units(entries: tuple[RootExcludedUserUnit, ...]) -> None
     """
 
     wanted = {str(not_root_dropin(entry.unit)) for entry in entries}
-    pattern = shlex.quote(str(USER_UNIT_DIR)) + f"/*.d/{NOT_ROOT_DROPIN}"
-    present = host.get_fact(Command, command=f"ls -1d {pattern} 2>/dev/null || true") or ""
-    for stale in sorted(set(present.split()) - wanted):
+    # One path per line, hidden directories included. Only paths this deploy
+    # can have written are removed; anything else of that name is left alone.
+    directory = shlex.quote(str(USER_UNIT_DIR))
+    listing = f"find {directory} -mindepth 2 -maxdepth 2 -path '*.d/{NOT_ROOT_DROPIN}' -print 2>/dev/null || true"
+    present = host.get_fact(Command, command=listing) or ""
+    owned = {line for line in present.splitlines() if _OWNED_DROPIN.fullmatch(line)}
+    for stale in sorted(owned - wanted):
         quoted = shlex.quote(stale)
         folder = shlex.quote(str(PurePosixPath(stale).parent))
         server.shell(

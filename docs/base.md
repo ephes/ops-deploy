@@ -105,16 +105,24 @@ file lives in `/etc/systemd/system`; masking is for packaged units.
 |---|---|---|
 | `root_excluded_user_units` | `()` | `RootExcludedUserUnit(unit=..., reason=...)`: a user unit (`systemctl --user`) with its type suffix; `reason` is one line |
 
+The unit name may not start with a dot or end its stem in `-` (`worker-.service`):
+systemd would apply such a drop-in to every unit with that prefix. A template
+(`name@.service`) covers all its instances.
+
 Each entry gets a drop-in `/etc/systemd/user/<unit>.d/ops-deploy-not-root.conf`
 (`root:root 0644`, directory `0755`) with `ConditionUser=!root`. Root's user
 manager then skips the unit; every other account's user manager starts it as
 before. An entry dropped from the list has its drop-in removed (and the
 `.d` directory, when empty) on the next deploy: the deploy owns every file of
-that name below `/etc/systemd/user`. A converged host changes nothing.
+that name in a `<unit>.d` directory of `/etc/systemd/user` whose unit name it
+accepts, and leaves any other file alone. A converged host changes nothing.
 
-No reload is needed: a user manager reads unit files when it starts, and
-root's starts with each root login and stops after the last one ends (unless
-root lingers).
+The deploy does not reload any user manager. A change takes effect when root's
+user manager next starts: it starts with a root login and stops about 10 s
+(`UserStopDelaySec=`) after the last root session ends, unless root lingers.
+The deploy's own SSH session keeps it running until then. To apply it to a
+manager that stays up (lingering, or overlapping logins), reload it:
+`systemctl --user -M root@ daemon-reload`.
 
 Use it for packaged user units that fail under root. Example: on Ubuntu,
 `pipewire.service`, `pipewire.socket` and `pipewire-pulse.*` already carry

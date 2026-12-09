@@ -122,7 +122,7 @@ are removed from the host.
 6. `uv sync --frozen --no-dev --python 3.14` if the source changed, the venv
    is missing, its interpreter is another Python version, or a read-only
    `uv sync --frozen --no-dev --check` finds the venv out of step with the lock
-   (all probed as the service user). Only runtime dependencies are installed:
+   (all probed as the service user; the check never downloads a Python). Only runtime dependencies are installed:
    the dev group (jupyterlab, notebook, nbconvert, ansible-core, pytest,
    mkdocs, ...) stays out, and the exact sync removes it from a venv an older
    deploy filled with it. Nothing FastDeploy runs imports the dev group
@@ -193,7 +193,9 @@ still runs). Left out on purpose: `ProtectSystem=`, `ProtectHome=` and
 `ReadWritePaths=` (root runners restore data into `/etc`, `/home`, `/var` and
 the work mount), `RestrictNamespaces=`, `UMask=` (sudo would pass a stricter
 umask on to restored files), `RestrictSUIDSGID=` and capability limits beyond
-what the settings above drop. The way back is the previous ops-deploy pin.
+what the settings above drop. The way back is the previous ops-deploy pin;
+it does not put the dev group back into the venv (step 6 above), which only
+`uv sync --frozen` as the service user does.
 
 The basis for this list (2026-12-09, macmini): 30 registered runners, all
 Echoport backup runners (`/usr/local/libexec/fastdeploy/<name>/backup.py` and

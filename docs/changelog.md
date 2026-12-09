@@ -13,8 +13,11 @@
   `RestrictRealtime` and `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
   AF_NETLINK` (no `ProtectSystem`/`ProtectHome`: root runners restore across
   the file system). The unit file changes, so the deploy reloads systemd and
-  restarts FastDeploy as on every deploy. Deploy `fastdeploy` to apply; the way
-  back is the previous pin. See [Unit hardening](services/fastdeploy.md#unit-hardening).
+  restarts FastDeploy as on every deploy. Deploy `fastdeploy` to apply. The
+  previous pin restores the former unit, but with an unchanged source it does
+  not reinstall the dev group (nothing at runtime needs it); to get it back,
+  run `uv sync --frozen` as `fastdeploy` in the site directory with
+  `UV_PROJECT_ENVIRONMENT=<site>/.venv`. See [Unit hardening](services/fastdeploy.md#unit-hardening).
 
 - systemd_unit_masks: `root_excluded_user_units` keeps user units out of
   root's user manager with a `ConditionUser=!root` drop-in under

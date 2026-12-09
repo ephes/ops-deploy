@@ -44,7 +44,7 @@ SUDOERS = "/etc/sudoers.d/fastdeploy"
 STAMP = f"{SITE}/frontend/dist/{BUILD_STAMP}"
 USERS_FACT = "runuser -u postgres -- psql -XAtq -d fastdeploy -c 'select encode(sha256"
 PYTHON_PROBE = f"runuser -u fastdeploy -- env HOME=/home/fastdeploy {SITE}/.venv/bin/python -c"
-DEPS_CHECK = "/usr/local/bin/uv sync --frozen --no-dev --python 3.14 --check"
+DEPS_CHECK = "/usr/local/bin/uv sync --frozen --no-dev --python 3.14 --no-python-downloads --check"
 ITEMIZED_CHANGE = [">f.st...... src/deploy/views.py"]
 SALT = b"fixture-salt-16b"
 _HASH = hash_password(SECRET_VALUES["basic_auth_password"])
