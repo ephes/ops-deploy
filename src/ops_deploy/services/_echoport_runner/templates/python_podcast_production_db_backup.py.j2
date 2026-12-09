@@ -65,6 +65,14 @@ DB_NAME = "{{ pp_prod_db_backup_db_name | default('python-podcast') }}"
 DB_USER = "{{ pp_prod_db_backup_db_user | default('python-podcast') }}"
 SERVICE_NAME = "{{ pp_prod_db_backup_service_name | default('python-podcast') }}"
 
+# Oneshot unit on the restore host that scrubs the restored production data
+# (sessions, commenter e-mails and IPs; ops-deploy django_site restore_scrub).
+# Started after pg_restore and before the site; until it succeeded a failed
+# restore leaves the site stopped. The site's units also require it (django_site
+# restore_scrub), so systemd runs it before every later start. Empty: no
+# explicit scrub step (the destination's units may still require the unit).
+RESTORE_SCRUB_UNIT = "{{ pp_prod_db_backup_restore_scrub_unit | default('') }}"
+
 # Auxiliary units stopped for the duration of a restore, alongside SERVICE_NAME.
 # The Django Tasks db_worker polls its task table every few seconds, so leaving
 # it running while the database is dropped and recreated makes it crash with
@@ -896,9 +904,10 @@ def restore(
     6. Drop/recreate database
     7. pg_restore
     8. Opted in only: swap private media into RESTORE_PRIVATE_MEDIA_PATH
-    9. Start service and auxiliary units
-    10. Post-check SQL connectivity
-    11. Cleanup
+    9. Scrub the restored data (RESTORE_SCRUB_UNIT, when set)
+    10. Start service and auxiliary units
+    11. Post-check SQL connectivity
+    12. Cleanup
 
     Private media is skipped by default so production voice clips do not
     spread to staging unasked; staging's own private media stays untouched.
@@ -920,6 +929,11 @@ def restore(
         return 1
     stopped_services = []
     restore_success = False
+    # From the drop until the scrub succeeded the finally block leaves the
+    # stopped units down: no restart onto a partial or unscrubbed restore.
+    # (The site's units also require the scrub unit, which every later
+    # start runs first.)
+    hold_stopped = False
     result_data = {}
 
     try:
@@ -1064,6 +1078,7 @@ def restore(
             return 1
 
         # Drop and recreate database
+        hold_stopped = bool(RESTORE_SCRUB_UNIT)
         emit_step("drop_recreate_db", "running", f"Dropping and recreating database {DB_NAME}")
         try:
             ssh(
@@ -1128,6 +1143,22 @@ def restore(
                 finish_stdout("failure", "Private media restore failed")
                 return 1
 
+        # Scrub the restored production data before anything serves it.
+        if RESTORE_SCRUB_UNIT:
+            emit_step("scrub_restored_data", "running", f"Starting {RESTORE_SCRUB_UNIT}")
+            try:
+                ssh(RESTORE_HOST, REMOTE_USER, f"systemctl start {shlex.quote(RESTORE_SCRUB_UNIT)}")
+                hold_stopped = False
+                emit_step("scrub_restored_data", "success", "Restored data scrubbed")
+            except subprocess.CalledProcessError as e:
+                emit_step("scrub_restored_data", "failure", f"Scrub failed: {e.stderr}")
+                emit_result(
+                    success=False,
+                    error=f"Scrub of the restored data failed: {e.stderr}",
+                )
+                finish_stdout("failure", "Restore scrub failed")
+                return 1
+
         # Start service and auxiliary units again, in the order they were stopped.
         # Units are only dropped from stopped_services once actually started, so
         # the finally block retries whatever is left behind.
@@ -1174,8 +1205,14 @@ def restore(
         finish_stdout("failure", f"Unexpected error: {e}")
         return 1
     finally:
+        if stopped_services and hold_stopped:
+            emit_step(
+                "start_service",
+                "failure",
+                f"Left {', '.join(stopped_services)} stopped: the restore did not complete with a scrub",
+            )
         # Best-effort restart of anything still stopped
-        if stopped_services:
+        elif stopped_services:
             emit_step("start_service", "running", f"Best-effort restart of {', '.join(stopped_services)}")
             for unit in list(stopped_services):
                 try:

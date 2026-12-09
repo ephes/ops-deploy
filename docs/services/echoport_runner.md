@@ -501,6 +501,28 @@ heis-production also has
   timer (`root:root 0644`). systemd is reloaded only when a unit changed
   (the former playbook reloaded on every run); the timer is enabled and started.
 
+### Staging restore scrub
+
+The homepage and python-podcast production-DB runners restore production
+into staging every night. With `<prefix>_restore_scrub_unit` set
+(`homepage_prod_db_backup_restore_scrub_unit`,
+`pp_prod_db_backup_restore_scrub_unit`; the django_site
+[restore scrub](django_site.md#restore-scrub) unit on the restore host) the
+restore runs `systemctl start <unit>` after `pg_restore` (and the opted-in
+private media) and before it starts the site again: step
+`scrub_restored_data`. A failed scrub fails the restore. From the drop
+attempt on (the hold is set just before `dropdb`, so a rejected drop
+counts), a restore that does not end with a successful scrub (failed drop,
+`pg_restore`, media or scrub) leaves the stopped units stopped
+(`start_service` failure) instead of the best-effort restart; a failure
+before that restarts them as before. The site's units also require the
+scrub unit, so any later start (a reboot, a deploy, a manual retry) scrubs
+first and stays down while the scrub fails. The destination's command guard
+must list the unit in its policy `units`. Empty (the default): no explicit
+scrub step and no hold; the `Requires=` on the site's units still applies
+when the site has `restore_scrub`. Coverage:
+`tests/test_echoport_runner_restore_scrub.py`.
+
 ## Restore into a scratch destination (`_restore_scratch.py.j2`)
 
 The vendored include `_restore_scratch.py.j2` (ops-library `echoport_backup`,

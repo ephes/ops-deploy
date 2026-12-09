@@ -32,7 +32,8 @@ from pyinfra import host
 from pyinfra.api import deploy
 from pyinfra.api.operation import OperationMeta
 from pyinfra.facts.files import Directory, FileContents
-from pyinfra.operations import apt, files, server
+from pyinfra.operations import apt, files, server, systemd
+from pyinfra.operations.util import any_changed
 
 from ops_deploy.core.config import UNIX_USER_PATTERN
 from ops_deploy.core.rsync import RsyncRunner, subprocess_rsync_runner
@@ -51,7 +52,7 @@ from ops_deploy.helpers.checks import mark_read_only
 from ops_deploy.helpers.postgres import postgres_database
 from ops_deploy.helpers.probes import probe, verify_probe
 from ops_deploy.helpers.python_security import require_lock_floors, verify_trust
-from ops_deploy.helpers.traefik import DYNAMIC_DIR
+from ops_deploy.helpers.traefik import DYNAMIC_DIR, BasicAuth
 from ops_deploy.ops import secret_file, secret_stdin, sync_tree
 from ops_deploy.services._echoport import upsert_target
 from ops_deploy.services._gunicorn import require_gunicorn_forwarder_headers
@@ -78,7 +79,7 @@ from ops_deploy.services.django_site.django import (
     uv_command,
 )
 from ops_deploy.services.django_site.public import public_checks
-from ops_deploy.services.django_site.render import render, render_env, resolve
+from ops_deploy.services.django_site.render import MANAGED, render, render_env, resolve
 
 PENDING = ".ops-deploy-pending"
 RESTART = ".ops-deploy-restart-{unit}"
@@ -94,6 +95,96 @@ class SiteRoute(TraefikRoute):
     @property
     def path(self) -> PurePosixPath:
         return DYNAMIC_DIR / f"{self.name}.traefik.yml"
+
+
+# Renders a Basic Auth route before any operation (every value checked); the
+# real hash is resolved per host when the route is written.
+PLACEHOLDER_HASH = "$2y$05$" + "." * 53
+
+
+def route_basic_auth(cfg: DjangoSiteConfig, secrets: SecretValues) -> BasicAuth | None:
+    auth = cfg.route.auth
+    if auth is None:
+        return None
+    return BasicAuth(user=resolve(auth.user, secrets), password=SecretStr(resolve(auth.password, secrets)))
+
+
+def render_site_route(cfg: DjangoSiteConfig, basic_auth: BasicAuth | None, auth_hash: str | None) -> str:
+    if (basic_auth is None) != (auth_hash is None):
+        raise ValueError("auth_hash must be given exactly when the route has Basic Auth")
+    return render(
+        "route.traefik.yml.j2",
+        cfg,
+        auth_user=basic_auth.user if basic_auth else None,
+        auth_hash=auth_hash,
+    )
+
+
+def restore_scrub_script(cfg: DjangoSiteConfig) -> str:
+    """``/etc/ops-deploy/<unit>-restore-scrub.sh``: the scrub SQL through ``manage.py dbshell``."""
+
+    psql_args = ("-X", "-q", "-v", "ON_ERROR_STOP=1", "--single-transaction", "-f", str(cfg.restore_scrub_sql_path))
+    script = manage_script(cfg, "dbshell", "--", *psql_args)
+    return f"# {MANAGED}\ncd {shlex.quote(str(cfg.app_path))} || exit 1\n{script}\n"
+
+
+def restore_scrub_sql(cfg: DjangoSiteConfig) -> str:
+    """``/etc/ops-deploy/<unit>-restore-scrub.sql``: a session guard, then the configured SQL.
+
+    The guard runs in the scrub's own session and transaction, whatever the site's
+    settings resolve to. It proceeds only on the configured local endpoint (loopback,
+    configured port), in the configured database, with session and effective user the
+    configured role, and when that role is no superuser and no member of one (restored
+    triggers must not run with superuser rights). Every name is schema-qualified, so
+    restored schemas cannot shadow it, and a NULL anywhere refuses.
+    """
+
+    assert cfg.restore_scrub is not None
+    assert isinstance(cfg.database, PostgresDb)
+    db = cfg.database  # names are validated identifiers: no quotes to escape
+    eq = "OPERATOR(pg_catalog.=)"
+    # ``localhost`` may resolve to either loopback address; an explicit address is the only one.
+    addresses = ("127.0.0.1", "::1") if db.host == "localhost" else (db.host,)
+    address_list = ", ".join(f"'{a}'" for a in addresses)
+    checks = (
+        f"pg_catalog.current_database() {eq} '{db.name}'",
+        f"session_user {eq} '{db.user}'",
+        f"current_user {eq} '{db.user}'",
+        f"pg_catalog.inet_server_port() {eq} {db.port}",
+        f"pg_catalog.host(pg_catalog.inet_server_addr()) {eq} ANY (ARRAY[{address_list}])",
+        "NOT EXISTS (SELECT FROM pg_catalog.pg_roles r WHERE r.rolsuper"
+        f" AND pg_catalog.pg_has_role('{db.user}', r.oid, 'MEMBER'))",
+    )
+    condition = "\n      AND ".join(checks)
+    return (
+        f"-- {MANAGED}\n"
+        "DO $restore_scrub_guard$\n"
+        "BEGIN\n"
+        f"  IF NOT COALESCE(\n      {condition}, false) THEN\n"
+        "    RAISE EXCEPTION 'restore scrub refused: unexpected endpoint, database or role, or a superuser role';\n"
+        "  END IF;\n"
+        "END\n"
+        "$restore_scrub_guard$;\n"
+    ) + cfg.restore_scrub.sql
+
+
+def _restore_scrub(cfg: DjangoSiteConfig, unit_text: str) -> None:
+    """The SQL, the script and the oneshot unit the site's units require (never enabled or started here)."""
+
+    files.directory(
+        name="Ensure /etc/ops-deploy",
+        path=str(cfg.restore_scrub_sql_path.parent),
+        user="root",
+        group="root",
+        mode="0755",
+    )
+    for path, text in (
+        (cfg.restore_scrub_sql_path, restore_scrub_sql(cfg)),
+        (cfg.restore_scrub_script_path, restore_scrub_script(cfg)),
+    ):
+        files.put(name=f"Write {path}", src=StringIO(text), dest=str(path), user="root", group="root", mode="0644")
+    unit = systemd_unit(cfg.restore_scrub_unit, unit_text)
+    systemd.daemon_reload(name=f"Reload systemd for {cfg.restore_scrub_unit}", _if=any_changed(unit))
 
 
 def state_dir(cfg: DjangoSiteConfig) -> PurePosixPath:
@@ -301,7 +392,9 @@ def _deploy(cfg: DjangoSiteConfig, secrets: SecretValues, rsync: RsyncRunner) ->
     env_content = render_env(cfg, secrets)
     launcher_text = render("gunicorn.sh.j2", cfg)
     unit_text = render("unit.service.j2", cfg)
-    route_text = render("route.traefik.yml.j2", cfg)
+    basic_auth = route_basic_auth(cfg, secrets)
+    route_text = render_site_route(cfg, basic_auth, PLACEHOLDER_HASH if basic_auth else None)
+    scrub_unit_text = render("restore-scrub.service.j2", cfg) if cfg.restore_scrub else ""
     worker_texts = [
         (w, render("worker.sh.j2", cfg, worker=w), render("worker.service.j2", cfg, worker=w)) for w in cfg.workers
     ]
@@ -457,6 +550,9 @@ def _deploy(cfg: DjangoSiteConfig, secrets: SecretValues, rsync: RsyncRunner) ->
             port=db.port,
             manage_service=False,
         )
+    if cfg.restore_scrub is not None:
+        # Before the web and worker units, which require the scrub unit.
+        _restore_scrub(cfg, scrub_unit_text)
     migrations_check = migrations_probe(cfg)
     migrations = probe(migrations_check, name=f"{cfg.user} migrations")
     migrate = manage(
@@ -583,9 +679,23 @@ def _deploy(cfg: DjangoSiteConfig, secrets: SecretValues, rsync: RsyncRunner) ->
             mode="0644",
         )
 
-    # Never a Traefik restart: its file provider watches the directory.
-    route = SiteRoute(name=cfg.route_name, host=cfg.route.fqdn, app_port=cfg.app.port, app_host=cfg.route.backend)
-    traefik_route(route, renderer=lambda _route, _hash: route_text, restart="none")
+    # Never a Traefik restart: its file provider watches the directory. With
+    # Basic Auth the helper resolves the hash (reusing a deployed one that still
+    # verifies) and writes the file without a diff.
+    route = SiteRoute(
+        name=cfg.route_name,
+        host=cfg.route.fqdn,
+        app_port=cfg.app.port,
+        app_host=cfg.route.backend,
+        basic_auth=basic_auth,
+        **({"internal_ip_ranges": cfg.route.auth.internal_ip_ranges} if cfg.route.auth else {}),
+    )
+    if basic_auth is None:
+        traefik_route(route, renderer=lambda _route, _hash: route_text, restart="none")
+    else:
+        traefik_route(
+            route, renderer=lambda _route, auth_hash: render_site_route(cfg, basic_auth, auth_hash), restart="none"
+        )
 
     wait_port(cfg.app.port, host="127.0.0.1", retries=cfg.checks.port_retries)
     http_check(

@@ -6,6 +6,10 @@ After=network.target {{ cfg.unit_name }}.service
 {% else %}
 Description={{ cfg.title }} web application
 After=network.target
+{% if cfg.restore_scrub %}
+Requires={{ cfg.restore_scrub_unit }}.service
+After={{ cfg.restore_scrub_unit }}.service
+{% endif %}
 {% endif %}
 
 [Service]

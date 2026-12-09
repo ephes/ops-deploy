@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- django_site: `route.auth` (`RouteAuth(internal_ip_ranges)`) puts a Wagtail
+  route behind the dual router: no Basic Auth from the internal ranges
+  (priority 120, canonical CIDRs), Basic Auth from the secrets
+  `basic_auth_user` and `basic_auth_password` for everyone else (priority
+  100). `public_reason` is now required only without `auth`. `restore_scrub`
+  (`RestoreScrub(sql)`, PostgreSQL sites) installs the oneshot
+  `<unit>-restore-scrub.service`, which runs fixed SQL through
+  `manage.py dbshell` as the site's own database role in one transaction (a guard in that
+  session refuses another endpoint, database or role and a superuser); the web and worker units require
+  it, so every start of the site scrubs first and a failed scrub keeps it
+  down. See [Basic Auth on a Wagtail route](services/django_site.md#basic-auth-on-a-wagtail-route)
+  and [Restore scrub](services/django_site.md#restore-scrub).
+- Echoport homepage and python-podcast production-DB runners: with
+  `<prefix>_restore_scrub_unit` set, the staging restore starts that unit
+  after `pg_restore` and before the site (step `scrub_restored_data`); a
+  failed scrub fails the restore, and a restore that fails from the drop
+  attempt on leaves the site stopped. Empty (default): unchanged. Re-register the
+  runners after the destination's guard policy lists the unit. See
+  [Staging restore scrub](services/echoport_runner.md#staging-restore-scrub).
+
 - rustfs replication monitor (`replication_monitor.py`, the source's
   heartbeat writer and the replica's probe): one monotonic budget per run
   (600 s) bounds every request attempt (at most 30 s of wall clock, never

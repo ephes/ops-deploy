@@ -3,6 +3,10 @@
 Description=Django Tasks db_worker ({{ cfg.title }})
 After=network.target
 Wants=network-online.target
+{% if cfg.restore_scrub %}
+Requires={{ cfg.restore_scrub_unit }}.service
+After={{ cfg.restore_scrub_unit }}.service
+{% endif %}
 
 [Service]
 Type=simple

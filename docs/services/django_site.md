@@ -148,7 +148,8 @@ The set is the classic one (marina/heis) with these choices:
   identically, and a changed shared middleware would conflict with the other
   sites' files on the host. The second header
   line states `route.public_reason`, the reason the route has no Basic Auth
-  (a required field).
+  (required unless `route.auth` puts the site behind Basic Auth, see
+  [Basic Auth on a Wagtail route](#basic-auth-on-a-wagtail-route)).
 - **The classic fish config**, unchanged apart from the header.
 
 ### Differences from the marina_deploy and heis_deploy roles' files
@@ -274,8 +275,9 @@ reach the host only through `secret_file` (`.env`, the stamp) or stdin.
 | `workers` | `()` | `DbWorker` unit/backend/id/queue/interval/args, sharing app env and gated rollout |
 | `repair_cache_ownership` | `false` | Repair cache entry owner/group recursively, preserving modes |
 | `frontend` | `None` | `NextStandalone`, below |
-| `route` | required | `Route`: `fqdn`, `name` (the route file; default the unit), `host_rule`, `tls_host_rule` (default `host_rule`), `cert_resolver` (`letsencrypt`), `backend` (`localhost`), `canonical_redirect_regex` and `canonical_redirect_replacement` (both or neither: a permanent `redirect-canonical-host` middleware on the HTTPS router, heis's), `public_reason` (required) |
+| `route` | required | `Route`: `fqdn`, `name` (the route file; default the unit), `host_rule`, `tls_host_rule` (default `host_rule`), `cert_resolver` (`letsencrypt`), `backend` (`localhost`), `canonical_redirect_regex` and `canonical_redirect_replacement` (both or neither: a permanent `redirect-canonical-host` middleware on the HTTPS router, heis's), exactly one of `public_reason` (a public website) and `auth` (`RouteAuth`, Wagtail routes only: Basic Auth outside `internal_ip_ranges`) |
 | `checks` | `Checks()` | `port_retries` (30), `path` (`/`), `statuses` (200, 301, 302), `public` (`UrlCheck`s), `csrf_path` |
+| `restore_scrub` | `None` | `RestoreScrub(sql)`, PostgreSQL only: the oneshot `<unit>-restore-scrub.service` a restore job starts (below) |
 | `hardening` | `false` | `true` or `"strict"`: the systemd sandbox above |
 
 `.env` holds `DJANGO_SETTINGS_MODULE`, `DJANGO_SECRET_KEY`, `DJANGO_ADMIN_URL`
@@ -511,6 +513,65 @@ Coverage: `test_django_site_postgres.py`, `test_django_site_wagtail_route.py`
 (synthetic Linux/PostgreSQL Django app, data retention, no-op rerun,
 pending-source resume).
 
+
+### Basic Auth on a Wagtail route
+
+`route.auth = RouteAuth(internal_ip_ranges=...)` turns the Wagtail route into
+the dual router of the private repo's `docs/TRAEFIK_SECURITY.md`, for a site
+that must not be public (a staging copy of production):
+
+- `<unit>-int` (priority 120): `(<host_rule>) && (ClientIP(...) || ...)`
+  for `internal_ip_ranges`, the site's middlewares, no Basic Auth;
+- `<unit>-secure` (priority 100): `<host_rule>`, the middleware
+  `<unit>-auth` (`basicAuth`, `removeHeader: true`) first, then the same
+  middlewares. The HTTP router keeps redirecting to HTTPS.
+
+User and password are the secrets `basic_auth_user` and `basic_auth_password`
+(`RouteAuth.user`/`.password`, required like every referenced secret). The
+bcrypt hash is computed on the controller; a deployed hash that still
+verifies is kept (`helpers.traefik.resolve_hash`), so a converged deploy does
+not rewrite the route, and the route file is written without a diff. A route
+with `auth` refuses `checks.public` and `checks.csrf_path`: those curl the
+public name from the host without credentials. `public_reason` and `auth`
+exclude each other. Coverage: `tests/test_django_site_route_auth.py`.
+
+### Restore scrub
+
+`restore_scrub = RestoreScrub(sql=...)` (PostgreSQL sites) is for a host that
+receives another environment's database (the homepage and python-podcast
+production-DB runners restore production into staging). The deploy writes
+`/etc/ops-deploy/<unit>-restore-scrub.sql` and
+`/etc/ops-deploy/<unit>-restore-scrub.sh` (`root:root 0644`) and the unit
+`<unit>-restore-scrub.service`, before the migrate step and the site's units:
+
+- `Type=oneshot`, `User`/`Group` the site's user, `ExecStart=/bin/sh
+  <script>`. The script runs `manage.py dbshell -- -X -q -v ON_ERROR_STOP=1
+  --single-transaction -f <sql>` from the app directory: Django connects with
+  the site's own role, host, port and database and hands the password to
+  `psql` through `PGPASSWORD`, never on a command line.
+- The SQL file starts with a guard the deploy writes in front of the
+  configured SQL. In the scrub's own session and transaction it raises
+  unless the connection is on the configured address (`127.0.0.1`, or
+  either loopback address for `localhost`) and port, in the configured database, with session and effective
+  user the configured role, and that role is no superuser and no member of
+  one. Every name is qualified with `pg_catalog` (restored schemas cannot
+  shadow it) and any NULL refuses. Whatever the site's settings resolve to,
+  restored database code (triggers) never runs elsewhere or with superuser
+  rights.
+- The web and worker units carry `Requires=` and `After=` on it: every start
+  of the site (the restore job's, a reboot, a deploy's restart, a manual
+  retry) runs the scrub first, and a failed scrub keeps the site down. The
+  SQL must therefore be idempotent; it must leave transaction control to
+  psql (no `BEGIN`/`COMMIT`), so a failing statement rolls the whole scrub
+  back.
+- The deploy reloads systemd when the unit changes; it never enables or
+  starts the unit itself.
+
+The restore runners also start it explicitly after `pg_restore`
+([Echoport runners](echoport_runner.md#staging-restore-scrub)) to fail the
+restore with a clear step. Removing `restore_scrub` drops the `Requires=`
+lines and leaves the unit and SQL file in place (an inert oneshot).
+Coverage: `tests/test_django_site_route_auth.py`.
 
 ### Existing environment aliases and controller caches
 

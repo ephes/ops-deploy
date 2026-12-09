@@ -1,16 +1,52 @@
 {% import "_edge.j2" as edge -%}
+{% macro site_middlewares() %}
+        - {{ cfg.unit_name }}-redirect-www
+        - {{ cfg.unit_name }}-headers
+        - {{ cfg.unit_name }}-gzip
+{% for middleware in cfg.route.extra_middlewares %}
+        - {{ middleware }}
+{% endfor %}
+      service: {{ cfg.unit_name }}
+{% if cfg.route.cert_resolver | default('') | length > 0 %}
+      tls:
+        certResolver: {{ cfg.route.cert_resolver }}
+{% else %}
+      tls: {}
+{% endif %}
+{% endmacro %}
 # {{ managed }}
+{% if cfg.route.auth %}
+# Dual router: no Basic Auth from the internal ranges, Basic Auth for everyone else.
+{% else %}
 # Public website, no Basic Auth: {{ cfg.route.public_reason }}
+{% endif %}
 
 http:
   routers:
+{% if cfg.route.auth %}
+    # INTERNAL router (tailnet/LAN ranges) - no Basic Auth, higher priority
+    {{ cfg.unit_name }}-int:
+      rule: "({{ cfg.route.host_rule }}) && ({% for range in cfg.route.auth.internal_ip_ranges %}ClientIP(`{{ range }}`){{ ' || ' if not loop.last else '' }}{% endfor %})"
+      entryPoints:
+        - web-secure
+      priority: 120
+      middlewares:
+{{ site_middlewares() }}
+    # EXTERNAL router - Basic Auth, lower priority
+{% endif %}
     {{ cfg.unit_name }}-secure:
       rule: "{{ cfg.route.host_rule }}"
       entryPoints:
 {% for ep in ["web-secure"] %}
         - {{ ep }}
 {% endfor %}
+{% if cfg.route.auth %}
+      priority: 100
+{% endif %}
       middlewares:
+{% if cfg.route.auth %}
+        - {{ cfg.unit_name }}-auth
+{% endif %}
         - {{ cfg.unit_name }}-redirect-www
         - {{ cfg.unit_name }}-headers
         - {{ cfg.unit_name }}-gzip
@@ -34,6 +70,14 @@ http:
       service: {{ cfg.unit_name }}
 
   middlewares:
+{% if cfg.route.auth %}
+    {{ cfg.unit_name }}-auth:
+      basicAuth:
+        users:
+          - "{{ auth_user }}:{{ auth_hash }}"
+        removeHeader: true
+
+{% endif %}
     {{ cfg.unit_name }}-headers:
       headers:
         browserXssFilter: true

@@ -1,0 +1,20 @@
+# {{ managed }}
+# Runs the restore scrub SQL through the site's `manage.py dbshell`: the site's
+# own database role (never a superuser), the password in libpq's environment,
+# not on a command line. The web and worker units require it: every start of
+# the site scrubs first, and a failed scrub keeps them down. The restore job
+# also starts it right after loading another environment's dump.
+[Unit]
+Description=Scrub restored data in {{ cfg.database.name }} ({{ cfg.title }})
+After=network.target postgresql.service
+
+[Service]
+Type=oneshot
+User={{ cfg.user }}
+Group={{ cfg.group_name }}
+WorkingDirectory={{ cfg.app_path }}
+ExecStart=/bin/sh {{ cfg.restore_scrub_script_path }}
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only

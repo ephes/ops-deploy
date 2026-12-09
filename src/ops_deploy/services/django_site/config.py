@@ -8,6 +8,7 @@ on the site's name. Values that come from the site's secrets file are
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import tomllib
 from collections.abc import Iterator
@@ -376,6 +377,62 @@ class NextStandalone(Part):
         return " ".join(self.build_argv)
 
 
+class RouteAuth(Part):
+    """The dual router of docs/TRAEFIK_SECURITY.md (private repo) on a Wagtail route.
+
+    Clients in ``internal_ip_ranges`` reach the site without Basic Auth
+    (router ``<unit>-int``, priority 120), everyone else must pass Basic Auth
+    first (``<unit>-secure``, priority 100). User and password come from the
+    site's secrets (the shared Traefik credentials).
+    """
+
+    internal_ip_ranges: tuple[str, ...] = Field(min_length=1)
+    user: Secret = Secret(secret="basic_auth_user")
+    password: Secret = Secret(secret="basic_auth_password")
+
+    @field_validator("internal_ip_ranges")
+    @classmethod
+    def _networks(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        """Canonical CIDRs, as Traefik's ``ClientIP`` reads them (no netmasks, no zones)."""
+
+        networks = []
+        for item in value:
+            if "%" in item:
+                raise ValueError("internal_ip_ranges must not contain scoped IPv6 addresses")
+            try:
+                networks.append(str(ipaddress.ip_network(item, strict=True)))
+            except ValueError:
+                raise ValueError("internal_ip_ranges must contain IP networks") from None
+        return tuple(networks)
+
+
+class RestoreScrub(Part):
+    """``<unit>-restore-scrub.service``: a oneshot that runs ``sql`` in the site's database.
+
+    For a host that receives another environment's database (a staging copy of
+    production). It runs ``manage.py dbshell`` as the site's user: the
+    site's own database role (a guard in that session refuses another
+    endpoint, database or role and a superuser role), the
+    password in libpq's environment, ``psql --single-transaction`` and
+    ``ON_ERROR_STOP``, so a failing statement changes nothing and fails the
+    start. The web and worker units require it (``Requires=``/``After=``):
+    every start of the site runs it first, and a failed scrub keeps the site
+    down, also after a reboot or a deploy. ``sql`` must be idempotent and must
+    leave transaction control to psql (no ``BEGIN``/``COMMIT``). The SQL is
+    written to ``/etc/ops-deploy/<unit>-restore-scrub.sql``, the command to
+    ``/etc/ops-deploy/<unit>-restore-scrub.sh``.
+    """
+
+    sql: Annotated[str, Field(min_length=1, max_length=20000)]
+
+    @field_validator("sql")
+    @classmethod
+    def _plain_text(cls, value: str) -> str:
+        if "\0" in value or not value.strip():
+            raise ValueError("restore scrub SQL must be non-blank text without NUL")
+        return value
+
+
 class Route(Part):
     """``<name>.traefik.yml``: HTTP and HTTPS routers for a public website.
 
@@ -401,8 +458,10 @@ class Route(Part):
     # (regex and replacement land in single quotes).
     canonical_redirect_regex: RedirectPart = ""
     canonical_redirect_replacement: RedirectPart = ""
-    # Why this route has no Basic Auth (docs/TRAEFIK_SECURITY.md in the private repo).
-    public_reason: Label
+    # Why this route has no Basic Auth (docs/TRAEFIK_SECURITY.md in the private repo);
+    # required unless ``auth`` puts the site behind Basic Auth.
+    public_reason: Label | None = None
+    auth: RouteAuth | None = None
 
     @model_validator(mode="after")
     def _redirect_is_complete(self) -> Self:
@@ -414,6 +473,10 @@ class Route(Part):
             raise ValueError("optional TLS, noindex and extra middlewares require a Wagtail route")
         if bool(self.canonical_redirect_regex) != bool(self.canonical_redirect_replacement):
             raise ValueError("canonical_redirect_regex and canonical_redirect_replacement go together")
+        if (self.auth is None) == (self.public_reason is None):
+            raise ValueError("a route needs exactly one of public_reason (public website) and auth (Basic Auth)")
+        if self.auth is not None and not self.wagtail:
+            raise ValueError("Basic Auth (route.auth) requires a Wagtail route")
         return self
 
 
@@ -536,6 +599,7 @@ class DjangoSiteConfig(BaseServiceConfig):
     route: Route
     checks: Checks = Checks()
     echoport: EchoportTarget | None = None
+    restore_scrub: RestoreScrub | None = None
     # The systemd sandbox (ProtectSystem=strict and friends); "strict" also
     # makes the home read-only and adds the kernel and address-family limits.
     hardening: bool | Literal["strict"] = False
@@ -557,6 +621,10 @@ class DjangoSiteConfig(BaseServiceConfig):
             raise ValueError("noindex middleware must be attached to the Wagtail route")
         if self.route.wagtail and self.frontend is not None:
             raise ValueError("Wagtail route does not support a frontend")
+        if self.route.auth is not None and (self.checks.public or self.checks.csrf_path):
+            raise ValueError("public checks run without credentials and cannot pass Basic Auth (route.auth)")
+        if self.restore_scrub is not None and not isinstance(self.database, PostgresDb):
+            raise ValueError("restore_scrub requires a PostgreSQL database")
         for group in self.steps.extra:
             if group.when == "first" and not group.marker:
                 raise ValueError("first step groups require a stable marker")
@@ -586,9 +654,14 @@ class DjangoSiteConfig(BaseServiceConfig):
             ref.allow_empty for entry in self.env.extra if entry.key in storage_keys for ref in _secrets(entry.value)
         ):
             raise ValueError("object storage secret references must stay required")
-        units = [self.unit_name, *([self.frontend.unit] if self.frontend else []), *(w.unit for w in self.workers)]
+        units = [
+            self.unit_name,
+            *([self.frontend.unit] if self.frontend else []),
+            *(w.unit for w in self.workers),
+            *([self.restore_scrub_unit] if self.restore_scrub else []),
+        ]
         if len(units) != len(set(units)):
-            raise ValueError("worker, frontend and web units must differ")
+            raise ValueError("worker, frontend, restore scrub and web units must differ")
         if any(w.unit in {"gunicorn", "next"} for w in self.workers):
             raise ValueError("worker launcher collides with a reserved launcher")
         uv_keys = [e.key for e in self.app.uv_env]
@@ -689,6 +762,20 @@ class DjangoSiteConfig(BaseServiceConfig):
     @property
     def route_name(self) -> str:
         return self.route.name or self.unit_name
+
+    @property
+    def restore_scrub_unit(self) -> str:
+        """The restore scrub's oneshot unit (``restore_scrub``)."""
+
+        return f"{self.unit_name}-restore-scrub"
+
+    @property
+    def restore_scrub_sql_path(self) -> PurePosixPath:
+        return PurePosixPath("/etc/ops-deploy") / f"{self.unit_name}-restore-scrub.sql"
+
+    @property
+    def restore_scrub_script_path(self) -> PurePosixPath:
+        return PurePosixPath("/etc/ops-deploy") / f"{self.unit_name}-restore-scrub.sh"
 
     @property
     def outside_dirs(self) -> tuple[PurePosixPath, ...]:
