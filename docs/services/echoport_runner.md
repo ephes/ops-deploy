@@ -196,7 +196,18 @@ for the name, either the inventory host's pin (used only when that host's
 `ansible_host` is the name) or the controller's `ssh-keyscan -q -t ed25519`
 (trust on first use; a scan that gives no answer within 60 s, or an
 `ssh-keyscan` that cannot run, refuses cleanly). Anything else refuses while
-planning. The line is written as `known_hosts` `state: present` writes it (an
+planning. A pinned key is never put in place of another one: when the
+file's `ssh-keygen -F` answer for the name holds an ed25519 key other than the
+pin (a plain or hashed entry; `@revoked`/`@cert-authority` lines do not count),
+the run refuses before writing, so a changed host key or a wrong pin stops the
+registration instead of being overwritten. Compare the host's key with the
+inventory pin and correct the file or the pin by hand. A scanned key (no pin)
+still replaces the old one, as the include did. A `ssh-keygen -F` that fails
+(exit status above 1, e.g. an unreadable file) refuses instead of counting as
+"no entry", and a name must be lowercase (OpenSSH looks up the lowercased name and
+`ssh-keygen -F` matches hashed entries case-sensitively, so another spelling
+could miss a conflicting entry). The line is written as
+`known_hosts` `state: present` writes it (an
 entry of the same type replaced in place, anything else appended); the file
 keeps its owner and mode. `known_hosts_entries` takes several names for one
 file (the former production-db playbooks included the task twice): every key is

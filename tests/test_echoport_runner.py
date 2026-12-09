@@ -594,7 +594,7 @@ def test_repeated_key_lines_and_keyscan_banners_collapse_to_one_line() -> None:
         f"{staging}  {KEY}\n"
         f"# {production}:22 SSH-2.0-OpenSSH_9.8\n"
         f"{production} {PRODUCTION_KEY}\n"
-        f"{staging} {OTHER}\n"
+        f"{staging} ssh-rsa AAAAB3NzaC1yc2E\n"
         f"# {staging}:22 SSH-2.0-OpenSSH_10.0\n"
         f"{staging} {KEY}\n"
     )
@@ -612,12 +612,98 @@ def test_repeated_key_lines_and_keyscan_banners_collapse_to_one_line() -> None:
         f"{staging} {KEY}\n"
         f"other.example.invalid {OTHER}\n"
         f"# other.example.invalid:22 SSH-2.0-OpenSSH_9.8\n"
-        f"{staging} {OTHER}\n"
+        f"{staging} ssh-rsa AAAAB3NzaC1yc2E\n"
     )
     assert f"chown deploy:deploy {KNOWN}" in run.executed_commands
     assert [op for op in run.changed_ops if "known_hosts" in op or KNOWN in op] == [
         f"Remove duplicate known_hosts lines of {production}, {staging} from {KNOWN}"
     ]
+
+
+STAGING = "staging.example.invalid"
+# A real hashed entry of STAGING (HMAC-SHA1 of the name with this salt), as ssh-keygen -F matches it.
+HASHED_STAGING = "|1|qn0Q8LqHG80/WEnfQft0MlKwpXM=|rUK5iX4/8iylb2L46UaGi2Ppeis="
+
+
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        [f"# Host {STAGING} found: line 2", f"{STAGING} {OTHER}"],
+        [
+            f"# Host {STAGING} found: line 4",
+            f"{STAGING} {KEY}",
+            f"# Host {STAGING} found: line 2",
+            f"{STAGING} {OTHER}",
+        ],
+    ],
+)
+def test_a_pin_never_replaces_another_ed25519_key(lookup: list[str]) -> None:
+    cfgs = [KnownHost(name=STAGING, pin=KEY, pin_address=STAGING)]
+    current = f"{HASHED}\n{STAGING} {OTHER}\nother.example.invalid {OTHER}\n{STAGING} {KEY}\n"
+
+    message = refused(_entries(cfgs, current, {STAGING: lookup}))
+
+    assert f"another ed25519 key for {STAGING} than its pin" in message
+    assert "Nothing was written" in message
+
+
+def test_a_pin_never_replaces_a_hashed_ed25519_entry() -> None:
+    cfgs = [KnownHost(name=STAGING, pin=KEY, pin_address=STAGING)]
+    current = f"other.example.invalid {OTHER}\n{HASHED_STAGING} {OTHER}\n"
+    lookup = [f"# Host {STAGING} found: line 2", f"{HASHED_STAGING} {OTHER}"]
+
+    message = refused(_entries(cfgs, current, {STAGING: lookup}))
+
+    assert f"another ed25519 key for {STAGING} than its pin (line 2)" in message
+
+
+def test_a_failed_lookup_refuses() -> None:
+    cfgs = [KnownHost(name=STAGING, pin=KEY, pin_address=STAGING)]
+    failed = ["", "ops-deploy-probe-failed"]
+
+    message = refused(_entries(cfgs, f"{STAGING} {OTHER}\n", {STAGING: failed}))
+
+    assert f"ssh-keygen -F {STAGING} could not read {KNOWN}" in message
+
+
+def test_a_name_must_be_lowercase() -> None:
+    # OpenSSH looks up the lowercased name; ssh-keygen -F would miss a hashed conflict otherwise.
+    with pytest.raises(ValueError, match="String should match pattern"):
+        KnownHost(name=STAGING.upper(), pin=KEY, pin_address=STAGING.upper())
+
+
+def test_a_pin_keeps_other_key_types_and_markers() -> None:
+    cfgs = [KnownHost(name=STAGING, pin=KEY, pin_address=STAGING)]
+    current = f"{STAGING} ssh-rsa AAAAB3NzaC1yc2E\n@revoked {STAGING} {OTHER}\n"
+    lookup = [
+        f"# Host {STAGING} found: line 1",
+        f"{STAGING} ssh-rsa AAAAB3NzaC1yc2E",
+        f"# Host {STAGING} found: line 2",
+        f"@revoked {STAGING} {OTHER}",
+    ]
+
+    run = _entries(cfgs, current, {STAGING: lookup})
+
+    assert run.succeeded, run.error
+    assert run.upload(KNOWN).decode() == current + f"{STAGING} {KEY}\n"
+
+
+def test_a_scanned_key_still_replaces_the_old_one() -> None:
+    # Trust on first use (no pin): the scan's key replaces the entry in place, as before.
+    encoded = __import__("base64").b64encode(f"{STAGING} {OTHER}\n".encode()).decode()
+
+    def deploy() -> None:
+        known_host(KnownHost(name=STAGING), lambda name: f"{STAGING} {KEY}\n")
+
+    responses = {
+        "base64 -w0": ["present", encoded],
+        f"ssh-keygen -F {STAGING} ": [f"# Host {STAGING} found: line 1", f"{STAGING} {OTHER}"],
+        **fakehost.stat(KNOWN, user="deploy", mode="-rw-r--r--"),
+    }
+    run = run_deploy_fake(deploy, responses=responses)
+
+    assert run.succeeded, run.error
+    assert run.upload(KNOWN).decode() == f"{STAGING} {KEY}\n"
 
 
 def test_a_deduplicated_file_stays_unchanged() -> None:

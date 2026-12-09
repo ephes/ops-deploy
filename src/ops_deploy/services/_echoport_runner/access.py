@@ -36,7 +36,7 @@ from pyinfra.api import DeployError
 from pyinfra.facts.files import File
 from pyinfra.operations import files, server
 
-from ops_deploy.base._common import RoleConfig, output
+from ops_deploy.base._common import RoleConfig
 from ops_deploy.core.secrets import SecretContent
 from ops_deploy.helpers.checks import mark_read_only
 from ops_deploy.helpers.probes import probe, verify_probe, when_present
@@ -295,7 +295,9 @@ def work_dir(cfg: WorkDir) -> None:
 # The controller's ``ssh-keyscan`` waits 5 s per address itself; this bounds a hung resolver too.
 KEYSCAN_TIMEOUT = 60
 ED25519 = re.compile(r"^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-P][A-Za-z0-9+/]{42}$")
-_HOSTNAME = r"^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$"
+# Lowercase only: OpenSSH lowercases the name it connects to, and ``ssh-keygen -F``
+# matches hashed entries case-sensitively, so another spelling would miss a conflict.
+_HOSTNAME = r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$"
 
 
 class KnownHost(RoleConfig):
@@ -303,7 +305,9 @@ class KnownHost(RoleConfig):
 
     ``pin``: the inventory host's ``deploy_backup_ssh_host_ed25519_key``, used
     only when that host's ``ansible_host`` (``pin_address``) is ``name``.
-    Without a pin the controller scans the name (trust on first use).
+    Without a pin the controller scans the name (trust on first use). A
+    pinned key is only added: another ed25519 key for the name in the file
+    refuses instead of being replaced.
     """
 
     name: Annotated[str, Field(pattern=_HOSTNAME)]
@@ -375,7 +379,36 @@ def _resolved_key(cfg: KnownHost, keyscan: Callable[[str], str]) -> str:
     return keys[0]
 
 
+def _lookup(name: str, path: str) -> str:
+    """``ssh-keygen -F <name> -f <path>``: its matches, empty for none (exit 1); a failed lookup refuses."""
+
+    command = f"ssh-keygen -F {shlex.quote(name)} -f {shlex.quote(path)} 2>/dev/null; rc=$?; [ $rc -le 1 ]"
+    found = probe(command, name=f"{name} in {path}")
+    if found is None:
+        raise DeployError(f"ssh-keygen -F {name} could not read {path}; nothing was written.")
+    return found.rstrip("\n")
+
+
 _FOUND = re.compile(r"^# Host (?P<host>\S+) found: line (?P<line>\d+)(?P<rest>.*)$")
+
+
+def _conflicting_lines(lookup: str, key: str) -> list[int]:
+    """The lines of ``ssh-keygen -F`` output that hold another ed25519 key than ``key`` (markers ignored)."""
+
+    wanted = key.split()
+    conflicts: list[int] = []
+    number: int | None = None
+    for line in lookup.split("\n"):
+        found = _FOUND.match(line)
+        if found:
+            number = int(found["line"])
+            continue
+        fields = line.split()
+        if not fields or fields[0].startswith(("#", "@")) or len(fields) < 3:
+            continue
+        if fields[1] == wanted[0] and fields[2] != wanted[1] and number is not None:
+            conflicts.append(number)
+    return conflicts
 
 
 def _without_line(lookup: str, number: int) -> str:
@@ -445,7 +478,10 @@ def known_hosts_entries(cfgs: Sequence[KnownHost], keyscan: Callable[[str], str]
     """The include, once per name in ``cfgs`` and in that order, on one known_hosts file.
 
     Every name's key is resolved before the file is touched (anything other
-    than exactly one well-formed key refuses while planning). The names are
+    than exactly one well-formed key refuses while planning). A pinned name
+    whose ``ssh-keygen -F`` answer holds another ed25519 key (also a hashed
+    entry) refuses too, before anything is written: the pin never replaces
+    a key, so a changed host key or a wrong pin stops the run. The names are
     then applied one after the other as ``known_hosts`` ``state: present``
     applies them, each to the file the previous one left (the host's
     ``ssh-keygen -F`` answers are read once and moved past a replaced line),
@@ -463,10 +499,16 @@ def known_hosts_entries(cfgs: Sequence[KnownHost], keyscan: Callable[[str], str]
         raise DeployError("the known hosts of one run must be distinct names in one known_hosts file")
     keys = [_resolved_key(cfg, keyscan) for cfg in cfgs]
     current = _read(path)
-    lookups = [
-        output(f"ssh-keygen -F {shlex.quote(cfg.name)} -f {shlex.quote(path)}") if current is not None else ""
-        for cfg in cfgs
-    ]
+    lookups = [_lookup(cfg.name, path) if current is not None else "" for cfg in cfgs]
+    for cfg, key, lookup in zip(cfgs, keys, lookups, strict=True):
+        conflicts = _conflicting_lines(lookup, key) if cfg.pin is not None else []
+        if conflicts:
+            raise DeployError(
+                f"{path} holds another ed25519 key for {cfg.name} than its pin (line"
+                f"{'s' if len(conflicts) > 1 else ''} {', '.join(map(str, conflicts))}). "
+                "A pinned key never replaces one: compare the host's key with the inventory pin "
+                "and fix the file or the pin by hand. Nothing was written."
+            )
     content = current
     for index, (cfg, key) in enumerate(zip(cfgs, keys, strict=True)):
         changed = known_hosts(content, lookups[index], f"{cfg.name} {key}")

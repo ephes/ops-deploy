@@ -22,6 +22,16 @@
   runners after the destination's guard policy lists the unit. See
   [Staging restore scrub](services/echoport_runner.md#staging-restore-scrub).
 
+- echoport runner known hosts (`access.known_hosts_entries`): a pinned
+  ed25519 host key no longer replaces another ed25519 key of the same name in
+  `known_hosts`. When the file's `ssh-keygen -F` answer (plain or hashed
+  entries) holds a different ed25519 key, the registration refuses before
+  writing anything; before, the pin overwrote it in place. Scanned keys
+  (no pin) behave as before. Other key types and `@revoked`/`@cert-authority`
+  lines are left alone. A failed `ssh-keygen -F` now refuses instead of
+  reading as "no entry", and a known-host name must be lowercase. See
+  [Known host](services/echoport_runner.md#known-host-accessknown_host).
+
 - rustfs replication monitor (`replication_monitor.py`, the source's
   heartbeat writer and the replica's probe): one monotonic budget per run
   (600 s) bounds every request attempt (at most 30 s of wall clock, never
