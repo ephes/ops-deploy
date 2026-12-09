@@ -14,14 +14,36 @@ carry only the helper's constant diagnostics.
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
+import secrets
 import sys
+import threading
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 LIBRARY = "/usr/local/lib/rustfs-replication-monitor"
 REGION = "us-east-1"
 PAGE = 1000
+# One run shares one monotonic budget: no attempt starts once it is spent, an
+# attempt gets at most ATTEMPT_SECONDS of wall clock and never more than is
+# left, and a retry pause is taken only when an attempt of MIN_ATTEMPT_SECONDS
+# still fits after it. No answer is awaited after RUN_BUDGET, so a run ends
+# within about RUN_BUDGET, inside the unit's TimeoutStartSec (900 s, which also covers up to 190 s of
+# ExecStartPre's readiness wait); a normal heartbeat takes 1-2 min for several
+# hundred requests (``backups``: about 125 listing pages per side).
+RUN_BUDGET = 600
+ATTEMPT_SECONDS = 30
+MIN_ATTEMPT_SECONDS = 1
+# A request lost in transport (refused, reset, stalled, or not complete within
+# its attempt) is retried after these pauses; a complete HTTP answer never is.
+# Single lost requests failed the heartbeat about ten times in a week
+# (obs-2026-12-07-2). The heartbeat PUT is sent once per run (below).
+RETRY_DELAYS = (3, 10)
+TRANSPORT_FAILURE = "server request failed or timed out"
 
 
 def library():
@@ -42,73 +64,261 @@ def utc_now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-class Bucket:
-    """One bucket's objects through one identity."""
+class Unanswered(Exception):
+    """A request whose answer did not arrive in full; the message is constant."""
 
-    def __init__(self, iam, api, creds, name):
-        self.iam, self.api, self.creds, self.name = iam, api, creds, name
 
-    def get(self, key, query=()):
-        status, data = self.api.request("GET", f"/{self.name}/{key}" if key else "/" + self.name, *self.creds,
-                                        query=list(query))  # fmt: skip
+def lost_after(seconds):
+    return Unanswered(f"no complete answer within {round(max(seconds, 0), 1):g} s")
+
+
+def bounded(call, until):
+    """``call()`` if it starts and finishes by ``until`` (``time.monotonic``), else ``Unanswered``.
+
+    The call runs in a daemon thread, so name resolution and a trickling answer
+    are bounded too (the helper's own 30 s apply per socket operation). A call
+    is not started after ``until``, and an outcome that arrives later counts as
+    lost. An abandoned call ends with its socket timeout or with the process.
+    """
+    started, outcome = time.monotonic(), {}
+
+    def run():
+        if time.monotonic() >= until:
+            return
+        try:
+            result = (call(), None)
+        except BaseException as error:  # noqa: BLE001 - handed to the waiting thread
+            result = (None, error)
+        # One assignment: the waiting thread sees the result with its time or nothing.
+        outcome["done"] = (time.monotonic(), *result)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(max(0.0, until - time.monotonic()))
+    # The recorded completion time decides, not whether the thread has exited yet.
+    at, value, error = outcome.get("done", (math.inf, None, None))
+    if at > until:
+        raise lost_after(until - started)
+    if error is not None:
+        raise error
+    return value
+
+
+class Malformed(ValueError):
+    """A value in a server answer that fails validation; the message is constant."""
+
+
+def finite(value):
+    """A finite JSON number (not a boolean or a string) as float."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise Malformed("not a finite number")
+    try:
+        number = float(value)  # an integer beyond float's range overflows
+    except OverflowError:
+        raise Malformed("not a finite number") from None
+    if not math.isfinite(number):
+        raise Malformed("not a finite number")
+    return number
+
+
+def whole(value):
+    """A non-negative whole JSON number (``3`` or ``3.0``) as int; ``0.5`` or ``-1`` is malformed."""
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    if isinstance(value, float) and math.isfinite(value) and value >= 0 and value.is_integer():
+        return int(value)
+    raise Malformed("not a non-negative whole number")
+
+
+def fields(casts, document, what):
+    """``{name: cast(document.get(name, 0))}``; a malformed value names its field."""
+    values = {}
+    for name, cast in casts.items():
+        try:
+            values[name] = cast(document.get(name, 0))
+        except Malformed as error:
+            raise Malformed(f"{what} {name}: {error}") from None
+    return values
+
+
+def timestamp(value):
+    """An S3 ``LastModified`` (``2026-12-08T10:00:00.000Z``) as an aware datetime."""
+    try:
+        modified = datetime.fromisoformat((value or "").replace("Z", "+00:00"))
+    except ValueError:
+        raise Malformed("object listing has an entry without a valid LastModified") from None
+    if modified.tzinfo is None:
+        raise Malformed("object listing has an entry without a valid LastModified")
+    return modified
+
+
+class Run:
+    """The run's time budget and its request policy.
+
+    ``clock``, ``sleep`` and ``bound`` are the monotonic clock, the pause and
+    the per-attempt bound (``bound(call, until)`` with ``until`` on ``clock``);
+    tests replace all three together.
+    """
+
+    def __init__(self, iam, budget=RUN_BUDGET, clock=time.monotonic, sleep=time.sleep, bound=bounded):
+        self.iam, self.budget, self.clock, self.sleep, self.bound = iam, budget, clock, sleep, bound
+        self.deadline = clock() + budget
+        self.run_id = secrets.token_hex(8)
+
+    def left(self):
+        return self.deadline - self.clock()
+
+    def request(self, api, creds, method, path, attempts=None, **kwargs):
+        """``(status, body)`` of one exchange; a lost one is retried within the budget.
+
+        Raises ``Unanswered`` when the last allowed attempt was lost, and
+        ``Refused`` when the budget was spent before an attempt or the helper
+        refuses anything else. ``attempts`` defaults to one plus a retry per
+        ``RETRY_DELAYS`` entry.
+        """
+        attempts = attempts or len(RETRY_DELAYS) + 1
+        for attempt in range(1, attempts + 1):
+            left = self.left()
+            if left <= 0:
+                # Nothing was sent: a refusal, not a lost request.
+                raise self.iam.Refused(f"run budget of {self.budget} s spent before attempt {attempt}")
+            until = min(self.clock() + ATTEMPT_SECONDS, self.deadline)
+            try:
+                return self.bound(lambda: api.request(method, path, *creds, **kwargs), until)
+            except self.iam.Refused as error:
+                if str(error) != TRANSPORT_FAILURE:
+                    raise
+                lost = f"{TRANSPORT_FAILURE} (attempt {attempt})"
+            except Unanswered as error:
+                lost = f"{error} (attempt {attempt})"
+            # Decided before the pause: a pause the budget cannot follow with
+            # another attempt is not taken.
+            if attempt == attempts:
+                raise Unanswered(lost)
+            pause = RETRY_DELAYS[attempt - 1]
+            if self.left() - pause < MIN_ATTEMPT_SECONDS:
+                raise Unanswered(f"{lost}; run budget too short for a retry")
+            self.sleep(pause)
+        raise AssertionError("unreachable")
+
+
+class Side:
+    """One server through one identity, named in every diagnostic (``local`` or ``replica``)."""
+
+    def __init__(self, run, name, api, creds):
+        self.run, self.name, self.api, self.creds, self.iam = run, name, api, creds, run.iam
+
+    @contextmanager
+    def step(self, what):
+        """Every failure inside, a malformed answer included, as ``Refused('<side> <what>: ...')``."""
+        try:
+            yield
+        except Exception as error:  # noqa: BLE001 - one prefixed, constant diagnostic
+            raise self.iam.Refused(f"{self.name} {what}: {safe(self.iam, error)}") from None
+
+    def get(self, path, query=()):
+        status, data = self.run.request(self.api, self.creds, "GET", path, query=list(query))
         if status != 200:
-            raise self.iam.Refused(f"GET {self.name} answered {status}")
+            raise self.iam.Refused(f"answered {status}")
         return data
 
-    def put(self, key, body):
-        status, _ = self.api.request("PUT", f"/{self.name}/{key}", *self.creds, body=body,
-                                        headers={"content-type": "application/json"})  # fmt: skip
-        if status != 200:
-            raise self.iam.Refused(f"PUT {self.name} answered {status}")
+    def pages(self, bucket, prefix=None):
+        """Each page of a listing as a list of (key, size, last modified) of current objects.
 
-    def listing(self, prefix=None):
-        """(key, size, last modified) of every current object, all pages."""
-        token = None
+        Every field the result depends on is validated on its page: a key, a
+        decimal size and a timestamp per object, ``IsTruncated`` exactly
+        ``true`` or ``false``, and a continuation token on a truncated page.
+        """
+        token, page = None, 0
         while True:
-            query = [("list-type", "2"), ("max-keys", str(PAGE))]
-            if prefix is not None:
-                query.append(("prefix", prefix))
-            if token:
-                query.append(("continuation-token", token))
-            root = self.iam.parse_xml(self.get("", query), "object listing is malformed")
-            for item in root.findall("Contents"):
-                yield self.iam.text(item, "Key"), int(self.iam.text(item, "Size") or 0), self.iam.text(
-                    item, "LastModified"
-                )
-            if self.iam.text(root, "IsTruncated") != "true":
+            page += 1
+            with self.step(f"list {bucket} page {page}"):
+                query = [("list-type", "2"), ("max-keys", str(PAGE))]
+                if prefix is not None:
+                    query.append(("prefix", prefix))
+                if token:
+                    query.append(("continuation-token", token))
+                root = self.iam.parse_xml(self.get("/" + bucket, query), "object listing is malformed")
+                text = self.iam.text
+                rows = []
+                for item in root.findall("Contents"):
+                    key, size = text(item, "Key"), text(item, "Size")
+                    if not key or not re.fullmatch(r"[0-9]+", size or ""):
+                        raise self.iam.Refused("object listing has an entry without key or size")
+                    rows.append((key, int(size), timestamp(text(item, "LastModified"))))
+                truncated = {"true": True, "false": False}.get(text(root, "IsTruncated"))
+                if truncated is None:
+                    raise self.iam.Refused("object listing has no valid IsTruncated")
+                token = text(root, "NextContinuationToken")
+                if truncated and not token:
+                    raise self.iam.Refused("truncated object listing without a continuation token")
+            yield rows
+            if not truncated:
                 return
-            token = self.iam.text(root, "NextContinuationToken")
-            if not token:
-                raise self.iam.Refused("truncated object listing without a continuation token")
 
-    def usage(self):
+    def usage(self, bucket):
         objects = size = 0
-        for _key, length, _modified in self.listing():
-            objects += 1
-            size += length
+        for rows in self.pages(bucket):
+            objects += len(rows)
+            size += sum(length for _key, length, _modified in rows)
         return objects, size
 
+    def queue(self, bucket):
+        with self.step(f"replication metrics {bucket}"):
+            data = self.get(self.iam.ADMIN + "replicationmetrics", [("bucket", bucket)])
+            # Absent (or null) means nothing queued; any other non-object is malformed.
+            queued = self.iam.parse_json(data, "replication metrics are malformed").get("queued")
+            queued = {} if queued is None else queued
+            current = queued.get("curr") if isinstance(queued, dict) else None
+            current = {} if isinstance(queued, dict) and current is None else current
+            if not isinstance(current, dict):
+                raise Malformed("replication metrics have a malformed queued.curr")
+            counters = fields({"count": whole, "bytes": whole}, current, "queued")
+            return counters["count"], counters["bytes"]
 
-def queue(iam, api, creds, bucket):
-    status, data = api.request("GET", iam.ADMIN + "replicationmetrics", *creds, query=[("bucket", bucket)])
-    if status != 200:
-        raise iam.Refused(f"replication metrics answered {status}")
-    current = ((iam.parse_json(data, "replication metrics are malformed").get("queued") or {}).get("curr")) or {}
-    return int(current.get("count", 0)), int(current.get("bytes", 0))
+    def put_heartbeat(self, bucket, key, payload):
+        """Store ``payload`` (with the run's ``run_id``) once; a lost answer is settled by reading it back.
+
+        The PUT is never repeated, so a run adds at most one version of each
+        heartbeat object.
+        When its answer is lost the object is read back: the run's id proves
+        the write, anything else leaves the heartbeat unconfirmed (a failed
+        job). A PUT still in flight may land after the read-back; it is still
+        the run's only version.
+        """
+        path = f"/{bucket}/{key}"
+        body = json.dumps(payload, separators=(",", ":")).encode()
+        with self.step(f"PUT {bucket}"):
+            try:
+                status, _ = self.run.request(self.api, self.creds, "PUT", path, attempts=1, body=body,
+                                             headers={"content-type": "application/json"})  # fmt: skip
+            except Unanswered as error:
+                lost = str(error)
+            else:
+                if status != 200:
+                    raise self.iam.Refused(f"answered {status}")
+                return "stored"
+        try:
+            stored = self.iam.parse_json(self.get(path), "heartbeat object is malformed")
+            cause = None if stored.get("run_id") == payload["run_id"] else "the object is another run's"
+        except Exception as error:  # noqa: BLE001 - every failed read-back leaves the write unconfirmed
+            cause = safe(self.iam, error)
+        if cause:
+            raise self.iam.Refused(f"{self.name} PUT {bucket}: {lost}; heartbeat unconfirmed, read-back: {cause}")
+        return "confirmed by read-back"
 
 
-def heartbeat(iam, local_endpoint, replica_endpoint, jobs):
-    root = credentials("RUSTFS_")
-    monitor = credentials("RUSTFS_MONITOR_")
-    local = iam.Api(local_endpoint, REGION)
-    replica = iam.Api(replica_endpoint, REGION, remote=True)
+def heartbeat(iam, local_endpoint, replica_endpoint, jobs, run=None):
+    run = run or Run(iam)
+    local = Side(run, "local", iam.Api(local_endpoint, REGION), credentials("RUSTFS_"))
+    replica = Side(run, "replica", iam.Api(replica_endpoint, REGION, remote=True), credentials("RUSTFS_MONITOR_"))
     exit_code = 0
     for job in jobs:
         bucket = job["bucket"]
         try:
-            queued_count, queued_bytes = queue(iam, local, root, bucket)
-            src_objects, src_size = Bucket(iam, local, root, bucket).usage()
-            dst_objects, dst_size = Bucket(iam, replica, monitor, bucket).usage()
+            queued_count, queued_bytes = local.queue(bucket)
+            src_objects, src_size = local.usage(bucket)
+            dst_objects, dst_size = replica.usage(bucket)
             size_diff_bytes = abs(dst_size - src_size)
             # An empty source with a nonempty replica is a full size mismatch.
             size_diff_percent = size_diff_bytes * 100.0 / src_size if src_size > 0 else 100.0 if dst_size else 0.0
@@ -118,6 +328,7 @@ def heartbeat(iam, local_endpoint, replica_endpoint, jobs):
                 size_ok = size_ok or size_diff_bytes <= job["parity_size_delta_tolerance_bytes"]
             payload = {
                 "checked_at": utc_now(),
+                "run_id": run.run_id,
                 "job_name": job["name"],
                 "bucket": bucket,
                 "heartbeat": job["heartbeat"],
@@ -137,9 +348,8 @@ def heartbeat(iam, local_endpoint, replica_endpoint, jobs):
                 "parity_tolerance_percent": job["parity_tolerance_percent"],
                 "parity_size_delta_tolerance_bytes": job["parity_size_delta_tolerance_bytes"],
             }
-            Bucket(iam, local, root, job["heartbeat_bucket"]).put(
-                job["heartbeat_key"], json.dumps(payload, separators=(",", ":")).encode()
-            )
+            if local.put_heartbeat(job["heartbeat_bucket"], job["heartbeat_key"], payload) != "stored":
+                print(f"heartbeat for bucket={bucket}: PUT answer lost, write confirmed by read-back", file=sys.stderr)
         except Exception as error:  # noqa: BLE001 - keep other jobs progressing on partial failure
             print(f"heartbeat job failed for bucket={bucket}: {safe(iam, error)}", file=sys.stderr)
             exit_code = 2
@@ -147,8 +357,8 @@ def heartbeat(iam, local_endpoint, replica_endpoint, jobs):
 
 
 def safe(iam, error):
-    """Only the helper's constant diagnostics; anything else may carry data."""
-    return str(error) if isinstance(error, iam.Refused) else type(error).__name__
+    """Only this script's and the helper's constant diagnostics; anything else may carry data."""
+    return str(error) if isinstance(error, (iam.Refused, Unanswered, Malformed)) else type(error).__name__
 
 
 def atomic_write_json(path, payload):
@@ -218,10 +428,10 @@ def evaluate(job, payload, lag_seconds, breach_seconds=0, complete=True):
 
 
 NUMBERS = {
-    "queued_count": int, "queued_bytes": int, "object_delta": int, "object_delta_tolerance": int,
-    "source_objects": int, "destination_objects": int, "size_diff_bytes": int, "source_size_bytes": int,
-    "destination_size_bytes": int, "size_diff_percent": float, "parity_tolerance_percent": float,
-    "parity_size_delta_tolerance_bytes": int,
+    "queued_count": whole, "queued_bytes": whole, "object_delta": whole, "object_delta_tolerance": whole,
+    "source_objects": whole, "destination_objects": whole, "size_diff_bytes": whole, "source_size_bytes": whole,
+    "destination_size_bytes": whole, "size_diff_percent": finite, "parity_tolerance_percent": finite,
+    "parity_size_delta_tolerance_bytes": whole,
 }  # fmt: skip
 # The heartbeat fields that show a queue-only breach; without them no grace.
 PARITY_FIELDS = (
@@ -243,10 +453,10 @@ def critical_exit():
     return int(value)
 
 
-def probe(iam, local_endpoint, state_root, jobs):
+def probe(iam, local_endpoint, state_root, jobs, run=None):
     critical = critical_exit()
-    monitor = credentials("RUSTFS_MONITOR_")
-    api = iam.Api(local_endpoint, REGION)
+    run = run or Run(iam)
+    replica = Side(run, "replica", iam.Api(local_endpoint, REGION), credentials("RUSTFS_MONITOR_"))
     exit_code = 0
     for job in jobs:
         state = Path(state_root) / job["name"]
@@ -273,17 +483,18 @@ def probe(iam, local_endpoint, state_root, jobs):
             "error": None,
         }
         try:
-            bucket = Bucket(iam, api, monitor, job["heartbeat_bucket"])
-            found = [row for row in bucket.listing(job["heartbeat_key"]) if row[0] == job["heartbeat_key"]]
+            key, heartbeat_bucket = job["heartbeat_key"], job["heartbeat_bucket"]
+            found = [row for rows in replica.pages(heartbeat_bucket, key) for row in rows if row[0] == key]
             if not found:
-                raise iam.Refused("heartbeat object is absent on the replica")
-            modified = datetime.fromisoformat(found[0][2].replace("Z", "+00:00"))
-            body = iam.parse_json(bucket.get(job["heartbeat_key"]), "heartbeat object is malformed")
-            if body.get("bucket") != job["bucket"]:
-                raise iam.Refused("heartbeat object describes another bucket")
-            payload = {key: cast(body.get(key, 0)) for key, cast in NUMBERS.items()}
+                raise iam.Refused(f"replica list {heartbeat_bucket}: heartbeat object is absent on the replica")
+            modified = found[0][2]
+            with replica.step(f"GET {heartbeat_bucket}"):
+                body = iam.parse_json(replica.get(f"/{heartbeat_bucket}/{key}"), "heartbeat object is malformed")
+                if body.get("bucket") != job["bucket"]:
+                    raise iam.Refused("heartbeat object describes another bucket")
+                payload = fields(NUMBERS, body, "heartbeat field")
             # A heartbeat without a boolean parity_ok proves nothing either.
-            complete = all(key in body for key in PARITY_FIELDS) and isinstance(body.get("parity_ok"), bool)
+            complete = all(name in body for name in PARITY_FIELDS) and isinstance(body.get("parity_ok"), bool)
             payload["parity_ok"] = body.get("parity_ok") is True
             heartbeat_epoch = int(modified.timestamp())
             now = int(datetime.now(timezone.utc).timestamp())

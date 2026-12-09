@@ -187,6 +187,40 @@ as its library in `/usr/local/lib/rustfs-replication-monitor`), the jobs file
   It reads root from `/etc/default/rustfs`. A source job watches only a bucket
   replicated under its own name (`target_bucket` equal to `bucket`). An empty
   source with a nonempty replica counts as a 100 % size mismatch.
+  Each heartbeat object carries the run's random `run_id`.
+- Requests (both roles): a run has one monotonic budget of 600 s
+  (`RUN_BUDGET`). Each attempt of a request gets at most 30 s of wall clock
+  (`ATTEMPT_SECONDS`; name resolution and a trickling answer included) and
+  never more than the budget has left; no attempt starts once the budget is
+  spent. A request lost in transport (refused, reset, stalled, a body cut
+  short of its `Content-Length`, or incomplete within its attempt) is
+  retried after 3 and 10 s; the budget is checked before each pause, and a
+  pause after which less than 1 s would be left is not taken. A complete
+  HTTP answer is never retried. The monitor waits for no answer after 600 s,
+  so a run ends within about 600 s; an abandoned attempt's thread may finish
+  its socket operation (at most 30 s each in the helper) until the process
+  exits, and a PUT abandoned that way can still land after its read-back
+  (reported unconfirmed, still one version). The run ends inside the unit's
+  `TimeoutStartSec=900` that also covers up to 190 s of the readiness wait;
+  a normal heartbeat takes 1-2 min (`backups`: about 125 listing pages per
+  side).
+  Each heartbeat PUT is sent once per run, so a run adds at most one version
+  of each heartbeat object. If its answer is lost, the writer reads the
+  object back: the run's `run_id` confirms the write (journal line `PUT
+  answer lost, write confirmed by read-back`, the job succeeds); anything
+  else fails the job as `heartbeat unconfirmed` (also when the read-back
+  itself fails). Answers are validated where they are read: each listed
+  object needs a key, a decimal size and a timestamp, `IsTruncated` must be
+  `true` or `false`, and queue counters and heartbeat fields must be (whole)
+  numbers. Every failure names side, operation and listing page, a malformed
+  answer included, and carries only constant text (no server data), for
+  example `heartbeat job failed for bucket=backups: replica list backups
+  page 37: no complete answer within 30 s (attempt 3)` or `local PUT
+  backups: run budget of 600 s spent before attempt 1`; the probe writes the
+  same text into `status.json` `error` (`replica GET backups: heartbeat
+  object is malformed`). On the source a failed job exits the writer 2 after
+  the other jobs ran; the probe's exit code follows the job levels as
+  described below.
 - `replica` (`rustfs-replication-lag-check.timer`): per job it reads the
   replicated heartbeat object with the monitor identity and writes
   `<state_root>/<job>/status.json` (same fields as the MinIO replica probe),

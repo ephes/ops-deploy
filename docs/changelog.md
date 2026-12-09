@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- rustfs replication monitor (`replication_monitor.py`, the source's
+  heartbeat writer and the replica's probe): one monotonic budget per run
+  (600 s) bounds every request attempt (at most 30 s of wall clock, never
+  more than is left) and every retry pause (checked before the pause). A
+  request lost in transport is retried after 3 and 10 s; a complete HTTP
+  answer is not. The SigV4 helper (`iam_host.py`) now treats a body cut
+  short of its `Content-Length` as lost instead of returning it. Each
+  heartbeat PUT is sent once and, when its answer is lost, read back by the
+  run's new `run_id` (confirmed, or the job fails as unconfirmed), so a run
+  adds at most one version of each heartbeat object. Listings, queue
+  counters and heartbeat fields are validated, and every failure names side,
+  operation and listing page, malformed answers included (`replica list
+  backups page 37: ...`); the probe's `status.json` `error` gets the same
+  prefix. Between 2026-12-01 and 12-07 single lost requests
+  among the several hundred of a heartbeat failed the fractal unit about ten
+  times. Takes effect with the `rustfs` deploy of the source and the
+  replica (script only, no restart). docs/services/rustfs.md.
+
 - Marina-template live restores check the backup image before stopping the
   service and let SQLite recover any old rollback journal or WAL against its
   own database. The runner installs the verified image by atomic rename only

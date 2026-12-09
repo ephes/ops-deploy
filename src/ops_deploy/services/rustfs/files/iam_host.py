@@ -81,6 +81,10 @@ class Api:
             data = response.read(LIMIT + 1)
             if len(data) > LIMIT:
                 raise Refused("server response exceeds the inspection limit")
+            # http.client returns a body cut short by the peer without an error;
+            # the bytes its Content-Length still promises mark it as lost.
+            if response.length:
+                raise Refused("server request failed or timed out")
             return response.status, data
         except (OSError, http.client.HTTPException):
             raise Refused("server request failed or timed out") from None

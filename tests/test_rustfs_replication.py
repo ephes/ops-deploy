@@ -398,44 +398,107 @@ def test_fresh_bucket_plans_everything_without_further_reads() -> None:
 
 
 class FakeApi:
+    """S3 and admin answers of both sides from one object table.
+
+    ``absent_on_replica`` hides objects from the replica endpoint, ``fault``
+    (``(endpoint, method, path, query) -> kind | None``) injects transport
+    trouble: ``lost`` (refused at once), ``stall`` (no answer at all) or
+    ``answer lost`` (executed, answer never arrives). With a ``clock`` every
+    request takes 0.25 s of simulated time.
+    """
+
     iam: ClassVar[Any] = None
     objects: ClassVar[dict[tuple[str, str], tuple[bytes, str]]] = {}
+    absent_on_replica: ClassVar[set[tuple[str, str]]] = set()
     puts: ClassVar[list[tuple[str, bytes]]] = []
+    calls: ClassVar[list[tuple[str, str, str, dict[str, str]]]] = []
     metrics: ClassVar[dict[str, Any]] = {"queued": {"curr": {"count": 0.0, "bytes": 0.0}}}
     fail: ClassVar[set[str]] = set()
+    fault: ClassVar[Any] = None
+    clock: ClassVar[Any] = None
 
     def __init__(self, endpoint: str, region: str, remote: bool = False) -> None:
         self.endpoint = endpoint
 
     def request(self, method: str, path: str, access: str, secret: str, query: Any = (), body: bytes = b"",
                 headers: Any = None) -> tuple[int, bytes]:  # fmt: skip
-        if self.endpoint in self.fail:
-            raise self.iam.Refused("server request failed or timed out")
         query = dict(query)
+        self.calls.append((self.endpoint, method, path, query))
+        kind = FakeApi.fault(self.endpoint, method, path, query) if FakeApi.fault else None
+        if self.clock:
+            self.clock.now += 3600 if kind in ("stall", "answer lost") else 0.25
+        if self.endpoint in self.fail or kind in ("lost", "stall"):
+            raise self.iam.Refused("server request failed or timed out")
+        answer = self.answer(method, path, query, body)
+        if kind == "answer lost":
+            raise self.iam.Refused("server request failed or timed out")
+        return answer
+
+    def answer(self, method: str, path: str, query: dict[str, str], body: bytes) -> tuple[int, bytes]:
         if path.endswith("replicationmetrics"):
             return 200, json.dumps(self.metrics).encode()
         bucket, _, key = path.lstrip("/").partition("/")
         if method == "PUT":
             self.puts.append((path, body))
+            self.objects[(bucket, key)] = (body, stamp(timedelta()))
             return 200, b""
+        visible = {
+            name: value
+            for name, value in self.objects.items()
+            if not (self.endpoint.startswith("http://replica") and name in self.absent_on_replica)
+        }
         if key:
-            found = self.objects.get((bucket, key))
+            found = visible.get((bucket, key))
             return (200, found[0]) if found else (404, b"<Error><Code>NoSuchKey</Code></Error>")
-        rows = sorted(
-            (k, v) for (b, k), v in self.objects.items() if b == bucket and k.startswith(query.get("prefix", ""))
-        )
+        rows = sorted((k, v) for (b, k), v in visible.items() if b == bucket and k.startswith(query.get("prefix", "")))
+        start, size = int(query.get("continuation-token", 0)), int(query["max-keys"])
         contents = "".join(
             f"<Contents><Key>{k}</Key><Size>{len(v[0])}</Size><LastModified>{v[1]}</LastModified></Contents>"
-            for k, v in rows
+            for k, v in rows[start : start + size]
         )
-        return 200, f"<ListBucketResult {NS}>{contents}<IsTruncated>false</IsTruncated></ListBucketResult>".encode()
+        more = start + size < len(rows)
+        tail = f"<IsTruncated>true</IsTruncated><NextContinuationToken>{start + size}</NextContinuationToken>"
+        tail = tail if more else "<IsTruncated>false</IsTruncated>"
+        return 200, f"<ListBucketResult {NS}>{contents}{tail}</ListBucketResult>".encode()
+
+
+class SimClock:
+    """Simulated monotonic clock, pause and per-attempt bound for the monitor's ``Run``."""
+
+    def __init__(self, monitor: types.ModuleType) -> None:
+        self.monitor, self.now = monitor, 1000.0
+        self.sleeps: list[float] = []
+        self.limits: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+    def bound(self, call: Any, until: float) -> Any:
+        """Like ``bounded``: an attempt still running at ``until`` ends exactly then."""
+        start = self.now
+        self.limits.append(until - start)
+        try:
+            return call()
+        finally:
+            if self.now > until:
+                self.now = until
+                raise self.monitor.lost_after(until - start)
+
+    def run(self, budget: int = 600) -> Any:
+        FakeApi.clock = self
+        return self.monitor.Run(self.monitor.library(), budget=budget, clock=self, sleep=self.sleep, bound=self.bound)
 
 
 @pytest.fixture
 def monitor(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
     iam = helper()
     FakeApi.iam = iam
-    FakeApi.objects, FakeApi.puts, FakeApi.fail = {}, [], set()
+    FakeApi.objects, FakeApi.puts, FakeApi.calls, FakeApi.fail = {}, [], [], set()
+    FakeApi.absent_on_replica, FakeApi.fault, FakeApi.clock = set(), None, None
     iam.Api = FakeApi  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "rustfs_iam_host", iam)
     module = types.ModuleType("replication_monitor")
@@ -479,10 +542,13 @@ def test_heartbeat_failure_names_the_bucket_but_no_secret(
     monitor: types.ModuleType, capsys: pytest.CaptureFixture[str]
 ) -> None:
     FakeApi.fail = {"http://replica.example:9020"}
-    assert monitor.heartbeat(monitor.library(), "http://127.0.0.1:9020", "http://replica.example:9020", rows()) == 2
+    run = SimClock(monitor).run()
+    assert heartbeat(monitor, run) == 2
     err = capsys.readouterr().err
-    assert "bucket=backups" in err
-    assert "server request failed" in err
+    assert (
+        "heartbeat job failed for bucket=backups: replica list backups page 1: "
+        "server request failed or timed out (attempt 3)\n"
+    ) in err
     assert "fixture" not in err
     assert FakeApi.puts == []
 
@@ -518,6 +584,372 @@ def test_server_error_codes_stay_out_of_diagnostics(
     err = capsys.readouterr().err
     assert "answered 403" in err
     assert "LeakedValue" not in err
+
+
+def heartbeat(monitor: types.ModuleType, run: Any = None) -> int:
+    return int(monitor.heartbeat(monitor.library(), "http://127.0.0.1:9020", "http://replica.example:9020", rows(),
+                                 run))  # fmt: skip
+
+
+def written(key: str = "_replication-health/heartbeat.json") -> dict[str, Any]:
+    return dict(json.loads(FakeApi.objects[("backups", key)][0]))
+
+
+def backups_with(count: int) -> None:
+    FakeApi.objects = {("backups", f"obj-{n}"): (b"x" * 100, stamp(timedelta())) for n in range(count)}
+
+
+def page(query: dict[str, str]) -> int:
+    return int(query.get("continuation-token", 0)) // int(query["max-keys"]) + 1
+
+
+def test_a_lost_listing_page_is_retried_and_counted_once(
+    monitor: types.ModuleType, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monitor.__dict__["PAGE"] = 2  # two objects per listing page; the module is fresh per test
+    backups_with(5)
+    lost: list[int] = []
+
+    def fault(endpoint: str, method: str, path: str, query: dict[str, str]) -> str | None:
+        if endpoint.startswith("http://replica") and path == "/backups" and page(query) == 2 and not lost:
+            lost.append(1)
+            return "lost"
+        return None
+
+    FakeApi.fault = fault
+    clock = SimClock(monitor)
+    assert heartbeat(monitor, clock.run()) == 0
+    assert capsys.readouterr().err == ""
+    assert clock.sleeps == [3]
+    payload = written()
+    assert payload["source_objects"] == payload["destination_objects"] == 5
+    assert payload["parity_ok"] is True
+
+
+def test_a_lost_put_answer_is_confirmed_by_its_run_id_and_never_repeated(
+    monitor: types.ModuleType, capsys: pytest.CaptureFixture[str]
+) -> None:
+    backups_with(1)
+    FakeApi.fault = lambda endpoint, method, path, query: "answer lost" if method == "PUT" else None
+    clock = SimClock(monitor)
+    run = clock.run()
+    assert heartbeat(monitor, run) == 0
+    puts = [call for call in FakeApi.calls if call[1] == "PUT"]
+    assert [path for _endpoint, _method, path, _query in puts] == [
+        "/backups/_replication-health/heartbeat.json",
+        "/backups/_replication-health/jobs/obsidian.json",
+    ]
+    assert written()["run_id"] == run.run_id
+    assert clock.sleeps == []
+    err = capsys.readouterr().err
+    assert err.count("PUT answer lost, write confirmed by read-back") == 2
+
+
+def test_a_put_lost_before_the_server_is_unconfirmed_not_repeated(
+    monitor: types.ModuleType, capsys: pytest.CaptureFixture[str]
+) -> None:
+    backups_with(1)
+    FakeApi.objects[("backups", "_replication-health/heartbeat.json")] = (
+        json.dumps({"run_id": "an-earlier-run"}).encode(),
+        stamp(timedelta(minutes=5)),
+    )
+
+    def fault(endpoint: str, method: str, path: str, query: dict[str, str]) -> str | None:
+        return "stall" if method == "PUT" and path.endswith("/heartbeat.json") else None
+
+    FakeApi.fault = fault
+    assert heartbeat(monitor, SimClock(monitor).run()) == 2
+    assert [call[2] for call in FakeApi.calls if call[1] == "PUT"] == [
+        "/backups/_replication-health/heartbeat.json",
+        "/backups/_replication-health/jobs/obsidian.json",
+    ]
+    assert written()["run_id"] == "an-earlier-run"
+    err = capsys.readouterr().err
+    assert (
+        "heartbeat job failed for bucket=backups: local PUT backups: no complete answer within 30 s (attempt 1); "
+        "heartbeat unconfirmed, read-back: the object is another run's\n"
+    ) in err
+    assert "bucket=obsidian" not in err
+
+
+def test_a_stall_shortly_before_the_deadline_ends_the_run_inside_its_budget(
+    monitor: types.ModuleType, capsys: pytest.CaptureFixture[str]
+) -> None:
+    backups_with(3)
+    FakeApi.fault = lambda endpoint, method, path, query: "stall" if endpoint.startswith("http://replica") else None
+    clock = SimClock(monitor)
+    run = clock.run()
+    clock.now = run.deadline - 20
+    assert heartbeat(monitor, run) == 2
+    # The stalled attempt (after two local requests) got only what was left and no pause followed it.
+    assert clock.limits[-1] == pytest.approx(20 - 2 * 0.25)
+    assert clock.sleeps == []
+    assert clock.now == pytest.approx(run.deadline)
+    err = capsys.readouterr().err.splitlines()
+    assert err == [
+        "heartbeat job failed for bucket=backups: replica list backups page 1: no complete answer within 19.5 s "
+        "(attempt 1); run budget too short for a retry",
+        "heartbeat job failed for bucket=obsidian: local replication metrics obsidian: run budget of 600 s spent "
+        "before attempt 1",
+    ]
+    assert FakeApi.puts == []
+
+
+def test_the_budget_is_checked_before_each_retry_pause(
+    monitor: types.ModuleType, capsys: pytest.CaptureFixture[str]
+) -> None:
+    backups_with(1)
+    FakeApi.fault = lambda endpoint, method, path, query: "lost" if endpoint.startswith("http://replica") else None
+    clock = SimClock(monitor)
+    run = clock.run()
+    clock.now = run.deadline - 13
+    assert heartbeat(monitor, run) == 2
+    # Each job: 3 s fit (13 s and 8.5 s left), 10 s would not; no pause the budget cannot follow.
+    assert clock.sleeps == [3, 3]
+    assert clock.now < run.deadline
+    assert (
+        "replica list backups page 1: server request failed or timed out (attempt 2); run budget too short for a retry"
+    ) in capsys.readouterr().err
+
+
+def test_a_put_after_the_budget_is_refused_without_a_read_back(
+    monitor: types.ModuleType, capsys: pytest.CaptureFixture[str]
+) -> None:
+    backups_with(1)
+    clock = SimClock(monitor)
+    run = clock.run()
+    # Metrics, the local and the replica listing take 0.25 s each: the last answer arrives at the deadline.
+    clock.now = run.deadline - 0.75
+    assert heartbeat(monitor, run) == 2
+    assert [call for call in FakeApi.calls if call[1] == "PUT" or call[2].endswith(".json")] == []
+    assert (
+        "heartbeat job failed for bucket=backups: local PUT backups: run budget of 600 s spent before attempt 1\n"
+    ) in capsys.readouterr().err
+
+
+def test_complete_http_answers_are_not_retried(monitor: types.ModuleType, capsys: pytest.CaptureFixture[str]) -> None:
+    class Busy(FakeApi):
+        def request(self, *args: Any, **kwargs: Any) -> tuple[int, bytes]:
+            FakeApi.calls.append(("busy", "GET", "", {}))
+            return 503, b"<Error><Code>SlowDown</Code></Error>"
+
+    monitor.library().Api = Busy
+    clock = SimClock(monitor)
+    assert heartbeat(monitor, clock.run()) == 2
+    assert len(FakeApi.calls) == 2
+    assert clock.sleeps == []
+    assert "local replication metrics backups: answered 503" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("fault", "message"),
+    [
+        ("size", "replica list backups page 2: object listing has an entry without key or size"),
+        ("negative", "replica list backups page 2: object listing has an entry without key or size"),
+        ("no size", "replica list backups page 2: object listing has an entry without key or size"),
+        ("modified", "replica list backups page 2: object listing has an entry without a valid LastModified"),
+        ("flag", "replica list backups page 2: object listing has no valid IsTruncated"),
+        ("xml", "replica list backups page 2: object listing is malformed"),
+        ("token", "replica list backups page 2: truncated object listing without a continuation token"),
+        ("metrics", "local replication metrics backups: replication metrics are malformed"),
+        ("count", "local replication metrics backups: queued count: not a non-negative whole number"),
+        ("half", "local replication metrics backups: queued count: not a non-negative whole number"),
+        ("curr", "local replication metrics backups: replication metrics have a malformed queued.curr"),
+        ("false", "local replication metrics backups: replication metrics have a malformed queued.curr"),
+        ("list", "local replication metrics backups: replication metrics have a malformed queued.curr"),
+        ("huge", "local replication metrics backups: queued count: not a non-negative whole number"),
+    ],
+)
+def test_every_parse_refusal_names_side_operation_and_page(
+    monitor: types.ModuleType, capsys: pytest.CaptureFixture[str], fault: str, message: str
+) -> None:
+    monitor.__dict__["PAGE"] = 2  # two objects per listing page; the module is fresh per test
+    backups_with(5)
+
+    class Broken(FakeApi):
+        def request(self, method: str, path: str, *args: Any, **kwargs: Any) -> tuple[int, bytes]:
+            status, data = super().request(method, path, *args, **kwargs)
+            query = dict(kwargs.get("query", ()))
+            metrics = {
+                "metrics": b"[]",
+                "count": b'{"queued": {"curr": {"count": "many"}}}',
+                "half": b'{"queued": {"curr": {"count": 0.5, "bytes": 0}}}',
+                "curr": b'{"queued": {"curr": 5}}',
+                "false": b'{"queued": false}',
+                "list": b'{"queued": {"curr": []}}',
+                "huge": b'{"queued": {"curr": {"count": -1' + b"0" * 400 + b"}}}",
+            }
+            if path.endswith("replicationmetrics") and fault in metrics:
+                return 200, metrics[fault]
+            if self.endpoint.startswith("http://replica") and path == "/backups" and page(query) == 2:
+                edits = {
+                    "size": (b"<Size>100</Size>", b"<Size>secret-ish</Size>"),
+                    "negative": (b"<Size>100</Size>", b"<Size>-1</Size>"),
+                    "no size": (b"<Size>100</Size>", b""),
+                    "modified": (b"<LastModified>", b"<LastModified>secret-ish"),
+                    "flag": (b"<IsTruncated>true</IsTruncated>", b"<IsTruncated>yes</IsTruncated>"),
+                }
+                if fault in edits:
+                    return 200, data.replace(*edits[fault], 1)
+                if fault == "xml":
+                    return 200, data[:40]
+                if fault == "token":
+                    return 200, data.replace(b"<NextContinuationToken>4</NextContinuationToken>", b"")
+            return status, data
+
+    monitor.library().Api = Broken
+    assert heartbeat(monitor, SimClock(monitor).run()) == 2
+    err = capsys.readouterr().err
+    assert f"heartbeat job failed for bucket=backups: {message}\n" in err
+    assert "secret-ish" not in err
+
+
+def test_a_real_parity_gap_stays_visible_through_retries(monitor: types.ModuleType, tmp_path: Path) -> None:
+    monitor.__dict__["PAGE"] = 2  # two objects per listing page; the module is fresh per test
+    backups_with(6)
+    FakeApi.absent_on_replica = {("backups", "obj-4"), ("backups", "obj-5")}
+    seen: set[tuple[str, int]] = set()
+
+    def fault(endpoint: str, method: str, path: str, query: dict[str, str]) -> str | None:
+        """Each listing page of either side is lost once."""
+        if path != "/backups" or method != "GET":
+            return None
+        key = (endpoint, page(query))
+        if key in seen:
+            return None
+        seen.add(key)
+        return "lost"
+
+    FakeApi.fault = fault
+    assert heartbeat(monitor, SimClock(monitor).run()) == 0
+    payload = written()
+    assert (payload["source_objects"], payload["destination_objects"], payload["object_delta"]) == (6, 4, 2)
+    assert payload["size_diff_bytes"] == 200
+    assert payload["parity_ok"] is False
+    # The replica's probe reads the gap and, past the parity grace, pages.
+    FakeApi.fault, FakeApi.absent_on_replica = None, set()
+    assert monitor.probe(monitor.library(), "http://100.64.0.10:9020", str(tmp_path), rows()) == 0
+    status = json.loads((tmp_path / "backups/status.json").read_text())
+    assert status["parity_ok"] is False
+    assert status["warning_reasons"] == ["size_delta_exceeds_tolerance"]
+    assert monitor.evaluate(rows()[0], payload, 0, 3600) == ("critical", ["size_delta_exceeds_tolerance"], [])
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        (b"{not json", "replica GET backups: heartbeat object is malformed"),
+        (
+            b'{"bucket": "backups", "queued_count": "lots"}',
+            "replica GET backups: heartbeat field queued_count: not a non-negative whole number",
+        ),
+        (
+            b'{"bucket": "backups", "object_delta": 0.5}',
+            "replica GET backups: heartbeat field object_delta: not a non-negative whole number",
+        ),
+        (
+            b'{"bucket": "backups", "size_diff_percent": "NaN"}',
+            "replica GET backups: heartbeat field size_diff_percent: not a finite number",
+        ),
+        (
+            b'{"bucket": "backups", "size_diff_percent": 1' + b"0" * 400 + b"}",
+            "replica GET backups: heartbeat field size_diff_percent: not a finite number",
+        ),
+    ],
+)
+def test_a_broken_heartbeat_on_the_replica_names_its_request(
+    monitor: types.ModuleType, tmp_path: Path, body: bytes, message: str
+) -> None:
+    FakeApi.objects = {("backups", "_replication-health/heartbeat.json"): (body, stamp(timedelta()))}
+    assert (
+        monitor.probe(monitor.library(), "http://100.64.0.10:9020", str(tmp_path), rows(), SimClock(monitor).run()) == 2
+    )
+    assert json.loads((tmp_path / "backups/status.json").read_text())["error"] == message
+
+
+def test_bounded_gives_up_on_a_call_that_does_not_return(monitor: types.ModuleType) -> None:
+    import threading
+    import time
+
+    release = threading.Event()
+    started = time.monotonic()
+    with pytest.raises(monitor.Unanswered, match=r"no complete answer within 0\.1 s"):
+        monitor.bounded(lambda: release.wait(30), time.monotonic() + 0.1)
+    assert time.monotonic() - started < 5
+    release.set()
+    assert monitor.bounded(lambda: 7, time.monotonic() + 5) == 7
+    with pytest.raises(ZeroDivisionError):
+        monitor.bounded(lambda: 1 / 0, time.monotonic() + 5)
+
+
+def test_bounded_starts_no_call_after_its_deadline_and_drops_a_late_answer(monitor: types.ModuleType) -> None:
+    import time
+
+    started: list[int] = []
+    with pytest.raises(monitor.Unanswered):
+        monitor.bounded(lambda: started.append(1), time.monotonic() - 1)
+    assert started == []
+
+    def late() -> int:
+        time.sleep(0.2)
+        return 7
+
+    with pytest.raises(monitor.Unanswered):
+        monitor.bounded(late, time.monotonic() + 0.1)
+
+
+def test_bounded_keeps_an_answer_recorded_in_time(monitor: types.ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The worker may still be alive after recording its outcome; the recorded time decides."""
+    import threading
+
+    class Lingering(threading.Thread):
+        def is_alive(self) -> bool:
+            return True
+
+    monkeypatch.setattr(monitor.threading, "Thread", Lingering)
+    import time
+
+    assert monitor.bounded(lambda: 7, time.monotonic() + 5) == 7
+
+
+def short_body_server(answer: bytes) -> int:
+    """One-shot HTTP server on 127.0.0.1 that sends ``answer`` and closes."""
+    import socket
+    import threading
+
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def serve() -> None:
+        connection, _ = listener.accept()
+        with connection:
+            connection.recv(65536)
+            connection.sendall(answer)
+        listener.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return int(listener.getsockname()[1])
+
+
+def test_the_helper_reports_a_body_cut_short_as_lost() -> None:
+    iam = helper()
+    port = short_body_server(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n<ListBucketResult>")
+    with pytest.raises(iam.Refused, match="server request failed or timed out"):
+        iam.Api(f"http://127.0.0.1:{port}", "us-east-1").request("GET", "/backups", "a", "b")
+    port = short_body_server(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nfull")
+    assert iam.Api(f"http://127.0.0.1:{port}", "us-east-1").request("GET", "/backups", "a", "b") == (200, b"full")
+
+
+def test_a_failed_read_back_leaves_the_heartbeat_unconfirmed(
+    monitor: types.ModuleType, capsys: pytest.CaptureFixture[str]
+) -> None:
+    backups_with(1)
+    FakeApi.fault = lambda endpoint, method, path, query: "stall" if method == "PUT" else None
+    assert heartbeat(monitor, SimClock(monitor).run()) == 2
+    err = capsys.readouterr().err
+    assert (
+        "heartbeat job failed for bucket=backups: local PUT backups: no complete answer within 30 s (attempt 1); "
+        "heartbeat unconfirmed, read-back: answered 404\n"
+    ) in err
 
 
 def heartbeat_object(bucket: str, **values: Any) -> bytes:
@@ -678,8 +1110,8 @@ def test_probe_records_a_missing_or_foreign_heartbeat(monitor: types.ModuleType,
     assert monitor.probe(monitor.library(), "http://100.64.0.10:9020", str(tmp_path), rows()) == 2
     backups = json.loads((tmp_path / "backups/status.json").read_text())
     obsidian = json.loads((tmp_path / "obsidian/status.json").read_text())
-    assert backups["error"] == "heartbeat object describes another bucket"
-    assert obsidian["error"] == "heartbeat object is absent on the replica"
+    assert backups["error"] == "replica GET backups: heartbeat object describes another bucket"
+    assert obsidian["error"] == "replica list backups: heartbeat object is absent on the replica"
     assert backups["critical_reasons"] == ["probe_error"]
     assert not (tmp_path / "backups/lag.marker").exists()
 
