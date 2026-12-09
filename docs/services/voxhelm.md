@@ -249,5 +249,7 @@ used to coerce them for `voxhelm_wyoming_stt_max_audio_seconds`; write a plain i
 An empty payload limit and `0` differ: `""` keeps the payload limit derived from the audio cap,
 `0` is rejected. The connection and inference limits need voxhelm from `73eda33` on, the event
 limits from `0e966f5` on; older trees ignore the variables. A changed limit rewrites
-`voxhelm.env`, so the next deploy restarts every enabled long-running unit (API, worker,
-Wyoming sidecar, WhisperKit), as for any other `voxhelm.env` change.
+`voxhelm.env`. With `voxhelm_launchd_manage_state` and `voxhelm_launchd_start_service` true
+(the defaults), the next deploy then restarts every enabled long-running unit (API, worker,
+Wyoming sidecar, WhisperKit), as for any other `voxhelm.env` change; with either false, running
+units keep their old environment until they are restarted.

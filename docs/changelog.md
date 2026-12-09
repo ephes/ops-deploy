@@ -13,7 +13,7 @@
   before). Breaking for the audio cap: strings, booleans and floats such as `"8"`,
   `true` or `8.0`, which the role used to coerce into a valid setting, are now
   rejected; write a plain integer. A changed limit restarts the enabled units like
-  any `voxhelm.env` change. See [Wyoming limits](services/voxhelm.md#wyoming-limits).
+  any `voxhelm.env` change (with the default launchd state management). See [Wyoming limits](services/voxhelm.md#wyoming-limits).
 
 - mail_backend: OpenDKIM also signs `List-Unsubscribe-Post`. `SignHeaders`
   is libopendkim's default list plus that field, so a newsletter's
