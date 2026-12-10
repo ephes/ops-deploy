@@ -723,6 +723,7 @@ def test_the_check_must_write_this_nyxmon() -> None:
 # -- tlshd's trust bundle ---------------------------------------------------------------------------
 
 NFS_CA = (Path(__file__).parent / "fixtures/nfs_tls_status/ca.pem").read_text()
+PEM_WITH_WHITESPACE = NFS_CA.replace("\nMI", "\nM \tI", 1)
 DER = ssl.PEM_cert_to_DER_cert(NFS_CA)
 TRAILING_BYTES = ssl.DER_cert_to_PEM_cert(DER + b"extra")
 TWO_IN_ONE = ssl.DER_cert_to_PEM_cert(DER * 2)
@@ -731,7 +732,10 @@ TRUNCATED = NFS_CA.split("-----END CERTIFICATE-----")[0]
 INVALID = "-----BEGIN CERTIFICATE-----\nTkZTIENB\n-----END CERTIFICATE-----\n"
 
 
-@pytest.mark.parametrize(("bundle", "count"), [(NFS_CA, 1), ("# first CA\n" + NFS_CA + "\n# second CA\n" + NFS_CA, 2)])
+@pytest.mark.parametrize(
+    ("bundle", "count"),
+    [(NFS_CA, 1), (PEM_WITH_WHITESPACE, 1), ("# first CA\n" + NFS_CA + "\n# second CA\n" + NFS_CA, 2)],
+)
 def test_tlshd_seeing_the_nfs_ca_passes(tmp_path: Path, bundle: str, count: int) -> None:
     cfg = server_cfg(tlshd_ca="/etc/tlshd/nfs-ca.pem")
     units = {"nfs-server.service": "active", "tlshd.service": "active"}

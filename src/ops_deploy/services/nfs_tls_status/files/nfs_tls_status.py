@@ -204,7 +204,8 @@ def _check_bundle(data: bytes) -> tuple[int, str]:
         block.append(line)
         if line == b"-----END CERTIFICATE-----":
             try:
-                der = base64.b64decode(b"".join(block[1:-1]), validate=True)
+                payload = b"".join(block[1:-1]).translate(None, b" \t")
+                der = base64.b64decode(payload, validate=True)
                 if not _single_der_certificate(der):
                     return count, invalid
                 context.load_verify_locations(cadata=der)
