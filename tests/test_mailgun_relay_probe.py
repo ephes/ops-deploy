@@ -22,6 +22,17 @@ from tests import stubs
 TOKEN = "fixture-token"
 
 
+def _controlled_env(directory: Path) -> dict[str, str]:
+    """Only what the scripts need: no inherited BASH_ENV, temp files in the test dir."""
+
+    return {
+        "PATH": f"{directory}:{os.environ['PATH']}",
+        "HOME": str(directory),
+        "TMPDIR": str(directory),
+        "LC_ALL": "C",
+    }
+
+
 @dataclass
 class Probe:
     directory: Path
@@ -35,8 +46,7 @@ class Probe:
         self, *args: str, status: str = "200", curl_exit: int = 0, token: Path | None = None
     ) -> subprocess.CompletedProcess[str]:
         env = {
-            **os.environ,
-            "PATH": f"{self.directory}:{os.environ['PATH']}",
+            **_controlled_env(self.directory),
             "ARGV_LOG": str(self.argv_log),
             "STDIN_LOG": str(self.stdin_log),
             "HTTP_CODE": status,
@@ -175,7 +185,7 @@ def render_metrics(tmp_path: Path, probe_states: tuple[ProbeState, ...]) -> tupl
             ["bash", str(script)],
             capture_output=True,
             text=True,
-            env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+            env=_controlled_env(tmp_path),
             check=True,
             timeout=10,
         )

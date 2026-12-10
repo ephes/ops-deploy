@@ -7,6 +7,16 @@ import pytest
 from ops_deploy.infra.files import zfs_usb_snapshot_retention as retention
 
 
+@pytest.fixture(autouse=True)
+def refuse_host_zfs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test reaches host ZFS; a test that expects a command installs a fake."""
+
+    def refuse(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        raise AssertionError(f"unexpected host command: {args!r}")
+
+    monkeypatch.setattr(subprocess, "run", refuse)
+
+
 def test_select_prunes_only_old_managed_target_only_snapshots() -> None:
     snapshots = [
         retention.Snapshot("autosnap_old", 100, "1"),

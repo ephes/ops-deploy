@@ -155,13 +155,12 @@ def test_parse_request_rejects_extra_and_duplicate_fields() -> None:
     extra["claim"] = "offsite"
     assert_error("request_invalid", parse, extra)
 
-    duplicate_raw = (
-        b'{"schema_version":1,"schema_version":1,"kind":"'
-        + attestation.REQUEST_KIND.encode()
-        + b'","request_id":"request-1","created_at":"2026-08-09T10:00:00Z",'
-        b'"source_dataset":"sourcepool/archive","target_dataset":"targetpool/archive",'
-        b'"files":[]}'
-    )
+    valid = request_document(digest="a" * 64)
+    parse(valid)
+    valid_raw = encode_request(valid)
+    assert valid_raw.startswith(b"{")
+    # The otherwise valid request with schema_version given twice.
+    duplicate_raw = b'{"schema_version":1,' + valid_raw[1:]
     assert_error(
         "request_invalid",
         attestation.parse_request,
@@ -611,8 +610,9 @@ def make_executable(tmp_path: Path, body: str) -> Path:
 
 
 def test_command_adapter_uses_absolute_argv_and_minimal_environment(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("UNSAFE", "inherited")
     command = make_executable(
         tmp_path,
         'printf \'%s|%s|%s|%s\\n\' "$LC_ALL" "$LANG" "$PATH" "${UNSAFE-unset}"',

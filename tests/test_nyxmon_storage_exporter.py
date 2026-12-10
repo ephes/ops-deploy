@@ -33,6 +33,12 @@ def _load_exporter_namespace(
     rendered = render(cfg, resource)
     namespace: dict[str, Any] = {"__name__": "nyxmon_storage_exporter_test"}
     exec(compile(rendered, resource, "exec"), namespace)
+
+    def refuse_host_command(argv: list[str]) -> Any:
+        raise AssertionError(f"unexpected host command: {argv}")
+
+    # Tests that expect a command install their own fake; nothing reaches host ZFS.
+    namespace["_run"] = refuse_host_command
     return namespace
 
 

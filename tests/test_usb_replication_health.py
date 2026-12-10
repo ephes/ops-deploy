@@ -160,6 +160,14 @@ def test_durable_capacity_sample_wins_after_pool_export() -> None:
     assert health["ok"] is False
 
 
+def test_live_capacity_sample_wins_even_over_newer_durable_state() -> None:
+    live = {"last_known_used_ratio": 0.97, "last_known_observed_epoch": 100}
+    durable = {"last_known_used_ratio": 0.80, "last_known_observed_epoch": 200}
+
+    assert health_module.select_usb_usage(live, durable, live_observed=True)["last_known_used_ratio"] == 0.97
+    assert health_module.select_usb_usage(live, durable, live_observed=False)["last_known_used_ratio"] == 0.80
+
+
 def test_live_capacity_sample_wins_over_older_durable_state() -> None:
     selected = health_module.select_usb_usage(
         {
