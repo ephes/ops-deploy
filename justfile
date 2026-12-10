@@ -38,10 +38,10 @@ test-since base *args:
     shift
     selected=$(uv run --locked python scripts/affected_tests.py --base="$base")
     case $selected in
-        NONE) echo "test-changed: no change against $base"; exit 0 ;;
-        ALL) echo "test-changed: running the whole suite"; exec just test "$@" ;;
+        NONE) echo "no change against $base"; exit 0 ;;
+        ALL) echo "running the whole suite"; exec just test "$@" ;;
     esac
-    echo "test-changed: $(printf '%s\n' "$selected" | wc -l | tr -d ' ') test files"
+    echo "$(printf '%s\n' "$selected" | wc -l | tr -d ' ') test files"
     files=()
     while IFS= read -r path; do files+=("$path"); done <<< "$selected"
     exec {{pycache}} uv run --locked pytest -n {{jobs}} --dist worksteal "${files[@]}" "$@"

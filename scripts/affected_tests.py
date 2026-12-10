@@ -25,7 +25,8 @@ The repo-wide sweeps always run (:data:`ALWAYS`), and :data:`SOURCE_SWEEPS`
 run for any change under ``src/``. Some changes select the whole suite
 (fail open): the core packages (:data:`CORE`), ``conftest.py``, test helpers
 imported by many test files (:data:`WIDELY_USED`), the project and lock
-files, the justfile, and any path no rule maps to a test.
+files, the justfile, paths missing from the working tree (including rename
+sources), and any path no rule maps to a test.
 
 The rules were checked against a full run recording what each test file
 executed (coverage contexts) and opened, ran or imported, also in child
@@ -500,13 +501,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     explain: list[str] | None = [] if args.explain else None
     # A deleted module is absent from the import graph, including the old side of a rename.
-    if not args.paths:
-        for path in paths:
-            if not (ROOT / path).is_file():
-                if args.explain:
-                    print(f"{path}: missing from working tree: whole suite", file=sys.stderr)
-                print("ALL")
-                return 0
+    for path in paths:
+        if not (ROOT / path).is_file():
+            if args.explain:
+                print(f"{path}: missing from working tree: whole suite", file=sys.stderr)
+            print("ALL")
+            return 0
     selected = select(paths, explain)
     for line in explain or ():
         print(line, file=sys.stderr)

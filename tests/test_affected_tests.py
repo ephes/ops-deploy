@@ -6,6 +6,7 @@ It keeps its parse cache in ``~/.cache/ops-deploy`` (keyed by file size and mtim
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -99,18 +100,24 @@ def test_the_command_line_prints_the_selection_and_explains_it() -> None:
     assert "tests/test_toy.py: test file: itself" in done.stderr
 
 
-def test_cli_selects_the_slice_and_local_changes(tmp_path: Path) -> None:
-    def git(*args: str) -> str:
-        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+def test_cli_selects_the_slice_and_local_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
 
-    script = tmp_path / "scripts" / SCRIPT.name
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    script = repo / "scripts" / SCRIPT.name
     script.parent.mkdir()
     script.write_bytes(SCRIPT.read_bytes())
-    tests = tmp_path / "tests"
+    tests = repo / "tests"
     tests.mkdir()
 
     def run(*args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True, cwd=tmp_path)
+        return subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True, cwd=repo)
 
     git("init", "-q")
     git("config", "user.name", "Test")
@@ -145,3 +152,4 @@ def test_cli_selects_the_slice_and_local_changes(tmp_path: Path) -> None:
     assert "tests/test_committed.py: missing" in renamed.stderr
     (tests / "test_renamed.py").unlink()
     assert run().stdout.strip() == "ALL"
+    assert run("tests/test_renamed.py").stdout.strip() == "ALL"
