@@ -1,7 +1,7 @@
 /var/log/mongodb/*.log {
     daily
     rotate 7
-    maxsize 100M
+    maxsize 500M
     compress
     delaycompress
     missingok

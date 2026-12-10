@@ -184,6 +184,8 @@ def deploy_unifi(cfg: UnifiConfig, secrets: SecretValues) -> None:
         _put(cfg, "mongodb-logrotate.j2", "/etc/logrotate.d/mongodb")
     if cfg.mongodb_monitor_script_enabled:
         _put(cfg, "mongodb-log-check.sh.j2", "/etc/cron.daily/mongodb-log-check", "0755")
+    else:
+        files.file(name="Remove disabled MongoDB log monitor", path="/etc/cron.daily/mongodb-log-check", present=False)
     if cfg.traefik_enabled:
         files.directory(
             name="Ensure Traefik dynamic directory",

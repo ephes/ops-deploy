@@ -603,3 +603,48 @@ def test_host_package_admission_uses_exact_status_and_full_version(
     with pytest.raises(ValueError, match=expected_reason):
         module.check(json.loads(payload(CFG, SECRETS)))
     assert calls[-1][0] == "dpkg-query"
+
+
+@pytest.mark.parametrize(("offset", "exit_code"), [(-1, 0), (0, 0), (1, 0), (1, 17)])
+def test_mongodb_log_monitor(tmp_path: Path, offset: int, exit_code: int) -> None:
+    cfg = CFG.model_copy(update={"mongodb_log_max_size_mb": 1})
+    assert "    maxsize 1M" in render_template(cfg, "mongodb-logrotate.j2").splitlines()
+    log = tmp_path / "mongod.log"
+    with log.open("wb") as stream:
+        stream.truncate(1024 * 1024 + offset)
+    for tool, body in {
+        "stat": 'test "$1" = -c%s && wc -c < "$2"',
+        "logger": "cat >/dev/null",
+        "logrotate": f'printf "%s\\n" "$@" >> calls\nexit {exit_code}',
+    }.items():
+        path = tmp_path / tool
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+    script = render_template(cfg, "mongodb-log-check.sh.j2")
+    script = script.replace("/var/log/mongodb/mongod.log", str(log)).replace("/usr/sbin/logrotate", "./logrotate")
+    result = subprocess.run(
+        ["bash", "-c", script], cwd=tmp_path, env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}, timeout=5
+    )
+    assert result.returncode == exit_code
+    calls = tmp_path / "calls"
+    if offset > 0:
+        assert calls.read_text().splitlines() == ["-f", "/etc/logrotate.d/mongodb"]
+    else:
+        assert not calls.exists()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_mongodb_monitor_toggle_with_external_policy(enabled: bool) -> None:
+    cron = "/etc/cron.daily/mongodb-log-check"
+    cfg = CFG.model_copy(update={"mongodb_logrotate_enabled": False, "mongodb_monitor_script_enabled": enabled})
+    facts = converged(**fakehost.file("/etc/logrotate.d/mongodb", "# package policy"))
+    if enabled:
+        facts.update({key: [] for key in fakehost.file(cron, "")})
+    run = run_deploy_fake(deploy_unifi, cfg, SECRETS, responses=facts)
+    assert run.succeeded, run.error
+    operation = f"Configure {cron}" if enabled else "Remove disabled MongoDB log monitor"
+    assert run.mutating_changed_ops == [f"Converge existing UniFi | {operation}"]
+    if enabled:
+        assert any(data == render_template(cfg, "mongodb-log-check.sh.j2").encode() for _, data in run.uploads)
+    else:
+        assert any(command.startswith("rm ") and cron in command for command in run.executed_commands)

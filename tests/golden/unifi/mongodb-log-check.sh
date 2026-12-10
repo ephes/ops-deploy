@@ -8,6 +8,6 @@ if [[ -f "${LOG_FILE}" ]]; then
   SIZE=$(stat -c%s "${LOG_FILE}")
   if [[ "${SIZE}" -gt "${MAX_SIZE}" ]]; then
     echo "MongoDB log larger than 500MB ($((SIZE / 1024 / 1024))MB)" | logger -t mongodb-log-check
-    /usr/sbin/logrotate -f "/etc/logrotate.d/mongodb" || true
+    exec /usr/sbin/logrotate -f "/etc/logrotate.d/mongodb"
   fi
 fi

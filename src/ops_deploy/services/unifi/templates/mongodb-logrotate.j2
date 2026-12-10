@@ -1,7 +1,7 @@
 /var/log/mongodb/*.log {
     daily
     rotate 7
-    maxsize 100M
+    maxsize {{ unifi_mongodb_log_max_size_mb }}M
     compress
     delaycompress
     missingok

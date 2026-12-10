@@ -338,9 +338,17 @@ other rules. Traefik uses its watched dynamic route and is not restarted.
 | `traefik_entrypoints`, `traefik_certresolver` | `("web-secure",)`, `"letsencrypt"` | `None` resolver emits `tls: {}` |
 | `traefik_ip_allowlist` | `()` | source networks; empty leaves controller login protection |
 | `create_homeassistant_user`, `homeassistant_username` | `False`, `"homeassistant"` | routine reconciliation; assertion only in compatibility mode |
-| `mongodb_logrotate_enabled`, `mongodb_monitor_script_enabled` | `True`, `True` | false leaves existing files untouched |
-| `mongodb_log_max_size_mb` | `500` | daily monitor threshold |
+| `mongodb_logrotate_enabled` | `True` | install the MongoDB rotation policy when enabled; leave the existing policy in place when disabled |
+| `mongodb_monitor_script_enabled` | `True` | install the daily monitor when enabled; remove `/etc/cron.daily/mongodb-log-check` when disabled |
+| `mongodb_log_max_size_mb` | `500` | threshold in MiB for the monitor and the managed policy’s `maxsize` |
 | `healthcheck_timeout` | `120` | total readiness deadline in seconds; each request is bounded by the remaining time |
+
+The monitor forces rotation once `/var/log/mongodb/mongod.log` exceeds the
+threshold and returns logrotate’s exit status to cron. With policy management
+disabled, the monitor still uses `/etc/logrotate.d/mongodb`. The package or
+operator must supply a working policy there. Changing the threshold updates
+only the monitor in that mode. Disabling the monitor leaves normal scheduled
+logrotate runs in place.
 
 ## Validation and evidence
 

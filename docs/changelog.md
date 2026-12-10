@@ -7,6 +7,11 @@
   (as GnuTLS reads PEM) or holds a legacy `X509 CERTIFICATE` block; use
   standard `CERTIFICATE` PEM blocks.
 
+- UniFi’s daily MongoDB log monitor reports rotation failures to cron and is
+  removed when disabled. The managed logrotate policy now uses the same
+  configurable threshold as the monitor (500 MiB by default, previously
+  100 MiB for the policy). Disabling policy management preserves the file.
+
 - DNS timer rollouts now bound each status query by the remaining 180-second
   wait budget and distinguish a timeout from an unreadable status or failed job.
 
