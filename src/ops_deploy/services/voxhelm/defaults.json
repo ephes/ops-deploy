@@ -142,6 +142,48 @@
   "voxhelm_wyoming_stt_model": "",
   "voxhelm_parakeet_model_dir": "",
   "voxhelm_parakeet_cli_enabled": false,
+  "voxhelm_cohere_enabled": false,
+  "voxhelm_cohere_model_dir": "{{ voxhelm_model_cache_dir }}/cohere-transcribe-2.0-bf16-238024eb",
+  "voxhelm_cohere_transcript_mode": "verbatim",
+  "voxhelm_cohere_artifacts": [
+    {
+      "url": "https://huggingface.co/mlx-community/cohere-transcribe-2.0-bf16/resolve/238024eb52ebbcdda2d2aa90dc5c6bc8f178106b/config.json",
+      "sha256": "f989e33a0a032cf1a0b7a8dceedfb9d11cda1c574fe18aa2f166b4ad399b9f64",
+      "dest": "config.json"
+    },
+    {
+      "url": "https://huggingface.co/mlx-community/cohere-transcribe-2.0-bf16/resolve/238024eb52ebbcdda2d2aa90dc5c6bc8f178106b/model.safetensors",
+      "sha256": "3aea0f0a85df41caa8b7d44f9d684fa350a1cf2c6aac21327c8976c26561c0b3",
+      "dest": "model.safetensors"
+    },
+    {
+      "url": "https://huggingface.co/mlx-community/cohere-transcribe-2.0-bf16/resolve/238024eb52ebbcdda2d2aa90dc5c6bc8f178106b/processor_config.json",
+      "sha256": "c6b8badb39b4621af0348edf9c2fca088ff178d8b6e664933c5023ced493b773",
+      "dest": "processor_config.json"
+    },
+    {
+      "url": "https://huggingface.co/mlx-community/cohere-transcribe-2.0-bf16/resolve/238024eb52ebbcdda2d2aa90dc5c6bc8f178106b/tokenizer.json",
+      "sha256": "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5",
+      "dest": "tokenizer.json"
+    },
+    {
+      "url": "https://huggingface.co/mlx-community/cohere-transcribe-2.0-bf16/resolve/238024eb52ebbcdda2d2aa90dc5c6bc8f178106b/tokenizer_config.json",
+      "sha256": "9acb489676f6933e83f121cb0974d1f055b283dca5b7bf7c99cc647c7942abc3",
+      "dest": "tokenizer_config.json"
+    },
+    {
+      "url": "https://huggingface.co/mlx-community/cohere-transcribe-2.0-bf16/resolve/238024eb52ebbcdda2d2aa90dc5c6bc8f178106b/special_tokens_map.json",
+      "sha256": "d385b32b139031cd70ae6d5010b6ad47803e4e5e672418a8e2a10353eddb09bf",
+      "dest": "special_tokens_map.json"
+    },
+    {
+      "url": "https://huggingface.co/mlx-community/cohere-transcribe-2.0-bf16/resolve/238024eb52ebbcdda2d2aa90dc5c6bc8f178106b/generation_config.json",
+      "sha256": "66f1c7bee7c16a0ec29b660a9c178693aa3aebc527b5b49491eae5485f947bf4",
+      "dest": "generation_config.json"
+    }
+  ],
+  "voxhelm_dictation_replacements": "",
+  "voxhelm_dictation_replacements_scope": "dictation",
   "voxhelm_wyoming_stt_language": "",
   "voxhelm_wyoming_stt_languages": [
     "de",

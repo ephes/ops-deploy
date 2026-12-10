@@ -124,6 +124,12 @@ Batch URL inputs (`VOXHELM_BATCH_MAX_DOWNLOAD_BYTES`, `VOXHELM_BATCH_URL_FETCH_T
 | `voxhelm_wyoming_stt_process_type` | `"Interactive"` |
 | `voxhelm_parakeet_model_dir` | `""` |
 | `voxhelm_parakeet_cli_enabled` | `false` |
+| `voxhelm_cohere_enabled` | `false` |
+| `voxhelm_cohere_model_dir` | `"{{ voxhelm_model_cache_dir }}/cohere-transcribe-2.0-bf16-238024eb"` |
+| `voxhelm_cohere_transcript_mode` | `"verbatim"` |
+| `voxhelm_cohere_artifacts` | seven pinned files of `mlx-community/cohere-transcribe-2.0-bf16` at revision `238024eb52eb…` (see `defaults.json`) |
+| `voxhelm_dictation_replacements` | `""` |
+| `voxhelm_dictation_replacements_scope` | `"dictation"` |
 | `voxhelm_wyoming_stt_backend` | `"mlx"` |
 | `voxhelm_wyoming_stt_model` | `""` |
 | `voxhelm_wyoming_stt_language` | `""` |
@@ -242,6 +248,39 @@ only; elsewhere the deploy fails after the sync) and an absolute
 the root service at a CLI another account can write, such as a remote
 worker's `uv tool` install. Off, nothing is installed or rendered, and such
 requests fall back to Whisper.
+
+## Cohere Transcribe 2 and dictation replacements
+
+`voxhelm_cohere_enabled: true` installs the `cohere` extra (`mlx-audio`,
+Apple Silicon only) into the app venv, downloads the seven
+`voxhelm_cohere_artifacts` into `voxhelm_cohere_model_dir` (about 4.3 GB; each
+file is checked against its SHA-256 pin and recorded in
+`.native-artifacts.json`, so later runs do not download again) and renders
+`VOXHELM_COHERE_MODEL_DIR` and `VOXHELM_COHERE_TRANSCRIPT_MODE`. Sync requests
+with `model=cohere` (or `cohere-transcribe-2.0`) then run Cohere Transcribe 2
+in the control service; voxhelm loads the model on the first such request and
+keeps it resident. It needs voxhelm with the Cohere backend (after 0.1.16) and
+an absolute model directory; the artifact list must cover `config.json`,
+`model.safetensors`, `processor_config.json` and `tokenizer.json`. Moving to
+another model revision means a new directory and new pins. Switching it off
+renders the env file without the two variables and leaves the downloaded
+model in place.
+
+`voxhelm_dictation_replacements` holds the rules of Voxhelm's dictation
+replacement dictionary, one `spelling, ... => replacement` per line, `#`
+comments allowed. When it is not empty, the role renders it to
+`<voxhelm_config_dir>/dictation_replacements.txt` (root:wheel, `0640`) and
+sets `VOXHELM_DICTATION_REPLACEMENTS_FILE` and
+`VOXHELM_DICTATION_REPLACEMENTS_SCOPE` (`dictation`: only `cohere` and
+`parakeet` requests, `all`, or `off`). Validation mirrors voxhelm's parser
+(separator, empty or duplicate spellings, a spelling must start with a letter
+or digit and end with one or a period, at most 256 KiB), because voxhelm
+answers dictation requests with HTTP 500 while its rules file is broken; the
+error names only the line number. The rules stay out of the host command line
+and reach the host as rendered content on stdin. A changed rules file does not
+restart the service: voxhelm rereads it when its size or modification time
+changes. Emptying the input removes the variables from the env file (one
+restart) and leaves the old file unused on the host.
 
 ## Wyoming limits
 

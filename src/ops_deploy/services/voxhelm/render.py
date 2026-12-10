@@ -69,6 +69,8 @@ def payload(cfg: VoxhelmConfig, secrets: Mapping[str, str]) -> dict[str, Any]:
         }
 
     resource(cfg.voxhelm_config_dir + "/voxhelm.env", "voxhelm.env.j2", 0o640)
+    if cfg.voxhelm_dictation_replacements.strip():
+        resource(cfg.voxhelm_config_dir + "/dictation_replacements.txt", "dictation_replacements.txt.j2", 0o640)
     units = []
     for name, enabled, label, plist, script, stdout, stderr, template in [
         (

@@ -187,6 +187,71 @@ def test_control_parakeet_cli_points_at_the_app_venv(tmp_path: Path) -> None:
     assert "VOXHELM_PARAKEET_MODEL_DIR=/models/parakeet/rev\n" in env
 
 
+def test_control_default_env_leaves_cohere_and_replacements_out(tmp_path: Path) -> None:
+    cfg = control_config(tmp_path)
+    contents = control_payload(cfg, control_secrets())["contents"]
+    env = contents[cfg.voxhelm_config_dir + "/voxhelm.env"]["content"]
+    assert "VOXHELM_COHERE" not in env
+    assert "VOXHELM_DICTATION_REPLACEMENTS" not in env
+    assert cfg.voxhelm_config_dir + "/dictation_replacements.txt" not in contents
+
+
+def test_control_cohere_renders_model_dir_and_mode(tmp_path: Path) -> None:
+    cfg = control_config(tmp_path, voxhelm_cohere_enabled=True, voxhelm_cohere_transcript_mode="clean")
+    env = control_env_lines(cfg)
+    assert f"VOXHELM_COHERE_MODEL_DIR={cfg.voxhelm_model_cache_dir}/cohere-transcribe-2.0-bf16-238024eb" in env
+    assert "VOXHELM_COHERE_TRANSCRIPT_MODE=clean" in env
+    assert {item.dest for item in cfg.voxhelm_cohere_artifacts} >= {
+        "config.json",
+        "model.safetensors",
+        "processor_config.json",
+        "tokenizer.json",
+    }
+    assert all(
+        "/resolve/238024eb52ebbcdda2d2aa90dc5c6bc8f178106b/" in item.url for item in cfg.voxhelm_cohere_artifacts
+    )
+
+
+RULES = "# private\nCloud Code => Claude Code\nPi Infra, Pi-Infra => pyinfra\n"
+
+
+def test_control_replacements_render_a_rules_file_kept_off_the_command_line(tmp_path: Path) -> None:
+    cfg = control_config(tmp_path, voxhelm_dictation_replacements=RULES, voxhelm_dictation_replacements_scope="all")
+    data = control_payload(cfg, control_secrets())
+    path = cfg.voxhelm_config_dir + "/dictation_replacements.txt"
+    rules = data["contents"][path]
+    assert rules["content"].endswith("Pi Infra, Pi-Infra => pyinfra\n")
+    assert (rules["owner"], rules["group"], rules["mode"]) == ("root", "wheel", 0o640)
+    env = control_env_lines(cfg)
+    assert f"VOXHELM_DICTATION_REPLACEMENTS_FILE={path}" in env
+    assert "VOXHELM_DICTATION_REPLACEMENTS_SCOPE=all" in env
+    argv = shlex.split(deploy_module.voxhelm_host_command(data, "config-status"))
+    assert "Claude Code" not in base64.b64decode(argv[-1]).decode()
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        "Cloud Code Claude Code",
+        "a => b => c",
+        "Cloud Code =>",
+        "Cloud Code, => Claude Code",
+        "-Cloud => Claude",
+        "Cloud- => Claude",
+        "Cloud => Claude\ncloud => Claude",
+        "x" * (256 * 1024) + " => y",
+        "Cloud\x00 => Claude",
+    ],
+)
+def test_control_broken_replacements_fail_before_connection(tmp_path: Path, rules: str) -> None:
+    with pytest.raises(ValidationError, match="Dictation replacements"):
+        control_config(tmp_path, voxhelm_dictation_replacements=rules)
+
+
+def test_control_replacements_accept_comments_and_periods(tmp_path: Path) -> None:
+    control_config(tmp_path, voxhelm_dictation_replacements="\n# c\nVoice Inc., Voice Inc => VoiceInk\n")
+
+
 WYOMING_LIMITS = {
     "voxhelm_wyoming_max_connections": "VOXHELM_WYOMING_MAX_CONNECTIONS",
     "voxhelm_wyoming_max_inference_threads": "VOXHELM_WYOMING_MAX_INFERENCE_THREADS",
@@ -262,6 +327,10 @@ def test_control_false_component_flags_leave_them_unmanaged(tmp_path: Path) -> N
         {"voxhelm_known_speaker_stt_backend": "other"},
         {"voxhelm_parakeet_cli_enabled": True},
         {"voxhelm_parakeet_cli_enabled": True, "voxhelm_parakeet_model_dir": "relative/dir"},
+        {"voxhelm_cohere_enabled": True, "voxhelm_cohere_model_dir": "relative/dir"},
+        {"voxhelm_cohere_enabled": True, "voxhelm_cohere_artifacts": []},
+        {"voxhelm_cohere_transcript_mode": "summary"},
+        {"voxhelm_dictation_replacements_scope": "everything"},
         {"voxhelm_csrf_trusted_origins": ["https://example.test/path"]},
         {"voxhelm_transcription_execution_mode": "other"},
         {"voxhelm_source_artifact_retention_seconds": -1},

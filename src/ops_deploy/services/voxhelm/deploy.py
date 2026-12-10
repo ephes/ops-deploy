@@ -37,6 +37,8 @@ def voxhelm_host_command(data: dict[str, Any], action: str) -> str:
         "bootstrap",
         "voxhelm_bootstrap_operator_username",
         "voxhelm_bootstrap_operator_email",
+        # Rules can name people; they reach the host only as rendered content on stdin.
+        "voxhelm_dictation_replacements",
     }
     public = {key: value for key, value in data.items() if key not in private_fields}
     public["contents"] = {

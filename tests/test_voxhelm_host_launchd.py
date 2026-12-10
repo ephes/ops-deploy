@@ -141,3 +141,82 @@ def test_runtime_apply_reinstalls_a_missing_parakeet_launcher(tmp_path: Path, mo
     monkeypatch.setattr(host, "run", lambda *a, **k: type("R", (), {"returncode": 0, "stdout": "/py\n"})())
     with pytest.raises(RuntimeError, match="no executable parakeet-mlx"):
         host.runtime_apply(c)
+
+
+@pytest.mark.parametrize(("enabled", "expected"), [(True, True), (False, False)])
+def test_selected_extras_adds_cohere_when_enabled(enabled: bool, expected: bool) -> None:
+    host = load_host()
+    c = {
+        "uv_extras": [],
+        "diarization_backend": "none",
+        "tts_kokoro_enabled": False,
+        "tts_language_routing_enabled": False,
+        "wyoming_stt_enabled": True,
+        "wyoming_stt_backend": "mlx",
+        "cohere_enabled": enabled,
+    }
+    assert ("cohere" in host.selected_extras(c)) is expected
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_models_downloads_pinned_cohere_artifacts_only_when_enabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    host = load_host()
+    (tmp_path / "ggml.bin").write_bytes(b"x")
+    artifacts = [
+        {"url": "https://example.test/config.json", "sha256": "a" * 64, "dest": "config.json"},
+        {"url": "https://example.test/model.safetensors", "sha256": "b" * 64, "dest": "model.safetensors"},
+    ]
+    c = {
+        "model_cache_dir": str(tmp_path),
+        "whispercpp_model": "ggml.bin",
+        "piper_voices": [],
+        "tts_kokoro_enabled": False,
+        "cohere_enabled": enabled,
+        "cohere_model_dir": str(tmp_path / "cohere"),
+        "cohere_artifacts": artifacts,
+    }
+    pins = {str(tmp_path / "cohere" / "config.json"): "a" * 64}
+    (tmp_path / "cohere").mkdir()
+    (tmp_path / "cohere" / "config.json").write_text("{}")
+    monkeypatch.setattr(host, "model_pin", lambda c, path: pins.get(str(path)))
+    downloads: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(host, "download", lambda c, path, url, checksum: downloads.append((str(path), url, checksum)))
+    assert host.models(c) is not enabled
+    assert downloads == []
+    host.models(c, apply=True)
+    expected = [(str(tmp_path / "cohere" / "model.safetensors"), artifacts[1]["url"], "b" * 64)]
+    assert downloads == (expected if enabled else [])
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_directories_manage_the_cohere_model_dir_only_when_enabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    host = load_host()
+    keys = ["app_dir", "config_dir", "log_dir", "model_cache_dir", "piper_voice_dir", "kokoro_model_dir"]
+    c: dict[str, Any] = {key: str(tmp_path / key) for key in [*keys, "lane_scheduler_dir", "cohere_model_dir"]}
+    c.update(
+        {
+            name: str(tmp_path / name)
+            for name in [
+                "launchd_stdout_log",
+                "launchd_stderr_log",
+                "worker_stdout_log",
+                "worker_stderr_log",
+                "whisperkit_stdout_log",
+                "whisperkit_stderr_log",
+            ]
+        }
+    )
+    c.update(wyoming_stt_enabled=False, cohere_enabled=enabled)
+    checked: list[str] = []
+
+    def metadata(path: str, *args: Any, **kwargs: Any) -> bool:
+        checked.append(str(path))
+        return True
+
+    monkeypatch.setattr(host, "metadata", metadata)
+    assert host.directories(c)
+    assert (c["cohere_model_dir"] in checked) is enabled

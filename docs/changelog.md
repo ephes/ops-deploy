@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- voxhelm: `voxhelm_cohere_enabled` (default `false`) installs the `cohere`
+  extra, downloads Cohere Transcribe 2 (`mlx-community/cohere-transcribe-2.0-bf16`,
+  seven SHA-256-pinned files at a fixed revision, about 4.3 GB) into
+  `voxhelm_cohere_model_dir` and renders `VOXHELM_COHERE_MODEL_DIR` and
+  `VOXHELM_COHERE_TRANSCRIPT_MODE`, so sync requests with `model=cohere` run
+  Cohere in the control service. `voxhelm_dictation_replacements` (default
+  `""`) renders voxhelm's dictation replacement rules to
+  `<voxhelm_config_dir>/dictation_replacements.txt` and sets
+  `VOXHELM_DICTATION_REPLACEMENTS_FILE` and
+  `VOXHELM_DICTATION_REPLACEMENTS_SCOPE` (`voxhelm_dictation_replacements_scope`,
+  default `dictation`); the rules are validated like voxhelm parses them and
+  kept off the host command line. With both off the env file stays
+  byte-identical.
+
 - Added rootless regression tests for obs_daily token rotation, mail relay SASL
   credential reconciliation and vibe_coding ownership changes around symlinks.
 

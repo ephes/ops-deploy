@@ -35,6 +35,41 @@ class KokoroVoice(BaseModel):
     phoneme_language: str
 
 
+# The files Voxhelm's Cohere backend checks before loading the model.
+COHERE_REQUIRED_FILES = frozenset({"config.json", "model.safetensors", "processor_config.json", "tokenizer.json"})
+# Voxhelm refuses a larger rules file (transcriptions/replacements.py).
+MAX_DICTATION_REPLACEMENTS_BYTES = 256 * 1024
+
+
+def validate_dictation_replacements(source: str) -> None:
+    """Mirror Voxhelm's rules parser so a broken file fails before deploy.
+
+    Voxhelm answers dictation requests with HTTP 500 while its rules file is
+    broken, so the role refuses what Voxhelm would refuse. Messages name the
+    line number only; the rules themselves can be private.
+    """
+    if "\x00" in source or len(source.encode()) > MAX_DICTATION_REPLACEMENTS_BYTES:
+        raise ValueError("Dictation replacements must be text of at most 256 KiB")
+    seen: set[str] = set()
+    for number, raw_line in enumerate(source.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        left, separator, right = line.partition("=>")
+        spellings = [" ".join(part.split()) for part in left.split(",")]
+        if not separator or "=>" in right or not right.strip() or not all(spellings):
+            raise ValueError(f"Dictation replacements line {number}: expected 'spelling, ... => replacement'")
+        for spelling in spellings:
+            if not (spelling[0].isalnum() and (spelling[-1].isalnum() or spelling[-1] == ".")):
+                raise ValueError(
+                    f"Dictation replacements line {number}: spellings start with a letter or digit"
+                    " and end with one or a period"
+                )
+            if spelling.lower() in seen:
+                raise ValueError(f"Dictation replacements line {number}: duplicate spelling")
+            seen.add(spelling.lower())
+
+
 def resolved_defaults(overrides: dict[str, Any]) -> dict[str, Any]:
     values = {**DEFAULTS, "inventory_hostname": "runner", **overrides}
     pending = set(DEFAULTS) - set(overrides)
@@ -179,6 +214,21 @@ class VoxhelmConfig(RoleConfig):
     # VOXHELM_PARAKEET_BIN at its parakeet-mlx CLI, for the "parakeet" backend
     # (sync model=parakeet, known-speaker jobs); needs voxhelm_parakeet_model_dir.
     voxhelm_parakeet_cli_enabled: bool = Field(default=DEFAULTS["voxhelm_parakeet_cli_enabled"])
+    # Installs the "cohere" extra, downloads the pinned Cohere Transcribe 2
+    # artifacts into voxhelm_cohere_model_dir and sets VOXHELM_COHERE_MODEL_DIR,
+    # for the "cohere" sync model (dictation). Apple Silicon only.
+    voxhelm_cohere_enabled: bool = Field(default=DEFAULTS["voxhelm_cohere_enabled"])
+    voxhelm_cohere_model_dir: str = Field(default=DEFAULTS["voxhelm_cohere_model_dir"])
+    voxhelm_cohere_transcript_mode: Literal["verbatim", "clean"] = Field(
+        default=DEFAULTS["voxhelm_cohere_transcript_mode"]
+    )
+    voxhelm_cohere_artifacts: list[PinnedArtifact] = Field(default=DEFAULTS["voxhelm_cohere_artifacts"])
+    # Rules text ("spelling, ... => replacement" per line) rendered into
+    # {config_dir}/dictation_replacements.txt; "" leaves replacements off.
+    voxhelm_dictation_replacements: str = Field(default=DEFAULTS["voxhelm_dictation_replacements"])
+    voxhelm_dictation_replacements_scope: Literal["dictation", "all", "off"] = Field(
+        default=DEFAULTS["voxhelm_dictation_replacements_scope"]
+    )
     voxhelm_wyoming_stt_language: str = Field(default=DEFAULTS["voxhelm_wyoming_stt_language"])
     voxhelm_wyoming_stt_languages: list[str] = Field(default=DEFAULTS["voxhelm_wyoming_stt_languages"])
     voxhelm_wyoming_stt_prompt: str = Field(default=DEFAULTS["voxhelm_wyoming_stt_prompt"])
@@ -274,7 +324,12 @@ class VoxhelmConfig(RoleConfig):
         if self.source_overrides and not self.source_preservation_revision:
             raise ValueError("Source overrides require their exact original revision")
         for key, value in data.items():
-            if isinstance(value, str) and any(c in value for c in "\x00\r\n"):
+            # The rules text is multi-line by design; validate_dictation_replacements checks it.
+            if (
+                key != "voxhelm_dictation_replacements"
+                and isinstance(value, str)
+                and any(c in value for c in "\x00\r\n")
+            ):
                 raise ValueError("Voxhelm configuration must use single-line literal values")
             if (
                 key.endswith(("_dir", "_path", "_root", "_log", "_home", "_file"))
@@ -305,6 +360,15 @@ class VoxhelmConfig(RoleConfig):
             raise ValueError("The parakeet-mlx Wyoming backend needs an absolute voxhelm_parakeet_model_dir")
         if self.voxhelm_parakeet_cli_enabled and not os.path.isabs(self.voxhelm_parakeet_model_dir):
             raise ValueError("The Parakeet CLI needs an absolute voxhelm_parakeet_model_dir")
+        if self.voxhelm_cohere_enabled:
+            if not os.path.isabs(self.voxhelm_cohere_model_dir):
+                raise ValueError("Cohere needs an absolute voxhelm_cohere_model_dir")
+            destinations = [item.dest for item in self.voxhelm_cohere_artifacts]
+            if len(set(destinations)) != len(destinations) or not set(destinations) >= COHERE_REQUIRED_FILES:
+                raise ValueError(
+                    "Cohere artifacts need unique names covering " + ", ".join(sorted(COHERE_REQUIRED_FILES))
+                )
+        validate_dictation_replacements(self.voxhelm_dictation_replacements)
         if self.voxhelm_known_speaker_stt_backend not in ("", "parakeet"):
             raise ValueError("Known-speaker backend must be empty or parakeet")
         if self.voxhelm_transcription_execution_mode.strip().lower() not in ("django_tasks", "remote_pull"):

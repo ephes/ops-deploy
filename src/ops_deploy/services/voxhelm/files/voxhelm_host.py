@@ -110,7 +110,8 @@ def prepare(c):
 
 def directories(c, apply=False):
     good = True
-    for key in ["app_dir", "config_dir", "log_dir", "model_cache_dir", "piper_voice_dir", "kokoro_model_dir", "lane_scheduler_dir"]:
+    keys = ["app_dir", "config_dir", "log_dir", "model_cache_dir", "piper_voice_dir", "kokoro_model_dir", "lane_scheduler_dir"]
+    for key in keys + (["cohere_model_dir"] if c.get("cohere_enabled") else []):
         mode = 0o750 if key == "config_dir" else 0o755
         if not metadata(c[key], "root", "wheel", mode, True):
             good = False
@@ -154,7 +155,8 @@ def selected_extras(c):
     return list(dict.fromkeys(c["uv_extras"] + (["diarization"] if c["diarization_backend"].strip().lower() == "pyannote" else [])
                               + (["kokoro"] if c["tts_kokoro_enabled"] else []) + (["routing"] if c["tts_language_routing_enabled"] else [])
                               + (["parakeet"] if c.get("wyoming_stt_enabled") and c.get("wyoming_stt_backend") == "parakeet-mlx" else [])
-                              + (["parakeet"] if c.get("parakeet_cli_enabled") else [])))
+                              + (["parakeet"] if c.get("parakeet_cli_enabled") else [])
+                              + (["cohere"] if c.get("cohere_enabled") else [])))
 
 
 # Read-only: installed metadata only. A requirement gated by an extra alone
@@ -318,6 +320,13 @@ def models(c, apply=False):
     if c["tts_kokoro_enabled"]:
         for artifact in c["kokoro_artifacts"]:
             path = Path(c["kokoro_model_dir"]) / artifact["dest"]
+            if not nonempty(path) or model_pin(c, path) != artifact["sha256"]:
+                good = False
+                if apply:
+                    download(c, path, artifact["url"], artifact["sha256"])
+    if c.get("cohere_enabled"):
+        for artifact in c["cohere_artifacts"]:
+            path = Path(c["cohere_model_dir"]) / artifact["dest"]
             if not nonempty(path) or model_pin(c, path) != artifact["sha256"]:
                 good = False
                 if apply:
