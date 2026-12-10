@@ -141,6 +141,14 @@ def test_cli_selects_the_slice_and_local_changes(tmp_path: Path, monkeypatch: py
     assert run().stdout.splitlines() == local
     assert run("--base", base).stdout.splitlines() == ["tests/test_committed.py", *local]
 
+    # Stored decomposed, reported precomposed by Git on macOS: still the same file.
+    decomposed = tests / "test_cafe\u0301.py"
+    decomposed.touch()
+    unicode_change = run().stdout.splitlines()
+    assert "ALL" not in unicode_change
+    assert len(unicode_change) == len(local) + 1
+    decomposed.unlink()
+
     invalid = run("--base", "missing-revision")
     assert invalid.returncode != 0
     assert invalid.stderr

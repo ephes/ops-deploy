@@ -48,6 +48,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from collections.abc import Iterable
 from functools import cache
 from pathlib import Path, PurePosixPath
@@ -479,8 +480,11 @@ def in_tree(path: str) -> bool:
     """
     current = ROOT
     for part in Path(path).parts:
+        # Git may report a precomposed (NFC) name for a file stored decomposed (macOS).
         try:
-            if part not in os.listdir(current):
+            if unicodedata.normalize("NFC", part) not in {
+                unicodedata.normalize("NFC", name) for name in os.listdir(current)
+            }:
                 return False
         except OSError:
             return False
