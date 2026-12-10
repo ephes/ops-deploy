@@ -45,7 +45,8 @@ spun down. Like ops-library `29b353c4`, the deploy therefore installs:
   nodes on startup and polls the missing ones once per second. Each available
   disk gets one `hdparm` call with its configured settings. Discovery continues
   while those calls run. Paths that resolve to the same block device are applied
-  sequentially in discovery order. The unit waits for all calls before exiting. All disks share
+  sequentially in discovery order, using the discovered Linux block-device number
+  as the command target even if a configured by-id link changes. The unit waits for all calls before exiting. All disks share
   `boot_device_wait_sec` seconds from script start, including a final check at
   the deadline. Zero means a single immediate check. The script reports each
   still-missing disk and each failed call and returns failure if either occurs.

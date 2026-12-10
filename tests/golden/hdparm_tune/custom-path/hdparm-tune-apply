@@ -2,6 +2,7 @@
 # Ansible managed
 """Apply disk settings on Ubuntu even when udev skips APM and spindown."""
 
+import os
 import stat
 import subprocess
 import sys
@@ -16,10 +17,11 @@ DEVICES = {
 }
 
 
-def apply(dev, args):
+def apply(dev, args, device_number):
+    target = f"/dev/block/{os.major(device_number)}:{os.minor(device_number)}"
     settings = " ".join(args)
     try:
-        result = subprocess.run(["hdparm", *args, dev], stdout=subprocess.DEVNULL)
+        result = subprocess.run(["hdparm", *args, target], stdout=subprocess.DEVNULL)
     except OSError as exc:
         print(f"hdparm-tune: cannot run hdparm for {dev}: {exc}", file=sys.stderr)
         return 1
@@ -48,7 +50,7 @@ def main():
                 # Aliases of the same block device share one ordered queue.
                 if node.st_rdev not in workers:
                     workers[node.st_rdev] = stack.enter_context(ThreadPoolExecutor(max_workers=1))
-                calls.append(workers[node.st_rdev].submit(apply, dev, pending.pop(dev)))
+                calls.append(workers[node.st_rdev].submit(apply, dev, pending.pop(dev), node.st_rdev))
             if final_scan or not pending:
                 break
             time.sleep(max(0, min(1, deadline - time.monotonic())))

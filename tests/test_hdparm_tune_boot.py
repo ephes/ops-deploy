@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import os
 import runpy
 import stat
 import subprocess
@@ -217,7 +218,7 @@ def test_boot_script_polls_all_devices_until_one_deadline(
             raise FileNotFoundError
         return SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=arrival[path.name])
 
-    def submit(apply: Any, dev: str, args: list[str]) -> Mock:
+    def submit(apply: Any, dev: str, args: list[str], device_number: int) -> Mock:
         starts.append((now, ["hdparm", *args, dev]))
         return Mock(result=Mock(return_value=0))
 
@@ -246,33 +247,38 @@ def test_boot_script_orders_aliases_and_waits_for_slow_calls(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_status: int
 ) -> None:
     script = tmp_path / "apply"
-    cfg = policy()
+    first = "/dev/disk/by-id/first"
+    second = "/dev/disk/by-id/second"
+    cfg = policy(devices=(HdparmDevice(device=first, apm=127), HdparmDevice(device=second, apm=128)))
     script.write_text(render_boot(cfg, "script"))
     assert script.read_text().splitlines()[0] == "#!/usr/bin/python3 -I"
     main = runpy.run_path(str(script))["main"]
     completed: list[str] = []
-    first, second = (device.device for device in cfg.devices)
     discovered_second = Event()
+    targets = {first: os.makedev(8, 0), second: os.makedev(8, 0)}
 
     def lookup(path: Path) -> SimpleNamespace:
+        number = targets[str(path)]
         if str(path) == second:
             discovered_second.set()
-        return SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=42)
+        return SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=number)
 
     def run(args: list[str], *, stdout: int) -> SimpleNamespace:
-        dev = args[-1]
-        if dev == first:
+        setting, target = args[-2:]
+        if setting == "127":
             assert discovered_second.wait(timeout=2)
+            targets[second] = os.makedev(8, 16)  # udev retargets the queued alias
         else:
-            assert completed == [first]
-        completed.append(dev)
-        return SimpleNamespace(returncode=first_status if dev == first else 0)
+            assert completed == ["127"]
+        assert target == "/dev/block/8:0"
+        completed.append(setting)
+        return SimpleNamespace(returncode=first_status if setting == "127" else 0)
 
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(Path, "stat", lookup)
     monkeypatch.setattr(time, "sleep", lambda seconds: pytest.fail("unexpected wait"))
     assert main() == first_status
-    assert completed == [first, second]
+    assert completed == ["127", "128"]
 
 
 def test_boot_script_reports_missing_devices_without_waiting(tmp_path: Path) -> None:
