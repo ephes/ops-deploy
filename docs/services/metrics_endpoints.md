@@ -159,6 +159,15 @@ authenticated endpoint `dns-metrics-endpoint.service` serves it on port
 tailnet's IPv4 and IPv6 ranges). The role's five templates are shipped byte
 for byte and rendered as Ansible rendered them.
 
+In the JSON report, each endpoint lists its per-zone probe errors. Missing
+DNS headers produce `no_response`. If a header arrived but `dig` exited
+unsuccessfully, `dig_failed` accompanies the exit code in `dig_rc`.
+`truncated_response` means the DNS header carried the TC flag. UDP SOA
+probes keep the UDP reply so an automatic TCP retry cannot mask truncation.
+`no_soa_serial_in_answer` means the answer lacked a complete Internet-class
+SOA record with a decimal serial from 0 through 4294967295. Zero counts as
+a reported serial. A failed cell leaves the other endpoints' results visible.
+
 ```python
 from ops_deploy.services.dns_metrics_endpoint import DnsMetricsEndpointConfig, deploy_dns_metrics_endpoint
 

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- DNS monitoring now rejects truncated SOA responses, unsuccessful queries and
+  incomplete SOA records or serials outside the unsigned 32-bit range.
+
 - DNS blocklist updates keep the installed list if any configured feed fails
   or yields no usable domains. Activation now waits for Unbound to restart
   with the complete list. An unchanged list leaves an active resolver running.

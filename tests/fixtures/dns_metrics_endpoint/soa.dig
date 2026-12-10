@@ -1,0 +1,6 @@
+;; Got answer:
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1702
+;; flags: qr aa; QUERY: 1, ANSWER: 1, AUTHORITY: 0, ADDITIONAL: 0
+
+;; ANSWER SECTION:
+example.com. 300 IN SOA ns.example.com. hostmaster.example.com. 0 3600 600 86400 300

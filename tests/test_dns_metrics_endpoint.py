@@ -388,3 +388,56 @@ def test_first_deploy_follows_the_roles_order() -> None:
         assert f"chmod 750 {directory}" in result.executed_commands
         assert f"chown root:metrics {directory}" in result.executed_commands
     assert VALUE not in " ".join(result.executed_commands)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "rc", "error", "serial"),
+    [
+        ("", "", 0, None, 0),
+        (" 0 3600", " 4294967295 3600", 0, None, 4294967295),
+        (" 0 3600", " -1 3600", 0, "no_soa_serial_in_answer", None),
+        (" 0 3600", " 4294967296 3600", 0, "no_soa_serial_in_answer", None),
+        (" 0 3600", " unknown 3600", 0, "no_soa_serial_in_answer", None),
+        ("IN SOA", "CH SOA", 0, "no_soa_serial_in_answer", None),
+        ("IN SOA", "IN TXT SOA", 0, "no_soa_serial_in_answer", None),
+        (" 86400 300", "", 0, "no_soa_serial_in_answer", None),
+        ("qr aa;", "qr aa tc;", 0, "truncated_response", None),
+        ("", "", 9, "dig_failed", None),
+    ],
+)
+def test_soa_response_in_endpoint_and_summary(
+    before: str, after: str, rc: int, error: str | None, serial: int | None
+) -> None:
+    cfg = config(families=["ipv4"], transports=["udp"])
+    collector: dict[str, Any] = {"__name__": "collector"}
+    exec(compile(dns.render_role("dns_metrics_collector.py.j2", cfg, BIND), "collector", "exec"), collector)
+    good = (Path(__file__).parent / "fixtures/dns_metrics_endpoint/soa.dig").read_text()
+    candidate = good.replace(before, after)
+
+    def fake_run(argv: list[str], timeout: int) -> tuple[int, str, str]:
+        if argv[-1] != "SOA":
+            return 0, ";; ->>HEADER<<- opcode: QUERY, status: REFUSED, id: 1703", ""
+        if "tc;" in candidate and "+ignore" not in argv:
+            return 0, good, ""  # Default dig retries a truncated UDP reply over TCP.
+        if "@192.0.2.53" in argv:
+            return rc, candidate, ""
+        # Both endpoints report the same serial in each successful scenario.
+        return 0, candidate if error is None else good, ""
+
+    collector["_run"] = fake_run
+    collector["detect_collector_ipv6"] = lambda: {
+        "collector_ipv6_capable": False,
+        "collector_ipv6_source": None,
+        "collector_ipv6_detect_error": None,
+    }
+    payload = collector["collect"]()
+    first, second = payload["endpoints"]
+    probe = first["zones"][0]
+    assert probe["error"] == error
+    assert probe["serial"] == serial
+    assert first["ok"] is (error is None)
+    assert second["ok"] is True
+    assert payload["zones"][0]["in_sync"] is (error is None)
+    assert payload["zones"][0]["serial"] == (serial if error is None else 0)
+    assert payload["summary"]["endpoints_failed"] == int(error is not None)
+    assert payload["summary"]["overall_ok"] is (error is None)

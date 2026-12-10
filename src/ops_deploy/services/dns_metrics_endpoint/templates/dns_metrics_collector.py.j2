@@ -154,6 +154,8 @@ def _dig(address: str, transport: str, qname: str, qtype: str, recurse: bool) ->
         "+tcp" if transport == "tcp" else "+notcp",
         f"+time={DIG_TIMEOUT}",
         f"+tries={DIG_TRIES}",
+        # Keep a truncated UDP SOA response visible in its own transport cell.
+        *(["+ignore"] if transport == "udp" and qtype == "SOA" and not recurse else []),
         "+noall",
         "+comments",
         "+answer",
@@ -190,16 +192,13 @@ def _dig(address: str, transport: str, qname: str, qtype: str, recurse: bool) ->
 def _parse_soa_serial(answers: list[list[str]]) -> tuple[int | None, str | None]:
     """Return (serial, owner) from the first SOA record in the answer section."""
     for fields in answers:
-        if "SOA" not in fields:
+        if fields[2:4] != ["IN", "SOA"]:
             continue
-        index = fields.index("SOA")
-        # SOA rdata: MNAME RNAME SERIAL REFRESH RETRY EXPIRE MINIMUM
-        if len(fields) <= index + 3:
-            continue
-        try:
-            return int(fields[index + 3]), fields[0]
-        except ValueError:
+        # owner TTL class type MNAME RNAME SERIAL REFRESH RETRY EXPIRE MINIMUM
+        if len(fields) != 11 or not re.fullmatch(r"[0-9]{1,10}", fields[6]):
             return None, fields[0]
+        serial = int(fields[6])
+        return (serial if serial <= 0xFFFFFFFF else None), fields[0]
     return None, None
 
 
@@ -236,6 +235,12 @@ def probe_zone_soa(address: str, transport: str, zone: str) -> dict[str, Any]:
 
     if not raw["responded"]:
         probe["error"] = "no_response"
+        return probe
+    if raw["dig_rc"] != 0:
+        probe["error"] = "dig_failed"
+        return probe
+    if "tc" in raw["flags"]:
+        probe["error"] = "truncated_response"
         return probe
     if raw["status"] != "NOERROR":
         probe["error"] = f"status_{raw['status']}"
