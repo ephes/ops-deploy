@@ -1,46 +1,52 @@
-#!/bin/bash
+#!/usr/bin/python3
 # Ansible managed
-# Applies hdparm_tune settings at boot. Ubuntu's udev hook
-# (/lib/udev/hdparm -> 95hdparm-apm) skips -B and -S for disks whose udev
-# properties lack ID_ATA_FEATURE_SET_APM=1, so /etc/hdparm.conf alone does not
-# survive a reboot on those disks.
-set -u
+"""Apply disk settings on Ubuntu even when udev skips APM and spindown."""
 
-wait_sec=60
-deadline=$((SECONDS + wait_sec))
-attempted=()
-rc=0
+import subprocess
+import sys
+import time
+from pathlib import Path
 
-apply_if_ready() {
-  local index="$1" dev="$2"
-  shift 2
-  [[ -z ${attempted[index]:-} ]] || return
-  if ! test -b "${dev}"; then
-    pending=1
-    if (( final_scan )); then
-      echo "hdparm-tune: ${dev} not found after ${wait_sec}s" >&2
-      rc=1
-    fi
-    return
-  fi
-  attempted[index]=1
-  if hdparm "$@" "${dev}" >/dev/null; then
-    echo "hdparm-tune: applied $* to ${dev}"
-  else
-    echo "hdparm-tune: hdparm $* failed for ${dev}" >&2
-    rc=1
-  fi
+WAIT_SECONDS = 60
+DEVICES = {
+    "/dev/disk/by-id/owned-a": ["-B", "127", "-S", "241", ],
+    "/dev/disk/by-id/owned-b": ["-B", "127", "-M", "128", "-S", "241", ],
+    "/dev/disk/by-id/owned-c": ["-S", "0", ],
 }
 
-while true; do
-  pending=0
-  final_scan=$((SECONDS >= deadline))
-  apply_if_ready 0 /dev/disk/by-id/owned-a -B 127 -S 241
-  apply_if_ready 1 /dev/disk/by-id/owned-b -B 127 -M 128 -S 241
-  apply_if_ready 2 /dev/disk/by-id/owned-c -S 0
-  (( pending && ! final_scan )) || break
-  if (( SECONDS < deadline )); then
-    sleep 1
-  fi
-done
-exit "${rc}"
+
+def main():
+    deadline = time.monotonic() + WAIT_SECONDS
+    pending = DEVICES.copy()
+    running = {}
+    rc = 0
+    while pending:
+        final_scan = time.monotonic() >= deadline
+        for dev in list(pending):
+            if not Path(dev).is_block_device():
+                continue
+            args = pending.pop(dev)
+            try:
+                running[dev] = subprocess.Popen(["hdparm", *args, dev], stdout=subprocess.DEVNULL)
+            except OSError as exc:
+                print(f"hdparm-tune: cannot run hdparm for {dev}: {exc}", file=sys.stderr)
+                rc = 1
+        if final_scan or not pending:
+            break
+        time.sleep(max(0, min(1, deadline - time.monotonic())))
+
+    for dev in pending:
+        print(f"hdparm-tune: {dev} not found after {WAIT_SECONDS}s", file=sys.stderr)
+        rc = 1
+    for dev, process in running.items():
+        settings = " ".join(DEVICES[dev])
+        if process.wait():
+            print(f"hdparm-tune: hdparm {settings} failed for {dev}", file=sys.stderr)
+            rc = 1
+        else:
+            print(f"hdparm-tune: applied {settings} to {dev}")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

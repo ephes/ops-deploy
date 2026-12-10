@@ -43,7 +43,8 @@ spun down. Like ops-library `29b353c4`, the deploy therefore installs:
 
 - `/usr/local/sbin/hdparm-tune-apply` (root, 0755): checks all configured device
   nodes on startup and polls the missing ones once per second. Each available
-  disk gets one `hdparm` call with its configured settings. All disks share
+  disk gets one `hdparm` call with its configured settings. Discovery continues
+  while those calls run, and the unit waits for their results before exiting. All disks share
   `boot_device_wait_sec` seconds from script start, including a final check at
   the deadline. Zero means a single immediate check. The script reports each
   still-missing disk and each failed call and returns failure if either occurs.

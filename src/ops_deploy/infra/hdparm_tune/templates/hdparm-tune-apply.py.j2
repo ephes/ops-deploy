@@ -1,0 +1,52 @@
+#!/usr/bin/python3
+# {{ ansible_managed }}
+"""Apply disk settings on Ubuntu even when udev skips APM and spindown."""
+
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+WAIT_SECONDS = {{ hdparm_tune_boot_device_wait_sec }}
+DEVICES = {
+{% for device in hdparm_tune_devices %}
+    {{ device.device | tojson }}: [{% if device.apm is defined %}"-B", "{{ device.apm }}", {% endif %}{% if device.acoustic_management is defined %}"-M", "{{ device.acoustic_management }}", {% endif %}{% if device.spindown_time is defined %}"-S", "{{ device.spindown_time }}", {% endif %}],
+{% endfor %}
+}
+
+
+def main():
+    deadline = time.monotonic() + WAIT_SECONDS
+    pending = DEVICES.copy()
+    running = {}
+    rc = 0
+    while pending:
+        final_scan = time.monotonic() >= deadline
+        for dev in list(pending):
+            if not Path(dev).is_block_device():
+                continue
+            args = pending.pop(dev)
+            try:
+                running[dev] = subprocess.Popen(["hdparm", *args, dev], stdout=subprocess.DEVNULL)
+            except OSError as exc:
+                print(f"hdparm-tune: cannot run hdparm for {dev}: {exc}", file=sys.stderr)
+                rc = 1
+        if final_scan or not pending:
+            break
+        time.sleep(max(0, min(1, deadline - time.monotonic())))
+
+    for dev in pending:
+        print(f"hdparm-tune: {dev} not found after {WAIT_SECONDS}s", file=sys.stderr)
+        rc = 1
+    for dev, process in running.items():
+        settings = " ".join(DEVICES[dev])
+        if process.wait():
+            print(f"hdparm-tune: hdparm {settings} failed for {dev}", file=sys.stderr)
+            rc = 1
+        else:
+            print(f"hdparm-tune: applied {settings} to {dev}")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

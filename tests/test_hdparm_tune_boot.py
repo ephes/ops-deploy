@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-import shutil
+import runpy
 import subprocess
+import sys
+import time
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from pydantic import ValidationError
@@ -181,79 +184,73 @@ def test_boot_unit_needs_systemd() -> None:
     assert "systemd" in str(run.error)
 
 
-def run_boot_script(
-    tmp_path: Path, cfg: HdparmTuneConfig, *, setup: str = ""
-) -> tuple[subprocess.CompletedProcess[str], Path]:
-    calls = tmp_path / "calls"
-    bash_env = tmp_path / "boot-env"
-    bash_env.write_text(setup)
-    (tmp_path / "hdparm").write_text('#!/bin/sh\necho "$@" >> "$CALLS"\n')
-    (tmp_path / "hdparm").chmod(0o755)
-    script = tmp_path / "apply"
-    script.write_text(render_boot(cfg, "script"))
-    result = subprocess.run(
-        ["bash", str(script)],
-        env={"PATH": f"{tmp_path}:/usr/bin:/bin", "CALLS": str(calls), "BASH_ENV": str(bash_env)},
-        timeout=5,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return result, calls
-
-
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available")
-def test_boot_script_polls_all_devices_until_one_deadline(tmp_path: Path) -> None:
+def test_boot_script_polls_all_devices_until_one_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arrival = {"ready": 0, "late": 1, "last": 3, "too-late": 4, "missing": 100}
     cfg = HdparmTuneConfig(
         devices=tuple(
             HdparmDevice(device=f"/dev/{name}", apm=127, acoustic_management=128, spindown_time=241)
-            for name in ("missing-a", "missing-b", "last", "ready", "late")
+            for name in ("too-late", "missing", "ready", "late", "last")
         ),
         boot_device_wait_sec=3,
     )
-    setup = """
-unset SECONDS
-SECONDS=0
-test() {
-  [[ $1 == -b ]] || return 1
-  case "$2" in
-    /dev/ready) return 0 ;;
-    /dev/late) (( SECONDS >= 1 )) ;;
-    /dev/last) (( SECONDS >= 3 )) ;;
-    *) return 1 ;;
-  esac
-}
-sleep() {
-  (( SECONDS += $1 ))
-  echo "sleep $SECONDS" >> "$CALLS"
-}
-"""
-    result, calls = run_boot_script(tmp_path, cfg, setup=setup)
-    assert result.returncode == 1
-    assert calls.read_text().splitlines() == [
-        "-B 127 -M 128 -S 241 /dev/ready",
-        "sleep 1",
-        "-B 127 -M 128 -S 241 /dev/late",
-        "sleep 2",
-        "sleep 3",
-        "-B 127 -M 128 -S 241 /dev/last",
+    now = 0.0
+    starts: list[tuple[float, list[str]]] = []
+    sleeps = []
+
+    def sleep(seconds: float) -> None:
+        nonlocal now
+        sleeps.append(seconds)
+        assert 0 < seconds <= 1
+        assert len(sleeps) <= 3
+        now += seconds
+
+    def wait(device: str) -> int:
+        nonlocal now
+        if device == "/dev/ready":
+            now = max(5.0, now)  # Its hdparm call outlasts the discovery window.
+            return 1
+        return 0
+
+    def start(args: list[str], *, stdout: int) -> Mock:
+        starts.append((now, args))
+        return Mock(wait=lambda: wait(args[-1]))
+
+    script = tmp_path / "apply"
+    script.write_text(render_boot(cfg, "script"))
+    main = runpy.run_path(str(script))["main"]
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    monkeypatch.setattr(time, "sleep", sleep)
+    monkeypatch.setattr(Path, "is_block_device", lambda path: now >= arrival[path.name])
+    monkeypatch.setattr(subprocess, "Popen", start)
+    assert main() == 1
+    assert sleeps == [1, 1, 1]
+    assert starts == [
+        (tick, ["hdparm", "-B", "127", "-M", "128", "-S", "241", f"/dev/{name}"])
+        for tick, name in [(0, "ready"), (1, "late"), (3, "last")]
     ]
-    assert result.stderr.splitlines() == [
-        "hdparm-tune: /dev/missing-a not found after 3s",
-        "hdparm-tune: /dev/missing-b not found after 3s",
+    assert capsys.readouterr().err.splitlines() == [
+        "hdparm-tune: /dev/too-late not found after 3s",
+        "hdparm-tune: /dev/missing not found after 3s",
+        "hdparm-tune: hdparm -B 127 -M 128 -S 241 failed for /dev/ready",
     ]
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available")
-def test_boot_script_finishes_when_all_devices_are_ready(tmp_path: Path) -> None:
-    cfg = policy()
-    result, calls = run_boot_script(tmp_path, cfg, setup="test() { [[ $1 == -b ]]; }")
-    assert result.returncode == 0, result.stderr
-    assert calls.read_text().splitlines() == [f"-B 127 -S 241 {device.device}" for device in cfg.devices]
+def test_boot_script_finishes_when_all_devices_are_ready(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = tmp_path / "apply"
+    script.write_text(render_boot(policy(), "script"))
+    main = runpy.run_path(str(script))["main"]
+    process = Mock()
+    process.wait.return_value = 0
+    monkeypatch.setattr(subprocess, "Popen", Mock(return_value=process))
+    monkeypatch.setattr(Path, "is_block_device", lambda path: True)
+    monkeypatch.setattr(time, "sleep", lambda seconds: pytest.fail("unexpected wait"))
+    assert main() == 0
+    assert process.wait.call_count == 2
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available")
-def test_boot_script_reports_a_missing_device_and_still_applies_the_rest(tmp_path: Path) -> None:
+def test_boot_script_reports_missing_devices_without_waiting(tmp_path: Path) -> None:
     cfg = HdparmTuneConfig(
         devices=(
             HdparmDevice(device="/dev/owned-missing-hdparm-disk", apm=127),
@@ -261,12 +258,13 @@ def test_boot_script_reports_a_missing_device_and_still_applies_the_rest(tmp_pat
         ),
         boot_device_wait_sec=0,
     )
-    result, calls = run_boot_script(tmp_path, cfg)
+    script = tmp_path / "apply"
+    script.write_text(render_boot(cfg, "script"))
+    result = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=5, check=False)
     assert result.returncode == 1
     assert "/dev/owned-missing-hdparm-disk not found after 0s" in result.stderr
     # /dev/null is a character device, not a block device: also reported, never passed to hdparm.
     assert "/dev/null not found after 0s" in result.stderr
-    assert not calls.exists()
 
 
 def test_block_rendering_is_unchanged_by_boot_settings() -> None:

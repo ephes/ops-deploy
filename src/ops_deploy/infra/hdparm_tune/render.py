@@ -1,8 +1,7 @@
-"""Render the role's block and boot resources, retaining their original bytes."""
+"""Render the managed hdparm.conf block and boot resources."""
 
 from __future__ import annotations
 
-import shlex
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
@@ -20,8 +19,7 @@ ENV = Environment(
     keep_trailing_newline=True,
     trim_blocks=True,
 )
-ENV.filters["quote"] = shlex.quote
-BOOT_TEMPLATES = {"script": "hdparm-tune-apply.sh.j2", "unit": "hdparm-tune.service.j2"}
+BOOT_TEMPLATES = {"script": "hdparm-tune-apply.py.j2", "unit": "hdparm-tune.service.j2"}
 
 
 def render_block(cfg: HdparmTuneConfig) -> str:
@@ -37,7 +35,7 @@ def render_block(cfg: HdparmTuneConfig) -> str:
 
 
 def render_boot(cfg: HdparmTuneConfig, resource: str) -> str:
-    """The boot apply ``script`` or ``unit``, byte-equal to the role's template."""
+    """Render the boot apply script or its systemd unit."""
 
     devices = [device.model_dump(exclude_none=True) for device in cfg.devices]
     return ENV.get_template(BOOT_TEMPLATES[resource]).render(
