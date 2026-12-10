@@ -5,6 +5,9 @@
 - Added rootless regression tests for obs_daily token rotation, mail relay SASL
   credential reconciliation and vibe_coding ownership changes around symlinks.
 
+- OpenClaw calendar time edits preserve the stored title. Calendar listings decode
+  iCalendar text escapes in titles and locations.
+
 - voxhelm: `voxhelm_parakeet_cli_enabled` (default `false`) installs the
   `parakeet` extra into the root-owned app venv and renders
   `VOXHELM_PARAKEET_BIN` pointing at its `parakeet-mlx` CLI, so sync

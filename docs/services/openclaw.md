@@ -139,6 +139,14 @@ account stay unless their toggles are set; the route goes by default. Like the
 role it leaves the metrics endpoint in place; the weekly restart timer and its
 service go.
 
+## Calendar writes
+
+The calendar skill allows `create`, `edit` and `delete` only on calendars
+configured with `write: true`. Use the event ID from the listing or creation
+response for edits and deletions. Its resource must belong to that calendar.
+Deletion requires `--confirm`. Editing the start or duration preserves the
+stored title. Previously damaged titles require an explicit `edit --title`.
+
 ## Rendered files
 
 `tests/fixtures/openclaw/` holds three cases (production-shaped values with

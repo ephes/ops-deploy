@@ -474,10 +474,20 @@ def _unfold_ical_lines(ical_text: str) -> List[str]:
 
 
 def _parse_property_line(line: str) -> Optional[Tuple[str, Dict[str, str], str]]:
-    if ":" not in line:
+    parts = []
+    quoted = False
+    start = 0
+    for index, char in enumerate(line):
+        if char == '"':
+            quoted = not quoted
+        elif not quoted and char in ";:":
+            parts.append(line[start:index])
+            start = index + 1
+            if char == ":":
+                break
+    else:
         return None
-    left, value = line.split(":", 1)
-    parts = left.split(";")
+    value = line[start:]
     name = parts[0].strip().upper()
     params: Dict[str, str] = {}
     for fragment in parts[1:]:
@@ -606,8 +616,8 @@ def _extract_events_from_ical(
                 all_day = start_all_day
                 end_dt = start_dt + (timedelta(days=1) if all_day else timedelta(hours=1))
 
-            summary = _sanitize_text(props.get("SUMMARY", ({}, "(no title)"))[1], title_max_chars)
-            location = _sanitize_text(props.get("LOCATION", ({}, ""))[1], location_max_chars)
+            summary = _sanitize_text(_unescape_ical_text(props.get("SUMMARY", ({}, "(no title)"))[1]), title_max_chars)
+            location = _sanitize_text(_unescape_ical_text(props.get("LOCATION", ({}, ""))[1]), location_max_chars)
             uid = _sanitize_text(props.get("UID", ({}, str(uuid.uuid4())))[1], 120)
 
             if end_dt <= start_dt:
@@ -961,6 +971,10 @@ def _render_events_listing(
     return "\n".join(lines)
 
 
+def _unescape_ical_text(value: str) -> str:
+    return re.sub(r"\\([\\,;nN])", lambda m: "\n" if m[1] in "nN" else m[1], value)
+
+
 def _escape_ical_text(value: str) -> str:
     escaped = str(value or "")
     escaped = escaped.replace("\\", "\\\\")
@@ -1177,13 +1191,14 @@ def _patch_ical_event(
     title_max_chars: int,
     default_duration_minutes: int,
 ) -> Tuple[str, str, datetime, datetime]:
-    lines = _unfold_ical_lines(ical_text)
+    # Keep physical folds and parameters of properties the edit does not replace.
+    lines = re.split(r"\r?\n(?![ \t])", ical_text.rstrip("\r\n"))
     start_idx, end_idx = _find_first_vevent_bounds(lines)
     block_lines = lines[start_idx + 1 : end_idx]
 
     first_props: Dict[str, Tuple[Dict[str, str], str]] = {}
     for raw_line in block_lines:
-        parsed = _parse_property_line(raw_line)
+        parsed = _parse_property_line(re.sub(r"\r?\n[ \t]", "", raw_line))
         if parsed is None:
             continue
         prop_name, prop_params, prop_value = parsed
@@ -1198,10 +1213,10 @@ def _patch_ical_event(
         raise CalendarSkillError("Event payload is missing DTSTART.")
 
     resolved_title = _sanitize_text(
-        title if title is not None else first_props.get("SUMMARY", ({}, "(no title)"))[1],
+        title if title is not None else _unescape_ical_text(first_props.get("SUMMARY", ({}, "(no title)"))[1]),
         title_max_chars,
     )
-    if not resolved_title:
+    if title is not None and not resolved_title:
         raise CalendarSkillError("Event title cannot be empty.")
 
     resolved_start: Optional[datetime] = None
@@ -1229,14 +1244,16 @@ def _patch_ical_event(
             raise CalendarSkillError("Duration must be a positive integer.")
         resolved_end = resolved_start + timedelta(minutes=duration_minutes)
 
-    replace_names = {"DTSTAMP", "SUMMARY"}
+    replace_names = {"DTSTAMP"}
+    if title is not None:
+        replace_names.add("SUMMARY")
     if modify_time:
         replace_names.update({"DTSTART", "DTEND", "DURATION"})
 
     kept_lines: List[str] = []
     insert_idx = 0
     for raw_line in block_lines:
-        parsed = _parse_property_line(raw_line)
+        parsed = _parse_property_line(re.sub(r"\r?\n[ \t]", "", raw_line))
         if parsed is None:
             kept_lines.append(raw_line)
             continue
@@ -1253,15 +1270,14 @@ def _patch_ical_event(
     if modify_time and resolved_start is not None and resolved_end is not None:
         replacement_props.append(f"DTSTART:{_format_utc_compact(resolved_start)}")
         replacement_props.append(f"DTEND:{_format_utc_compact(resolved_end)}")
-    replacement_props.append(f"SUMMARY:{_escape_ical_text(resolved_title)}")
+    if title is not None:
+        replacement_props.append(f"SUMMARY:{_escape_ical_text(resolved_title)}")
+    replacement_props = [_fold_ical_line(line) for line in replacement_props]
 
     new_block_lines = kept_lines[:insert_idx] + replacement_props + kept_lines[insert_idx:]
     final_lines = lines[: start_idx + 1] + new_block_lines + lines[end_idx:]
 
-    folded_lines: List[str] = []
-    for raw_line in final_lines:
-        folded_lines.extend(_fold_ical_line(raw_line).split("\r\n"))
-    serialized = "\r\n".join(folded_lines) + "\r\n"
+    serialized = "\r\n".join(line.replace("\r\n", "\n").replace("\n", "\r\n") for line in final_lines) + "\r\n"
 
     if not modify_time:
         dtstart_params, dtstart_raw = first_props.get("DTSTART", ({}, "19700101T000000"))
