@@ -99,7 +99,14 @@ rust-check:
     cargo fmt --check
     cargo clippy --workspace $excludes --all-targets --locked -- -D warnings
     cargo test --workspace $excludes --locked
+    # The workspace run unifies software-live's serde_json features
+    # (`raw_value`) into metrics-httpd; its release builds alone, so test it
+    # alone too (docs/rust.md, "serde_json features").
+    cargo test -p metrics-httpd --locked
     cargo deny --locked check
+    # The guard's fuzz crate is its own workspace with its own lock: it must
+    # resolve unchanged and pass the same policy (advisories, yanked crates).
+    (cd echoport-command-guard/fuzz && cargo metadata --format-version 1 --locked > /dev/null && cargo deny --locked check)
     metadata=$(mktemp)
     trap 'rm -f "$metadata"' EXIT
     cargo metadata --format-version 1 --locked --all-features > "$metadata"

@@ -40,6 +40,14 @@ allow = ["GPL-3.0-or-later"]
 crate = "software-live-apt"
 allow = ["GPL-3.0-or-later"]
 
+# NCSA (permissive, OSI approved) only for libFuzzer's bindings in the
+# guard's fuzz crate (echoport-command-guard/fuzz, its own workspace, never
+# shipped). `just rust-check` runs this policy there too; the workspace check
+# does not reach the crate.
+[[licenses.exceptions]]
+crate = "libfuzzer-sys"
+allow = ["NCSA"]
+
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"

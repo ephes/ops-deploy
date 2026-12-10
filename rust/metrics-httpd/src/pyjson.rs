@@ -520,6 +520,28 @@ mod tests {
         assert!(parse(br#"["$serde_json::private::Number"]"#).is_ok());
     }
 
+    /// `$serde_json::private::RawValue` is an ordinary key for Python and for
+    /// the shipped binary: `cargo build -p metrics-httpd` resolves serde_json
+    /// without `raw_value` (RUSTSEC-2026-0649 needs that feature). `cargo test
+    /// --workspace` unifies software-live's `raw_value` into this crate and
+    /// serde_json then reads such an object as the JSON text of its value, so
+    /// the parity half of this test only runs in `cargo test -p metrics-httpd`
+    /// (`just rust-check` runs both); the unified run pins the known deviation.
+    #[test]
+    fn raw_value_key_is_an_ordinary_key() {
+        let text = r#"{"a": {"$serde_json::private::RawValue": "[1]"}}"#;
+        let raw_value_unified = !serde_json::from_str::<Value>(text).unwrap()["a"].is_object();
+        if raw_value_unified {
+            assert_eq!(roundtrip(text), r#"{"a": [1]}"#);
+        } else {
+            assert_eq!(roundtrip(text), text);
+            assert_eq!(
+                roundtrip(r#"{"$serde_json::private::RawValue": "x"}"#),
+                r#"{"$serde_json::private::RawValue": "x"}"#
+            );
+        }
+    }
+
     #[test]
     fn python_value_semantics() {
         let v = |text: &str| parse(text.as_bytes()).unwrap();

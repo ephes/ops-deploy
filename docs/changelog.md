@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- rust: `cargo deny --locked check` is green again. The lock moves serde_json
+  1.0.154 to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659) and serde, serde_core,
+  serde_derive 1.0.229 and pin-project-lite 0.2.17 (yanked) to 1.0.230 and
+  0.2.19; the serde_json floors of metrics-httpd and echoport-command-guard
+  are 1.0.157, their serde floors 1.0.230. None of the advisories reaches a
+  released binary (docs/rust.md, "serde_json features"), so no crate is
+  released for it. The guard's `fuzz/Cargo.lock`, stale since H1, is
+  regenerated; `just rust-check` now checks that it resolves with `--locked`
+  and passes cargo-deny (`deny.toml` allows NCSA for `libfuzzer-sys` only),
+  and runs `cargo test -p metrics-httpd` alone as well, since the workspace
+  run unifies software-live's `raw_value` into it.
+
 - traefik_deploy: the default release is 3.8.1 (from 3.8.0; under the owner's
   standing approval for the 3.8 line). It fixes GHSA-h422-c34x-hh7w,
   GHSA-mr26-95m4-7g93 and GHSA-wggr-xpvg-397w (all high, `<= 3.8.0`).

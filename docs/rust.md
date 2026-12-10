@@ -28,13 +28,36 @@ this page is the short version for ops-deploy work.
 
 | Recipe | What it runs |
 |---|---|
-| `just rust-check` | fmt, clippy, tests, cargo-deny, the `rust-apt` isolation check, the `rust/scripts` tests, the fixture drift checks (the guard and software-live against their frozen oracles, metrics-httpd against the endpoint scripts ops-deploy installs today) and the metrics-httpd parity harness |
+| `just rust-check` | fmt, clippy, tests (the workspace, then metrics-httpd alone), cargo-deny, the lock and cargo-deny check of the guard's fuzz crate, the `rust-apt` isolation check, the `rust/scripts` tests, the fixture drift checks (the guard and software-live against their frozen oracles, metrics-httpd against the endpoint scripts ops-deploy installs today) and the metrics-httpd parity harness |
 | `just rust-check-apt [ubuntu24.04] [debian13]` | `software-live-apt` and the software-live parity harness in containers of both distributions (Docker) |
 
 They need rustup's `cargo` first in `PATH` (the toolchain of
 `rust/rust-toolchain.toml`), cargo-deny 0.20.2, uv with Pythons 3.12 to 3.14,
 `htpasswd`, and Docker for `rust-check-apt`. A change under `rust/` runs them
 before it is pushed; there is no CI job.
+
+### serde_json features
+
+`cargo test --workspace` unifies the features of shared dependencies:
+software-live enables serde_json's `raw_value`, so the workspace run tests
+metrics-httpd and the guard with it. The releases build each crate alone
+(`-p <crate>`): metrics-httpd gets `arbitrary_precision` only, the guard
+neither. `just rust-check` therefore runs `cargo test -p metrics-httpd` once
+more on its own; `pyjson::tests::raw_value_key_is_an_ordinary_key` checks
+there that the key `$serde_json::private::RawValue` stays an ordinary key, as
+in Python.
+
+Reachability of serde_json 1.0.154's advisories (lock moved to 1.0.157 on
+2026-12-10, together with the yanked serde 1.0.229 and pin-project-lite
+0.2.17): RUSTSEC-2026-0649 (a `RawValue` deserialised from a `Map` skips
+validation) and RUSTSEC-2026-0650 (a `Value` parsed from text bypasses the
+depth limit through the `$serde_json::private::RawValue` key) both need
+`raw_value`. Only software-live enables it, and software-live reads
+`RawValue` from text only (`pyjson::loads`, with its own depth limit), never
+from a `Map` and never `Value` from outside text. RUSTSEC-2026-0659
+(non-UTF-8 error text for a `bool` map key) needs a typed map with `bool`
+keys, which none of the crates deserialises. The released binaries keep
+their versions; the next regular release of each crate takes the new lock.
 
 ## Releases
 

@@ -516,8 +516,12 @@ rust/echoport-command-guard/fuzz/run-fuzz.sh [seconds] [target...]
 rust/echoport-command-guard/fuzz/run-fuzz.sh cmin   # minimise the corpus before committing it
 ```
 
-`fuzz/` is a cargo-fuzz project outside the workspace. It needs nightly and
-libFuzzer.
+`fuzz/` is a cargo-fuzz project outside the workspace, with its own
+`fuzz/Cargo.lock`. It needs nightly and libFuzzer. `just rust-check` fails
+when that lock no longer resolves (`cargo metadata --locked`) or fails the
+workspace's cargo-deny policy (`rust/deny.toml`, which allows NCSA for
+`libfuzzer-sys` only); after a change to the guard's dependencies, update it
+with `cargo update -p <crate>` inside `fuzz/`.
 `run-fuzz.sh` builds an image with a pinned nightly (`nightly-2026-10-01`)
 and cargo-fuzz 0.13.2 (`fuzz/Dockerfile`), builds the targets with debug
 assertions and runs each for an hour by default, all four at once, one
