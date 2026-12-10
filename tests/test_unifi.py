@@ -605,32 +605,73 @@ def test_host_package_admission_uses_exact_status_and_full_version(
     assert calls[-1][0] == "dpkg-query"
 
 
-@pytest.mark.parametrize(("offset", "exit_code"), [(-1, 0), (0, 0), (1, 0), (1, 17)])
-def test_mongodb_log_monitor(tmp_path: Path, offset: int, exit_code: int) -> None:
+def _monitor(tmp_path: Path, size: int | None, *, open_target: str, reopens: bool, rotate_exit: int = 0) -> int:
+    """Run the rendered daily monitor against a fake mongod (its /proc fd), systemctl and logrotate."""
+
     cfg = CFG.model_copy(update={"mongodb_log_max_size_mb": 1})
-    assert "    maxsize 1M" in render_template(cfg, "mongodb-logrotate.j2").splitlines()
     log = tmp_path / "mongod.log"
-    with log.open("wb") as stream:
-        stream.truncate(1024 * 1024 + offset)
+    if size is not None:
+        with log.open("wb") as stream:
+            stream.truncate(size)
+    fd = tmp_path / "proc" / "4242" / "fd"
+    fd.mkdir(parents=True)
+    (fd / "3").symlink_to(open_target.replace("LOG", str(log)))
+    reopen = f'ln -sfn "{log}" "{fd}/3"' if reopens else ":"
     for tool, body in {
         "stat": 'test "$1" = -c%s && wc -c < "$2"',
-        "logger": "cat >/dev/null",
-        "logrotate": f'printf "%s\\n" "$@" >> calls\nexit {exit_code}',
+        "logger": "cat >> messages",
+        "sleep": ":",
+        "systemctl": f'printf "%s\\n" "$*" >> systemctl.log\ncase $1 in show) echo 4242 ;; kill) {reopen} ;; esac',
+        "logrotate": f'printf "%s\\n" "$@" >> calls\nexit {rotate_exit}',
     }.items():
         path = tmp_path / tool
         path.write_text(f"#!/bin/sh\n{body}\n")
         path.chmod(0o755)
     script = render_template(cfg, "mongodb-log-check.sh.j2")
-    script = script.replace("/var/log/mongodb/mongod.log", str(log)).replace("/usr/sbin/logrotate", "./logrotate")
-    result = subprocess.run(
-        ["bash", "-c", script], cwd=tmp_path, env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}, timeout=5
+    script = (
+        script.replace("/var/log/mongodb/mongod.log", str(log))
+        .replace('PROC="/proc"', f'PROC="{tmp_path / "proc"}"')
+        .replace("/usr/sbin/logrotate", "./logrotate")
     )
-    assert result.returncode == exit_code
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    return subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, timeout=5).returncode
+
+
+@pytest.mark.parametrize(("offset", "exit_code"), [(-1, 0), (0, 0), (1, 0), (1, 17)])
+def test_mongodb_log_monitor(tmp_path: Path, offset: int, exit_code: int) -> None:
+    cfg = CFG.model_copy(update={"mongodb_log_max_size_mb": 1})
+    assert "    maxsize 1M" in render_template(cfg, "mongodb-logrotate.j2").splitlines()
+
+    returncode = _monitor(tmp_path, 1024 * 1024 + offset, open_target="LOG", reopens=True, rotate_exit=exit_code)
+
+    assert returncode == exit_code
     calls = tmp_path / "calls"
     if offset > 0:
         assert calls.read_text().splitlines() == ["-f", "/etc/logrotate.d/mongodb"]
     else:
         assert not calls.exists()
+    assert "kill" not in (tmp_path / "systemctl.log").read_text()
+
+
+# 2026-12-08 on macmini: the old hook signalled nothing, mongod kept writing the
+# renamed mongod.log.1 and logrotate left the new empty mongod.log alone.
+@pytest.mark.parametrize("size", [0, None, 10])
+def test_mongodb_log_monitor_reopens_a_stranded_log(tmp_path: Path, size: int | None) -> None:
+    returncode = _monitor(tmp_path, size, open_target="LOG.1", reopens=True)
+
+    assert returncode == 0
+    assert "kill --signal=USR1 --kill-who=main mongod.service" in (tmp_path / "systemctl.log").read_text()
+    # An empty leftover is removed so mongod creates the file instead of renaming it.
+    assert (tmp_path / "mongod.log").exists() is (size == 10)
+    assert not (tmp_path / "calls").exists()
+
+
+def test_mongodb_log_monitor_fails_when_mongod_does_not_reopen(tmp_path: Path) -> None:
+    returncode = _monitor(tmp_path, 0, open_target="LOG (deleted)", reopens=False)
+
+    assert returncode == 1
+    assert "did not reopen" in (tmp_path / "messages").read_text()
+    assert not (tmp_path / "calls").exists()
 
 
 @pytest.mark.parametrize("enabled", [False, True])

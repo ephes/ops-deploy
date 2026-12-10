@@ -343,15 +343,21 @@ other rules. Traefik uses its watched dynamic route and is not restarted.
 | `mongodb_log_max_size_mb` | `500` | threshold in MiB for the monitor and the managed policy’s `maxsize` |
 | `healthcheck_timeout` | `120` | total readiness deadline in seconds; each request is bounded by the remaining time |
 
-The monitor forces rotation once `/var/log/mongodb/mongod.log` exceeds the
-threshold and returns logrotate’s exit status to cron. The managed policy
-signals the main process of `mongod.service` to reopen its log and reports
-a failed signal through logrotate. Its `nocreate` directive overrides the
-global scheduled rotation setting so MongoDB creates its own replacement log. With policy management
-disabled, the monitor still uses `/etc/logrotate.d/mongodb`. The package or
-operator must supply a working policy there. Changing the threshold updates
-only the monitor in that mode. Disabling the monitor leaves normal scheduled
-logrotate runs in place.
+The monitor first checks that the main process of `mongod.service` has
+`/var/log/mongodb/mongod.log` itself open. A rotation whose reopen signal
+never reached MongoDB leaves it writing the renamed `mongod.log.1`, which no
+later rotation touches (seen on macmini from 2026-12-08 under the old
+pid-file hook). The monitor then removes an empty leftover `mongod.log`,
+signals MongoDB to reopen its log and fails when it still has not done so
+after five seconds. It forces rotation once the log exceeds the threshold and
+returns logrotate’s exit status to cron. The managed policy signals the main
+process of `mongod.service` to reopen its log and reports a failed signal
+through logrotate. Its `nocreate` directive overrides the global scheduled
+rotation setting so MongoDB creates its own replacement log. With policy
+management disabled, the monitor still uses `/etc/logrotate.d/mongodb`. The
+package or operator must supply a working policy there. Changing the
+threshold updates only the monitor in that mode. Disabling the monitor leaves
+normal scheduled logrotate runs in place, without the reopen check.
 
 ## Validation and evidence
 

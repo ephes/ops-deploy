@@ -11,7 +11,9 @@
   removed when disabled. The managed logrotate policy now uses the same
   configurable threshold as the monitor (500 MiB by default, previously
   100 MiB for the policy) and reports failures to signal MongoDB to reopen its
-  log. Disabling policy management preserves the file.
+  log. The monitor also reopens a log MongoDB no longer writes (a stranded
+  `mongod.log.1`) and fails when that does not work. Disabling policy
+  management preserves the file.
 
 - DNS timer rollouts now bound each status query by the remaining 180-second
   wait budget and distinguish a timeout from an unreadable status or failed job.
