@@ -256,3 +256,24 @@ def test_retry_delay_that_would_consume_budget_leaves_time_for_provider(
     vpn = collect(collector, host)["vpn"]
     assert host.curls == [(False, "ipify"), (True, "ipify"), (True, "ipinfo"), (True, "provider")]
     assert (vpn["egress_ok"], vpn["provider_exit"], vpn["probe_failures"]) == (None, 1, 1)
+
+
+def test_successful_provider_reply_after_deadline_counts_as_unknown(
+    collector: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = FakeHost()
+    now = 100.0
+
+    def run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        nonlocal now
+        result = host.run(cmd, timeout)
+        if "curl" in cmd and host.curls[-1] == (True, "provider"):
+            now += collector.PROBE_BUDGET + 1
+        return result
+
+    monkeypatch.setattr(collector.time, "monotonic", lambda: now)
+    monkeypatch.setattr(collector, "_run", run)
+    vpn = collector.Collector().collect()["vpn"]
+    assert (vpn["egress_ok"], vpn["provider_exit"], vpn["probe_failures"]) == (1, None, 1)
+    assert vpn["exit_country"] is None
+    assert host.curls.count((True, "provider")) == 1

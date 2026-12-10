@@ -133,9 +133,9 @@ seconds (default `5`) and tries once more if the delay leaves time for another r
 Host IP, namespace IP and provider requests share a monotonic deadline of
 one quarter of `timer_interval` (75 seconds by default), including fallbacks
 and retry delays. With the default 10-second request timeout this leaves room
-for both IP sources on both paths and a provider check. The remaining three
-quarters of the interval leave time for local checks and publication before
-the next tick, within the two-interval payload freshness window. At the
+for both IP sources on both paths and a provider check. At the default interval this reserves 225 seconds for local checks and
+publication before the next tick. Local commands have separate timeouts, so
+short intervals can still miss the two-interval payload freshness window. At the
 deadline the collector keeps completed results, leaves unanswered verdicts
 unknown and counts the run once in `probe_failures`.
 

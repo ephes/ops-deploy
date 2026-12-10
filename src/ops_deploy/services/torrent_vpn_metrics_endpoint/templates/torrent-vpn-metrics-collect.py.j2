@@ -195,7 +195,7 @@ class Collector:
         self.probe_errors.append(error_type)
         self.fail(error_type, message)
 
-    def requests(self, urls: List[str], deadline: float) -> Iterator[Tuple[str, float]]:
+    def requests(self, urls: List[str], deadline: float) -> Iterator[str]:
         for attempt in range(2):
             if attempt:
                 remaining = deadline - time.monotonic()
@@ -203,14 +203,16 @@ class Collector:
                     return
                 time.sleep(PROBE_RETRY_DELAY)
             for url in urls:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
+                if time.monotonic() >= deadline:
                     return
-                yield url, remaining
+                yield url
 
     @staticmethod
-    def fetch_json(prefix: List[str], url: str, label: str, remaining: float, ipv4: bool = False) -> Tuple[Optional[dict], str]:
+    def fetch_json(prefix: List[str], url: str, label: str, deadline: float, ipv4: bool = False) -> Tuple[Optional[dict], str]:
         """One request; the parsed object, or None and why it failed."""
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None, "external probe budget exhausted"
         curl_time = min(SCRIPT_TIMEOUT, remaining)
         cmd = [*prefix, "curl", "-fsS", "--max-time", f"{max(0.001, curl_time):.3f}"]
         if ipv4:
@@ -219,6 +221,8 @@ class Collector:
             result = _run([*cmd, url], timeout=min(SCRIPT_TIMEOUT + 2, remaining))
         except subprocess.TimeoutExpired:
             return None, f"{label} request timed out"
+        if time.monotonic() >= deadline:
+            return None, "external probe budget exhausted"
         if result.returncode != 0:
             return None, result.stderr.strip() or f"{label} request failed"
         try:
@@ -232,8 +236,8 @@ class Collector:
     def public_ipv4(self, prefix: List[str], deadline: float, label: str) -> Optional[str]:
         """Public IPv4 through the IP services in order, then once more after a pause."""
         reason = f"{label} request failed"
-        for url, remaining in self.requests([HOST_IP_URL, *IP_FALLBACK_URLS], deadline):
-            data, why = self.fetch_json(prefix, url, label, remaining, ipv4=True)
+        for url in self.requests([HOST_IP_URL, *IP_FALLBACK_URLS], deadline):
+            data, why = self.fetch_json(prefix, url, label, deadline, ipv4=True)
             ip = parse_ipv4_value((data or {}).get("ip")) if data is not None else None
             if ip is not None:
                 return ip
@@ -246,8 +250,8 @@ class Collector:
     def provider_flag(self, prefix: List[str], deadline: float, check: Dict[str, str]) -> Tuple[Optional[bool], object]:
         """The provider's explicit yes/no and the exit country; None when it gave no answer."""
         reason = "provider request failed"
-        for url, remaining in self.requests([check["url"]], deadline):
-            data, why = self.fetch_json(prefix, url, "provider", remaining)
+        for url in self.requests([check["url"]], deadline):
+            data, why = self.fetch_json(prefix, url, "provider", deadline)
             if data is None:
                 reason = why
                 continue
