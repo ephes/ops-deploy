@@ -375,10 +375,11 @@ class VoxhelmConfig(RoleConfig):
                 )
             # The source sync runs rsync --delete over the app directory and the venv
             # can be recreated; inside it, only <app_dir>/var/... (excluded) is safe.
-            # Components compare case-insensitively, as on the macOS volume.
-            app = PurePosixPath(self.voxhelm_app_dir.lower()).parts
-            target = PurePosixPath(self.voxhelm_cohere_model_dir.lower()).parts
-            if target[: len(app)] == app and (
+            # The app prefix compares case-insensitively and with "//" as "/", as macOS
+            # resolves it; the var component must match rsync's case-sensitive exclude.
+            app = [part.lower() for part in PurePosixPath(self.voxhelm_app_dir).parts[1:]]
+            target = PurePosixPath(self.voxhelm_cohere_model_dir).parts[1:]
+            if [part.lower() for part in target[: len(app)]] == app and (
                 len(target) < len(app) + 2 or target[len(app)] != "var" or "var" not in self.voxhelm_sync_excludes
             ):
                 raise ValueError("A Cohere model directory inside the app directory must be under its excluded var")

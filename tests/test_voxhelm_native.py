@@ -347,6 +347,8 @@ def test_control_false_component_flags_leave_them_unmanaged(tmp_path: Path) -> N
         {"voxhelm_cohere_enabled": True, "voxhelm_cohere_model_dir": "/opt/apps/voxhelm/SITE/models/cohere"},
         {"voxhelm_cohere_enabled": True, "voxhelm_cohere_model_dir": "/opt/apps/voxhelm/site/.venv/cohere"},
         {"voxhelm_cohere_enabled": True, "voxhelm_cohere_model_dir": "/opt/apps/voxhelm/site/var"},
+        {"voxhelm_cohere_enabled": True, "voxhelm_cohere_model_dir": "//opt/apps/voxhelm/site/.venv/cohere"},
+        {"voxhelm_cohere_enabled": True, "voxhelm_cohere_model_dir": "/opt/apps/voxhelm/site/Var/cohere"},
         {"voxhelm_cohere_enabled": True, "voxhelm_sync_excludes": [".git", ".venv"]},
         {
             "voxhelm_cohere_enabled": True,
