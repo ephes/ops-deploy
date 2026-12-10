@@ -21,6 +21,9 @@ def wait(unit, timeout=180):
         except subprocess.TimeoutExpired:
             raise RuntimeError(expired) from None
         except (subprocess.CalledProcessError, OSError, UnicodeError) as error:
+            # A slow launch can push even a failed query past the deadline.
+            if deadline - time.monotonic() <= 0:
+                raise RuntimeError(expired) from None
             raise RuntimeError(unreadable) from error
 
         remaining = deadline - time.monotonic()

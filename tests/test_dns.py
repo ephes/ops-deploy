@@ -386,6 +386,21 @@ def test_periodic_wait_rejects_late_success(monkeypatch: pytest.MonkeyPatch) -> 
         module.wait("ddns-update.service")
 
 
+def test_periodic_wait_reports_late_query_error_as_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = dns_helper("wait_job")
+    now = 0.0
+
+    def late_failure(args: list[str], *, timeout: float, **kwargs: Any) -> None:
+        nonlocal now
+        now += timeout + 0.25
+        raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(module.subprocess, "run", late_failure)
+    with pytest.raises(RuntimeError, match="timed out waiting"):
+        module.wait("ddns-update.service")
+
+
 @pytest.mark.parametrize("unit", ["ddns-update.service", "unbound-blocklist.service"])
 @pytest.mark.parametrize("first_duration", [179.5, 179.875])
 def test_periodic_wait_shares_deadline(monkeypatch: pytest.MonkeyPatch, unit: str, first_duration: float) -> None:
