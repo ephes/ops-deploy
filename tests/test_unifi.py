@@ -640,9 +640,12 @@ def _monitor(
         (fd / str(number)).symlink_to(target.replace("LOG", resolved))
     on_kill = on_kill.replace("LOG", shlex.quote(resolved)).replace("FD", shlex.quote(str(fd / "3")))
     for tool, body in {
-        # The two GNU stat forms the monitor uses, on top of BSD or GNU stat.
-        "stat": 'case $1 in -c%s) wc -c < "$2" ;; *) /usr/bin/stat -L -f %d:%i "$4" 2>/dev/null'
-        ' || /usr/bin/stat -L -c %d:%i "$4" ;; esac',
+        # The two GNU stat forms the monitor uses, on top of BSD or GNU stat. Like the
+        # kernel's /proc magic links, a descriptor of a renamed or deleted file resolves.
+        "stat": 'case $1 in -c%s) wc -c < "$2"; exit ;; esac\n'
+        'case $(readlink "$4") in *unreadable*) exit 1 ;; esac\n'
+        '/usr/bin/stat -L -f %d:%i "$4" 2>/dev/null || /usr/bin/stat -L -c %d:%i "$4" 2>/dev/null'
+        ' || { test -L "$4" && echo "gone:$4"; }',
         "logger": "cat >> messages",
         "sleep": ":",
         "systemctl": f'printf "%s\\n" "$*" >> systemctl.log\ncase $1 in show) {show} ;; kill) {on_kill} ;; esac',
@@ -697,12 +700,14 @@ def test_mongodb_log_monitor_matches_the_log_by_identity(tmp_path: Path) -> None
 @pytest.mark.parametrize("size", [0, None, 10])
 @pytest.mark.parametrize("target", ["LOG.1", "LOG.1 (deleted)", "LOG (deleted)"])
 def test_mongodb_log_monitor_reopens_a_stranded_log(tmp_path: Path, size: int | None, target: str) -> None:
-    returncode = _monitor(tmp_path, size, open_targets=(target,), on_kill=REOPEN)
+    returncode = _monitor(tmp_path, size, open_targets=(target,), on_kill="test -e LOG && : > present; " + REOPEN)
 
     assert returncode == 0
     assert "kill --signal=USR1 --kill-who=main mongod.service" in (tmp_path / "systemctl.log").read_text()
+    # A leftover log is still there when mongod gets the signal: MongoDB renames it itself.
+    assert (tmp_path / "present").exists() is (size is not None)
     if size is not None:
-        assert (tmp_path / "mongod.log").stat().st_size == size  # never deleted or truncated
+        assert (tmp_path / "mongod.log").stat().st_size == size
     assert not (tmp_path / "calls").exists()
 
 
@@ -728,6 +733,41 @@ def test_mongodb_log_monitor_signals_only_on_a_stranded_log(tmp_path: Path, open
     assert returncode == (1 if show in {"exit 1", "echo ''"} else 0)
     assert "kill" not in (tmp_path / "systemctl.log").read_text()
     assert (tmp_path / "mongod.log").exists()
+
+
+@pytest.mark.parametrize(
+    ("open_target", "show"), [("/dev/null", "cat pid"), ("LOG.1", "echo 0")], ids=["starting", "stopped"]
+)
+def test_mongodb_log_monitor_rotates_only_an_open_log(tmp_path: Path, open_target: str, show: str) -> None:
+    """Forced rotation signals mongod as well, so it waits until mongod writes the log itself."""
+
+    returncode = _monitor(tmp_path, 2 * 1024 * 1024, open_targets=(open_target,), on_kill=REOPEN, show=show)
+
+    assert returncode == 0
+    assert not (tmp_path / "calls").exists()
+    assert "kill" not in (tmp_path / "systemctl.log").read_text()
+
+
+@pytest.mark.parametrize("unlistable", [False, True], ids=["descriptor unreadable", "fd directory unreadable"])
+def test_mongodb_log_monitor_fails_when_it_cannot_inspect_mongod(tmp_path: Path, unlistable: bool) -> None:
+    fd = tmp_path / "proc" / "4242" / "fd"
+    if unlistable:
+        try:
+            returncode = _monitor_unlistable(tmp_path)
+        finally:
+            fd.chmod(0o755)
+    else:
+        returncode = _monitor(tmp_path, 10, open_targets=("/unreadable", "LOG.1"), on_kill=REOPEN)
+
+    assert returncode == 1
+    assert "kill" not in (tmp_path / "systemctl.log").read_text()
+
+
+def _monitor_unlistable(tmp_path: Path) -> int:
+    """The fd directory exists but cannot be listed (made so from inside the fake systemctl)."""
+
+    fd = tmp_path / "proc" / "4242" / "fd"
+    return _monitor(tmp_path, 10, open_targets=("LOG.1",), on_kill=REOPEN, show=f"chmod 0 {fd}; cat pid")
 
 
 @pytest.mark.parametrize("enabled", [False, True])

@@ -9,7 +9,7 @@ MAX_SIZE=$((500 * 1024 * 1024))
 # and inode), "stranded" (only a renamed or deleted mongod.log), "none" (no log
 # descriptor, e.g. while starting) or "stopped". Exits when it cannot tell.
 log_state() {
-  local pid fd target want state=none
+  local pid fd target id want state=none fds
   pid=$(systemctl show -p MainPID --value mongod.service) || exit 1
   if ! [[ "${pid}" =~ ^[0-9]+$ ]]; then
     echo "unexpected MainPID of mongod.service: ${pid}" >&2
@@ -24,9 +24,19 @@ log_state() {
     exit 1
   fi
   want=$(stat -L -c %d:%i "${LOG_FILE}" 2>/dev/null) || want=""
-  for fd in "${PROC}/${pid}"/fd/*; do
-    target=$(readlink "${fd}" 2>/dev/null) || continue
-    if [[ -n "${want}" && "$(stat -L -c %d:%i "${fd}" 2>/dev/null || true)" == "${want}" ]]; then
+  fds=("${PROC}/${pid}"/fd/*)
+  if ! [[ -L "${fds[0]}" ]]; then
+    echo "cannot list the descriptors of mongod (PID ${pid})" >&2
+    exit 1
+  fi
+  for fd in "${fds[@]}"; do
+    # A descriptor closed meanwhile is skipped; any other lookup error fails.
+    if ! target=$(readlink "${fd}") || ! id=$(stat -L -c %d:%i "${fd}"); then
+      [[ -L "${fd}" ]] || continue
+      echo "cannot inspect ${fd} of mongod" >&2
+      exit 1
+    fi
+    if [[ -n "${want}" && "${id}" == "${want}" ]]; then
       echo open
       return
     fi
@@ -57,7 +67,8 @@ if [[ "${state}" == stranded ]]; then
   fi
 fi
 
-if [[ -f "${LOG_FILE}" ]]; then
+# Forced rotation signals mongod too: only while it writes the log itself.
+if [[ "${state}" == open && -f "${LOG_FILE}" ]]; then
   SIZE=$(stat -c%s "${LOG_FILE}")
   if [[ "${SIZE}" -gt "${MAX_SIZE}" ]]; then
     echo "MongoDB log larger than 500MB ($((SIZE / 1024 / 1024))MB)" | logger -t mongodb-log-check

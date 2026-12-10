@@ -352,9 +352,11 @@ a renamed or deleted `mongod.log` and none to the log itself does the monitor
 signal MongoDB to reopen its log. It deletes nothing (MongoDB renames a
 leftover `mongod.log` itself) and fails when the log is still not open after
 five seconds or mongod stopped meanwhile. A stopped or starting mongod without
-a log descriptor is left alone; a MainPID or descriptor table it cannot read
-fails the run before any signal. It forces rotation once the log exceeds the threshold and
-returns logrotate’s exit status to cron. The managed policy signals the main
+a log descriptor is left alone; a MainPID, descriptor table or descriptor it
+cannot read fails the run before any signal. While mongod writes the log
+itself, the monitor forces rotation once it exceeds the threshold and returns
+logrotate’s exit status to cron (the rotation signals mongod as well, so a
+stopped or starting mongod is not rotated). The managed policy signals the main
 process of `mongod.service` to reopen its log and reports a failed signal
 through logrotate. Its `nocreate` directive overrides the global scheduled
 rotation setting so MongoDB creates its own replacement log. With policy
