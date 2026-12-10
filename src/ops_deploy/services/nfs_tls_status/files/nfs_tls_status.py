@@ -185,35 +185,36 @@ def _single_der_certificate(der: bytes) -> bool:
     return 0 < size < len(der) - 2 and int.from_bytes(der[2 : 2 + size], "big") == len(der) - 2 - size
 
 
-_PEM_BEGIN = b"-----BEGIN CERTIFICATE-----"
-_PEM_END = b"-----END CERTIFICATE-----"
+# GnuTLS (tlshd) starts a certificate at either prefix, without the closing dashes.
+_PEM_BEGIN = re.compile(rb"-----BEGIN (?:X509 )?CERTIFICATE")
 
 
 def _check_bundle(data: bytes) -> tuple[int, str]:
     """Count readable PEM certificates, stopping at the first malformed entry.
 
-    Markers are found the way GnuTLS (tlshd) finds them: anywhere in the data,
-    also inside a comment, and text outside a BEGIN/END pair is ignored.
+    Blocks are found the way GnuTLS (tlshd) finds them: a block starts at every
+    ``-----BEGIN CERTIFICATE`` or ``-----BEGIN X509 CERTIFICATE`` anywhere in
+    the data, also inside a comment or a truncated header; its payload runs
+    from the next ``-----`` to the next ``-----END ``. Text outside the
+    blocks is ignored.
     """
 
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     count = 0
     invalid = "contains invalid PEM certificate data"
-    begin = data.find(_PEM_BEGIN)
-    while begin != -1:
-        start = begin + len(_PEM_BEGIN)
-        end = data.find(_PEM_END, start)
+    for match in _PEM_BEGIN.finditer(data):
+        start = data.find(b"-----", match.end())
+        end = data.find(b"-----END ", start + 5) if start != -1 else -1
         if end == -1:
             return count, invalid
         try:
-            der = base64.b64decode(b"".join(data[start:end].split()), validate=True)
+            der = base64.b64decode(b"".join(data[start + 5 : end].split()), validate=True)
             if not _single_der_certificate(der):
                 return count, invalid
             context.load_verify_locations(cadata=der)
         except (ssl.SSLError, ValueError):
             return count, invalid
         count += 1
-        begin = data.find(_PEM_BEGIN, end + len(_PEM_END))
     return count, "" if count else "contains no certificates"
 
 
