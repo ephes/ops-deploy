@@ -161,10 +161,11 @@ tailnet's IPv4 and IPv6 ranges).
 In the JSON report, each endpoint lists its per-zone probe errors. Missing
 DNS headers produce `no_response`. If a header arrived but `dig` exited
 unsuccessfully, `dig_failed` accompanies the exit code in `dig_rc`.
-`truncated_response` means the DNS header carried the TC flag. UDP SOA
+`truncated_response` means the DNS header carried the TC flag;
+`malformed_response` means dig warned that it could not parse the whole reply. UDP SOA
 probes keep the UDP reply so an automatic TCP retry cannot mask truncation.
-`no_soa_serial_in_answer` means the answer lacked a complete Internet-class
-SOA record with a decimal serial from 0 through 4294967295. Zero counts as
+`no_soa_serial_in_answer` means the answer lacked exactly one complete
+Internet-class SOA record with a decimal serial from 0 through 4294967295. Zero counts as
 a reported serial. A failed cell leaves the other endpoints' results visible.
 
 ```python

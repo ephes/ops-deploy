@@ -181,6 +181,10 @@ def _dig(address: str, transport: str, qname: str, qtype: str, recurse: bool) ->
         "responded": status_match is not None,
         "status": status_match.group(1) if status_match else None,
         "flags": flags,
+        "malformed": any(
+            line.startswith(";") and "malformed" in line.lower()
+            for line in [*stdout.splitlines(), *stderr.splitlines()]
+        ),
         "aa": "aa" in flags,
         "ra": "ra" in flags,
         "answers": answers,
@@ -190,16 +194,17 @@ def _dig(address: str, transport: str, qname: str, qtype: str, recurse: bool) ->
 
 
 def _parse_soa_serial(answers: list[list[str]]) -> tuple[int | None, str | None]:
-    """Return (serial, owner) from the first SOA record in the answer section."""
-    for fields in answers:
-        if fields[2:4] != ["IN", "SOA"]:
-            continue
-        # owner TTL class type MNAME RNAME SERIAL REFRESH RETRY EXPIRE MINIMUM
-        if len(fields) != 11 or not re.fullmatch(r"[0-9]{1,10}", fields[6]):
-            return None, fields[0]
-        serial = int(fields[6])
-        return (serial if serial <= 0xFFFFFFFF else None), fields[0]
-    return None, None
+    """Return (serial, owner) from the single SOA record in the answer section."""
+    records = [fields for fields in answers if fields[2:4] == ["IN", "SOA"]]
+    if not records:
+        return None, None
+    fields = records[0]
+    # A zone has exactly one SOA; several records leave its serial undefined.
+    # owner TTL class type MNAME RNAME SERIAL REFRESH RETRY EXPIRE MINIMUM
+    if len(records) != 1 or len(fields) != 11 or not re.fullmatch(r"[0-9]{1,10}", fields[6]):
+        return None, fields[0]
+    serial = int(fields[6])
+    return (serial if serial <= 0xFFFFFFFF else None), fields[0]
 
 
 def probe_zone_soa(address: str, transport: str, zone: str) -> dict[str, Any]:
@@ -238,6 +243,10 @@ def probe_zone_soa(address: str, transport: str, zone: str) -> dict[str, Any]:
         return probe
     if raw["dig_rc"] != 0:
         probe["error"] = "dig_failed"
+        return probe
+    if raw["malformed"]:
+        # dig still prints what it parsed before the damaged record.
+        probe["error"] = "malformed_response"
         return probe
     if "tc" in raw["flags"]:
         probe["error"] = "truncated_response"

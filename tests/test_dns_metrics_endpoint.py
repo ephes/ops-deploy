@@ -403,6 +403,20 @@ def test_first_deploy_follows_the_roles_order() -> None:
         (" 86400 300", "", 0, "no_soa_serial_in_answer", None),
         ("qr aa;", "qr aa tc;", 0, "truncated_response", None),
         ("", "", 9, "dig_failed", None),
+        (
+            "ANSWER: 1,",
+            "ANSWER: 2,",
+            0,
+            "malformed_response",
+            None,
+        ),
+        (
+            " 86400 300",
+            " 86400 300\nexample.com. 300 IN SOA ns.example.com. hostmaster.example.com. 1 3600 600 86400 300",
+            0,
+            "no_soa_serial_in_answer",
+            None,
+        ),
     ],
 )
 def test_soa_response_in_endpoint_and_summary(
@@ -420,6 +434,8 @@ def test_soa_response_in_endpoint_and_summary(
         if "tc;" in candidate and "+ignore" not in argv:
             return 0, good, ""  # Default dig retries a truncated UDP reply over TCP.
         if "@192.0.2.53" in argv:
+            if "ANSWER: 2," in candidate:
+                return rc, candidate + "\n;; Warning: Message parser reports malformed message packet.", ""
             return rc, candidate, ""
         # Both endpoints report the same serial in each successful scenario.
         return 0, candidate if error is None else good, ""

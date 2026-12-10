@@ -1,8 +1,9 @@
 """Authoritative-DNS health: root collector/timer and an authenticated endpoint (``dns_metrics_endpoint``).
 
-Port of ops-library's ``dns_metrics_endpoint`` role. The role's templates are
-vendored byte for byte (``templates/``) and rendered as Ansible's ``template``
-module renders them, so a host the role set up converges without a change.
+Port of ops-library's ``dns_metrics_endpoint`` role. The templates
+(``templates/``) are rendered as Ansible's ``template`` module renders them.
+The collector has since diverged from the role (stricter SOA checks), so a
+host the role set up gets the new collector and one collection run.
 
 The deploy follows the role: its configuration checks (``validate.yml``, here
 pydantic validators, so a bad value never reaches a host), the packages and
