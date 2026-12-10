@@ -734,7 +734,13 @@ INVALID = "-----BEGIN CERTIFICATE-----\nTkZTIENB\n-----END CERTIFICATE-----\n"
 
 @pytest.mark.parametrize(
     ("bundle", "count"),
-    [(NFS_CA, 1), (PEM_WITH_WHITESPACE, 1), ("# first CA\n" + NFS_CA + "\n# second CA\n" + NFS_CA, 2)],
+    [
+        (NFS_CA, 1),
+        (PEM_WITH_WHITESPACE, 1),
+        ("# first CA\n" + NFS_CA + "\n# second CA\n" + NFS_CA, 2),
+        # GnuTLS ignores text outside the markers, as in `openssl pkcs12` exports.
+        ("Bag Attributes\n    friendlyName: nfs\nsubject=CN = NFS CA\n" + NFS_CA + "trailing note\n", 1),
+    ],
 )
 def test_tlshd_seeing_the_nfs_ca_passes(tmp_path: Path, bundle: str, count: int) -> None:
     cfg = server_cfg(tlshd_ca="/etc/tlshd/nfs-ca.pem")
@@ -767,6 +773,13 @@ def test_tlshd_seeing_the_nfs_ca_passes(tmp_path: Path, bundle: str, count: int)
         ((TRUNCATED, TRUNCATED), "4242", True, ["CA file contains invalid PEM certificate data"]),
         ((INVALID, INVALID), "4242", True, ["CA file contains invalid PEM certificate data"]),
         ((NFS_CA + TRUNCATED, NFS_CA + TRUNCATED), "4242", True, ["CA file contains invalid PEM certificate data"]),
+        # GnuTLS finds the marker inside the comment and rejects the file.
+        (
+            ("# Example: -----BEGIN CERTIFICATE-----\n" + NFS_CA,) * 2,
+            "4242",
+            True,
+            ["CA file contains invalid PEM certificate data"],
+        ),
         ((NFS_CA, ""), "4242", True, ["tlshd bundle contains no certificates"]),
         ((NFS_CA, INVALID), "4242", True, ["tlshd bundle contains invalid PEM certificate data"]),
         # 2026-12-01: ca-certificates replaced the bundle and the file bind was gone.
@@ -790,6 +803,7 @@ def test_tlshd_seeing_the_nfs_ca_passes(tmp_path: Path, bundle: str, count: int)
         "truncated",
         "invalid DER",
         "damaged second",
+        "marker in a comment",
         "empty seen",
         "invalid seen",
         "public bundle",

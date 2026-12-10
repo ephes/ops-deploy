@@ -162,12 +162,15 @@ endpoint (`age_seconds` is the file's age):
   `/etc/ssl/certs` is `/etc/tlshd/trust` itself (`dir_bound`: same device
   and inode, so the directory bind is in place) and the bundle there is byte
   for byte the `tlshd_ca` file. The file must contain at least one readable
-  X.509 PEM certificate. Blank lines and `#` comments between certificates
-  are allowed. An empty bundle, a malformed certificate (including a later
-  certificate in a bundle), or a byte mismatch makes the trust entry and
-  overall report unhealthy. The problem text distinguishes these cases. The old file bind fails `dir_bound` even while
-  its bytes still match. `bundle_certificates`
-  counts readable certificates up to the first malformed entry. This is the check that would have caught
+  X.509 PEM certificate. Markers are found as GnuTLS (`tlshd`) finds them:
+  text outside a `BEGIN`/`END CERTIFICATE` pair (comments, `Subject:` or
+  `Bag Attributes` lines) is ignored, but a marker inside a comment counts.
+  An empty bundle, a malformed certificate (including a later certificate in
+  a bundle) or a byte mismatch makes the trust entry and the overall report
+  unhealthy, and the problem text says which. The old file bind fails
+  `dir_bound` even while its bytes still match. `bundle_certificates` counts
+  readable certificates up to the first malformed entry. This is the check
+  that would have caught
   the outage of 2026-12-01: a `ca-certificates` update dropped tlshd's trust
   bind, tlshd saw the public bundle, every handshake failed and the media
   mount returned `EACCES`, while the unit, the mount entry and the

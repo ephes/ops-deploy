@@ -185,36 +185,35 @@ def _single_der_certificate(der: bytes) -> bool:
     return 0 < size < len(der) - 2 and int.from_bytes(der[2 : 2 + size], "big") == len(der) - 2 - size
 
 
+_PEM_BEGIN = b"-----BEGIN CERTIFICATE-----"
+_PEM_END = b"-----END CERTIFICATE-----"
+
+
 def _check_bundle(data: bytes) -> tuple[int, str]:
-    """Count readable PEM certificates, stopping at the first malformed entry."""
+    """Count readable PEM certificates, stopping at the first malformed entry.
+
+    Markers are found the way GnuTLS (tlshd) finds them: anywhere in the data,
+    also inside a comment, and text outside a BEGIN/END pair is ignored.
+    """
 
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    block: list[bytes] = []
     count = 0
     invalid = "contains invalid PEM certificate data"
-    for line in data.splitlines():
-        line = line.strip()
-        if not block:
-            if not line or line.startswith(b"#"):
-                continue
-            if line != b"-----BEGIN CERTIFICATE-----":
-                return count, invalid
-        elif line == b"-----BEGIN CERTIFICATE-----":
+    begin = data.find(_PEM_BEGIN)
+    while begin != -1:
+        start = begin + len(_PEM_BEGIN)
+        end = data.find(_PEM_END, start)
+        if end == -1:
             return count, invalid
-        block.append(line)
-        if line == b"-----END CERTIFICATE-----":
-            try:
-                payload = b"".join(block[1:-1]).translate(None, b" \t")
-                der = base64.b64decode(payload, validate=True)
-                if not _single_der_certificate(der):
-                    return count, invalid
-                context.load_verify_locations(cadata=der)
-            except (ssl.SSLError, ValueError):
+        try:
+            der = base64.b64decode(b"".join(data[start:end].split()), validate=True)
+            if not _single_der_certificate(der):
                 return count, invalid
-            count += 1
-            block.clear()
-    if block:
-        return count, invalid
+            context.load_verify_locations(cadata=der)
+        except (ssl.SSLError, ValueError):
+            return count, invalid
+        count += 1
+        begin = data.find(_PEM_BEGIN, end + len(_PEM_END))
     return count, "" if count else "contains no certificates"
 
 

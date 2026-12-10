@@ -1310,7 +1310,7 @@ earlier run died between the drop-in and the reload or restart, or `tlshd` is
 stopped). Between deploys,
 [`nfs_tls_status`](services/nfs_tls_status.md) with `tlshd_ca` set reports
 both checks every timer run: directory identity (`dir_bound`) and the bundle
-bytes.
+bytes, and that the CA file holds at least one readable PEM certificate.
 
 `tlshd.service` is enabled and running. It is restarted whenever one of the
 six files changed, also right after the install (the package starts `tlshd`
