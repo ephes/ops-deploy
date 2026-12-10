@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- docs: `docs/services/voice_session_proxy.md` documents the voice session
+  proxy (running on macmini since `f042f3d`): purpose, configuration
+  defaults, the files it writes, unit hardening and the ops-control deploy
+  route, including that the deploy does not wait for the port. The new
+  `tests/test_docs_coverage.py` fails when a service package has no page in
+  the `mkdocs.yml` navigation (packages documented on a shared page are
+  listed in its `SHARED_PAGES`, and that page must name them) or when a
+  `docs/services/*.md` page is missing from the navigation. The nav drops
+  "(in preparation)" and "(prepared)" from Home Assistant, RustFS and
+  Paperless, which ops-control deploys. `rust/README.md`'s crate table shows
+  the releases and ops-control's pins as of 2026-12-10 (software-live 0.1.3
+  on its four hosts; echoport-command-guard 0.3.0, `shadow` on staging and
+  `python` elsewhere; metrics-httpd 0.1.2, `rust` only for two staging
+  units). README and docs no longer claim a suite under 10 s, that CI runs
+  `just check` on every push (the workflows run on manual dispatch only), or
+  that ops-deploy holds two toy services and a handful of others.
+
 - mail_backend: `postgres_password` is refused, without printing it, when it
   contains whitespace, `\` or `#` or starts with `'`. `dovecot-sql.conf.ext`
   puts it unquoted into libpq's connect string, where these characters can

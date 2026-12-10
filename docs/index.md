@@ -58,7 +58,7 @@ src/ops_deploy/
   services/_metrics_httpd/ the Python/Rust metrics-httpd switch of the endpoint deploys (thermal, logyard, static_site)
   services/_traefik_routes/ Traefik dynamic-file writes and removals that wait for Traefik transactions
   testing/harness.py  run_deploy_fake(): in-process runs against @fake
-tests/                pytest, no network, well under 10 s
+tests/                pytest, no network (`just test`, see Development)
 ```
 
 ## Versions

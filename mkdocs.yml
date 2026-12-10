@@ -108,9 +108,10 @@ nav:
       - os_lifecycle: services/os_lifecycle.md
       - jellyfin: services/jellyfin.md
       - legacy_retirement: services/legacy_retirement.md
-      - Home Assistant (in preparation): services/homeassistant.md
-      - rustfs (prepared): services/rustfs.md
-      - paperless (prepared): services/paperless.md
+      - Home Assistant: services/homeassistant.md
+      - voice_session_proxy: services/voice_session_proxy.md
+      - rustfs: services/rustfs.md
+      - paperless: services/paperless.md
       - OTBR: services/otbr.md
       - unifi: services/unifi.md
       - vaultwarden: services/vaultwarden.md

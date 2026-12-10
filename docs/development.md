@@ -12,12 +12,15 @@ The project uses [uv](https://docs.astral.sh/uv/) and [just](https://just.system
 | `just fmt` | apply ruff fixes and formatting |
 | `just docs` | `mkdocs build --strict` |
 | `just size-cap` | code-line count of helpers + ops + core against the cap (see below) |
-| `just check` | lint, typecheck, test, size-cap and docs, as CI runs them |
+| `just check` | lint, typecheck, test, size-cap and docs: the local gate before a push |
 | `just smoke` | real deploys to the local lima VM ([smoke target](concepts/smoke.md)); `smoke-up`, `smoke-ssh`, `smoke-down` manage the VM |
 | `just rust-check`, `just rust-check-apt` | the Rust workspace under `rust/` (not part of `just check`; see [Rust binaries](rust.md)) |
 | `just rust-release <crate>`, `just rust-release-publish <crate>` | local release build of a Rust crate and its GitHub release ([Rust binaries](rust.md)) |
 
-CI (`.github/workflows/ci.yml`) runs `just check` steps on Python 3.12 and 3.13.
+The GitHub Actions workflows run only on manual dispatch (`workflow_dispatch`,
+since 2026-11-15), never on a push or pull request. `.github/workflows/ci.yml`,
+when started by hand, runs the steps of `just check` on Python 3.12 and 3.13;
+the gate before a push is a local `just check`.
 
 `just test` runs the suite with [pytest-xdist](https://pytest-xdist.readthedocs.io/).
 By default it starts half as many workers as the machine has CPUs (rounded
@@ -31,7 +34,7 @@ and its about 190 real subprocesses per calibration test kept one worker busy
 for 90 s or more). Tests of one file may therefore run on several workers and
 module-scoped fixtures once per worker. Most of the time goes into waiting
 on subprocesses, so the speedup is large (on an 18-core M5 Max: about 12
-minutes serial, about a minute and a half with the default 9 workers).
+minutes serial, about a minute and a half with 9 workers, `PYTEST_JOBS=9`).
 
 Two more things keep the suite fast:
 
@@ -166,8 +169,18 @@ under `tests/integration/` and their workflows run pyinfra only: since
   pyinfra `_env` (`tests/test_become_environment_secrets.py`, see
   [Secrets](concepts/secrets.md#rules)).
 - `pyinfra.api.MaskString` is banned (ruff `TID251`); use `HiddenValue`.
-- The whole suite must stay fast (target: under 10 s) and must not touch the
-  network or the controller's rsync; use the [test harness](concepts/testing.md).
+- Every service package under `src/ops_deploy/services/` (except private
+  `_name` packages) has a page in the `mkdocs.yml` navigation:
+  `docs/services/<package>.md`, or the shared page `SHARED_PAGES` in
+  `tests/test_docs_coverage.py` names for it, which must mention the package.
+  Every `docs/services/*.md` is in the navigation, since `mkdocs build
+  --strict` does not warn about a page left out of it. A new service adds its
+  page and its nav entry in the same change.
+- The suite must not touch the network or the controller's rsync; use the
+  [test harness](concepts/testing.md). It has grown to several thousand tests
+  that wait on many real subprocesses, so it takes minutes, not seconds (see
+  `just test` above): keep new tests in-process where you can and give a slow
+  one a reason.
   `tests/smoke/` is the exception and is skipped unless `just smoke` runs it.
 
 ## Size cap on the shared layer
@@ -195,6 +208,6 @@ docstrings are free, since the rendered documentation is built from them. Only
 host-level base deploys (`base/`) and the shared host services (`infra/`) are deploys, not part of the shared layer, and do not
 count.
 
-CI runs it on every push, and `tests/test_size_cap.py` also fails the suite
+`just check` runs it, and `tests/test_size_cap.py` also fails the suite
 above the cap. Record the numbers at each phase gate. Raising the cap is an
 owner decision; change `DEFAULT_CAP` only together with that decision.

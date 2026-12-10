@@ -6,12 +6,18 @@ on 2026-11-18 with its history and its eight releases ([`HISTORY.md`](HISTORY.md
 records the original workspace design. The crate plans record the design
 and migration of each binary:
 
-| Crate (= binary = release tag prefix) | Plan | Status |
-| --- | --- | --- |
-| `metrics-httpd` | [`metrics-httpd/PLAN.md`](metrics-httpd/PLAN.md) | core (S1): command line of all five modes, `--check-config`, server, auth, Python-compatible JSON; every mode answers the 501/404/401 gate; `json-file` mode for all eight variants (S2a), `script` mode (S2b), `apt-state` mode (S2c), `static` mode (S2e), `logyard-health` mode (S2d); process-level parity harness and shadow comparer (S3) ([`TESTMAP.md`](metrics-httpd/TESTMAP.md)) |
-| `echoport-command-guard` | [`echoport-command-guard/PLAN.md`](echoport-command-guard/PLAN.md) | S1–S7: `--version`, `--check-policy`, every branch of the Python guard's `check()` (Layer-1 parity, filesystem layer), forced-command mode, `--decide` and `--shadow`; the parity gate (decision property tests, Layers 2 and 3 in containers, fuzzing); the role switch (S6); released as `echoport-command-guard-v0.1.0` (S7), a parity port that is never installed (its PLAN.md R12: the hardening slice H1 comes first) ([`TESTMAP.md`](echoport-command-guard/TESTMAP.md)) |
-| `software-live` | [`software-live/PLAN.md`](software-live/PLAN.md) | crate skeleton (S2): `validate`, command line, policy hash, report types, fixtures from the Python program; the APT observation through its helper (S3d); see [`software-live/README.md`](software-live/README.md) |
-| `software-live-apt` (no tag of its own; ships in the `software-live` archives) | [`software-live/PLAN.md`](software-live/PLAN.md) 5.2 | APT helper (S3d), GPL-3.0-or-later, built and tested per distribution variant in containers; see [`software-live-apt/README.md`](software-live-apt/README.md) |
+| Crate (= binary = release tag prefix) | Plan | Released | On the hosts |
+| --- | --- | --- | --- |
+| `metrics-httpd` | [`metrics-httpd/PLAN.md`](metrics-httpd/PLAN.md), [`TESTMAP.md`](metrics-httpd/TESTMAP.md) | 0.1.0 to 0.1.2: all five modes (`json-file`, `script`, `apt-state`, `static`, `logyard-health`), `--check-config`, the process-level parity harness and the shadow comparer | ops-control pins 0.1.2 (`metrics_httpd_rust_version`), but the fleet default `metrics_httpd_impl` is `python`, so the endpoint units run the Python scripts. Only staging runs the binary, as `rust`, for two units (`os_apt_maintenance_endpoint_impl`, `tailscale_metrics_endpoint_impl`); fractal, production and macmini are later cutovers |
+| `echoport-command-guard` | [`echoport-command-guard/PLAN.md`](echoport-command-guard/PLAN.md), [`TESTMAP.md`](echoport-command-guard/TESTMAP.md) | 0.1.0 (parity port, never installed), 0.2.0 (hardening H1), 0.3.0 (adds the `ALTER SCHEMA public OWNER` form of `psql` that the staging refresh runs) | ops-control pins 0.3.0 (`echoport_remote_command_guard_rust_version`); `just pin-deploy-backup-key` installs and checks it on every pinned host. Which guard decides is `echoport_remote_command_guard_impl`: `shadow` on staging (the Rust guard logs its decision, the Python guard decides), `python` on production and marina, and the default `python` on the other pinned hosts. No host runs it as `rust` |
+| `software-live` | [`software-live/PLAN.md`](software-live/PLAN.md), [`software-live/README.md`](software-live/README.md) | 0.1.0 to 0.1.3 (0.1.3: the Traefik patch window) | ops-control pins 0.1.3 (`software_live_rust_version`) for all four hosts of `just deploy-software-live` (fractal, macmini, production, staging), each with `software_live_impl: rust`; the Python collector is retired (S12) |
+| `software-live-apt` (no tag of its own; ships in the `software-live` archives) | [`software-live/PLAN.md`](software-live/PLAN.md) 5.2, [`software-live-apt/README.md`](software-live-apt/README.md) | with `software-live` | with `software-live`: the APT helper (GPL-3.0-or-later), built and tested per distribution variant in containers (ubuntu24.04, debian13) |
+
+The release tags are in this repository (`git tag -l '*-v*'`; the eight
+releases built in ops-library are recorded in [`releases.json`](releases.json)).
+The column "On the hosts" is ops-control's inventory on 2026-12-10
+(`inventories/prod/group_vars/all.yml` and the hosts' `host_vars`); ops-control
+is the source of truth, and a change there does not update this table.
 
 Nothing in this directory is part of the ops-deploy package: the wheel and the
 sdist hold only `src/ops_deploy`, and `tests/test_rust_workspace.py` (part of
