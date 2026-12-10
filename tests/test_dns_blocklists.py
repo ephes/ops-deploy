@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -24,6 +25,11 @@ def update(tmp_path: Path) -> Update:
     commands.mkdir()
     for name, body in {
         "curl": 'set -eu\necho download >> downloads\ncp "${2##*/}" "$4"',
+        "python3": (
+            'if [ "$MODE" = sync-failure ]; then\n'
+            '  case "${3:-}" in */activation-pending) exit 1 ;; esac\nfi\n'
+            'exec "$TEST_PYTHON" "$@"'
+        ),
         "setpriv": 'set -eu\ntest "$1 $2 $3" = "--reuid=unbound --regid=unbound --init-groups"\nshift 3\nexec "$@"',
         "systemctl": (
             'set -eu\nif [ "$1" = is-active ]; then\n'
@@ -58,6 +64,7 @@ def update(tmp_path: Path) -> Update:
                 "PATH": f"{commands}:{os.environ['PATH']}",
                 "MODE": mode,
                 "STATE_DIRECTORY": str(tmp_path / "private"),
+                "TEST_PYTHON": sys.executable,
             },
             capture_output=True,
             text=True,
@@ -173,3 +180,11 @@ def test_only_private_state_supplies_recovery(tmp_path: Path, update: Update) ->
     assert result.returncode == 0, result.stderr
     assert (state / "activation-pending").read_bytes() == b"unrelated file"
     assert (tmp_path / "private/blocklist.conf.backup").read_bytes() == OLD
+
+
+def test_snapshot_sync_failure_precedes_publication(tmp_path: Path, update: Update) -> None:
+    result = update(DnsConfig(blocklists=URLS), "sync-failure")
+    assert result.returncode != 0
+    assert (tmp_path / "state/blocklist.conf").read_bytes() == OLD
+    assert (tmp_path / "private/activation-pending").read_bytes() == OLD
+    assert not (tmp_path / "calls").exists()

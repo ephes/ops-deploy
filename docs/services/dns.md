@@ -93,7 +93,8 @@ only delivery of SIGHUP. If startup fails, the updater restores the saved
 bytes and restarts the resolver. A first installation uses an empty include
 as its recovery point so Unbound can start. The snapshot itself marks a pending
 activation until a successful restart renames it to `blocklist.conf.backup`.
-After an interruption the next invocation rolls back before fetching any
+The updater syncs the snapshot before publication and the live include before
+clearing pending state, including on separate filesystems. After an interruption the next invocation rolls back before fetching any
 feeds, since DNS may be unavailable. Run the unit again after recovery to
 fetch a fresh list. The unit stays
 failed even after successful recovery. Check

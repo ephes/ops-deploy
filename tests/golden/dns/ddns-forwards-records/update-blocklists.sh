@@ -14,6 +14,19 @@ trap 'rm -rf -- "${workdir}"' EXIT
 BLOCKLIST_TEMP="${workdir}/candidate"
 SOURCE_TEMP="${workdir}/source"
 
+# Make recovery state durable independently of the live include's filesystem.
+sync_paths() {
+    python3 -Ic '
+import os, sys
+for path in sys.argv[1:]:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+' "$@"
+}
+
 # Only the resolver account opens paths for writing in its own state directory.
 # stdin is already open on the root-owned candidate or rollback snapshot.
 publish() {
@@ -26,7 +39,13 @@ with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as f:
         shutil.copyfileobj(sys.stdin.buffer, f)
         f.flush()
         os.fchmod(f.fileno(), 0o644)
+        os.fsync(f.fileno())
         os.replace(f.name, target)
+        parent = os.open(target.parent, os.O_RDONLY)
+        try:
+            os.fsync(parent)
+        finally:
+            os.close(parent)
     finally:
         Path(f.name).unlink(missing_ok=True)
 ' "${BLOCKLIST_FILE}" < "$1"
@@ -36,6 +55,7 @@ rollback() {
     publish "${PENDING}"
     if systemctl restart unbound; then
         mv "${PENDING}" "${BLOCKLIST_BACKUP}"
+        sync_paths "${STATE_DIRECTORY}"
     else
         echo "ERROR: Unbound restart with the restored blocklist failed" >&2
     fi
@@ -124,10 +144,12 @@ fi
 
 # The rollback snapshot itself marks activation as pending.
 mv "${workdir}/previous" "${PENDING}"
+sync_paths "${PENDING}" "${STATE_DIRECTORY}"
 publish "${BLOCKLIST_TEMP}"
 # The packaged Type=notify unit acknowledges startup; its reload only sends SIGHUP.
 if systemctl restart unbound; then
     mv "${PENDING}" "${BLOCKLIST_BACKUP}"
+    sync_paths "${STATE_DIRECTORY}"
     echo "Blocklist updated successfully with $(wc -l < "${BLOCKLIST_TEMP}") entries"
     exit 0
 fi
