@@ -182,8 +182,10 @@ HTTP entrypoint (the static config redirects that entrypoint to HTTPS).
 
 Data only; a new need is a new public kind, never a hook. Each kind is a
 host-side script with a read-only `probe` (run while planning) and an
-`apply`; it prints `changed`, `noop` or the drifting key names, never a value
-or a response body, and gets its secrets on stdin.
+`apply`; it prints `changed`, `noop` or the drifting key names, never a setting
+value or a response body, and gets its secrets on stdin. The only values an
+error shows are an ambiguous item's configured match value (a name or path)
+and the object IDs it matches.
 
 - `qbittorrent_preferences`: the WebUI (`Host: localhost`) on a loopback port.
   The login succeeds with 204 (qBittorrent 5.2+) or 200 `Ok.`; when the

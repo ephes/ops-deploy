@@ -28,8 +28,10 @@ are tracked as a digest in ``state`` (a file on this host); a changed or
 missing digest is drift, and the next write sends them.
 
 Prints ``current`` or ``drift <names>`` (probe), ``changed`` or ``noop``
-(apply). Errors name the method, the path and the status code; no value or
-response body is ever printed. The probe only reads.
+(apply). HTTP errors name the method, the path and the status code; no
+response body and no setting value is ever printed. An ambiguous item match
+names the match key, its configured value (a name or path, never a secret)
+and the conflicting object IDs. The probe only reads.
 """
 
 import base64
