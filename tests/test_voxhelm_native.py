@@ -177,6 +177,14 @@ def test_control_default_env_leaves_parakeet_model_dir_unset(tmp_path: Path) -> 
     cfg = control_config(tmp_path)
     env = control_payload(cfg, control_secrets())["contents"][cfg.voxhelm_config_dir + "/voxhelm.env"]["content"]
     assert "VOXHELM_PARAKEET_MODEL_DIR" not in env
+    assert "VOXHELM_PARAKEET_BIN" not in env
+
+
+def test_control_parakeet_cli_points_at_the_app_venv(tmp_path: Path) -> None:
+    cfg = control_config(tmp_path, voxhelm_parakeet_cli_enabled=True, voxhelm_parakeet_model_dir="/models/parakeet/rev")
+    env = control_payload(cfg, control_secrets())["contents"][cfg.voxhelm_config_dir + "/voxhelm.env"]["content"]
+    assert f"VOXHELM_PARAKEET_BIN={cfg.voxhelm_app_dir}/.venv/bin/parakeet-mlx\n" in env
+    assert "VOXHELM_PARAKEET_MODEL_DIR=/models/parakeet/rev\n" in env
 
 
 WYOMING_LIMITS = {
@@ -252,6 +260,8 @@ def test_control_false_component_flags_leave_them_unmanaged(tmp_path: Path) -> N
         {"voxhelm_wyoming_stt_backend": "parakeet-mlx", "voxhelm_parakeet_model_dir": "relative/dir"},
         {"voxhelm_prune_daily_time": "25:00"},
         {"voxhelm_known_speaker_stt_backend": "other"},
+        {"voxhelm_parakeet_cli_enabled": True},
+        {"voxhelm_parakeet_cli_enabled": True, "voxhelm_parakeet_model_dir": "relative/dir"},
         {"voxhelm_csrf_trusted_origins": ["https://example.test/path"]},
         {"voxhelm_transcription_execution_mode": "other"},
         {"voxhelm_source_artifact_retention_seconds": -1},

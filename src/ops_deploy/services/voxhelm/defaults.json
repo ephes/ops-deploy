@@ -141,6 +141,7 @@
   "voxhelm_wyoming_stt_backend": "mlx",
   "voxhelm_wyoming_stt_model": "",
   "voxhelm_parakeet_model_dir": "",
+  "voxhelm_parakeet_cli_enabled": false,
   "voxhelm_wyoming_stt_language": "",
   "voxhelm_wyoming_stt_languages": [
     "de",

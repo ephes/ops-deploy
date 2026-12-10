@@ -123,6 +123,7 @@ Batch URL inputs (`VOXHELM_BATCH_MAX_DOWNLOAD_BYTES`, `VOXHELM_BATCH_URL_FETCH_T
 | `voxhelm_wyoming_tts_default_voice` | `""` |
 | `voxhelm_wyoming_stt_process_type` | `"Interactive"` |
 | `voxhelm_parakeet_model_dir` | `""` |
+| `voxhelm_parakeet_cli_enabled` | `false` |
 | `voxhelm_wyoming_stt_backend` | `"mlx"` |
 | `voxhelm_wyoming_stt_model` | `""` |
 | `voxhelm_wyoming_stt_language` | `""` |
@@ -228,6 +229,19 @@ the `parakeet` extra, and `voxhelm_parakeet_model_dir` (absolute, required with
 that backend) renders `VOXHELM_PARAKEET_MODEL_DIR`. A turn falls back to
 mlx-whisper when the package, the model or the language is unavailable.
 `mlx` switches back.
+
+`voxhelm_parakeet_cli_enabled: true` installs the `parakeet` extra into the
+root-owned app venv and renders `VOXHELM_PARAKEET_BIN` as
+`<voxhelm_app_dir>/.venv/bin/parakeet-mlx`, so the control service's
+`parakeet` backend runs a CLI only root can change: sync requests with
+`model=parakeet` (voxhelm from the release after 0.1.16 on) and known-speaker
+jobs run there. It needs Apple Silicon (the extra's `parakeet-mlx` is arm64
+only; elsewhere the deploy fails after the sync) and an absolute
+`voxhelm_parakeet_model_dir`. A venv whose CLI launcher went missing gets
+`parakeet-mlx` reinstalled. Do not point
+the root service at a CLI another account can write, such as a remote
+worker's `uv tool` install. Off, nothing is installed or rendered, and such
+requests fall back to Whisper.
 
 ## Wyoming limits
 

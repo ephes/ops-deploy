@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- voxhelm: `voxhelm_parakeet_cli_enabled` (default `false`) installs the
+  `parakeet` extra into the root-owned app venv and renders
+  `VOXHELM_PARAKEET_BIN` pointing at its `parakeet-mlx` CLI, so sync
+  transcription requests with `model=parakeet` and known-speaker jobs run
+  Parakeet in the control service. It needs Apple Silicon (the deploy fails
+  when the venv has no executable CLI after the sync, which first reinstalls
+  `parakeet-mlx` once) and an absolute `voxhelm_parakeet_model_dir`. Off, the
+  env file stays byte-identical and no extra is added.
+
 - paperless: the scanner's sshd drop-in appends its former algorithm lists to
   OpenSSH's defaults (`KexAlgorithms +…`, `Ciphers +…`, `MACs +…`, host key
   and public key `+…`) instead of replacing them. The replacing lists applied

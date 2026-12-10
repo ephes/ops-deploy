@@ -153,7 +153,8 @@ def mark(c):
 def selected_extras(c):
     return list(dict.fromkeys(c["uv_extras"] + (["diarization"] if c["diarization_backend"].strip().lower() == "pyannote" else [])
                               + (["kokoro"] if c["tts_kokoro_enabled"] else []) + (["routing"] if c["tts_language_routing_enabled"] else [])
-                              + (["parakeet"] if c.get("wyoming_stt_enabled") and c.get("wyoming_stt_backend") == "parakeet-mlx" else [])))
+                              + (["parakeet"] if c.get("wyoming_stt_enabled") and c.get("wyoming_stt_backend") == "parakeet-mlx" else [])
+                              + (["parakeet"] if c.get("parakeet_cli_enabled") else [])))
 
 
 # Read-only: installed metadata only. A requirement gated by an extra alone
@@ -198,7 +199,14 @@ def runtime_current(c):
     if result.returncode:
         return False
     version, interpreter, missing = json.loads(result.stdout)
-    return version == c["project_version"] and interpreter == c["python_version"] and not missing
+    return (version == c["project_version"] and interpreter == c["python_version"] and not missing
+            and parakeet_cli_ready(c))
+
+
+def parakeet_cli_ready(c):
+    """The CLI that VOXHELM_PARAKEET_BIN names exists (the parakeet extra is arm64-only)."""
+    cli = Path(c["app_dir"]) / ".venv/bin/parakeet-mlx"
+    return not c.get("parakeet_cli_enabled") or (cli.is_file() and os.access(cli, os.X_OK))
 
 
 def runtime_apply(c):
@@ -225,7 +233,13 @@ def runtime_apply(c):
     for extra in extras:
         argv += ["--extra", extra]
     # The project directory is explicit; no activated controller environment is inherited.
-    run(argv, c, cwd=c["app_dir"], extra={"VIRTUAL_ENV": str(venv), "UV_PROJECT_ENVIRONMENT": str(venv)})
+    env = {"VIRTUAL_ENV": str(venv), "UV_PROJECT_ENVIRONMENT": str(venv)}
+    run(argv, c, cwd=c["app_dir"], extra=env)
+    if not parakeet_cli_ready(c):
+        # A plain sync keeps an installed package whose launcher went missing.
+        run(argv + ["--reinstall-package", "parakeet-mlx"], c, cwd=c["app_dir"], extra=env)
+    if not parakeet_cli_ready(c):
+        raise RuntimeError("voxhelm_parakeet_cli_enabled: no executable parakeet-mlx in the app venv (Apple Silicon only)")
 
 
 def artifact_metadata(path):
