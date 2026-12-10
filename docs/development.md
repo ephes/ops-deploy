@@ -266,6 +266,6 @@ relative to `src/ops_deploy`. Above the cap, the default invocation prints
 the five largest contributions to standard error. These counts describe the
 current tree, regardless of which files changed.
 
-`just check` runs it, and `tests/test_size_cap.py` also fails the suite
+`just check` runs the default size-cap check, and `tests/test_size_cap.py` also fails the suite
 above the cap. Record the numbers at each phase gate. Raising the cap is an
 owner decision; change `DEFAULT_CAP` only together with that decision.
