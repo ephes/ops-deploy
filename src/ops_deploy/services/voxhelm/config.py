@@ -6,6 +6,7 @@ import json
 import os
 import re
 from importlib.resources import files
+from pathlib import PurePosixPath
 from typing import Any, Literal, Self
 
 from jinja2 import StrictUndefined, UndefinedError
@@ -372,13 +373,15 @@ class VoxhelmConfig(RoleConfig):
                 raise ValueError(
                     "Cohere artifacts need unique names covering " + ", ".join(sorted(COHERE_REQUIRED_FILES))
                 )
-            # The source sync runs rsync --delete over the app directory; only excluded
-            # top-level entries (such as var) survive it.
-            inside = os.path.relpath(self.voxhelm_cohere_model_dir, self.voxhelm_app_dir)
-            if not inside.startswith("..") and (
-                inside == "." or inside.split(os.sep)[0] not in self.voxhelm_sync_excludes
+            # The source sync runs rsync --delete over the app directory and the venv
+            # can be recreated; inside it, only <app_dir>/var/... (excluded) is safe.
+            # Components compare case-insensitively, as on the macOS volume.
+            app = PurePosixPath(self.voxhelm_app_dir.lower()).parts
+            target = PurePosixPath(self.voxhelm_cohere_model_dir.lower()).parts
+            if target[: len(app)] == app and (
+                len(target) < len(app) + 2 or target[len(app)] != "var" or "var" not in self.voxhelm_sync_excludes
             ):
-                raise ValueError("A Cohere model directory inside the app directory must be under an excluded entry")
+                raise ValueError("A Cohere model directory inside the app directory must be under its excluded var")
         validate_dictation_replacements(self.voxhelm_dictation_replacements)
         if self.voxhelm_known_speaker_stt_backend not in ("", "parakeet"):
             raise ValueError("Known-speaker backend must be empty or parakeet")

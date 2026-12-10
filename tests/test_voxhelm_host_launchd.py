@@ -222,15 +222,29 @@ def test_directories_manage_the_cohere_model_dir_only_when_enabled(
     assert (c["cohere_model_dir"] in checked) is enabled
 
 
-def test_cohere_ready_needs_mlx_audio_only_when_enabled(tmp_path: Path) -> None:
+def test_cohere_ready_asks_the_app_venv_interpreter_only_when_enabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     host = load_host()
+    calls: list[list[str]] = []
+    status = {"code": 1}
+
+    def fake_run(argv: list[str], c: dict[str, Any], check: bool = True, **kwargs: Any) -> Any:
+        calls.append(list(argv))
+        return type("R", (), {"returncode": status["code"]})()
+
+    monkeypatch.setattr(host, "run", fake_run)
     c = {"app_dir": str(tmp_path), "cohere_enabled": True}
-    assert host.cohere_ready(c) is False
     assert host.cohere_ready({**c, "cohere_enabled": False}) is True
-    package = tmp_path / ".venv/lib/python3.14/site-packages/mlx_audio"
-    package.mkdir(parents=True)
-    (package / "__init__.py").write_text("")
+    assert host.cohere_ready(c) is False
+    assert calls == []
+    (tmp_path / ".venv/bin").mkdir(parents=True)
+    (tmp_path / ".venv/bin/python").write_text("")
+    assert host.cohere_ready(c) is False
+    status["code"] = 0
     assert host.cohere_ready(c) is True
+    assert calls[-1][0] == str(tmp_path / ".venv/bin/python")
+    assert "mlx_audio" in calls[-1][-1]
 
 
 def test_runtime_apply_fails_when_the_cohere_extra_installed_nothing(

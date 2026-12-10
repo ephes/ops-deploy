@@ -212,9 +212,12 @@ def parakeet_cli_ready(c):
 
 
 def cohere_ready(c):
-    """mlx-audio is installed; the cohere extra's arm64 marker skips it silently elsewhere."""
-    lib = Path(c["app_dir"]) / ".venv/lib"
-    return not c.get("cohere_enabled") or any(lib.glob("python*/site-packages/mlx_audio/__init__.py"))
+    """The app venv's interpreter finds mlx_audio; the extra's arm64 marker skips it elsewhere."""
+    if not c.get("cohere_enabled"):
+        return True
+    python = Path(c["app_dir"]) / ".venv/bin/python"
+    probe = "import importlib.util, sys; sys.exit(importlib.util.find_spec('mlx_audio') is None)"
+    return python.is_file() and run([str(python), "-B", "-c", probe], c, check=False).returncode == 0
 
 
 def runtime_apply(c):

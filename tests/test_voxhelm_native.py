@@ -197,6 +197,13 @@ def test_control_default_env_leaves_cohere_and_replacements_out(tmp_path: Path) 
     assert cfg.voxhelm_config_dir + "/dictation_replacements.txt" not in contents
 
 
+@pytest.mark.parametrize(
+    "model_dir", ["/opt/apps/voxhelm/site/var/cohere", "/srv/models/cohere", "/opt/apps/voxhelm/sites"]
+)
+def test_control_cohere_accepts_model_dirs_the_sync_keeps(tmp_path: Path, model_dir: str) -> None:
+    control_config(tmp_path, voxhelm_cohere_enabled=True, voxhelm_cohere_model_dir=model_dir)
+
+
 def test_control_cohere_renders_model_dir_and_mode(tmp_path: Path) -> None:
     cfg = control_config(tmp_path, voxhelm_cohere_enabled=True, voxhelm_cohere_transcript_mode="clean")
     env = control_env_lines(cfg)
@@ -336,6 +343,11 @@ def test_control_false_component_flags_leave_them_unmanaged(tmp_path: Path) -> N
         {"voxhelm_cohere_enabled": True, "voxhelm_cohere_artifacts": []},
         {"voxhelm_cohere_enabled": True, "voxhelm_cohere_model_dir": "/opt/apps/voxhelm/site/models/cohere"},
         {"voxhelm_cohere_enabled": True, "voxhelm_cohere_model_dir": "/opt/apps/voxhelm/site"},
+        {"voxhelm_cohere_enabled": True, "voxhelm_cohere_model_dir": "/opt/apps/voxhelm/site/..models/cohere"},
+        {"voxhelm_cohere_enabled": True, "voxhelm_cohere_model_dir": "/opt/apps/voxhelm/SITE/models/cohere"},
+        {"voxhelm_cohere_enabled": True, "voxhelm_cohere_model_dir": "/opt/apps/voxhelm/site/.venv/cohere"},
+        {"voxhelm_cohere_enabled": True, "voxhelm_cohere_model_dir": "/opt/apps/voxhelm/site/var"},
+        {"voxhelm_cohere_enabled": True, "voxhelm_sync_excludes": [".git", ".venv"]},
         {
             "voxhelm_cohere_enabled": True,
             "voxhelm_cohere_artifacts": [
