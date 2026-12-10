@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import errno
 import runpy
+import stat
 import subprocess
 import sys
 import time
 from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 from pydantic import ValidationError
@@ -206,24 +210,25 @@ def test_boot_script_polls_all_devices_until_one_deadline(
         assert len(sleeps) <= 3
         now += seconds
 
-    def wait(device: str) -> int:
-        nonlocal now
-        if device == "/dev/ready":
-            now = max(5.0, now)  # Its hdparm call outlasts the discovery window.
-            return 1
-        return 0
+    def lookup(path: Path) -> SimpleNamespace:
+        if path.name == "missing":
+            raise OSError(errno.EIO, "simulated device error")
+        if now < arrival[path.name]:
+            raise FileNotFoundError
+        return SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=arrival[path.name])
 
-    def start(args: list[str], *, stdout: int) -> Mock:
-        starts.append((now, args))
-        return Mock(wait=lambda: wait(args[-1]))
+    def submit(apply: Any, dev: str, args: list[str]) -> Mock:
+        starts.append((now, ["hdparm", *args, dev]))
+        return Mock(result=Mock(return_value=0))
 
     script = tmp_path / "apply"
     script.write_text(render_boot(cfg, "script"))
-    main = runpy.run_path(str(script))["main"]
+    with patch("concurrent.futures.ThreadPoolExecutor") as executor:
+        executor.return_value.__enter__.return_value.submit.side_effect = submit
+        main = runpy.run_path(str(script))["main"]
     monkeypatch.setattr(time, "monotonic", lambda: now)
     monkeypatch.setattr(time, "sleep", sleep)
-    monkeypatch.setattr(Path, "is_block_device", lambda path: now >= arrival[path.name])
-    monkeypatch.setattr(subprocess, "Popen", start)
+    monkeypatch.setattr(Path, "stat", lookup)
     assert main() == 1
     assert sleeps == [1, 1, 1]
     assert starts == [
@@ -233,21 +238,41 @@ def test_boot_script_polls_all_devices_until_one_deadline(
     assert capsys.readouterr().err.splitlines() == [
         "hdparm-tune: /dev/too-late not found after 3s",
         "hdparm-tune: /dev/missing not found after 3s",
-        "hdparm-tune: hdparm -B 127 -M 128 -S 241 failed for /dev/ready",
     ]
 
 
-def test_boot_script_finishes_when_all_devices_are_ready(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("first_status", [0, 1])
+def test_boot_script_orders_aliases_and_waits_for_slow_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_status: int
+) -> None:
     script = tmp_path / "apply"
-    script.write_text(render_boot(policy(), "script"))
+    cfg = policy()
+    script.write_text(render_boot(cfg, "script"))
+    assert script.read_text().splitlines()[0] == "#!/usr/bin/python3 -I"
     main = runpy.run_path(str(script))["main"]
-    process = Mock()
-    process.wait.return_value = 0
-    monkeypatch.setattr(subprocess, "Popen", Mock(return_value=process))
-    monkeypatch.setattr(Path, "is_block_device", lambda path: True)
+    completed: list[str] = []
+    first, second = (device.device for device in cfg.devices)
+    discovered_second = Event()
+
+    def lookup(path: Path) -> SimpleNamespace:
+        if str(path) == second:
+            discovered_second.set()
+        return SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=42)
+
+    def run(args: list[str], *, stdout: int) -> SimpleNamespace:
+        dev = args[-1]
+        if dev == first:
+            assert discovered_second.wait(timeout=2)
+        else:
+            assert completed == [first]
+        completed.append(dev)
+        return SimpleNamespace(returncode=first_status if dev == first else 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(Path, "stat", lookup)
     monkeypatch.setattr(time, "sleep", lambda seconds: pytest.fail("unexpected wait"))
-    assert main() == 0
-    assert process.wait.call_count == 2
+    assert main() == first_status
+    assert completed == [first, second]
 
 
 def test_boot_script_reports_missing_devices_without_waiting(tmp_path: Path) -> None:

@@ -1,10 +1,13 @@
-#!/usr/bin/python3
+#!/usr/bin/python3 -I
 # Ansible managed
 """Apply disk settings on Ubuntu even when udev skips APM and spindown."""
 
+import stat
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 
 WAIT_SECONDS = 60
@@ -15,37 +18,47 @@ DEVICES = {
 }
 
 
+def apply(dev, args):
+    settings = " ".join(args)
+    try:
+        result = subprocess.run(["hdparm", *args, dev], stdout=subprocess.DEVNULL)
+    except OSError as exc:
+        print(f"hdparm-tune: cannot run hdparm for {dev}: {exc}", file=sys.stderr)
+        return 1
+    if result.returncode:
+        print(f"hdparm-tune: hdparm {settings} failed for {dev}", file=sys.stderr)
+        return 1
+    print(f"hdparm-tune: applied {settings} to {dev}")
+    return 0
+
+
 def main():
     deadline = time.monotonic() + WAIT_SECONDS
     pending = DEVICES.copy()
-    running = {}
-    rc = 0
-    while pending:
-        final_scan = time.monotonic() >= deadline
-        for dev in list(pending):
-            if not Path(dev).is_block_device():
-                continue
-            args = pending.pop(dev)
-            try:
-                running[dev] = subprocess.Popen(["hdparm", *args, dev], stdout=subprocess.DEVNULL)
-            except OSError as exc:
-                print(f"hdparm-tune: cannot run hdparm for {dev}: {exc}", file=sys.stderr)
-                rc = 1
-        if final_scan or not pending:
-            break
-        time.sleep(max(0, min(1, deadline - time.monotonic())))
+    workers = {}
+    calls = []
+    with ExitStack() as stack:
+        while pending:
+            final_scan = time.monotonic() >= deadline
+            for dev in list(pending):
+                try:
+                    node = Path(dev).stat()
+                except OSError:
+                    continue
+                if not stat.S_ISBLK(node.st_mode):
+                    continue
+                # Aliases of the same block device share one ordered queue.
+                if node.st_rdev not in workers:
+                    workers[node.st_rdev] = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+                calls.append(workers[node.st_rdev].submit(apply, dev, pending.pop(dev)))
+            if final_scan or not pending:
+                break
+            time.sleep(max(0, min(1, deadline - time.monotonic())))
 
-    for dev in pending:
-        print(f"hdparm-tune: {dev} not found after {WAIT_SECONDS}s", file=sys.stderr)
-        rc = 1
-    for dev, process in running.items():
-        settings = " ".join(DEVICES[dev])
-        if process.wait():
-            print(f"hdparm-tune: hdparm {settings} failed for {dev}", file=sys.stderr)
-            rc = 1
-        else:
-            print(f"hdparm-tune: applied {settings} to {dev}")
-    return rc
+        for dev in pending:
+            print(f"hdparm-tune: {dev} not found after {WAIT_SECONDS}s", file=sys.stderr)
+
+    return int(bool(pending) or any(call.result() for call in calls))
 
 
 if __name__ == "__main__":
