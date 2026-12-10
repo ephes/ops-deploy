@@ -101,6 +101,11 @@ def _hours(since: Any, now: float) -> float | None:
     return round(max(0.0, now - since) / 3600, 1)
 
 
+def _has_report_epoch(report: Any) -> bool:
+    epoch = report.get("generated_at_epoch") if isinstance(report, dict) else None
+    return type(epoch) is int and -(2**63) <= epoch < 2**63
+
+
 def parse_report(name: str, stdout: bytes) -> dict[str, Any]:
     """The host's report, refused unless it is a dated schema-1 object naming ``name``."""
 
@@ -115,8 +120,7 @@ def parse_report(name: str, stdout: bytes) -> dict[str, Any]:
         raise ValueError(f"unsupported schema_version {report.get('schema_version')!r}")
     if report.get("host") != name:
         raise ValueError(f"report names host {str(report.get('host'))[:64]!r}, expected {name!r}")
-    epoch = report.get("generated_at_epoch")
-    if type(epoch) is not int or not -(2**63) <= epoch < 2**63:
+    if not _has_report_epoch(report):
         raise ValueError("generated_at_epoch must be a signed 64-bit integer in Unix seconds")
     return report
 
@@ -128,6 +132,8 @@ def pull(config: dict[str, Any], previous: dict[str, Any], *, now: float, fetch:
     for target in config["hosts"]:
         name = target["name"]
         before = previous.get(name) if isinstance(previous.get(name), dict) else {}
+        if not _has_report_epoch(before.get("report")):
+            before = {}
         entry: dict[str, Any] = {
             "pull_ok": False,
             "pull_error": None,

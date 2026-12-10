@@ -680,6 +680,27 @@ def test_pull_combines_and_keeps_the_last_good_report() -> None:
     assert heis["report"]["host"] == "heis"
 
 
+def test_failed_pull_discards_an_undated_report_cached_before_upgrade() -> None:
+    old_report = {"schema_version": 1, "host": "heis", "generated_at_epoch": float("nan")}
+    previous = {"heis": {"report": old_report, "last_pull_success_epoch": NOW - 3600}}
+
+    def fetch(config: dict[str, Any], target: dict[str, Any]) -> tuple[int, bytes, bytes]:
+        if target["name"] == "heis":
+            return 255, b"", b"unreachable"
+        return 0, report_for("marina", NOW), b""
+
+    combined = pull.pull(CONFIG, previous, now=NOW, fetch=fetch)
+    json.dumps(combined, allow_nan=False)
+    assert combined["hosts"]["marina"]["pull_ok"] is True
+    heis = combined["hosts"]["heis"]
+    assert heis["pull_ok"] is False
+    assert "unreachable" in heis["pull_error"]
+    assert heis["report"] is None
+    assert heis["report_age_hours"] is None
+    assert heis["last_pull_success_epoch"] is None
+    assert heis["last_pull_success_age_hours"] is None
+
+
 def test_pull_tracks_each_hosts_last_dated_report_across_failure_and_recovery() -> None:
     def run(previous: dict[str, Any], now: float, heis_report: bytes) -> dict[str, Any]:
         def fetch(config: dict[str, Any], target: dict[str, Any]) -> tuple[int, bytes, bytes]:

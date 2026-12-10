@@ -134,7 +134,8 @@ error. Each report must name the configured host, use schema 1 and include
 `generated_at_epoch` as a signed 64-bit integer in Unix seconds. On failure,
 both ages continue from the last successful pull and its report. Until the
 first success, the report and ages are null. A host clock ahead of the
-monitor gives a report age of zero.
+monitor gives a report age of zero. If an older pull cached a report with an
+invalid timestamp, the next pull discards it and its recorded success time.
 
 ### `exposure: ssh`
 
