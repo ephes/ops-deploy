@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import operator
 import os
+import ssl
 import stat
 import subprocess
 import sys
@@ -722,6 +723,9 @@ def test_the_check_must_write_this_nyxmon() -> None:
 # -- tlshd's trust bundle ---------------------------------------------------------------------------
 
 NFS_CA = (Path(__file__).parent / "fixtures/nfs_tls_status/ca.pem").read_text()
+DER = ssl.PEM_cert_to_DER_cert(NFS_CA)
+TRAILING_BYTES = ssl.DER_cert_to_PEM_cert(DER + b"extra")
+TWO_IN_ONE = ssl.DER_cert_to_PEM_cert(DER * 2)
 PUBLIC = NFS_CA * 112
 TRUNCATED = NFS_CA.split("-----END CERTIFICATE-----")[0]
 INVALID = "-----BEGIN CERTIFICATE-----\nTkZTIENB\n-----END CERTIFICATE-----\n"
@@ -754,6 +758,8 @@ def test_tlshd_seeing_the_nfs_ca_passes(tmp_path: Path, bundle: str, count: int)
     ("tlshd", "mainpid", "bound", "problems"),
     [
         (("", ""), "4242", True, ["CA file contains no certificates"]),
+        ((TRAILING_BYTES, TRAILING_BYTES), "4242", True, ["CA file contains invalid PEM certificate data"]),
+        ((TWO_IN_ONE, TWO_IN_ONE), "4242", True, ["CA file contains invalid PEM certificate data"]),
         ((TRUNCATED, TRUNCATED), "4242", True, ["CA file contains invalid PEM certificate data"]),
         ((INVALID, INVALID), "4242", True, ["CA file contains invalid PEM certificate data"]),
         ((NFS_CA + TRUNCATED, NFS_CA + TRUNCATED), "4242", True, ["CA file contains invalid PEM certificate data"]),
@@ -775,6 +781,8 @@ def test_tlshd_seeing_the_nfs_ca_passes(tmp_path: Path, bundle: str, count: int)
     ],
     ids=[
         "empty",
+        "trailing DER bytes",
+        "two certificates in one block",
         "truncated",
         "invalid DER",
         "damaged second",

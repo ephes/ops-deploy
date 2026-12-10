@@ -32,6 +32,7 @@ configuration cannot be read or the report cannot be written.
 from __future__ import annotations
 
 import argparse
+import base64
 import calendar
 import grp
 import json
@@ -172,6 +173,18 @@ def certificate_status(path: str, warn_days: int, now: float) -> dict[str, Any]:
     return {**entry, "ok": not problems, "problems": problems}
 
 
+def _single_der_certificate(der: bytes) -> bool:
+    """OpenSSL can stop after one certificate. Require its DER SEQUENCE to span the payload."""
+
+    if len(der) < 2 or der[0] != 0x30:
+        return False
+    length = der[1]
+    if length < 128:
+        return len(der) == 2 + length
+    size = length - 128
+    return 0 < size < len(der) - 2 and int.from_bytes(der[2 : 2 + size], "big") == len(der) - 2 - size
+
+
 def _check_bundle(data: bytes) -> tuple[int, str]:
     """Count readable PEM certificates, stopping at the first malformed entry."""
 
@@ -191,8 +204,10 @@ def _check_bundle(data: bytes) -> tuple[int, str]:
         block.append(line)
         if line == b"-----END CERTIFICATE-----":
             try:
-                # A bundle-level load can accept just the first readable certificate.
-                context.load_verify_locations(cadata=b"\n".join(block).decode("ascii"))
+                der = base64.b64decode(b"".join(block[1:-1]), validate=True)
+                if not _single_der_certificate(der):
+                    return count, invalid
+                context.load_verify_locations(cadata=der)
             except (ssl.SSLError, ValueError):
                 return count, invalid
             count += 1
