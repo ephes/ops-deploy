@@ -652,6 +652,9 @@ def test_mongodb_monitor_toggle_with_external_policy(enabled: bool) -> None:
 
 def test_mongodb_postrotate_reports_failed_reopen(tmp_path: Path) -> None:
     policy = render_template(CFG, "mongodb-logrotate.j2")
+    # Scheduled logrotate inherits a global create. MongoDB must create its
+    # own replacement or its default rename mode archives an empty file.
+    assert "nocreate" in policy.split()
     hook = policy.split("    postrotate\n", 1)[1].split("    endscript", 1)[0]
     systemctl = tmp_path / "systemctl"
     systemctl.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > calls\nexit 19\n')
@@ -661,6 +664,6 @@ def test_mongodb_postrotate_reports_failed_reopen(tmp_path: Path) -> None:
     assert (tmp_path / "calls").read_text().splitlines() == [
         "kill",
         "--signal=USR1",
-        "--kill-whom=main",
+        "--kill-who=main",
         "mongod.service",
     ]

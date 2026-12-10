@@ -6,8 +6,9 @@
     delaycompress
     missingok
     notifempty
+    nocreate
     sharedscripts
     postrotate
-        systemctl kill --signal=USR1 --kill-whom=main mongod.service
+        systemctl kill --signal=USR1 --kill-who=main mongod.service
     endscript
 }
