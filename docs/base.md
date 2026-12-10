@@ -290,7 +290,7 @@ it. `deploy_echoport_command_guard` is the role's main tasks, in their order:
    Python guard's `--check-policy` accepts it (the role's `validate:`); a refused
    copy is deleted and the deploy fails. A converged host reports no change.
 
-Rollback independence (ops-library `rust/echoport-command-guard/PLAN.md` 6.2):
+Rollback independence (`rust/echoport-command-guard/PLAN.md` 6.2):
 with `impl: python` every Rust step only warns. Unusable Rust inputs (a version
 that is no release version, an install root that is not a plain normalised
 path, `rust_keep_versions` below 1) skip the Rust steps with a warning; a

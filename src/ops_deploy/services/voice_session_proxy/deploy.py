@@ -9,20 +9,24 @@ header passes through.
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path, PurePosixPath
 
 from pydantic import Field, field_validator
 from pyinfra.api import deploy
-from pyinfra.operations import files
+from pyinfra.operations import files, server
 
 from ops_deploy.core.config import BaseServiceConfig, ServiceName, UnixUser
 from ops_deploy.core.templates import render
-from ops_deploy.helpers.checks import wait_port
+from ops_deploy.helpers.checks import mark_read_only, wait_port
 from ops_deploy.helpers.systemd import UNIT_DIR, service_rollout, systemd_unit
 from ops_deploy.services._login_app import port_preflight
 
 TEMPLATE_PACKAGE = "ops_deploy.services.voice_session_proxy"
 ROOT = Path(__file__).parent
+# Longer than the unit's RestartSec=2 plus a start: a script that listens and
+# then exits within this window is seen restarting.
+SETTLE_SECONDS = 5
 
 
 class VoiceSessionProxyConfig(BaseServiceConfig):
@@ -77,3 +81,18 @@ def deploy_voice_session_proxy(cfg: VoiceSessionProxyConfig) -> None:
     # A script that fails at start leaves the unit in its Restart=always loop;
     # the port never opens and the deploy fails here instead of reporting success.
     wait_port(cfg.listen_port, name=f"Wait for {cfg.service_name} on 127.0.0.1:{cfg.listen_port}")
+    # A restart loop can open the port for a moment: the unit must still be
+    # active, without another restart, a few seconds after the port opened.
+    unit_file = shlex.quote(cfg.unit_path.name)
+    stays_active = (
+        f"before=$(systemctl show {unit_file} -p NRestarts --value) && sleep {SETTLE_SECONDS} && "
+        f"systemctl is-active --quiet {unit_file} && "
+        f"after=$(systemctl show {unit_file} -p NRestarts --value) && "
+        f'[ "$before" = "$after" ] || {{ echo "{cfg.service_name} did not stay active" >&2; exit 1; }}'
+    )
+    mark_read_only(
+        server.shell(
+            name=f"Check {cfg.service_name} stays active",
+            commands=[shlex.join(["sh", "-c", stays_active])],
+        )
+    )

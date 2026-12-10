@@ -198,59 +198,35 @@ def test_local_command_deadline_stays_bounded(tmp_path: Path, monkeypatch: pytes
     assert calls[0]["timeout"] == 30
 
 
-def test_generated_ansible_ssh_profile_matches_authorization_transport(
+# The SSH arguments the original Ansible controller passed for the delegated
+# authorization step, frozen from the oracle this test ran until it needed an
+# `ansible` binary (commit 59cdec97): ansible-core's ssh connection plugin with
+# its default ssh_args (`-C -o ControlMaster=auto -o ControlPersist=60s`),
+# `timeout=30` and `control_path=/tmp/ansible-ssh-%%h-%%p-%%r` in ansible.cfg,
+# and `-o BatchMode=yes -o StrictHostKeyChecking=yes` as ssh_common_args
+# (options and host only; the remote command is not compared).
+ANSIBLE_SSH_ARGV = [
+    "-C",
+    "-o", "ControlMaster=auto",
+    "-o", "ControlPersist=60s",
+    "-o", "Port=22",
+    "-o", "KbdInteractiveAuthentication=no",
+    "-o", "PreferredAuthentications=gssapi-with-mic,gssapi-keyex,hostbased,publickey",
+    "-o", "PasswordAuthentication=no",
+    "-o", 'User="operator"',
+    "-o", "ConnectTimeout=30",
+    "-o", "BatchMode=yes",
+    "-o", "StrictHostKeyChecking=yes",
+    "-o", 'ControlPath="/tmp/ansible-ssh-%h-%p-%r"',
+    "relay.example.test",
+]  # fmt: skip
+
+
+def test_authorization_transport_matches_the_original_ansible_ssh_profile(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Generate the original controller profile with real Ansible, no network."""
-    import os
-    import shutil
-    import subprocess
-
-    binary = shutil.which("ansible")
-    if binary is None:
-        pytest.skip("actual Ansible SSH oracle is run explicitly on the paired controller")
-    calls = tmp_path / "ssh-calls"
-    calls.mkdir()
-    stub = tmp_path / "ssh-stub"
-    stub.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json,os,sys,uuid\nfrom pathlib import Path\n"
-        "(Path(os.environ['SSH_CALLS'])/str(uuid.uuid4())).write_text(json.dumps(sys.argv[1:]))\n"
-        "print('owned no-network SSH oracle')\n"
-    )
-    stub.chmod(0o755)
-    inventory = tmp_path / "inventory.yml"
-    inventory.write_text(
-        "all:\n  hosts:\n    relay:\n      ansible_host: relay.example.test\n"
-        "      ansible_user: operator\n      ansible_port: 22\n"
-        "      ansible_ssh_common_args: -o BatchMode=yes -o StrictHostKeyChecking=yes\n"
-    )
-    ansible_cfg = tmp_path / "ansible.cfg"
-    ansible_cfg.write_text(
-        "[defaults]\nhost_key_checking=True\ntimeout=30\n"
-        "[ssh_connection]\npipelining=True\n"
-        "control_path=/tmp/ansible-ssh-%%h-%%p-%%r\n"
-    )
-    env = {
-        **os.environ,
-        "ANSIBLE_CONFIG": str(ansible_cfg),
-        "ANSIBLE_SSH_EXECUTABLE": str(stub),
-        "ANSIBLE_LOCAL_TEMP": str(tmp_path / "ansible-local"),
-        "SSH_CALLS": str(calls),
-    }
-    completed = subprocess.run(
-        [binary, "all", "-i", str(inventory), "-m", "ansible.builtin.raw", "-a", "/usr/bin/true"],
-        env=env,
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert completed.returncode == 0, completed.stdout + completed.stderr
-    generated = [json.loads(p.read_text()) for p in calls.iterdir()]
-    assert generated
-    original_options = options(generated[0])
+    original_options = options(ANSIBLE_SSH_ARGV)
     ns, data = helper(tmp_path / "owner", monkeypatch)
     observed: list[list[str]] = []
     monkeypatch.setitem(
@@ -262,13 +238,14 @@ def test_generated_ansible_ssh_profile_matches_authorization_transport(
         "controlmaster",
         "controlpersist",
         "connecttimeout",
+        "batchmode",
+        "stricthostkeychecking",
     ):
         assert actual_options[name] == original_options[name], name
     # Intentional cache-location correction: preserve the original pattern
     # under an existing owner-private parent rather than the shared /tmp.
     assert Path(actual_options["controlpath"]).name == Path(original_options["controlpath"]).name
     assert Path(actual_options["controlpath"]).parent != Path(original_options["controlpath"]).parent
-    assert "-C" in generated[0]
     assert "-C" in observed[0]
 
 

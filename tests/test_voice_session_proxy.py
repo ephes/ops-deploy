@@ -1,6 +1,7 @@
 import datetime as dt
 import importlib.util
 import json
+import shlex
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -163,6 +164,8 @@ def test_config_rejects_non_loopback_upstream() -> None:
 UNIT = "voice-session-proxy.service"
 PORT_PROBE = "/dev/tcp/127.0.0.1/18790"
 WAIT_OP = "Deploy voice session proxy | Wait for voice-session-proxy on 127.0.0.1:18790"
+ACTIVE_PROBE = "NRestarts"
+ACTIVE_OP = "Deploy voice session proxy | Check voice-session-proxy stays active"
 
 
 def _converged(cfg: VoiceSessionProxyConfig, *, script: str | None = None) -> dict[str, Any]:
@@ -195,8 +198,9 @@ def test_first_deploy_installs_script_and_unit_and_starts_service() -> None:
     assert f"systemctl start {UNIT}" in commands
     # Started by this run: no restart right after the start.
     assert f"systemctl restart {UNIT}" not in commands
-    # The port check runs last, after the service was started.
-    assert PORT_PROBE in commands[-1]
+    # The port check and then the stays-active check run last, after the start.
+    assert PORT_PROBE in commands[-2]
+    assert ACTIVE_PROBE in commands[-1]
     assert Path(cfg.script_path).name == "voice_session_proxy.py"
 
 
@@ -210,12 +214,14 @@ def test_converged_deploy_changes_nothing_and_still_checks_the_port() -> None:
     assert run.mutating_changed_ops == []
     commands = run.executed_commands
     assert not any(command.startswith("systemctl") for command in commands)
-    assert len(commands) == 2
+    assert len(commands) == 3
     assert "ss -Hltnp" in commands[0]
     assert "sport = :18790" in commands[0]
     assert run.op("Deploy voice session proxy | Port preflight tcp/18790").read_only
     assert PORT_PROBE in commands[1]
     assert run.op(WAIT_OP).read_only
+    assert ACTIVE_PROBE in commands[2]
+    assert run.op(ACTIVE_OP).read_only
 
 
 def test_changed_script_restarts_the_running_service_without_daemon_reload() -> None:
@@ -245,7 +251,42 @@ def test_deploy_fails_when_the_port_never_opens() -> None:
 
     assert not run.succeeded
     assert f"systemctl restart {UNIT}" in run.executed_commands
-    assert [op.name for op in run.ops if not op.succeeded] == [WAIT_OP]
+    # The deploy stops at the port check; the stays-active check never runs.
+    assert [op.name for op in run.ops if not op.succeeded] == [WAIT_OP, ACTIVE_OP]
+    assert not any(ACTIVE_PROBE in command for command in run.executed_commands)
+
+
+def test_deploy_fails_when_the_unit_restarts_after_the_port_opened() -> None:
+    cfg = VoiceSessionProxyConfig()
+    responses = {
+        ACTIVE_PROBE: {"success": False, "stderr": "voice-session-proxy did not stay active"},
+        **_converged(cfg, script="# proxy that exits after listening\n"),
+    }
+
+    run = run_deploy_fake(deploy_voice_session_proxy, cfg, responses=responses, host_data=HOST_DATA)
+
+    assert not run.succeeded
+    commands = run.executed_commands
+    assert commands.index(f"systemctl restart {UNIT}") < next(
+        index for index, command in enumerate(commands) if PORT_PROBE in command
+    )
+    assert [op.name for op in run.ops if not op.succeeded] == [ACTIVE_OP]
+
+
+def test_stays_active_check_compares_restart_counts_around_a_settle_window() -> None:
+    cfg = VoiceSessionProxyConfig()
+
+    run = run_deploy_fake(deploy_voice_session_proxy, cfg, responses=_converged(cfg), host_data=HOST_DATA)
+
+    check = run.executed_commands[-1]
+    assert check.startswith("sh -c ")
+    script = shlex.split(check)[2]
+    assert script == (
+        f"before=$(systemctl show {UNIT} -p NRestarts --value) && sleep 5 && "
+        f"systemctl is-active --quiet {UNIT} && "
+        f"after=$(systemctl show {UNIT} -p NRestarts --value) && "
+        '[ "$before" = "$after" ] || { echo "voice-session-proxy did not stay active" >&2; exit 1; }'
+    )
 
 
 def test_foreign_listener_on_the_port_stops_the_deploy_before_any_change() -> None:

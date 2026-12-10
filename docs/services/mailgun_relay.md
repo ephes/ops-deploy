@@ -75,6 +75,7 @@ Versions are operator pins; this service never chooses the newest release.
 | `bind_host`, `bind_port`, `public_host` | `127.0.0.1`, 8085, `mailgun.home.xn--wersdrfer-47a.de` |
 | `smtp_host`, `smtp_port`, `smtp_starttls`, `smtp_timeout_s` | `smtp.home.xn--wersdrfer-47a.de`, 587, true, 30 |
 | `smtp_max_concurrency`, `smtp_ca_file` | unset: application defaults (8 concurrent submissions, system CA trust); optional explicit CA bundle for owned sinks/private PKI |
+| `rate_limit_token_per_minute`, `rate_limit_global_per_minute` | unset: nothing is rendered and the Rust relay keeps its limits off. An integer from 1 to 4294967295 renders `MAILGUN_RELAY_RATE_LIMIT_TOKEN_PER_MINUTE` or `MAILGUN_RELAY_RATE_LIMIT_GLOBAL_PER_MINUTE` into the env file (requests per minute per token label, and over all tokens; mailgun-relay `docs/security.md`, T11). The Python rollback ignores both. ops-control maps every config field, so the inventory variables `mailgun_relay_rate_limit_token_per_minute` and `mailgun_relay_rate_limit_global_per_minute` set them once its ops-deploy pin includes them; the values are an owner decision |
 | `max_body_bytes`, `max_attachments`, `max_attachment_bytes` | 26214400, 10, 10485760 |
 | `max_recipients`, `max_header_value_length`, `log_level` | 100, 998, INFO |
 | `healthcheck_enabled`, `healthcheck_retries`, `healthcheck_delay_seconds`, `healthcheck_timeout_seconds`, `healthcheck_url` | true, 20, 1, 5, derived bind `/health` URL |

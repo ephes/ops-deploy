@@ -16,13 +16,29 @@
   preferences and private-file join failure, and for Sanoid, SMART, ZED and
   Postfix relay configuration and restart handling.
 
+- mailgun_relay: two optional config fields, `rate_limit_token_per_minute`
+  and `rate_limit_global_per_minute` (1 to 4294967295), render the Rust
+  relay's `MAILGUN_RELAY_RATE_LIMIT_TOKEN_PER_MINUTE` and
+  `MAILGUN_RELAY_RATE_LIMIT_GLOBAL_PER_MINUTE`. Unset (the default) renders
+  nothing, so the env file stays byte-identical and the limits stay off;
+  the values are an owner decision (docs/services/mailgun_relay.md).
+
+- tests: the macOS SSH tunnel's authorization transport is compared with the
+  original Ansible SSH arguments frozen as literals; the oracle test no
+  longer needs an `ansible` binary and so no longer always skips.
+
+- docs: `docs/base.md` points to `rust/echoport-command-guard/PLAN.md` in
+  this repository instead of ops-library.
+
 - voice_session_proxy: the deploy refuses a foreign listener on the
   proxy's port before any change (`port_preflight`), uses `service_rollout`
   (daemon-reload only on a unit change, no restart right after a start) and
   then waits for the port with `wait_port`. A script that fails at start now fails
   the deploy instead of reporting success while the unit sits in its
-  `Restart=always` loop (docs/services/voice_session_proxy.md, "Deploy
-  route"). Operation names change; the files written are unchanged.
+  `Restart=always` loop. Because such a loop can open the port for a moment,
+  the deploy then checks that the unit stays active for 5 s without another
+  restart (`NRestarts` unchanged) (docs/services/voice_session_proxy.md,
+  "Deploy route"). Operation names change; the files written are unchanged.
 
 - fastdeploy: `secret_key` must be at least 32 characters from
   `A-Z a-z 0-9 . _ ~ + / = -` (base64 and URL-safe tokens); anything else is

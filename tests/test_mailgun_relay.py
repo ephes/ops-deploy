@@ -70,6 +70,9 @@ def config(**changes: Any) -> MailgunRelayConfig:
         {"rust_install_root": "/opt/apps/mailgun-relay/site/releases"},
         {"rust_release_url": urlunsplit(("https", "user:pass@example.test", "/file", "", ""))},
         {"ingress_backend_url": "http://127.0.0.1:8085\nunsafe"},
+        {"rate_limit_token_per_minute": 0},
+        {"rate_limit_global_per_minute": 2**32},
+        {"rate_limit_token_per_minute": "60"},
     ],
 )
 def test_invalid_config_refused(change: dict[str, Any]) -> None:
@@ -122,6 +125,44 @@ def test_role_defaults_and_templates() -> None:
     assert "basicAuth" not in route
     assert "stsPreload" not in route
     assert "maxRequestBodyBytes: 26214400" in route
+
+
+# The env file as rendered before the rate limit fields existed (fixture values only).
+DEFAULT_ENV = (
+    "# Managed by Ansible (mailgun_relay_deploy role). Do not edit manually.\n"
+    "# Non-secret runtime configuration for the FastAPI service.\n"
+    "MAILGUN_RELAY_BIND_HOST=127.0.0.1\n"
+    "MAILGUN_RELAY_BIND_PORT=8085\n"
+    "MAILGUN_RELAY_PUBLIC_HOST=mailgun.home.xn--wersdrfer-47a.de\n"
+    "MAILGUN_RELAY_SECRETS_PATH=/etc/mailgun-relay/secrets.yml\n"
+    "MAILGUN_RELAY_SMTP_HOST=smtp.home.xn--wersdrfer-47a.de\n"
+    "MAILGUN_RELAY_SMTP_PORT=587\n"
+    "MAILGUN_RELAY_SMTP_STARTTLS=true\n"
+    "MAILGUN_RELAY_SMTP_TIMEOUT_S=30\n"
+    "MAILGUN_RELAY_ENVELOPE_SENDER=fixture@example.test\n"
+    "MAILGUN_RELAY_MAX_BODY_BYTES=26214400\n"
+    "MAILGUN_RELAY_MAX_ATTACHMENTS=10\n"
+    "MAILGUN_RELAY_MAX_ATTACHMENT_BYTES=10485760\n"
+    "MAILGUN_RELAY_MAX_RECIPIENTS=100\n"
+    "MAILGUN_RELAY_MAX_HEADER_VALUE_LENGTH=998\n"
+    "MAILGUN_RELAY_LOG_LEVEL=INFO\n"
+)
+
+
+def test_rate_limits_unset_leave_the_env_byte_identical_and_set_add_two_lines() -> None:
+    inputs = validate_secrets(values())
+    assert render_role("mailgun-relay.env.j2", config(), inputs) == DEFAULT_ENV
+
+    limited = render_role(
+        "mailgun-relay.env.j2",
+        config(rate_limit_token_per_minute=30, rate_limit_global_per_minute=2**32 - 1),
+        inputs,
+    )
+    assert limited == DEFAULT_ENV + (
+        "MAILGUN_RELAY_RATE_LIMIT_TOKEN_PER_MINUTE=30\nMAILGUN_RELAY_RATE_LIMIT_GLOBAL_PER_MINUTE=4294967295\n"
+    )
+    only_global = render_role("mailgun-relay.env.j2", config(rate_limit_global_per_minute=120), inputs)
+    assert only_global == DEFAULT_ENV + "MAILGUN_RELAY_RATE_LIMIT_GLOBAL_PER_MINUTE=120\n"
 
 
 @pytest.mark.parametrize(

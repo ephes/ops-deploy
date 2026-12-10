@@ -98,6 +98,8 @@ def role_vars(cfg: MailgunRelayConfig, secret_values: dict[str, Any] | None = No
         secrets_path=str(cfg.policy_path),
         rust_binary=str(cfg.binary),
         smtp_max_concurrency=cfg.smtp_max_concurrency or "",
+        rate_limit_token_per_minute=cfg.rate_limit_token_per_minute or "",
+        rate_limit_global_per_minute=cfg.rate_limit_global_per_minute or "",
     )
     if secret_values is not None:
         values.update(secret_values)

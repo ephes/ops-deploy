@@ -14,6 +14,8 @@ from ops_deploy.core.config import BaseServiceConfig, ServiceName, UnixUser
 from ops_deploy.services.metrics_endpoint.common import PlainPath
 
 Positive = Annotated[StrictInt, Field(ge=1)]
+# Requests per minute; the Rust relay reads them as u32 (docs/security.md T11).
+RatePerMinute = Annotated[StrictInt, Field(ge=1, le=2**32 - 1)]
 Port = Annotated[StrictInt, Field(ge=1, le=65535)]
 Host = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9.:-]*$")]
 VERSION = r"^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?$"
@@ -82,6 +84,10 @@ class MailgunRelayConfig(BaseServiceConfig):
     smtp_starttls: bool = True
     smtp_timeout_s: Positive = 30
     smtp_max_concurrency: Positive | None = None
+    # Rust relay request rate limits; unset renders nothing (the relay's
+    # default 0, off). The Python rollback ignores them.
+    rate_limit_token_per_minute: RatePerMinute | None = None
+    rate_limit_global_per_minute: RatePerMinute | None = None
     # Application-supported optional trust override; absent in the legacy role.
     smtp_ca_file: PlainPath | None = None
     max_body_bytes: Positive = 26214400

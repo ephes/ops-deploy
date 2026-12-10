@@ -105,14 +105,17 @@ and the rollback.
 
 A script that fails at start never opens the port while systemd restarts
 the unit every 2 s, so the deploy fails at the port check; the journal
-(`journalctl -u voice-session-proxy`) shows why. The check proves only that
-the port opened once: a script that listens and fails later, or only on a
-request, still gives a successful deploy, and so does another process that
-takes the port between the preflight and the port check. It does not contact
-the gateway.
+(`journalctl -u voice-session-proxy`) shows why. A restart loop can open the
+port for a moment, so after the port check the deploy also checks that the
+unit stays active: it reads the unit's `NRestarts`, waits 5 s (longer than
+`RestartSec=2` plus a start), and fails unless `systemctl is-active` reports
+the unit active and `NRestarts` is unchanged. A script that fails later than
+that, or only on a request, still gives a successful deploy, and so does
+another process that takes the port between the preflight and the port
+check. The checks do not contact the gateway.
 
 Tests: `tests/test_voice_session_proxy.py` (the day rollover, the request
 rewrite, a proxied and streamed request against a local upstream, the
 loopback check of `upstream_url`, and the rollout: first deploy, converged
-rerun, restart after a script change, the failed port check and a foreign
-listener).
+rerun, restart after a script change, the failed port check, a unit that
+restarts after the port opened, and a foreign listener).
