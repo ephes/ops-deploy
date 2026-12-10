@@ -385,6 +385,8 @@ real loaded ZFS2.2.2 with a file-vdev pool. Tests cover configuration, native pa
 accounts, synthetic loopback SMB access/masks and interrupted rollouts. ARM fixture
 results do not attest physical SATA/APM behavior or production AMD64/share state.
 Inventory deployment and protection receipts are separate operator gates.
-The hdparm boot unit is covered by golden renders (first recorded from the role's
-own render), fake-host
-rollouts and a local run of its script with a stub `hdparm`; no fixture boots it.
+The hdparm boot unit is covered by golden renders, fake-host rollouts and
+in-process runs of its script with simulated device nodes, clock and `hdparm`
+calls (discovery window, late and missing disks, aliases, slow calls), plus a
+subprocess run with only missing devices; no fixture boots it or calls a real
+`hdparm`.
