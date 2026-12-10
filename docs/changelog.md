@@ -6,7 +6,8 @@
   or yields no usable domains. Activation now waits for Unbound to restart
   with the complete list. An unchanged list leaves an active resolver running.
   Failed activation restores the previous file
-  and reports a failed update even when Unbound recovers.
+  and reports a failed update even when Unbound recovers. Interrupted activation
+  is rolled back before the next download.
 
 - voxhelm: `voxhelm_cohere_enabled` (default `false`) installs the `cohere`
   extra, downloads Cohere Transcribe 2 (`mlx-community/cohere-transcribe-2.0-bf16`,

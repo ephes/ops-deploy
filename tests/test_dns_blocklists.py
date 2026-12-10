@@ -23,7 +23,7 @@ def update(tmp_path: Path) -> Update:
     commands = tmp_path / "bin"
     commands.mkdir()
     for name, body in {
-        "curl": 'set -eu\ncp "${2##*/}" "$4"',
+        "curl": 'set -eu\necho download >> downloads\ncp "${2##*/}" "$4"',
         "chown": 'test "$1" = unbound:unbound',
         "systemctl": (
             'set -eu\nif [ "$1" = is-active ]; then\n'
@@ -140,23 +140,19 @@ def test_repeat_with_identical_list(tmp_path: Path, update: Update, mode: str) -
         assert calls == ["restart", "restart"]
 
 
-@pytest.mark.parametrize("mode", ["ok", "recover"])
-def test_retry_interrupted_activation(tmp_path: Path, update: Update, mode: str) -> None:
-    config = DnsConfig(blocklists=(), custom_blocked_domains=RULES)
+@pytest.mark.parametrize("mode", ["recover", "fail"])
+def test_recover_before_fetching_after_interruption(tmp_path: Path, update: Update, mode: str) -> None:
     state = tmp_path / "state"
-    # Installed candidate, running resolver still using OLD, no readiness acknowledgement.
-    candidate = b'local-zone: "custom.example" always_nxdomain\n'
-    (state / "blocklist.conf").write_bytes(candidate)
+    (state / "blocklist.conf").write_bytes(b"invalid candidate")
     (state / "blocklist.conf.backup").write_bytes(OLD)
     pending = state / "blocklist.activation-pending"
     pending.touch()
-    result = update(config, mode)
-    assert (tmp_path / "seen-1").read_bytes() == candidate
+    (tmp_path / "hosts").unlink()
+    result = update(DnsConfig(blocklists=URLS), mode)
+    assert result.returncode != 0
+    assert "interrupted" in result.stderr
+    assert not (tmp_path / "downloads").exists()
+    assert (tmp_path / "calls").read_text().splitlines() == ["restart"]
+    assert (state / "blocklist.conf").read_bytes() == (tmp_path / "seen-1").read_bytes() == OLD
     assert (state / "blocklist.conf.backup").read_bytes() == OLD
-    assert not pending.exists()
-    if mode == "ok":
-        assert result.returncode == 0
-        assert (state / "blocklist.conf").read_bytes() == candidate
-    else:
-        assert result.returncode != 0
-        assert (state / "blocklist.conf").read_bytes() == (tmp_path / "seen-2").read_bytes() == OLD
+    assert pending.exists() == (mode == "fail")

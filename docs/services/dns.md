@@ -92,7 +92,9 @@ reload acknowledges only delivery of SIGHUP. If startup fails, it copies the bac
 into place and tries to restart Unbound with the restored list. On a first
 installation with no previous file it removes the candidate. A pending
 activation marker, written before replacement, preserves the rollback point
-across interrupted runs. A retry waits for startup even if the bytes match. The unit stays
+across interrupted runs. The next invocation rolls back before fetching any feeds, since DNS may be
+unavailable. It reports failure so the interruption is visible. Run the unit
+again after recovery to fetch a fresh list. The unit stays
 failed even after successful recovery. Check
 `journalctl -u unbound-blocklist.service -u unbound.service` for activation
 and recovery errors.

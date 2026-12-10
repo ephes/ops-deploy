@@ -16,6 +16,27 @@ trap 'rm -rf -- "${workdir}"' EXIT
 BLOCKLIST_TEMP="${workdir}/candidate"
 SOURCE_TEMP="${workdir}/source"
 
+rollback() {
+    if [ -f "${BLOCKLIST_BACKUP}" ]; then
+        cp -p "${BLOCKLIST_BACKUP}" "${workdir}/previous"
+        mv "${workdir}/previous" "${BLOCKLIST_FILE}"
+        if systemctl restart unbound; then
+            rm -f "${PENDING}"
+        else
+            echo "ERROR: Unbound restart with the restored blocklist failed" >&2
+        fi
+    else
+        rm -f "${BLOCKLIST_FILE}" "${PENDING}"
+    fi
+}
+
+# The feed hostnames may require this resolver. Recover before any download.
+if [ -e "${PENDING}" ]; then
+    echo "ERROR: Recovering interrupted blocklist activation; retry the update after recovery" >&2
+    rollback
+    exit 1
+fi
+
 append_domains_from_url() {
     local url="$1"
     local label="$2"
@@ -88,24 +109,20 @@ if [ ! -s "${BLOCKLIST_TEMP}" ]; then
     exit 1
 fi
 
-if [ ! -e "${PENDING}" ] && cmp -s "${BLOCKLIST_TEMP}" "${BLOCKLIST_FILE}" && systemctl is-active --quiet unbound; then
+if cmp -s "${BLOCKLIST_TEMP}" "${BLOCKLIST_FILE}" && systemctl is-active --quiet unbound; then
     echo "Blocklist unchanged and Unbound is active"
     exit 0
 fi
 
 chown unbound:unbound "${BLOCKLIST_TEMP}"
 chmod 644 "${BLOCKLIST_TEMP}"
-# Retain the same rollback point across interruptions, including during recovery.
-if [ ! -e "${PENDING}" ]; then
-    if [ -f "${BLOCKLIST_FILE}" ]; then
-        cp -p "${BLOCKLIST_FILE}" "${workdir}/previous"
-        mv "${workdir}/previous" "${BLOCKLIST_BACKUP}"
-    else
-        rm -f "${BLOCKLIST_BACKUP}"
-    fi
-    touch "${PENDING}"
+if [ -f "${BLOCKLIST_FILE}" ]; then
+    cp -p "${BLOCKLIST_FILE}" "${workdir}/previous"
+    mv "${workdir}/previous" "${BLOCKLIST_BACKUP}"
+else
+    rm -f "${BLOCKLIST_BACKUP}"
 fi
-
+touch "${PENDING}"
 mv "${BLOCKLIST_TEMP}" "${BLOCKLIST_FILE}"
 # The packaged Type=notify unit acknowledges startup; its reload only sends SIGHUP.
 if systemctl restart unbound; then
@@ -115,15 +132,5 @@ if systemctl restart unbound; then
 fi
 
 echo "ERROR: Unbound failed to activate the new blocklist; rolling back" >&2
-if [ -f "${BLOCKLIST_BACKUP}" ]; then
-    cp -p "${BLOCKLIST_BACKUP}" "${workdir}/previous"
-    mv "${workdir}/previous" "${BLOCKLIST_FILE}"
-    if systemctl restart unbound; then
-        rm -f "${PENDING}"
-    else
-        echo "ERROR: Unbound restart with the restored blocklist failed" >&2
-    fi
-else
-    rm -f "${BLOCKLIST_FILE}" "${PENDING}"
-fi
+rollback
 exit 1
