@@ -605,31 +605,55 @@ def test_host_package_admission_uses_exact_status_and_full_version(
     assert calls[-1][0] == "dpkg-query"
 
 
-def _monitor(tmp_path: Path, size: int | None, *, open_target: str, reopens: bool, rotate_exit: int = 0) -> int:
-    """Run the rendered daily monitor against a fake mongod (its /proc fd), systemctl and logrotate."""
+def _monitor(
+    tmp_path: Path,
+    size: int | None,
+    *,
+    open_targets: tuple[str, ...],
+    on_kill: str,
+    show: str = "cat pid",
+    rotate_exit: int = 0,
+    linked_dir: bool = False,
+) -> int:
+    """Run the rendered daily monitor against a fake mongod (its /proc fds), systemctl and logrotate.
+
+    In ``open_targets`` and ``on_kill`` LOG is the log as the kernel reports it (the resolved
+    path) and FD mongod's first descriptor; ``on_kill`` is what the fake ``systemctl kill`` runs.
+    ``linked_dir`` puts the log directory behind a symlink.
+    """
 
     cfg = CFG.model_copy(update={"mongodb_log_max_size_mb": 1})
-    log = tmp_path / "mongod.log"
+    log_dir = tmp_path
+    if linked_dir:
+        (tmp_path / "volume").mkdir(exist_ok=True)
+        log_dir = tmp_path / "logs"
+        log_dir.symlink_to(tmp_path / "volume")
+    log = log_dir / "mongod.log"
+    resolved = os.path.realpath(log)
     if size is not None:
         with log.open("wb") as stream:
             stream.truncate(size)
+    (tmp_path / "pid").write_text("4242\n")
     fd = tmp_path / "proc" / "4242" / "fd"
     fd.mkdir(parents=True)
-    (fd / "3").symlink_to(open_target.replace("LOG", str(log)))
-    reopen = f'ln -sfn "{log}" "{fd}/3"' if reopens else ":"
+    for number, target in enumerate(open_targets, start=3):
+        (fd / str(number)).symlink_to(target.replace("LOG", resolved))
+    on_kill = on_kill.replace("LOG", shlex.quote(resolved)).replace("FD", shlex.quote(str(fd / "3")))
     for tool, body in {
-        "stat": 'test "$1" = -c%s && wc -c < "$2"',
+        # The two GNU stat forms the monitor uses, on top of BSD or GNU stat.
+        "stat": 'case $1 in -c%s) wc -c < "$2" ;; *) /usr/bin/stat -L -f %d:%i "$4" 2>/dev/null'
+        ' || /usr/bin/stat -L -c %d:%i "$4" ;; esac',
         "logger": "cat >> messages",
         "sleep": ":",
-        "systemctl": f'printf "%s\\n" "$*" >> systemctl.log\ncase $1 in show) echo 4242 ;; kill) {reopen} ;; esac',
+        "systemctl": f'printf "%s\\n" "$*" >> systemctl.log\ncase $1 in show) {show} ;; kill) {on_kill} ;; esac',
         "logrotate": f'printf "%s\\n" "$@" >> calls\nexit {rotate_exit}',
     }.items():
         path = tmp_path / tool
         path.write_text(f"#!/bin/sh\n{body}\n")
         path.chmod(0o755)
-    script = render_template(cfg, "mongodb-log-check.sh.j2")
     script = (
-        script.replace("/var/log/mongodb/mongod.log", str(log))
+        render_template(cfg, "mongodb-log-check.sh.j2")
+        .replace("/var/log/mongodb/mongod.log", str(log))
         .replace('PROC="/proc"', f'PROC="{tmp_path / "proc"}"')
         .replace("/usr/sbin/logrotate", "./logrotate")
     )
@@ -637,12 +661,15 @@ def _monitor(tmp_path: Path, size: int | None, *, open_target: str, reopens: boo
     return subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, timeout=5).returncode
 
 
+REOPEN = ": >> LOG; ln -sfn LOG FD"
+
+
 @pytest.mark.parametrize(("offset", "exit_code"), [(-1, 0), (0, 0), (1, 0), (1, 17)])
 def test_mongodb_log_monitor(tmp_path: Path, offset: int, exit_code: int) -> None:
     cfg = CFG.model_copy(update={"mongodb_log_max_size_mb": 1})
     assert "    maxsize 1M" in render_template(cfg, "mongodb-logrotate.j2").splitlines()
 
-    returncode = _monitor(tmp_path, 1024 * 1024 + offset, open_target="LOG", reopens=True, rotate_exit=exit_code)
+    returncode = _monitor(tmp_path, 1024 * 1024 + offset, open_targets=("LOG",), on_kill=REOPEN, rotate_exit=exit_code)
 
     assert returncode == exit_code
     calls = tmp_path / "calls"
@@ -653,25 +680,54 @@ def test_mongodb_log_monitor(tmp_path: Path, offset: int, exit_code: int) -> Non
     assert "kill" not in (tmp_path / "systemctl.log").read_text()
 
 
+def test_mongodb_log_monitor_matches_the_log_by_identity(tmp_path: Path) -> None:
+    """Behind a directory symlink /proc shows the resolved path; device and inode still match."""
+
+    (tmp_path / "volume").mkdir()
+    (tmp_path / "volume" / "mongod.log.1").write_text("")
+
+    returncode = _monitor(tmp_path, 10, open_targets=("LOG", "LOG.1"), on_kill=REOPEN, linked_dir=True)
+
+    assert returncode == 0
+    assert "kill" not in (tmp_path / "systemctl.log").read_text()
+
+
 # 2026-12-08 on macmini: the old hook signalled nothing, mongod kept writing the
 # renamed mongod.log.1 and logrotate left the new empty mongod.log alone.
 @pytest.mark.parametrize("size", [0, None, 10])
-def test_mongodb_log_monitor_reopens_a_stranded_log(tmp_path: Path, size: int | None) -> None:
-    returncode = _monitor(tmp_path, size, open_target="LOG.1", reopens=True)
+@pytest.mark.parametrize("target", ["LOG.1", "LOG.1 (deleted)", "LOG (deleted)"])
+def test_mongodb_log_monitor_reopens_a_stranded_log(tmp_path: Path, size: int | None, target: str) -> None:
+    returncode = _monitor(tmp_path, size, open_targets=(target,), on_kill=REOPEN)
 
     assert returncode == 0
     assert "kill --signal=USR1 --kill-who=main mongod.service" in (tmp_path / "systemctl.log").read_text()
-    # An empty leftover is removed so mongod creates the file instead of renaming it.
-    assert (tmp_path / "mongod.log").exists() is (size == 10)
+    if size is not None:
+        assert (tmp_path / "mongod.log").stat().st_size == size  # never deleted or truncated
     assert not (tmp_path / "calls").exists()
 
 
-def test_mongodb_log_monitor_fails_when_mongod_does_not_reopen(tmp_path: Path) -> None:
-    returncode = _monitor(tmp_path, 0, open_target="LOG (deleted)", reopens=False)
+@pytest.mark.parametrize(
+    ("on_kill", "state"), [(":", "stranded"), ("echo 0 > pid", "stopped")], ids=["ignored", "mongod exits"]
+)
+def test_mongodb_log_monitor_fails_when_mongod_does_not_reopen(tmp_path: Path, on_kill: str, state: str) -> None:
+    returncode = _monitor(tmp_path, 0, open_targets=("LOG.1",), on_kill=on_kill)
 
     assert returncode == 1
-    assert "did not reopen" in (tmp_path / "messages").read_text()
-    assert not (tmp_path / "calls").exists()
+    assert f"did not reopen {tmp_path / 'mongod.log'} ({state})" in (tmp_path / "messages").read_text()
+    assert (tmp_path / "mongod.log").exists()
+
+
+@pytest.mark.parametrize(
+    ("open_target", "show"),
+    [("/dev/null", "cat pid"), ("LOG.1", "echo 0"), ("LOG.1", "exit 1"), ("LOG.1", "echo ''")],
+    ids=["starting without a log", "stopped", "systemctl fails", "no MainPID"],
+)
+def test_mongodb_log_monitor_signals_only_on_a_stranded_log(tmp_path: Path, open_target: str, show: str) -> None:
+    returncode = _monitor(tmp_path, 0, open_targets=(open_target,), on_kill=REOPEN, show=show)
+
+    assert returncode == (1 if show in {"exit 1", "echo ''"} else 0)
+    assert "kill" not in (tmp_path / "systemctl.log").read_text()
+    assert (tmp_path / "mongod.log").exists()
 
 
 @pytest.mark.parametrize("enabled", [False, True])

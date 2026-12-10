@@ -5,32 +5,54 @@ LOG_FILE="/var/log/mongodb/mongod.log"
 PROC="/proc"
 MAX_SIZE=$((500 * 1024 * 1024))
 
-# True when mongod is stopped or its main process has LOG_FILE itself open.
-log_is_open() {
-  local pid fd
-  pid=$(systemctl show -p MainPID --value mongod.service)
-  [[ "${pid}" != 0 ]] || return 0
+# How mongod's main process holds its log: "open" (LOG_FILE itself, by device
+# and inode), "stranded" (only a renamed or deleted mongod.log), "none" (no log
+# descriptor, e.g. while starting) or "stopped". Exits when it cannot tell.
+log_state() {
+  local pid fd target want state=none
+  pid=$(systemctl show -p MainPID --value mongod.service) || exit 1
+  if ! [[ "${pid}" =~ ^[0-9]+$ ]]; then
+    echo "unexpected MainPID of mongod.service: ${pid}" >&2
+    exit 1
+  fi
+  if [[ "${pid}" == 0 ]]; then
+    echo stopped
+    return
+  fi
+  if ! [[ -d "${PROC}/${pid}/fd" ]]; then
+    echo "cannot inspect the descriptors of mongod (PID ${pid})" >&2
+    exit 1
+  fi
+  want=$(stat -L -c %d:%i "${LOG_FILE}" 2>/dev/null) || want=""
   for fd in "${PROC}/${pid}"/fd/*; do
-    [[ "$(readlink "${fd}" 2>/dev/null)" == "${LOG_FILE}" ]] && return 0
+    target=$(readlink "${fd}" 2>/dev/null) || continue
+    if [[ -n "${want}" && "$(stat -L -c %d:%i "${fd}" 2>/dev/null || true)" == "${want}" ]]; then
+      echo open
+      return
+    fi
+    case "${target}" in
+      */mongod.log.* | */"mongod.log (deleted)") state=stranded ;;
+    esac
   done
-  return 1
+  echo "${state}"
 }
 
-# A rotation whose reopen signal never reached mongod leaves it writing to the
-# renamed file, which no later rotation touches: reopen and verify.
-if ! log_is_open; then
+# A rotation whose reopen signal never reached mongod leaves it writing the
+# renamed file, which no later rotation touches: reopen and verify. MongoDB
+# renames a leftover mongod.log itself, so nothing is deleted here.
+state=$(log_state)
+if [[ "${state}" == stranded ]]; then
   echo "mongod does not write ${LOG_FILE}; reopening it" | logger -t mongodb-log-check
-  # mongod would only rename an empty leftover; without it, it creates the file.
-  if [[ -f "${LOG_FILE}" && ! -s "${LOG_FILE}" ]]; then
-    rm -f -- "${LOG_FILE}"
-  fi
   systemctl kill --signal=USR1 --kill-who=main mongod.service
   for _ in 1 2 3 4 5; do
-    log_is_open && break
     sleep 1
+    state=$(log_state)
+    if [[ "${state}" == open ]]; then
+      break
+    fi
   done
-  if ! log_is_open; then
-    echo "mongod did not reopen ${LOG_FILE}" | logger -t mongodb-log-check
+  if [[ "${state}" != open ]]; then
+    echo "mongod did not reopen ${LOG_FILE} (${state})" | logger -t mongodb-log-check
     exit 1
   fi
 fi

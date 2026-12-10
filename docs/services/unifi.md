@@ -343,13 +343,17 @@ other rules. Traefik uses its watched dynamic route and is not restarted.
 | `mongodb_log_max_size_mb` | `500` | threshold in MiB for the monitor and the managed policy’s `maxsize` |
 | `healthcheck_timeout` | `120` | total readiness deadline in seconds; each request is bounded by the remaining time |
 
-The monitor first checks that the main process of `mongod.service` has
-`/var/log/mongodb/mongod.log` itself open. A rotation whose reopen signal
-never reached MongoDB leaves it writing the renamed `mongod.log.1`, which no
-later rotation touches (seen on macmini from 2026-12-08 under the old
-pid-file hook). The monitor then removes an empty leftover `mongod.log`,
-signals MongoDB to reopen its log and fails when it still has not done so
-after five seconds. It forces rotation once the log exceeds the threshold and
+The monitor first checks which log the main process of `mongod.service` holds
+open (by device and inode, so a symlinked log directory still matches). A
+rotation whose reopen signal never reached MongoDB leaves it writing the
+renamed `mongod.log.1`, which no later rotation touches (seen on macmini from
+2026-12-08 under the old pid-file hook). Only when a descriptor points to such
+a renamed or deleted `mongod.log` and none to the log itself does the monitor
+signal MongoDB to reopen its log. It deletes nothing (MongoDB renames a
+leftover `mongod.log` itself) and fails when the log is still not open after
+five seconds or mongod stopped meanwhile. A stopped or starting mongod without
+a log descriptor is left alone; a MainPID or descriptor table it cannot read
+fails the run before any signal. It forces rotation once the log exceeds the threshold and
 returns logrotate’s exit status to cron. The managed policy signals the main
 process of `mongod.service` to reopen its log and reports a failed signal
 through logrotate. Its `nocreate` directive overrides the global scheduled
