@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- fastdeploy: `secret_key` must be at least 32 characters from
+  `A-Z a-z 0-9 . _ ~ + / = -` (base64 and URL-safe tokens); anything else is
+  refused before any operation, without printing it. The key is unquoted in
+  `.env`, where systemd and the rollout check read whitespace, quotes, `#` and
+  `$` differently. FastDeploy refuses to start with a key under 32 bytes
+  since its upgrade from `0378583`, so `just pyinfra-check fastdeploy` now
+  fails instead of the service after the restart (docs/services/fastdeploy.md,
+  "Secrets"). The refusal of multi-line values now names the keys, and the
+  FastDeploy smoke deploy uses a key of allowed characters.
+
 - docs: `docs/services/voice_session_proxy.md` documents the voice session
   proxy (running on macmini since `f042f3d`): purpose, configuration
   defaults, the files it writes, unit hardening and the ops-control deploy

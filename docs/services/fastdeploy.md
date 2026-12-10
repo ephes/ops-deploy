@@ -21,7 +21,7 @@ ops-control registers it with secrets from two SOPS files (see its
 
 | Key | Required | Used for |
 |---|---|---|
-| `secret_key` | yes | `.env` (`SECRET_KEY`, signs tokens) |
+| `secret_key` | yes | `.env` (`SECRET_KEY`, signs tokens); at least 32 characters, only `A-Z a-z 0-9 . _ ~ + / = -` (FastDeploy refuses to start with a key under 32 bytes; the key is unquoted in `.env`, which systemd and the rollout check would read differently for other characters) |
 | `postgres_password` | yes | `.env` (`DATABASE_URL`, unencoded as in the role) and the database role (as a SCRAM verifier); only `A-Z a-z 0-9 . _ ~ -` |
 | `initial_user_name` | yes | initial FastDeploy user and the rollout check (stdin only) |
 | `initial_user_password_hash` | yes | initial user's bcrypt hash (stdin only) |

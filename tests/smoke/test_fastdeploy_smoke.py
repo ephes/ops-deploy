@@ -83,7 +83,8 @@ def deployed(smoke_host: SmokeHost, tmp_path_factory: pytest.TempPathFactory) ->
     values = SecretValues(
         ref,
         {
-            "secret_key": f'smoke-key-{secrets.token_hex(24)}$`"x',
+            # check_secrets allows only base64/URL-safe characters (the golden env tests cover quoting).
+            "secret_key": f"smoke-key-{secrets.token_hex(24)}",
             "initial_user_name": "smoke-admin",
             "initial_user_password_hash": bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode(),
             "postgres_password": f"smoke-pg-{secrets.token_hex(16)}",

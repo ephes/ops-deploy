@@ -261,11 +261,17 @@ def check_secrets(secrets: SecretValues) -> None:
     """The role's secret asserts, plus single-line values (they land in env files)."""
 
     secrets.require(FastdeployConfig.required_secret_keys)
-    if any("\n" in value or "\r" in value for value in secrets.values()):
-        raise ValueError("secret values must be single lines")
+    multiline = sorted(k for k, v in secrets.items() if "\n" in v or "\r" in v)
+    if multiline:
+        raise ValueError(f"secret values must be single lines: {', '.join(multiline)}")
     placeholders = sorted(k for k, v in secrets.items() if "CHANGEME" in v)
     if placeholders:
         raise ValueError(f"secrets still hold placeholder values: {', '.join(placeholders)}")
+    # FastDeploy refuses to start with a key under 32 bytes: fail the plan, not the restart.
+    # The key lands unquoted in .env, where systemd and python-dotenv (the rollout check)
+    # read whitespace, quotes, # and $ differently: with only these characters both see it whole.
+    if not re.fullmatch(r"[A-Za-z0-9._~+/=-]{32,}", secrets["secret_key"]):
+        raise ValueError("secret_key must be at least 32 characters, only A-Z a-z 0-9 . _ ~ + / = -")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,254}", secrets["initial_user_name"]):
         raise ValueError("initial_user_name must be a plain user name")
     # Rendered into DATABASE_URL unencoded (as the role does): only URL-safe characters.

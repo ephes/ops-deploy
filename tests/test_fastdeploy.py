@@ -20,6 +20,7 @@ from ops_deploy.services.fastdeploy import FastdeployConfig, deploy_fastdeploy
 from ops_deploy.services.fastdeploy.deploy import (
     BUILD_STAMP,
     TEMPLATE_PACKAGE,
+    check_secrets,
     frontend_digest,
     render_env,
     traefik_config,
@@ -31,7 +32,7 @@ from tests.hsts import hsts_headers
 
 SITE = "/home/fastdeploy/site"
 SECRET_VALUES = {
-    "secret_key": "fastdeploy-fixture-secret-key",
+    "secret_key": "fastdeploy-fixture-secret-key-0123456789",
     "initial_user_name": "fixture-admin",
     "initial_user_password_hash": "$2b$12$fastdeployfixturehashvalue",
     "postgres_password": "fastdeploy-fixture-pg-password",
@@ -252,7 +253,7 @@ def test_old_node_is_upgraded_from_nodesource(cfg: FastdeployConfig, secrets: Se
 
 
 def test_secret_rotation_rewrites_both_env_files(cfg: FastdeployConfig, secrets: SecretValues) -> None:
-    rotated = values(cfg, secret_key="rotated-fixture-secret-key")
+    rotated = values(cfg, secret_key="rotated-fixture-secret-key-0123456789")
 
     run = deploy(cfg, rotated, converged(cfg, secrets))
 
@@ -523,7 +524,15 @@ def test_env_files_ride_on_stdin_only(cfg: FastdeployConfig, secrets: SecretValu
     [
         ("secret_key", "CHANGEME", "placeholder values: secret_key"),
         ("postgres_password", "xCHANGEMEx", "placeholder values: postgres_password"),
-        ("initial_user_name", "a\nb", "single lines"),
+        ("secret_key", "k" * 31, "at least 32 characters"),
+        ("secret_key", "ä" * 16, "at least 32 characters"),
+        ("secret_key", " " + "k" * 32, "at least 32 characters"),
+        ("secret_key", "k" * 32 + "\u00a0", "at least 32 characters"),
+        ("secret_key", "k" * 32 + " #comment", "at least 32 characters"),
+        ("secret_key", "k" * 32 + "${UNSET}", "at least 32 characters"),
+        ("secret_key", "k" * 32 + '"', "at least 32 characters"),
+        ("initial_user_name", "a\nb", "single lines: initial_user_name"),
+        ("secret_key", "k" * 32 + "\r", "single lines: secret_key"),
         ("initial_user_name", "admin; rm", "plain user name"),
         ("postgres_password", "pässword", "letters, digits"),
         ("postgres_password", "fixture@password", "letters, digits"),
@@ -534,6 +543,11 @@ def test_bad_secret_fails_before_any_operation(cfg: FastdeployConfig, key: str, 
         run_deploy_fake(deploy_fastdeploy, cfg, values(cfg, **{key: value}), responses=first_host())
     if key != "initial_user_name":
         assert value not in str(excinfo.value)
+
+
+@pytest.mark.parametrize("key", ["k" * 32, "Az09._~+/=-" * 3])
+def test_secret_key_of_32_safe_characters_passes(cfg: FastdeployConfig, key: str) -> None:
+    check_secrets(values(cfg, secret_key=key))
 
 
 def test_missing_secret_key_fails(cfg: FastdeployConfig) -> None:
