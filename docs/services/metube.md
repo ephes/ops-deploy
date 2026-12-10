@@ -13,7 +13,10 @@ frozen runtime sync in `build_root/venv`, verifies its trust bundle, and builds
 the actual Angular UI using pinned Corepack/pnpm or `npm ci`. An unsuccessful
 staged runtime or frontend build never reaches the live source tree.
 
-Only a successful same-revision build can be published. The live Git checkout,
+Staging and live both check the Git revision, `ui_build_configuration` and the
+presence of `browser/index.html`. Changing the configuration at a fixed revision
+rebuilds the staged UI and publishes it through the usual queue-guarded rollout.
+Existing commit-only stamps trigger a one-time rebuild and publication. The live Git checkout,
 UI and frozen runtime converge before the role-compatible environment/unit and
 Traefik route are written. Source, runtime, environment or unit changes trigger
 the systemd rollout. An incomplete rollout retains its pending marker so a retry

@@ -64,9 +64,13 @@ def runtime_changed(cfg, path, venv):
     return result.returncode != 0 or bool(re.search(r'^Would (?:install|uninstall|replace|create|download) ', result.stdout + result.stderr, re.M))
 
 
-def ui_good(path, commit):
+def ui_stamp(cfg):
+    return cfg['commit'] + '\n' + cfg['ui_build_configuration']
+
+
+def ui_good(path, cfg):
     tree = path / 'ui/dist/metube'
-    return stamp(tree / '.metube-ui-rev') == commit and (tree / 'browser/index.html').is_file()
+    return stamp(tree / '.metube-ui-rev') == ui_stamp(cfg) and (tree / 'browser/index.html').is_file()
 
 
 def safe_paths(cfg):
@@ -83,7 +87,7 @@ def status(cfg, phase):
     path = Path(cfg['build_dir'] if phase == 'stage' else cfg['site_path'])
     venv = Path(cfg['stage_venv'] if phase == 'stage' else cfg['venv_path'])
     dirty = path.is_dir() and (path / '.git').is_dir() and git(path, 'diff', '--quiet', optional=True).returncode != 0
-    return dirty or (phase == 'live' and (path / '.ops-deploy-metube-pending').exists()) or revision(path) != cfg['commit'] or not ui_good(path, cfg['commit']) or runtime_changed(cfg, path, venv)
+    return dirty or (phase == 'live' and (path / '.ops-deploy-metube-pending').exists()) or revision(path) != cfg['commit'] or not ui_good(path, cfg) or runtime_changed(cfg, path, venv)
 
 
 def quiet(cfg):
@@ -105,7 +109,7 @@ def apply(cfg, phase):
         # Resolve/install the exact lock before the UI build or any live source change.
         sync(cfg, path, venv)
         run([str(venv / 'bin/python'), '-I', '-c', cfg['trust_script']])
-        if not ui_good(path, cfg['commit']):
+        if not ui_good(path, cfg):
             tree = path / 'ui/dist/metube'
             # A failed build must never leave a prior success stamp for this commit.
             if tree.exists():
@@ -121,7 +125,7 @@ def apply(cfg, phase):
             run(build + ['--configuration', cfg['ui_build_configuration']], cwd=ui, env={**env, 'NODE_ENV': 'production'})
             if not (tree / 'browser/index.html').is_file():
                 raise RuntimeError('MeTube UI build produced no browser/index.html')
-            (tree / '.metube-ui-rev').write_text(cfg['commit'] + '\n')
+            (tree / '.metube-ui-rev').write_text(ui_stamp(cfg) + '\n')
         return
     stage, path = Path(cfg['build_dir']), Path(cfg['site_path'])
     if status(cfg, 'stage'):
@@ -130,7 +134,7 @@ def apply(cfg, phase):
         quiet(cfg)
     (path / '.ops-deploy-metube-pending').write_text(cfg['commit'] + '\n')
     checkout(cfg, path)
-    if not ui_good(path, cfg['commit']):
+    if not ui_good(path, cfg):
         parent = path / 'ui/dist'
         parent.mkdir(parents=True, exist_ok=True)
         new, old = parent / 'metube.new', parent / 'metube.old'

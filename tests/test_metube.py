@@ -101,16 +101,82 @@ def load_pipeline() -> Any:
     return module
 
 
-def test_failed_ui_without_browser_is_never_publishable(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("failure", "message"), [("failed", "build failed"), ("missing", "no browser/index.html")])
+def test_ui_build_configuration_rollout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str, message: str
+) -> None:
     pipeline = load_pipeline()
-    tree = tmp_path / "ui/dist/metube"
-    tree.mkdir(parents=True)
-    (tree / ".metube-ui-rev").write_text("a" * 40)
-    assert not pipeline.ui_good(tmp_path, "a" * 40)
-    (tree / "browser").mkdir()
-    (tree / "browser/index.html").write_text("<html>owned fixture</html>")
-    assert pipeline.ui_good(tmp_path, "a" * 40)
-    assert not pipeline.ui_good(tmp_path, "b" * 40)
+    stage, live = tmp_path / "stage", tmp_path / "live"
+    commit = "a" * 40
+    cfg = {
+        "commit": commit,
+        "ui_build_configuration": "production",
+        "build_dir": str(stage),
+        "site_path": str(live),
+        "stage_venv": str(stage / "venv"),
+        "venv_path": str(live / "venv"),
+        "build_root": str(tmp_path),
+        "protect_queue": False,
+        "trust_script": "",
+    }
+    entry = Path("ui/dist/metube/browser/index.html")
+    stamp = entry.parent.parent / ".metube-ui-rev"
+    for path in (stage, live):
+        (path / entry).parent.mkdir(parents=True)
+        (path / entry).write_text("legacy")
+        (path / stamp).write_text(commit + "\n")
+
+    monkeypatch.setattr(pipeline, "checkout", lambda *args: None)
+    monkeypatch.setattr(pipeline, "revision", lambda path: commit)
+    monkeypatch.setattr(pipeline, "sync", lambda *args: None)
+    monkeypatch.setattr(pipeline, "runtime_changed", lambda *args: False)
+    builds: list[str] = []
+    outcome = "ok"
+
+    def run(argv: list[str], *, cwd: Path | None = None, **kwargs: Any) -> None:
+        if argv[:3] == ["npm", "run", "build"]:
+            assert cwd == stage / "ui"
+            assert argv[-2] == "--configuration"
+            builds.append(argv[-1])
+            if outcome != "missing":
+                (stage / entry).parent.mkdir(parents=True)
+                (stage / entry).write_text(argv[-1])
+            if outcome == "failed":
+                raise RuntimeError("build failed")
+
+    monkeypatch.setattr(pipeline, "run", run)
+
+    def publish() -> None:
+        assert pipeline.status(cfg, "live")
+        pipeline.apply(cfg, "live")
+        (live / ".ops-deploy-metube-pending").unlink()  # deploy clears this after health passes
+        assert (live / entry).read_text() == cfg["ui_build_configuration"]
+        assert not pipeline.status(cfg, "live")
+
+    assert pipeline.status(cfg, "stage")
+    pipeline.apply(cfg, "stage")
+    publish()
+
+    cfg["ui_build_configuration"] = "development"
+    assert pipeline.status(cfg, "stage")
+    assert pipeline.status(cfg, "live")
+    outcome = failure
+    with pytest.raises(RuntimeError, match=message):
+        pipeline.apply(cfg, "stage")
+    assert not (stage / stamp).exists()
+    with pytest.raises(RuntimeError, match="staging is incomplete"):
+        pipeline.apply(cfg, "live")
+    assert (live / entry).read_text() == "production"
+    assert not (live / ".ops-deploy-metube-pending").exists()
+
+    outcome = "ok"
+    pipeline.apply(cfg, "stage")
+    publish()
+    assert not pipeline.status(cfg, "stage")
+    assert builds == ["production", "development", "development"]
+    (live / entry).unlink()
+    assert pipeline.status(cfg, "live")
+    assert not pipeline.ui_good(stage, {**cfg, "commit": "b" * 40})
 
 
 def test_queue_probe_refuses_pending_without_changing_history() -> None:

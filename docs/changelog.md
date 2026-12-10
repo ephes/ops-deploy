@@ -12,6 +12,9 @@
   the valid records when selecting tests. A Python file that does not parse
   now selects the whole suite instead of a selection that may miss its tests.
 
+- MeTube rebuilds and publishes the frontend when `ui_build_configuration` changes
+  at the same Git commit. Existing commit-only stamps trigger one rebuild on upgrade.
+
 - NFS TLS status now marks the trust check and overall report unhealthy when
   the configured CA file or the bundle visible to tlshd is empty or malformed
   (as GnuTLS reads PEM) or holds a legacy `X509 CERTIFICATE` block; use
