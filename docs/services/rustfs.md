@@ -258,7 +258,12 @@ as its library in `/usr/local/lib/rustfs-replication-monitor`), the jobs file
   and the totals `ok` (false while a required job is critical: status file
   missing, unreadable or older than three monitor runs, probe level critical,
   `lag.marker` at `critical_hours` or `parity.marker` at
-  `parity_critical_hours`), `warning` and `critical_jobs`. It runs as a
+  `parity_critical_hours`), `warning` and `critical_jobs`. File errors stay
+  with the affected job (`status_unreadable`, `lag_marker_unreadable` or
+  `parity_marker_unreadable`). An optional job raises only the overall
+  warning. Other jobs keep their measurements, and the next request picks
+  up repairs. An unreadable or malformed jobs manifest returns HTTP 500.
+  The endpoint runs as a
   dynamic user with the state root read-only, no credentials and loopback
   only; a preflight refuses when anything else holds the port.
 

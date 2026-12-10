@@ -18,6 +18,7 @@ import base64
 import hashlib
 import json
 import os
+import runpy
 import socket
 import subprocess
 import sys
@@ -45,7 +46,6 @@ from ops_deploy.services.rustfs.config import BINARY_SHA256
 from ops_deploy.services.rustfs.deploy import RESOURCE, iam_payload, monitor_jobs
 
 BINARY = os.environ.get("RUSTFS_BINARY", "")
-pytestmark = pytest.mark.skipif(not BINARY, reason="set RUSTFS_BINARY to the pinned RustFS executable")
 
 FILES = Path(str(RESOURCE.joinpath("files")))
 SECRETS = ("source-root-value", "replica-root-value", "replicator-value-1", "replicator-value-2", "monitor-value-1")
@@ -245,6 +245,7 @@ def wait_for(predicate: Any, what: str, timeout: int = 60) -> None:
     raise AssertionError(f"timed out waiting for {what}")
 
 
+@pytest.mark.skipif(not BINARY, reason="set RUSTFS_BINARY to the pinned RustFS executable")
 def test_replication_and_monitor_round_trip(servers: dict[str, int], tmp_path: Path) -> None:
     replica, source = replica_config(servers["replica"]), source_config(servers["source"], servers["replica"])
     replicator = user("replicator-1", "replicator-value-1")
@@ -335,3 +336,59 @@ def test_replication_and_monitor_round_trip(servers: dict[str, int], tmp_path: P
     assert (
         result.stdout.strip() == "refused: bucket has lifecycle rules outside this deployment; refusing to replace them"
     )
+
+
+@pytest.mark.parametrize(
+    ("filename", "required", "reason"),
+    [
+        ("status.json", True, "status_unreadable"),
+        ("lag.marker", True, "lag_marker_unreadable"),
+        ("parity.marker", False, "parity_marker_unreadable"),
+    ],
+)
+def test_status_isolates_file_errors_and_recovers(tmp_path: Path, filename: str, required: bool, reason: str) -> None:
+    summary = runpy.run_path(str(FILES / "replication_status.py"))["summary"]
+    manifest = tmp_path / "jobs.json"
+    jobs = []
+    now = int(time.time())
+    for name in ("backups", "obsidian"):
+        jobs.append(
+            dict(
+                name=name,
+                required=name == "obsidian" or required,
+                critical_hours=2,
+                parity_critical_hours=2,
+                warning_hours=1,
+            )
+        )
+        state = tmp_path / name
+        state.mkdir()
+        (state / "status.json").write_text(json.dumps({"level": "ok", "lag_seconds": 17, "parity_ok": True}))
+        for path in (state / "status.json", state / "lag.marker", state / "parity.marker"):
+            path.touch()
+            os.utime(path, (now - 17, now - 17))
+    manifest.write_text(json.dumps(jobs))
+    healthy = summary(tmp_path, manifest, 960, now)
+    assert healthy["ok"]
+    assert not healthy["warning"]
+    assert healthy["jobs"]["obsidian"]["lag_seconds"] == 17
+
+    path = tmp_path / "backups" / filename
+    saved = path.rename(path.with_suffix(".saved"))
+    if filename == "status.json":
+        path.mkdir()
+    else:
+        path.symlink_to(path.name)  # stat fails even when the test runs as root
+    result = summary(tmp_path, manifest, 960, now)
+    assert result["ok"] is (not required)
+    assert result["critical_jobs"] == (["backups"] if required else [])
+    assert result["warning"]
+    assert result["jobs"]["backups"]["reasons"] == [reason]
+    assert result["jobs"]["obsidian"] == healthy["jobs"]["obsidian"]
+
+    if filename == "status.json":
+        path.rmdir()
+    else:
+        path.unlink()
+    saved.rename(path)
+    assert summary(tmp_path, manifest, 960, now) == healthy

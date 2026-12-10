@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The RustFS replication endpoint now reports status and marker read errors per
+  job. Healthy jobs remain visible when a neighboring job has a file error.
+
 - Restore uploads check the whole backup directory for supported, non-hidden
   archives. A name collision stops publication and preserves the existing file.
   Failed publication keeps staging for inspection before retry.

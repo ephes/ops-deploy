@@ -18,6 +18,8 @@ access and no other path.
 from __future__ import annotations
 
 import json
+import os
+import stat
 import sys
 import time
 from http.server import BaseHTTPRequestHandler
@@ -127,35 +129,43 @@ class BoundedRequestMixin:
 # --- bounded-httpd end ---
 
 
-def age(path, now):
-    """Seconds since ``path`` was modified, or None when it is absent."""
+def marker_age(path, now, critical_hours):
+    name = path.stem + "_marker"
     try:
-        return max(0, int(now - path.stat().st_mtime))
+        info = path.stat()
     except FileNotFoundError:
-        return None
+        return None, name + "_stale"
+    except OSError:
+        return None, name + "_unreadable"
+    if not stat.S_ISREG(info.st_mode):
+        return None, name + "_unreadable"
+    age = max(0, int(now - info.st_mtime))
+    return age, name + "_stale" if age >= critical_hours * 3600 else None
 
 
-def read_status(path):
+def read_status(path, now):
     try:
         with path.open("rb") as handle:
+            age = max(0, int(now - os.fstat(handle.fileno()).st_mtime))
             raw = handle.read(MAX_STATUS_BYTES + 1)
     except FileNotFoundError:
-        return None, "status_missing"
+        return None, None, "status_missing"
+    except OSError:
+        return None, None, "status_unreadable"
     if len(raw) > MAX_STATUS_BYTES:
-        return None, "status_unreadable"
+        return None, age, "status_unreadable"
     try:
         value = json.loads(raw)
     except ValueError:
-        return None, "status_unreadable"
-    return (value, None) if isinstance(value, dict) else (None, "status_unreadable")
+        return None, age, "status_unreadable"
+    return (value, age, None) if isinstance(value, dict) else (None, age, "status_unreadable")
 
 
 def job_summary(job, state_root, stale_seconds, now):
     state = Path(state_root) / job["name"]
-    status, problem = read_status(state / "status.json")
-    status_age = age(state / "status.json", now)
-    lag_age = age(state / "lag.marker", now)
-    parity_age = age(state / "parity.marker", now)
+    status, status_age, problem = read_status(state / "status.json", now)
+    lag_age, lag_problem = marker_age(state / "lag.marker", now, job["critical_hours"])
+    parity_age, parity_problem = marker_age(state / "parity.marker", now, job["parity_critical_hours"])
     reasons = [] if problem is None else [problem]
     if status_age is not None and status_age > stale_seconds:
         reasons.append("status_stale")
@@ -164,10 +174,7 @@ def job_summary(job, state_root, stale_seconds, now):
         reasons.append("status_unreadable")
     if level == "critical":
         reasons.append("probe_critical")
-    if lag_age is None or lag_age >= job["critical_hours"] * 3600:
-        reasons.append("lag_marker_stale")
-    if parity_age is None or parity_age >= job["parity_critical_hours"] * 3600:
-        reasons.append("parity_marker_stale")
+    reasons.extend(reason for reason in (lag_problem, parity_problem) if reason)
     warning = bool(reasons) or level == "warning" or (lag_age is not None and lag_age >= job["warning_hours"] * 3600)
     summary = {
         "required": job["required"],
