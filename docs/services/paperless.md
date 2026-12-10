@@ -302,6 +302,23 @@ therefore leave a published drop-in but never restarts SSH. The optional
 Ghostscript AppArmor reload retains the original ignored-failure behavior; such
 a failure is not evidence of a successful reload.
 
+The scanner drop-in (`/etc/ssh/sshd_config.d/sftp-scanner.conf`) appends the
+Brother scanner's full former algorithm lists (`+` lists, including the SHA-1
+key exchanges, CBC ciphers, `hmac-md5` and `ssh-rsa`) to OpenSSH's defaults;
+sshd drops entries its defaults already have. `KexAlgorithms`, `Ciphers`,
+`MACs` and `HostKeyAlgorithms` are not allowed in a `Match` block, so they
+apply to every login on the host. The client's order picks the algorithm, so
+modern OpenSSH clients still get the post-quantum hybrid (sntrup761 on Ubuntu
+24.04's OpenSSH 9.6; ML-KEM where both sides have 9.9 or later) and, for
+ciphers that need a separate MAC, an ETM MAC. The scanner keeps every
+algorithm it had as long as the host's OpenSSH still implements it, also
+after an upgrade that drops some from the defaults (10.0 removed
+finite-field Diffie-Hellman from sshd's); a build without one of them fails
+the candidate's `sshd -t`. Before
+2026-12-10 the drop-in replaced the lists, which removed the post-quantum key
+exchange for all logins on macmini (ops-meta
+`reviews/ssh-algorithmen-20261210.md`).
+
 The four exact original units are loaded before a managed reindex. Normal
 rollout starts/enables them and restarts only for declared relevant changes.
 Static-file repair does not request a restart, matching the original role.

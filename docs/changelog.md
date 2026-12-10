@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- paperless: the scanner's sshd drop-in appends its former algorithm lists to
+  OpenSSH's defaults (`KexAlgorithms +…`, `Ciphers +…`, `MACs +…`, host key
+  and public key `+…`) instead of replacing them. The replacing lists applied
+  to every login and removed the post-quantum key exchange (sntrup761 on
+  macmini's OpenSSH 9.6) and the ETM MACs; the scanner keeps every algorithm
+  it had (docs/services/paperless.md).
+
 - Added regression tests for USB backup bookmark pruning, retention,
   snapshot-file attestation and replication health. Monitoring tests exercise
   the rendered storage exporter, Mailgun relay probe, mail metrics and Rspamd
