@@ -23,7 +23,7 @@ def open_disk(dev, disks):
     try:
         if not stat.S_ISBLK(Path(dev).stat().st_mode):
             return None
-        fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
+        fd = os.open(dev, os.O_PATH)  # Pin the node without opening the hardware.
     except OSError:
         return None
     disks.callback(os.close, fd)
@@ -33,14 +33,17 @@ def open_disk(dev, disks):
     return None
 
 
-def apply(dev, args, fd):
-    target = f"/proc/self/fd/{fd}"
+def apply(dev, args, node_fd):
     settings = " ".join(args)
     try:
-        if not os.fstat(fd).st_nlink:
-            print(f"hdparm-tune: device removed before applying settings to {dev}", file=sys.stderr)
-            return 1
-        result = subprocess.run(["hdparm", *args, target], pass_fds=(fd,), stdout=subprocess.DEVNULL)
+        # A drive in error recovery can block open(). Only its own worker waits.
+        with ExitStack() as disk:
+            fd = os.open(f"/proc/self/fd/{node_fd}", os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
+            disk.callback(os.close, fd)
+            if not os.fstat(node_fd).st_nlink:
+                print(f"hdparm-tune: device removed before applying settings to {dev}", file=sys.stderr)
+                return 1
+            result = subprocess.run(["hdparm", *args, f"/proc/self/fd/{fd}"], pass_fds=(fd,), stdout=subprocess.DEVNULL)
     except OSError as exc:
         print(f"hdparm-tune: cannot run hdparm for {dev}: {exc}", file=sys.stderr)
         return 1

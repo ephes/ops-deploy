@@ -232,7 +232,14 @@ def test_boot_script_polls_all_devices_until_one_deadline(
     monkeypatch.setattr(time, "sleep", sleep)
     monkeypatch.setattr(Path, "stat", lookup)
     # Back each synthetic block device with a harmless descriptor.
-    monkeypatch.setattr(os, "open", lambda dev, flags: int(arrival[Path(dev).name]))
+    path_only = 0x200000
+    monkeypatch.setattr(os, "O_PATH", path_only, raising=False)
+
+    def pin(dev: str, flags: int) -> int:
+        assert flags == path_only  # Polling must never enter a hardware open.
+        return arrival[Path(dev).name]
+
+    monkeypatch.setattr(os, "open", pin)
     monkeypatch.setattr(os, "fstat", lambda fd: SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=fd))
     monkeypatch.setattr(os, "close", lambda fd: None)
     assert main() == 1
@@ -264,6 +271,15 @@ def test_boot_script_orders_aliases_and_waits_for_slow_calls(
 
     node = tmp_path / "original"
     node.touch()
+
+    real_open = os.open
+
+    def open_target(path: str | Path, flags: int) -> int:
+        if str(path).startswith("/proc/self/fd/"):
+            return os.dup(int(Path(path).name))
+        return real_open(path, flags)
+
+    monkeypatch.setattr(os, "open", open_target)
 
     def open_disk(dev: str, disks: ExitStack) -> tuple[int, int]:
         fd = os.open(node, os.O_RDONLY)
@@ -303,6 +319,7 @@ def test_removed_queued_node_never_applies_settings_to_its_replacement(
     with node.open("rb") as queued:
         node.unlink()
         node.touch()  # A replacement at the same path while the original is still held.
+        monkeypatch.setattr(os, "open", lambda path, flags: os.dup(queued.fileno()))
         monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: pytest.fail("replacement tuned"))
         assert apply(str(node), ["-B", "127"], queued.fileno()) == 1
 
