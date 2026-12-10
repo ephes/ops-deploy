@@ -27,7 +27,9 @@ def update(tmp_path: Path) -> Update:
         "curl": 'set -eu\necho download >> downloads\ncp "${2##*/}" "$4"',
         "python3": (
             'if [ "$MODE" = sync-failure ]; then\n'
-            '  case "${3:-}" in */activation-pending) exit 1 ;; esac\nfi\n'
+            '  case "${3:-}" in */previous) exit 1 ;; esac\nfi\n'
+            'if [ "$MODE" = publish-failure ] && [ ! -e published ]; then\n'
+            '  case "${3:-}" in */state/blocklist.conf) touch published; "$TEST_PYTHON" "$@"; exit 1 ;; esac\nfi\n'
             'exec "$TEST_PYTHON" "$@"'
         ),
         "setpriv": 'set -eu\ntest "$1 $2 $3" = "--reuid=unbound --regid=unbound --init-groups"\nshift 3\nexec "$@"',
@@ -37,7 +39,7 @@ def update(tmp_path: Path) -> Update:
             'test "$2" = unbound\necho "$1" >> calls\n'
             "cat state/blocklist.conf >> \"seen-$(wc -l < calls | tr -d ' ')\"\n"
             'case "$MODE:$1" in\n'
-            "  *:reload|ok:restart|inactive:restart) exit 0 ;;\n"
+            "  *:reload|ok:restart|inactive:restart|publish-failure:restart) exit 0 ;;\n"
             "  recover:restart) cmp -s old state/blocklist.conf ;;\n"
             "  *) exit 1 ;;\nesac"
         ),
@@ -101,8 +103,6 @@ def test_complete_candidate(tmp_path: Path, update: Update) -> None:
 
 @pytest.mark.parametrize("mode", ["recover", "fail"])
 def test_activation_failure_restores_and_restarts(tmp_path: Path, update: Update, mode: str) -> None:
-    # A signal-only reload would report success even with this invalid DNS label.
-    (tmp_path / "filter").write_text(f"||{'x' * 64}.example^\n")
     result = update(DnsConfig(blocklists=URLS), mode)
     assert result.returncode != 0
     assert "successfully" not in result.stdout
@@ -186,5 +186,29 @@ def test_snapshot_sync_failure_precedes_publication(tmp_path: Path, update: Upda
     result = update(DnsConfig(blocklists=URLS), "sync-failure")
     assert result.returncode != 0
     assert (tmp_path / "state/blocklist.conf").read_bytes() == OLD
-    assert (tmp_path / "private/activation-pending").read_bytes() == OLD
+    # No recovery marker may name a snapshot whose bytes were not synced.
+    assert not (tmp_path / "private/activation-pending").exists()
     assert not (tmp_path / "calls").exists()
+
+
+def test_failed_publication_rolls_back(tmp_path: Path, update: Update) -> None:
+    result = update(DnsConfig(blocklists=URLS), "publish-failure")
+    assert result.returncode != 0
+    assert "Installing the new blocklist failed" in result.stderr
+    assert (tmp_path / "calls").read_text().splitlines() == ["restart"]
+    assert (tmp_path / "state/blocklist.conf").read_bytes() == (tmp_path / "seen-1").read_bytes() == OLD
+    assert (tmp_path / "private/blocklist.conf.backup").read_bytes() == OLD
+    assert not (tmp_path / "private/activation-pending").exists()
+
+
+@pytest.mark.parametrize("name", [f"{'x' * 64}.example", f"{'x.' * 127}example"])
+def test_overlong_names_are_not_usable(tmp_path: Path, update: Update, name: str) -> None:
+    (tmp_path / "filter").write_text(f"||{name}^\n||{'y' * 63}.example^\n")
+    result = update(DnsConfig(blocklists=URLS), "ok")
+    assert result.returncode == 0, result.stderr
+    assert name not in (tmp_path / "state/blocklist.conf").read_text()
+    assert f"{'y' * 63}.example" in (tmp_path / "state/blocklist.conf").read_text()
+    (tmp_path / "filter").write_text(f"||{name}^\n")
+    result = update(DnsConfig(blocklists=URLS), "ok")
+    assert result.returncode != 0
+    assert "No usable domains in filter" in result.stderr

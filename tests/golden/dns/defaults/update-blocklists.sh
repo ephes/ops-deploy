@@ -85,10 +85,18 @@ append_domains_from_url() {
         if (domain == "" || domain == "localhost" || domain == "0.0.0.0" || domain == "127.0.0.1") {
           return
         }
-        if (domain ~ /^[*A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/) {
-          printf "local-zone: \"%s\" always_nxdomain\n", domain
-          emitted = 1
+        if (domain !~ /^[*A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/ || length(domain) > 253) {
+          return
         }
+        # Unbound rejects the whole configuration for a single overlong label.
+        count = split(domain, labels, ".")
+        for (i = 1; i <= count; i++) {
+          if (length(labels[i]) > 63) {
+            return
+          }
+        }
+        printf "local-zone: \"%s\" always_nxdomain\n", domain
+        emitted = 1
       }
 
       /^[[:space:]]*($|!|#)/ { next }
@@ -145,9 +153,16 @@ if cmp -s "${BLOCKLIST_TEMP}" "${workdir}/previous" && systemctl is-active --qui
 fi
 
 # The rollback snapshot itself marks activation as pending.
+# Its bytes are durable before the marker name appears.
+sync_paths "${workdir}/previous"
 mv "${workdir}/previous" "${PENDING}"
-sync_paths "${PENDING}" "${STATE_DIRECTORY}"
-publish "${BLOCKLIST_TEMP}"
+sync_paths "${STATE_DIRECTORY}"
+if ! publish "${BLOCKLIST_TEMP}"; then
+    # The replacement may already be visible even though publish failed.
+    echo "ERROR: Installing the new blocklist failed; rolling back" >&2
+    rollback
+    exit 1
+fi
 # The packaged Type=notify unit acknowledges startup; its reload only sends SIGHUP.
 if systemctl restart unbound; then
     mv "${PENDING}" "${BLOCKLIST_BACKUP}"
