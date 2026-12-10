@@ -97,6 +97,7 @@ def test_exact_unchanged_mutation_resource_hash() -> None:
 
 ABSENT = 'Bad request.\nCould not find service "org.example.ssh-tunnel" in domain for user gui: 501\n'
 QUERY_ERROR = (113, "Operation not permitted")
+TIMEOUT = -1
 
 
 @pytest.mark.parametrize(
@@ -105,6 +106,7 @@ QUERY_ERROR = (113, "Operation not permitted")
         ("stop", [(113, ABSENT)], ["disable", "print"], True),
         ("stop", [(0, ""), (113, ABSENT)], ["disable", "print", "bootout", "print"], True),
         ("stop", [QUERY_ERROR], ["disable", "print"], False),
+        ("stop", [(TIMEOUT, "")], ["disable", "print"], False),
         ("stop", [(0, ""), QUERY_ERROR], ["disable", "print", "bootout", "print"], False),
         ("stop", [(113, ABSENT.replace("501", "5010"))], ["disable", "print"], False),
         ("stop", [(1, ABSENT)], ["disable", "print"], False),
@@ -143,6 +145,8 @@ def test_controller_requires_known_job_state(
         rc, err = (0, "")
         if op == "print":
             rc, err = next(replies)
+            if rc == TIMEOUT:
+                raise subprocess.TimeoutExpired([binary, op, service], 20)
         elif op == "bootout":
             rc, err = 3, "Boot-out failed: 3: No such process"
         result = subprocess.CompletedProcess([binary, op, service], rc, "", err)

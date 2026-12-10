@@ -33,7 +33,13 @@ class Tunnel:
         self.service = f"{self.domain}/{config['label']}"
 
     def loaded(self, *, show_status: bool = False) -> bool:
-        result = run("/bin/launchctl", "print", self.service, check=False)
+        try:
+            result = run("/bin/launchctl", "print", self.service, check=False)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError(
+                f"Cannot determine tunnel state: launchctl print {self.service} "
+                f"failed: {exc}. Check the owner's GUI session and retry."
+            ) from exc
         if show_status:
             print(result.stdout or result.stderr, end="")
             print(f"SSH log: {self.config['stderr_log']}")
