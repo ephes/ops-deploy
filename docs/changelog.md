@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- DNS timer rollouts now bound each status query by the remaining 180-second
+  wait budget and distinguish a timeout from an unreadable status or failed job.
+
 - DNS monitoring now rejects truncated or malformed SOA responses, unsuccessful
   queries, answers with more than one SOA record and incomplete SOA records or
   serials outside the unsigned 32-bit range.

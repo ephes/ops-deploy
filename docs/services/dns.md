@@ -69,9 +69,11 @@ Periodic jobs are not deployment hooks on a converged host. Initial empty
 blocklist state is populated once; existing lists are retained. A changed DDNS
 updater/configuration is run once, accounting for the timer’s `Requires=` start,
 and its normal timer continues. Restarting a changed timer may itself run its
-required service; that is counted as part of the changed deployment. A bounded
-read-only wait observes the already queued service job and requires terminal
-success, without starting a duplicate invocation. The TSIG key is
+required service; that is counted as part of the changed deployment. The deploy waits up to 180 seconds for the already
+queued job. Each read-only `systemctl show` query shares that deadline. An idle,
+inactive service with `Result=success` completes the wait immediately. If the
+deadline expires, the status cannot be read, or the service finishes with a
+failure, the deploy stops and reports the reason without restarting the unit. The TSIG key is
 passed through protected secret-file transport, never process arguments; an
 existing verifying htpasswd file retains its bytes. Endpoint Python/Rust choice
 uses the existing pinned metrics-httpd implementation helpers. Native tests use

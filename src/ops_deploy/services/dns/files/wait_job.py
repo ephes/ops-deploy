@@ -7,21 +7,34 @@ import time
 
 def wait(unit, timeout=180):
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        result = subprocess.run(
-            ["systemctl", "show", unit, "-p", "Job", "-p", "ActiveState", "-p", "Result"],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
+    expired = f"timed out waiting for {unit} after {timeout}s"
+    unreadable = f"cannot read systemctl status for {unit}"
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            result = subprocess.run(
+                ["systemctl", "show", unit, "--all", "-p", "Job", "-p", "ActiveState", "-p", "Result"],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=remaining,
+            )
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(expired) from None
+        except (subprocess.CalledProcessError, OSError, UnicodeError) as error:
+            raise RuntimeError(unreadable) from error
+
         values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
-        job = values.get("Job", "").split(" ")[0]
-        if "Job" in values and job in ("", "0") and values.get("ActiveState") in ("inactive", "failed"):
-            if values.get("Result") != "success":
-                raise RuntimeError("timer-triggered DNS job failed")
+        if "Job" not in values or not values.get("ActiveState") or not values.get("Result"):
+            raise RuntimeError(unreadable)
+        job = values["Job"].split(" ")[0]
+        if job in ("", "0") and values["ActiveState"] in ("inactive", "failed"):
+            if values["ActiveState"] == "failed" or values["Result"] != "success":
+                raise RuntimeError(f"{unit} failed (ActiveState={values['ActiveState']}, Result={values['Result']})")
             return
-        time.sleep(0.2)
-    raise RuntimeError("timer-triggered DNS job did not complete")
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(0.2, remaining))
+    raise RuntimeError(expired)
 
 
 if __name__ == "__main__":

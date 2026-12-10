@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -316,8 +318,6 @@ def dns_helper(name: str) -> Any:
 
 @pytest.mark.parametrize("idle_job", ["", "0"])
 def test_periodic_wait_observes_queued_running_then_success(monkeypatch: pytest.MonkeyPatch, idle_job: str) -> None:
-    from types import SimpleNamespace
-
     module = dns_helper("wait_job")
     states = iter(
         [
@@ -333,8 +333,10 @@ def test_periodic_wait_observes_queued_running_then_success(monkeypatch: pytest.
         return SimpleNamespace(stdout=next(states))
 
     monkeypatch.setattr(module.subprocess, "run", run)
-    monkeypatch.setattr(module.time, "sleep", lambda _: None)
+    sleeps: list[float] = []
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: sum(sleeps), sleep=sleeps.append))
     module.wait("ddns-update.service")
+    assert sleeps == [0.2, 0.2]
     assert len(calls) == 3
     assert all(args[:2] == ["systemctl", "show"] for args in calls)
 
@@ -342,21 +344,59 @@ def test_periodic_wait_observes_queued_running_then_success(monkeypatch: pytest.
 @pytest.mark.parametrize(
     ("state", "message"),
     [
-        ("Job=\nActiveState=failed\nResult=exit-code", "job failed"),
-        ("ActiveState=inactive\nResult=success", "did not complete"),
-        ("Job=42\nActiveState=activating\nResult=success", "did not complete"),
+        ("Job=\nActiveState=failed\nResult=exit-code", "failed .*Result=exit-code"),
+        ("Job=0\nActiveState=failed\nResult=success", "failed .*ActiveState=failed"),
+        ("Job=0\nActiveState=inactive\nResult=signal", "failed .*Result=signal"),
+        ("ActiveState=inactive\nResult=success", "cannot read systemctl status"),
+        ("Job=0\nActiveState=inactive", "cannot read systemctl status"),
+        ("Job=0\nResult=success", "cannot read systemctl status"),
     ],
 )
-def test_periodic_wait_fails_bounded(monkeypatch: pytest.MonkeyPatch, state: str, message: str) -> None:
-    from types import SimpleNamespace
-
+def test_periodic_wait_rejects_bad_status(monkeypatch: pytest.MonkeyPatch, state: str, message: str) -> None:
     module = dns_helper("wait_job")
-    clock = iter([0, 0, 1, 2])
-    monkeypatch.setattr(module.time, "monotonic", lambda: next(clock))
-    monkeypatch.setattr(module.time, "sleep", lambda _: None)
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: 0))
     monkeypatch.setattr(module.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=state))
     with pytest.raises(RuntimeError, match=message):
-        module.wait("unbound-blocklist.service", timeout=2)
+        module.wait("unbound-blocklist.service")
+
+
+def test_periodic_wait_reports_query_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = dns_helper("wait_job")
+
+    def fail(args: list[str], **kwargs: Any) -> None:
+        raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(module.subprocess, "run", fail)
+    with pytest.raises(RuntimeError, match=r"cannot read systemctl status for ddns-update\.service"):
+        module.wait("ddns-update.service")
+
+
+@pytest.mark.parametrize("unit", ["ddns-update.service", "unbound-blocklist.service"])
+@pytest.mark.parametrize("first_duration", [179.5, 179.875])
+def test_periodic_wait_shares_deadline(monkeypatch: pytest.MonkeyPatch, unit: str, first_duration: float) -> None:
+    module = dns_helper("wait_job")
+    now = 0.0
+    budgets = []
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    def show(args: list[str], *, timeout: float, **kwargs: Any) -> Any:
+        assert args[:3] == ["systemctl", "show", unit]
+        budgets.append(timeout)
+        if len(budgets) == 1:
+            advance(first_duration)
+            return SimpleNamespace(stdout="Job=42\nActiveState=activating\nResult=success")
+        advance(timeout)
+        raise subprocess.TimeoutExpired(args, timeout)
+
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance))
+    monkeypatch.setattr(module.subprocess, "run", show)
+    with pytest.raises(RuntimeError, match=f"timed out waiting for {unit}"):
+        module.wait(unit)
+    assert now == 180
+    assert budgets == pytest.approx([180, 0.3] if first_duration == 179.5 else [180])
 
 
 @pytest.mark.parametrize("family", [4, 6])
@@ -376,8 +416,6 @@ def test_legacy_selector_preserves_unrelated_rules_and_tables(family: int, proto
 
 
 def test_legacy_known_absence_is_distinct_from_unknown_read_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
-
     module = dns_helper("legacy_host")
     monkeypatch.setattr(module.shutil, "which", lambda _: None)
     assert module.runtime(4)[2] == "tools-absent"
@@ -398,7 +436,6 @@ def test_legacy_known_absence_is_distinct_from_unknown_read_failure(monkeypatch:
 
 def test_invalid_candidate_retains_legacy_forwarding(monkeypatch: pytest.MonkeyPatch) -> None:
     from importlib import import_module
-    from types import SimpleNamespace
 
     module = import_module("ops_deploy.services.dns.deploy")
     calls = []
