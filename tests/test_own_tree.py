@@ -1,5 +1,6 @@
 """Run own_tree on real directories as their owner and observe the affected inodes."""
 
+import errno
 import grp
 import os
 import pwd
@@ -47,9 +48,13 @@ def test_symlink_component(tmp_path: Path) -> None:
     root = tmp_path.resolve()
     (root / "real" / "child").mkdir(parents=True)
     (root / "alias").symlink_to(root / "real")
+    control = own(root / "real" / "child")
+    assert control.returncode == 0, control.stderr
     result = own(root / "alias" / "child")
     assert result.returncode != 0
     assert result.stdout == ""
+    assert any(f"[Errno {err}]" in result.stderr for err in (errno.ELOOP, errno.ENOTDIR))
+    assert result.stderr.rstrip().endswith("'alias'")
 
 
 @pytest.mark.parametrize("top_only", [False, True])
