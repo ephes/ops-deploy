@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -230,6 +231,10 @@ def test_boot_script_polls_all_devices_until_one_deadline(
     monkeypatch.setattr(time, "monotonic", lambda: now)
     monkeypatch.setattr(time, "sleep", sleep)
     monkeypatch.setattr(Path, "stat", lookup)
+    # Back each synthetic block device with a harmless descriptor.
+    monkeypatch.setattr(os, "open", lambda dev, flags: int(arrival[Path(dev).name]))
+    monkeypatch.setattr(os, "fstat", lambda fd: SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=fd))
+    monkeypatch.setattr(os, "close", lambda fd: None)
     assert main() == 1
     assert sleeps == [1, 1, 1]
     assert starts == [
@@ -257,28 +262,49 @@ def test_boot_script_orders_aliases_and_waits_for_slow_calls(
     discovered_second = Event()
     targets = {first: os.makedev(8, 0), second: os.makedev(8, 0)}
 
-    def lookup(path: Path) -> SimpleNamespace:
-        number = targets[str(path)]
-        if str(path) == second:
-            discovered_second.set()
-        return SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=number)
+    node = tmp_path / "original"
+    node.touch()
 
-    def run(args: list[str], *, stdout: int) -> SimpleNamespace:
+    def open_disk(dev: str, disks: ExitStack) -> tuple[int, int]:
+        fd = os.open(node, os.O_RDONLY)
+        disks.callback(os.close, fd)
+        if dev == second:
+            discovered_second.set()
+        return fd, targets[dev]
+
+    def run(args: list[str], *, stdout: int, pass_fds: tuple[int]) -> SimpleNamespace:
         setting, target = args[-2:]
+        (fd,) = pass_fds
         if setting == "127":
             assert discovered_second.wait(timeout=2)
             targets[second] = os.makedev(8, 16)  # udev retargets the queued alias
         else:
             assert completed == ["127"]
-        assert target == "/dev/block/8:0"
+        assert target == f"/proc/self/fd/{fd}"
+        assert os.path.samestat(os.fstat(fd), node.stat())
         completed.append(setting)
         return SimpleNamespace(returncode=first_status if setting == "127" else 0)
 
     monkeypatch.setattr(subprocess, "run", run)
-    monkeypatch.setattr(Path, "stat", lookup)
+    monkeypatch.setitem(main.__globals__, "open_disk", open_disk)
     monkeypatch.setattr(time, "sleep", lambda seconds: pytest.fail("unexpected wait"))
     assert main() == first_status
     assert completed == ["127", "128"]
+
+
+def test_removed_queued_node_never_applies_settings_to_its_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = tmp_path / "apply"
+    script.write_text(render_boot(policy(), "script"))
+    apply = runpy.run_path(str(script))["apply"]
+    node = tmp_path / "node"
+    node.touch()
+    with node.open("rb") as queued:
+        node.unlink()
+        node.touch()  # A replacement at the same path while the original is still held.
+        monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: pytest.fail("replacement tuned"))
+        assert apply(str(node), ["-B", "127"], queued.fileno()) == 1
 
 
 def test_boot_script_reports_missing_devices_without_waiting(tmp_path: Path) -> None:

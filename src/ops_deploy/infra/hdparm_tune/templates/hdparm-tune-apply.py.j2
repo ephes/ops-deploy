@@ -19,11 +19,28 @@ DEVICES = {
 }
 
 
-def apply(dev, args, device_number):
-    target = f"/dev/block/{os.major(device_number)}:{os.minor(device_number)}"
+def open_disk(dev, disks):
+    try:
+        if not stat.S_ISBLK(Path(dev).stat().st_mode):
+            return None
+        fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
+    except OSError:
+        return None
+    disks.callback(os.close, fd)
+    node = os.fstat(fd)
+    if stat.S_ISBLK(node.st_mode):
+        return fd, node.st_rdev
+    return None
+
+
+def apply(dev, args, fd):
+    target = f"/proc/self/fd/{fd}"
     settings = " ".join(args)
     try:
-        result = subprocess.run(["hdparm", *args, target], stdout=subprocess.DEVNULL)
+        if not os.fstat(fd).st_nlink:
+            print(f"hdparm-tune: device removed before applying settings to {dev}", file=sys.stderr)
+            return 1
+        result = subprocess.run(["hdparm", *args, target], pass_fds=(fd,), stdout=subprocess.DEVNULL)
     except OSError as exc:
         print(f"hdparm-tune: cannot run hdparm for {dev}: {exc}", file=sys.stderr)
         return 1
@@ -39,20 +56,18 @@ def main():
     pending = DEVICES.copy()
     workers = {}
     calls = []
-    with ExitStack() as stack:
+    with ExitStack() as disks, ExitStack() as pools:
         while pending:
             final_scan = time.monotonic() >= deadline
             for dev in list(pending):
-                try:
-                    node = Path(dev).stat()
-                except OSError:
+                disk = open_disk(dev, disks)
+                if disk is None:
                     continue
-                if not stat.S_ISBLK(node.st_mode):
-                    continue
-                # Aliases of the same block device share one ordered queue.
-                if node.st_rdev not in workers:
-                    workers[node.st_rdev] = stack.enter_context(ThreadPoolExecutor(max_workers=1))
-                calls.append(workers[node.st_rdev].submit(apply, dev, pending.pop(dev), node.st_rdev))
+                fd, number = disk
+                # Aliases share a queue. The open descriptor keeps its target.
+                if number not in workers:
+                    workers[number] = pools.enter_context(ThreadPoolExecutor(max_workers=1))
+                calls.append(workers[number].submit(apply, dev, pending.pop(dev), fd))
             if final_scan or not pending:
                 break
             time.sleep(max(0, min(1, deadline - time.monotonic())))
