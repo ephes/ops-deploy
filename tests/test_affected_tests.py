@@ -258,3 +258,10 @@ def test_a_module_that_does_not_parse_selects_the_whole_suite(
         assert "\ntests/test_consumer.py:2: " in err  # The message wording varies between Python versions.
         assert err.endswith(": does not parse, imports unknown: whole suite\n")
         assert str(consumer) not in json.loads(cache_path.read_text())["files"]
+
+
+def test_a_whole_suite_path_does_not_parse_the_modules(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    selector = _load()
+    with patch.object(selector, "imports", side_effect=AssertionError("parsed")):
+        assert selector.main(["pyproject.toml"]) == 0
+    assert capsys.readouterr().out == "ALL\n"

@@ -485,6 +485,11 @@ def select_for(relative: str, explain: list[str] | None = None) -> set[str]:
     return selected
 
 
+def _explain_unparsable(explain: list[str] | None) -> None:
+    if explain is not None:
+        explain.extend(f"{where}: does not parse, imports unknown: whole suite" for where in UNPARSABLE.values())
+
+
 def select(paths: Iterable[str], explain: list[str] | None = None) -> set[str] | None:
     """Selected test files for all changed paths, or None for the whole suite."""
 
@@ -494,13 +499,12 @@ def select(paths: Iterable[str], explain: list[str] | None = None) -> set[str] |
         for relative in paths:
             selected |= select_for(relative, explain)
     except Full:
-        full = True
-    else:
-        full = False
+        # The whole suite either way: name only the parse failures found so far.
+        _explain_unparsable(explain)
+        return None
     imports()
-    if explain is not None:
-        explain.extend(f"{where}: does not parse, imports unknown: whole suite" for where in UNPARSABLE.values())
-    if full or UNPARSABLE:
+    if UNPARSABLE:
+        _explain_unparsable(explain)
         return None
     if any(relative.startswith("src/") for relative in paths):
         selected.update(SOURCE_SWEEPS)

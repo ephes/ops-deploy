@@ -168,8 +168,8 @@ The rules:
   or more test files (such as `tests/fakehost.py`), `pyproject.toml`,
   `uv.lock`, the `justfile`, the selector itself, any path no rule maps
   (documentation no module names runs only the always-run tests), and any
-  Python file under `src/`, `tests/` or `smoke/` that does not parse (`--explain` names
-  the file and line; the selector does not cache it).
+  Python file under `src/` or `tests/`, or `smoke/*.py`, that does not parse
+  (`--explain` names the file and line; the selector does not cache it).
 
 The script caches what it parses in `~/.cache/ops-deploy/affected-tests.json`
 (per file, by size and modification time); a selection takes about a second.
