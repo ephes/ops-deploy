@@ -101,8 +101,9 @@ rust-check:
     cargo test --workspace $excludes --locked
     # The workspace run unifies software-live's serde_json features
     # (`raw_value`) into metrics-httpd; its release builds alone, so test it
-    # alone too (docs/rust.md, "serde_json features").
-    cargo test -p metrics-httpd --locked
+    # alone too; the variable makes its tests require the release features
+    # (docs/rust.md, "serde_json features").
+    METRICS_HTTPD_STANDALONE=1 cargo test -p metrics-httpd --locked
     cargo deny --locked check
     # The guard's fuzz crate is its own workspace with its own lock: it must
     # resolve unchanged and pass the same policy (advisories, yanked crates).

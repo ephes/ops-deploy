@@ -43,9 +43,9 @@ software-live enables serde_json's `raw_value`, so the workspace run tests
 metrics-httpd and the guard with it. The releases build each crate alone
 (`-p <crate>`): metrics-httpd gets `arbitrary_precision` only, the guard
 neither. `just rust-check` therefore runs `cargo test -p metrics-httpd` once
-more on its own; `pyjson::tests::raw_value_key_is_an_ordinary_key` checks
-there that the key `$serde_json::private::RawValue` stays an ordinary key, as
-in Python.
+more on its own, with `METRICS_HTTPD_STANDALONE=1`; `pyjson::tests::raw_value_key_is_an_ordinary_key` checks
+there that serde_json has no `raw_value` and that the key
+`$serde_json::private::RawValue` stays an ordinary key, as in Python.
 
 Reachability of serde_json 1.0.154's advisories (lock moved to 1.0.157 on
 2026-12-10, together with the yanked serde 1.0.229 and pin-project-lite

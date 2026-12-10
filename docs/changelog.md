@@ -11,8 +11,10 @@
   released for it. The guard's `fuzz/Cargo.lock`, stale since H1, is
   regenerated; `just rust-check` now checks that it resolves with `--locked`
   and passes cargo-deny (`deny.toml` allows NCSA for `libfuzzer-sys` only),
-  and runs `cargo test -p metrics-httpd` alone as well, since the workspace
-  run unifies software-live's `raw_value` into it.
+  and runs `METRICS_HTTPD_STANDALONE=1 cargo test -p metrics-httpd` alone as
+  well, since the workspace run unifies software-live's `raw_value` into it;
+  a new test checks there that `$serde_json::private::RawValue` stays an
+  ordinary key, as in Python.
 
 - traefik_deploy: the default release is 3.8.1 (from 3.8.0; under the owner's
   standing approval for the 3.8 line). It fixes GHSA-h422-c34x-hh7w,

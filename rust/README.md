@@ -87,7 +87,9 @@ just rust-check-apt   # software-live-apt and the software-live parity in contai
 cargo fmt --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
+METRICS_HTTPD_STANDALONE=1 cargo test -p metrics-httpd --locked   # its release features
 cargo deny --locked check          # cargo-deny 0.20.2, policy in deny.toml
+(cd echoport-command-guard/fuzz && cargo metadata --format-version 1 --locked > /dev/null && cargo deny --locked check)
 python3 -I -m unittest discover -s scripts -p 'test_*.py'
 ```
 
@@ -157,8 +159,15 @@ There is no GitHub Actions job (owner rule since 2026-11-15); ops-library's
   workspace without the `[workspace.metadata.ci] exclude` members, with
   `ECHOPORT_ORACLE_PYTHON` set to uv's Python 3.12 for the guard's oracle
   tests;
+- `cargo test -p metrics-httpd` once more on its own, with
+  `METRICS_HTTPD_STANDALONE=1`: the workspace run unifies software-live's
+  serde_json `raw_value` into it, its release builds without
+  (docs/rust.md, "serde_json features");
 - `cargo deny --locked check` (cargo-deny 0.20.2) and the `rust-apt`
   isolation check;
+- the guard's fuzz crate (its own workspace and lock): `cargo metadata
+  --locked` must resolve unchanged and `cargo deny --locked check` must pass
+  there too;
 - the `rust/scripts` tests (stdlib Python);
 - the software-live parity comparator tests under Python 3.12;
 - the fixture drift checks (the guard and software-live against the frozen

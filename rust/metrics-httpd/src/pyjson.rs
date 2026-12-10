@@ -527,10 +527,16 @@ mod tests {
     /// serde_json then reads such an object as the JSON text of its value, so
     /// the parity half of this test only runs in `cargo test -p metrics-httpd`
     /// (`just rust-check` runs both); the unified run pins the known deviation.
+    /// `just rust-check` sets `METRICS_HTTPD_STANDALONE=1` for its standalone
+    /// run, which then fails if `raw_value` reaches this crate there.
     #[test]
     fn raw_value_key_is_an_ordinary_key() {
         let text = r#"{"a": {"$serde_json::private::RawValue": "[1]"}}"#;
         let raw_value_unified = !serde_json::from_str::<Value>(text).unwrap()["a"].is_object();
+        assert!(
+            !(raw_value_unified && std::env::var_os("METRICS_HTTPD_STANDALONE").is_some()),
+            "METRICS_HTTPD_STANDALONE is set, but serde_json has `raw_value`"
+        );
         if raw_value_unified {
             assert_eq!(roundtrip(text), r#"{"a": [1]}"#);
         } else {
