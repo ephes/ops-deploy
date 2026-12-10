@@ -220,3 +220,34 @@ def test_directories_manage_the_cohere_model_dir_only_when_enabled(
     monkeypatch.setattr(host, "metadata", metadata)
     assert host.directories(c)
     assert (c["cohere_model_dir"] in checked) is enabled
+
+
+def test_cohere_ready_needs_mlx_audio_only_when_enabled(tmp_path: Path) -> None:
+    host = load_host()
+    c = {"app_dir": str(tmp_path), "cohere_enabled": True}
+    assert host.cohere_ready(c) is False
+    assert host.cohere_ready({**c, "cohere_enabled": False}) is True
+    package = tmp_path / ".venv/lib/python3.14/site-packages/mlx_audio"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    assert host.cohere_ready(c) is True
+
+
+def test_runtime_apply_fails_when_the_cohere_extra_installed_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = load_host()
+    monkeypatch.setattr(host, "run", lambda *a, **k: type("R", (), {"returncode": 0, "stdout": "/py\n"})())
+    monkeypatch.setattr(host, "mark", lambda c: None)
+    c = {
+        "app_dir": str(tmp_path),
+        "uv_bin": "uv",
+        "python_version": "3.14",
+        "uv_extras": [],
+        "diarization_backend": "none",
+        "tts_kokoro_enabled": False,
+        "tts_language_routing_enabled": False,
+        "cohere_enabled": True,
+    }
+    with pytest.raises(RuntimeError, match="mlx-audio"):
+        host.runtime_apply(c)

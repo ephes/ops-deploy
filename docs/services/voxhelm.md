@@ -260,8 +260,12 @@ file is checked against its SHA-256 pin and recorded in
 with `model=cohere` (or `cohere-transcribe-2.0`) then run Cohere Transcribe 2
 in the control service; voxhelm loads the model on the first such request and
 keeps it resident. It needs voxhelm with the Cohere backend (after 0.1.16) and
-an absolute model directory; the artifact list must cover `config.json`,
-`model.safetensors`, `processor_config.json` and `tokenizer.json`. Moving to
+an absolute model directory; inside `voxhelm_app_dir` it must lie under an
+entry of `voxhelm_sync_excludes` such as `var`, since the source sync deletes
+everything else. The artifact list must cover `config.json`,
+`model.safetensors`, `processor_config.json` and `tokenizer.json`, with names
+unique regardless of case. Without Apple Silicon the extra installs nothing
+and the runtime step fails before any model download. Moving to
 another model revision means a new directory and new pins. Switching it off
 renders the env file without the two variables and leaves the downloaded
 model in place.
@@ -274,7 +278,7 @@ sets `VOXHELM_DICTATION_REPLACEMENTS_FILE` and
 `VOXHELM_DICTATION_REPLACEMENTS_SCOPE` (`dictation`: only `cohere` and
 `parakeet` requests, `all`, or `off`). Validation mirrors voxhelm's parser
 (separator, empty or duplicate spellings, a spelling must start with a letter
-or digit and end with one or a period, at most 256 KiB), because voxhelm
+or digit and end with one or a period, a rendered file of at most 256 KiB), because voxhelm
 answers dictation requests with HTTP 500 while its rules file is broken; the
 error names only the line number. The rules stay out of the host command line
 and reach the host as rendered content on stdin. A changed rules file does not

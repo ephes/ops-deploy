@@ -16,6 +16,7 @@ from pydantic import ValidationError
 
 from ops_deploy.services.voxhelm import VoxhelmConfig, deploy_voxhelm
 from ops_deploy.services.voxhelm import deploy as deploy_module
+from ops_deploy.services.voxhelm.config import DEFAULTS
 from ops_deploy.services.voxhelm.deploy import source_overrides
 from ops_deploy.services.voxhelm.render import payload as control_payload
 from ops_deploy.services.voxhelm_remote_worker import VoxhelmRemoteWorkerConfig, deploy_voxhelm_remote_worker
@@ -212,6 +213,9 @@ def test_control_cohere_renders_model_dir_and_mode(tmp_path: Path) -> None:
     )
 
 
+DEFAULT_COHERE_ARTIFACTS: list[dict[str, str]] = DEFAULTS["voxhelm_cohere_artifacts"]
+
+
 RULES = "# private\nCloud Code => Claude Code\nPi Infra, Pi-Infra => pyinfra\n"
 
 
@@ -239,7 +243,7 @@ def test_control_replacements_render_a_rules_file_kept_off_the_command_line(tmp_
         "-Cloud => Claude",
         "Cloud- => Claude",
         "Cloud => Claude\ncloud => Claude",
-        "x" * (256 * 1024) + " => y",
+        pytest.param("x" * (256 * 1024 - 5) + " => y", id="rendered-file-one-byte-too-large"),
         "Cloud\x00 => Claude",
     ],
 )
@@ -249,6 +253,7 @@ def test_control_broken_replacements_fail_before_connection(tmp_path: Path, rule
 
 
 def test_control_replacements_accept_comments_and_periods(tmp_path: Path) -> None:
+    control_config(tmp_path, voxhelm_dictation_replacements="x" * (256 * 1024 - 6) + " => y\n\n")
     control_config(tmp_path, voxhelm_dictation_replacements="\n# c\nVoice Inc., Voice Inc => VoiceInk\n")
 
 
@@ -329,6 +334,15 @@ def test_control_false_component_flags_leave_them_unmanaged(tmp_path: Path) -> N
         {"voxhelm_parakeet_cli_enabled": True, "voxhelm_parakeet_model_dir": "relative/dir"},
         {"voxhelm_cohere_enabled": True, "voxhelm_cohere_model_dir": "relative/dir"},
         {"voxhelm_cohere_enabled": True, "voxhelm_cohere_artifacts": []},
+        {"voxhelm_cohere_enabled": True, "voxhelm_cohere_model_dir": "/opt/apps/voxhelm/site/models/cohere"},
+        {"voxhelm_cohere_enabled": True, "voxhelm_cohere_model_dir": "/opt/apps/voxhelm/site"},
+        {
+            "voxhelm_cohere_enabled": True,
+            "voxhelm_cohere_artifacts": [
+                *DEFAULT_COHERE_ARTIFACTS,
+                {"url": "https://example.test/c", "sha256": "c" * 64, "dest": "Config.json"},
+            ],
+        },
         {"voxhelm_cohere_transcript_mode": "summary"},
         {"voxhelm_dictation_replacements_scope": "everything"},
         {"voxhelm_csrf_trusted_origins": ["https://example.test/path"]},

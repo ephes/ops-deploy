@@ -202,13 +202,19 @@ def runtime_current(c):
         return False
     version, interpreter, missing = json.loads(result.stdout)
     return (version == c["project_version"] and interpreter == c["python_version"] and not missing
-            and parakeet_cli_ready(c))
+            and parakeet_cli_ready(c) and cohere_ready(c))
 
 
 def parakeet_cli_ready(c):
     """The CLI that VOXHELM_PARAKEET_BIN names exists (the parakeet extra is arm64-only)."""
     cli = Path(c["app_dir"]) / ".venv/bin/parakeet-mlx"
     return not c.get("parakeet_cli_enabled") or (cli.is_file() and os.access(cli, os.X_OK))
+
+
+def cohere_ready(c):
+    """mlx-audio is installed; the cohere extra's arm64 marker skips it silently elsewhere."""
+    lib = Path(c["app_dir"]) / ".venv/lib"
+    return not c.get("cohere_enabled") or any(lib.glob("python*/site-packages/mlx_audio/__init__.py"))
 
 
 def runtime_apply(c):
@@ -242,6 +248,8 @@ def runtime_apply(c):
         run(argv + ["--reinstall-package", "parakeet-mlx"], c, cwd=c["app_dir"], extra=env)
     if not parakeet_cli_ready(c):
         raise RuntimeError("voxhelm_parakeet_cli_enabled: no executable parakeet-mlx in the app venv (Apple Silicon only)")
+    if not cohere_ready(c):
+        raise RuntimeError("voxhelm_cohere_enabled: mlx-audio is missing from the app venv (Apple Silicon only)")
 
 
 def artifact_metadata(path):

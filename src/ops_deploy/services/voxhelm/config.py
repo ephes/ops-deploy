@@ -48,7 +48,8 @@ def validate_dictation_replacements(source: str) -> None:
     broken, so the role refuses what Voxhelm would refuse. Messages name the
     line number only; the rules themselves can be private.
     """
-    if "\x00" in source or len(source.encode()) > MAX_DICTATION_REPLACEMENTS_BYTES:
+    # The role renders the stripped text plus a final newline; Voxhelm limits that file.
+    if "\x00" in source or len(source.strip().encode()) + 1 > MAX_DICTATION_REPLACEMENTS_BYTES:
         raise ValueError("Dictation replacements must be text of at most 256 KiB")
     seen: set[str] = set()
     for number, raw_line in enumerate(source.splitlines(), start=1):
@@ -363,11 +364,21 @@ class VoxhelmConfig(RoleConfig):
         if self.voxhelm_cohere_enabled:
             if not os.path.isabs(self.voxhelm_cohere_model_dir):
                 raise ValueError("Cohere needs an absolute voxhelm_cohere_model_dir")
+            # macOS volumes are case-insensitive: Config.json would overwrite config.json.
             destinations = [item.dest for item in self.voxhelm_cohere_artifacts]
-            if len(set(destinations)) != len(destinations) or not set(destinations) >= COHERE_REQUIRED_FILES:
+            if len({dest.lower() for dest in destinations}) != len(destinations) or not (
+                set(destinations) >= COHERE_REQUIRED_FILES
+            ):
                 raise ValueError(
                     "Cohere artifacts need unique names covering " + ", ".join(sorted(COHERE_REQUIRED_FILES))
                 )
+            # The source sync runs rsync --delete over the app directory; only excluded
+            # top-level entries (such as var) survive it.
+            inside = os.path.relpath(self.voxhelm_cohere_model_dir, self.voxhelm_app_dir)
+            if not inside.startswith("..") and (
+                inside == "." or inside.split(os.sep)[0] not in self.voxhelm_sync_excludes
+            ):
+                raise ValueError("A Cohere model directory inside the app directory must be under an excluded entry")
         validate_dictation_replacements(self.voxhelm_dictation_replacements)
         if self.voxhelm_known_speaker_stt_backend not in ("", "parakeet"):
             raise ValueError("Known-speaker backend must be empty or parakeet")
