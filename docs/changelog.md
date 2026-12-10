@@ -6,8 +6,9 @@
   credential reconciliation and vibe_coding ownership changes around symlinks.
 
 - OpenClaw canary cleanup now removes only expired attempt files with the
-  configured probe ID. The metrics collector sets JSON file permissions before
-  publishing the file.
+  configured probe ID. Deploying an enabled canary now requires a session ID
+  matching `probe-[a-z0-9-]+`. The metrics collector sets JSON file permissions
+  before publishing the file.
 
 - OpenClaw calendar time edits preserve the stored title. Calendar listings decode
   iCalendar text escapes in titles and locations.
