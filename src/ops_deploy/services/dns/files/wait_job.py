@@ -23,6 +23,9 @@ def wait(unit, timeout=180):
         except (subprocess.CalledProcessError, OSError, UnicodeError) as error:
             raise RuntimeError(unreadable) from error
 
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
         values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
         if "Job" not in values or not values.get("ActiveState") or not values.get("Result"):
             raise RuntimeError(unreadable)
@@ -31,9 +34,7 @@ def wait(unit, timeout=180):
             if values["ActiveState"] == "failed" or values["Result"] != "success":
                 raise RuntimeError(f"{unit} failed (ActiveState={values['ActiveState']}, Result={values['Result']})")
             return
-        remaining = deadline - time.monotonic()
-        if remaining > 0:
-            time.sleep(min(0.2, remaining))
+        time.sleep(min(0.2, remaining))
     raise RuntimeError(expired)
 
 
