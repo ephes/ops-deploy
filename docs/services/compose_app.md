@@ -213,7 +213,12 @@ or a response body, and gets its secrets on stdin.
     `match` (`name`, or `path` for root folders): `POST <path>` when missing,
     starting from the `schema` entry whose `key` (`implementation`) equals the
     item's; `PUT <path>/<id>` when it differs. Items that are not listed are
-    never changed or deleted. Servarr shapes: `fields` is a mapping written
+    never changed or deleted. If a requested match value identifies multiple
+    objects, probe and apply report their IDs and stop before creating tags or
+    writing items. Inspect those IDs in the collection at `GET <path>`, give
+    the intended object a unique match value in Servarr, update the step to
+    match it, and rerun. Duplicates of unlisted values can stay.
+    Servarr shapes: `fields` is a mapping written
     into the API's `[{"name", "value"}]` list; `tags` given as labels become
     ids through `tags_path` (missing tags are created there);
     `force_save: true` adds `?forceSave=true` (no connection test on save).

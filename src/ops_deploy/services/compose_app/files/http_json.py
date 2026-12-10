@@ -340,6 +340,24 @@ def settings(req, apply):
 # -- items ---------------------------------------------------------------------------
 
 
+def matched_items(collection, match, requested):
+    matches = {item[match]: [] for item in requested}
+    for obj in collection or []:
+        if isinstance(obj, dict):
+            key = obj.get(match)
+            if isinstance(key, (str, int)) and key in matches:
+                matches[key].append(obj)
+
+    existing = {}
+    for key, found in matches.items():
+        if len(found) > 1:
+            ids = sorted(obj["id"] for obj in found if type(obj.get("id")) is int)
+            raise Fail(f"ambiguous {match}={key}: {len(found)} objects (IDs: {', '.join(map(str, ids))})")
+        if found:
+            existing[key] = found[0]
+    return existing
+
+
 def items(req, apply):
     api = Api(req)
     path = req["path"]
@@ -348,7 +366,7 @@ def items(req, apply):
         api.wait(path, req["wait"])
     state = State(req["state"])
     query = "?forceSave=true" if req.get("force_save") else ""
-    existing = {i.get(match): i for i in api.get(path) or [] if isinstance(i, dict)}
+    existing = matched_items(api.get(path), match, req["items"])
     schema = None
     names = []
     changed = False
@@ -389,7 +407,7 @@ def items(req, apply):
     if not apply:
         print("drift " + " ".join(names) if names else "current")
         return
-    after = {i.get(match): i for i in api.get(path) or [] if isinstance(i, dict)}
+    after = matched_items(api.get(path), match, req["items"])
     left = []
     for raw in req["items"]:
         desired = with_tags(api, req, host_value(raw), create=False)

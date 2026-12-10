@@ -319,9 +319,27 @@ def test_a_missing_item_is_created_from_the_schema_with_tags(
     quiet(probe, applied, again)
 
 
+@pytest.mark.parametrize("ids", [(23, 41), (41, 23)])
+def test_late_ambiguous_match_stops_the_step_before_writing(
+    ids: tuple[int, int], api: tuple[FakeServarr, int], keyfile: Path, tmp_path: Path
+) -> None:
+    fake, port = api
+    fake.clients.extend({"id": item_id, "name": "Repeated"} for item_id in ids)
+    request = items_request(port, keyfile, tmp_path)
+    request["items"].append({"name": "Repeated"})
+
+    for mode in ("items-probe", "items-apply"):
+        result = run(mode, request)
+        assert result.returncode == 1
+        assert result.stderr == "fixture step: ambiguous name=Repeated: 2 objects (IDs: 23, 41)\n"
+        assert fake.writes == []
+        assert not Path(request["state"]).exists()
+
+
 def test_a_differing_field_is_corrected_in_place(api: tuple[FakeServarr, int], keyfile: Path, tmp_path: Path) -> None:
     fake, port = api
     assert run("items-apply", items_request(port, keyfile, tmp_path)).returncode == 0
+    fake.clients.insert(0, {**fake.clients[0], "id": 8})  # Duplicate unmanaged name.
     created_id = fake.clients[-1]["id"]
     fake.clients[-1]["fields"][0]["value"] = "drifted"
 
