@@ -11,8 +11,18 @@ privilege and SELECT on every relation in schema `public`, including relations o
 other applications in that database (such as PostfixAdmin's administrator
 tables); existing privileges are never revoked.
 
-Pass `SecretValues` keys `postgres_password`, `relay_password` and
-`initial_user_password`. Set `domains`, `hostname`, TLS certificate/key paths and
+Pass `SecretValues` keys `postgres_password` and `relay_password`, and
+`initial_user_password` when `initial_user` is set. Each must be nonempty and
+free of CR, LF and NUL. `postgres_password` must also contain no whitespace,
+`\` or `#` and must not start with `'`: the packaged `dovecot-sql.conf.ext`
+writes it unquoted into libpq's connect string (`connect = host=… password=…`),
+where whitespace ends the value, a backslash escapes the next character and a
+leading `'` starts a quoted value, and Dovecot's config reader cuts the line at
+a `#`. The deploy refuses such a password before touching the host and without
+printing it. The rule is deliberately broader than what breaks a login (for
+example a `#` after a quote, or non-ASCII whitespace, can still work), so a
+working password can be refused and then needs rotating first. Set `domains`,
+`hostname`, TLS certificate/key paths and
 mail storage paths explicitly for your environment. The default `schema_mode`
 is the legacy role schema; `postfixadmin` uses the existing upstream application
 schema. The API does not install or bootstrap the PostfixAdmin application.

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- mail_backend: `postgres_password` is refused, without printing it, when it
+  contains whitespace, `\` or `#` or starts with `'`. `dovecot-sql.conf.ext`
+  puts it unquoted into libpq's connect string, where these characters can
+  change how libpq or Dovecot's config reader parse the line, and then every
+  IMAP and SASL login fails. The rule is deliberately broader than what breaks
+  a login (a `#` after a quote or non-ASCII whitespace can still work), so a
+  working password can be refused and then needs rotating before the next
+  deploy. The refusal applies from the next ops-control pin. New local tests,
+  no Docker: the Postfix map and master scripts with a fake `postmap`, the
+  Rspamd controller credential script, the relay's HTTP archive transport with
+  a fake `curl`, and golden renders of the six Postfix SQL lookups and the
+  Dovecot SQL file in both schema modes (`tests/golden/mail_backend`),
+  including where each password may appear. The host scripts are unchanged
+  (docs/services/mail_backend.md, "Local tests of the mail host scripts").
+
 - rust: `cargo deny --locked check` is green again. The lock moves serde_json
   1.0.154 to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659) and serde, serde_core,
   serde_derive 1.0.229 and pin-project-lite 0.2.17 (yanked) to 1.0.230 and

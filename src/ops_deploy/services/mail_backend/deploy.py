@@ -60,10 +60,19 @@ def _catalog(payload: SecretStr, prerequisites: tuple[OperationMeta, ...] = ()) 
     yield StringCommand(catalog_command("apply"), _stdin=StdinLines(raw), _get_pty=False, _shell_executable="sh")
 
 
-def _password(secrets: SecretValues, name: str) -> str:
+def _password(secrets: SecretValues, name: str, *, connect_string: bool = False) -> str:
     value = secrets.get(name, "")
     if not value or any(char in value for char in "\r\n\0"):
         raise ValueError("mail backend requires nonempty credentials without CR/LF/NUL")
+    # dovecot-sql.conf.ext puts the value unquoted into libpq's connect string:
+    # whitespace ends it there, a backslash escapes the next character, a
+    # leading ' starts a quoted value, and Dovecot's config reader cuts the line
+    # at a #. Deliberately broader than what breaks a login (docs: mail_backend);
+    # refused before any host is touched, without the value.
+    if connect_string and (value[0] == "'" or any(char.isspace() or char in "\\#" for char in value)):
+        raise ValueError(
+            f"mail backend {name} must not contain whitespace, \\ or # nor start with ' (Dovecot connect string)"
+        )
     return value
 
 
@@ -135,7 +144,7 @@ def dovecot_time_sync(cfg: MailBackendConfig) -> None:
 
 @deploy("Deploy native mail backend")
 def deploy_mail_backend(cfg: MailBackendConfig, secrets: SecretValues) -> None:
-    postgres_password = _password(secrets, "postgres_password")
+    postgres_password = _password(secrets, "postgres_password", connect_string=True)
     _password(secrets, "relay_password")
     if cfg.initial_user:
         _password(secrets, "initial_user_password")

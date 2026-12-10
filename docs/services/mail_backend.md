@@ -11,8 +11,18 @@ privilege and SELECT on every relation in schema `public`, including relations o
 other applications in that database (such as PostfixAdmin's administrator
 tables); existing privileges are never revoked.
 
-Pass `SecretValues` keys `postgres_password`, `relay_password` and
-`initial_user_password`. Set `domains`, `hostname`, TLS certificate/key paths and
+Pass `SecretValues` keys `postgres_password` and `relay_password`, and
+`initial_user_password` when `initial_user` is set. Each must be nonempty and
+free of CR, LF and NUL. `postgres_password` must also contain no whitespace,
+`\` or `#` and must not start with `'`: the packaged `dovecot-sql.conf.ext`
+writes it unquoted into libpq's connect string (`connect = host=… password=…`),
+where whitespace ends the value, a backslash escapes the next character and a
+leading `'` starts a quoted value, and Dovecot's config reader cuts the line at
+a `#`. The deploy refuses such a password before touching the host and without
+printing it. The rule is deliberately broader than what breaks a login (for
+example a `#` after a quote, or non-ASCII whitespace, can still work), so a
+working password can be refused and then needs rotating first. Set `domains`,
+`hostname`, TLS certificate/key paths and
 mail storage paths explicitly for your environment. The default `schema_mode`
 is the legacy role schema; `postfixadmin` uses the existing upstream application
 schema. The API does not install or bootstrap the PostfixAdmin application.
@@ -141,6 +151,33 @@ failed probe also reloads). So a reload an earlier run owed is done too; with
 the wait off, a wait an administrator configured in another drop-in does not
 count as this one; it takes effect at Dovecot's next start. The deploy stops
 if the wait binary is not an executable regular file. Tests: `tests/test_mail_backend_dovecot_time_sync.py`.
+
+## Local tests of the mail host scripts
+
+The nspawn harness in `tests/integration/mail_core/` runs the mail stack
+against real Postfix, Dovecot and Rspamd; it runs only as a manual GitHub
+workflow. These tests run with the ordinary suite, without Docker or a host,
+and leave the host scripts' bytes untouched:
+
+- `tests/test_mail_postfix_scripts.py`: `_mail_postfix/files/mail_postfix_maps.py`
+  (map source lines, duplicate keys, check/apply against a fake `postmap` on
+  `PATH`, a refused symlinked source, the restart marker written before
+  compiling and only under `/var/lib/ops-deploy/mail-core`) and
+  `mail_postfix_health.py` (the master PID and `/proc/<pid>/exe` check).
+- `tests/test_mail_spam_controller.py`: `mail_spam/files/mail_spam_controller.py`
+  with `check`/`encrypt` patched (existing file, path and password validation,
+  a verifying hash kept, a new one only when none verifies). Failures print
+  only the fixed "protected details withheld" line.
+- `tests/test_mailgun_http_archive_host.py`: the relay's HTTP mirror transport
+  with a fake `curl` (the Python rollback warns and continues, the Rust
+  implementation stops, a partial upload is removed, stdin is read first).
+- `tests/test_mail_backend_sql_render.py`: the six `postfix/sql/*.cf` lookups
+  and `dovecot-sql.conf.ext` in both `schema_mode`s against
+  `tests/golden/mail_backend`. The synthetic database password appears only in
+  these protected files, the relay password only in `relay_password`. A fake
+  deploy checks that each of them is installed only through `secret_file`,
+  with its group and mode, and that the `postgres_password` refusal above
+  comes before any host fact or operation.
 
 ## Example
 
