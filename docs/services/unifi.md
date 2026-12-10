@@ -344,7 +344,9 @@ other rules. Traefik uses its watched dynamic route and is not restarted.
 | `healthcheck_timeout` | `120` | total readiness deadline in seconds; each request is bounded by the remaining time |
 
 The monitor forces rotation once `/var/log/mongodb/mongod.log` exceeds the
-threshold and returns logrotate’s exit status to cron. With policy management
+threshold and returns logrotate’s exit status to cron. The managed policy
+signals the main process of `mongod.service` to reopen its log and reports
+a failed signal through logrotate. With policy management
 disabled, the monitor still uses `/etc/logrotate.d/mongodb`. The package or
 operator must supply a working policy there. Changing the threshold updates
 only the monitor in that mode. Disabling the monitor leaves normal scheduled

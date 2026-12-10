@@ -648,3 +648,19 @@ def test_mongodb_monitor_toggle_with_external_policy(enabled: bool) -> None:
         assert any(data == render_template(cfg, "mongodb-log-check.sh.j2").encode() for _, data in run.uploads)
     else:
         assert any(command.startswith("rm ") and cron in command for command in run.executed_commands)
+
+
+def test_mongodb_postrotate_reports_failed_reopen(tmp_path: Path) -> None:
+    policy = render_template(CFG, "mongodb-logrotate.j2")
+    hook = policy.split("    postrotate\n", 1)[1].split("    endscript", 1)[0]
+    systemctl = tmp_path / "systemctl"
+    systemctl.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > calls\nexit 19\n')
+    systemctl.chmod(0o755)
+    result = subprocess.run(["/bin/sh", "-c", hook], cwd=tmp_path, env={"PATH": str(tmp_path)}, timeout=5)
+    assert result.returncode == 19
+    assert (tmp_path / "calls").read_text().splitlines() == [
+        "kill",
+        "--signal=USR1",
+        "--kill-whom=main",
+        "mongod.service",
+    ]
