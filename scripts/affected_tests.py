@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Select the test files a working-tree change can affect (``just test-changed``).
 
-The change is ``git diff HEAD`` (staged and unstaged, renames as delete + add)
+The change is ``git diff BASE`` (default base: HEAD) (staged and unstaged, renames as delete + add)
 plus untracked files. Each changed path selects test files by these rules:
 
 - a test file (``tests/**/test_*.py``) selects itself;
@@ -33,7 +33,7 @@ Pythons (docs/development.md). It is a fast inner loop and may still miss
 what no rule sees (a path a subprocess builds). ``just test`` or
 ``just check`` before each commit stays mandatory.
 
-Usage: ``affected_tests.py [--explain] [PATH ...]``. Without paths it reads
+Usage: ``affected_tests.py [--explain] [--base COMMIT | PATH ...]``. Without paths it reads
 the change from git. It prints the selected test files, one per line, or
 the single word ``ALL`` for the whole suite (or ``NONE`` for no change).
 """
@@ -469,13 +469,14 @@ def select(paths: Iterable[str], explain: list[str] | None = None) -> set[str] |
     return {test for test in selected if (ROOT / test).is_file()}
 
 
-def changed_paths() -> list[str]:
+def changed_paths(base: str = "HEAD") -> list[str]:
     def git(*args: str) -> list[str]:
         out = subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
         return [line for line in out.split("\0") if line]
 
+    commit = git("rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}")[0].strip()
     return sorted(
-        set(git("diff", "--name-only", "--no-renames", "-z", "HEAD"))
+        set(git("diff", "--name-only", "--no-renames", "-z", commit, "--"))
         | set(git("ls-files", "--others", "--exclude-standard", "-z"))
     )
 
@@ -484,12 +485,28 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("paths", nargs="*", help="repo-relative paths (default: the git change)")
     parser.add_argument("--explain", action="store_true", help="say on stderr why each path selects what")
+    parser.add_argument("--base", help="compare the working tree with this commit (default: HEAD)")
     args = parser.parse_args(argv)
-    paths = args.paths or changed_paths()
+    if args.base == "":
+        parser.error("--base requires a commit")
+    if args.paths and args.base is not None:
+        parser.error("--base cannot be combined with explicit paths")
+    try:
+        paths = args.paths or changed_paths("HEAD" if args.base is None else args.base)
+    except subprocess.CalledProcessError as error:
+        parser.exit(1, f"affected_tests: {error.stderr.strip()}\n")
     if not paths:
         print("NONE")
         return 0
     explain: list[str] | None = [] if args.explain else None
+    # A deleted module is absent from the import graph, including the old side of a rename.
+    if not args.paths:
+        for path in paths:
+            if not (ROOT / path).is_file():
+                if args.explain:
+                    print(f"{path}: missing from working tree: whole suite", file=sys.stderr)
+                print("ALL")
+                return 0
     selected = select(paths, explain)
     for line in explain or ():
         print(line, file=sys.stderr)

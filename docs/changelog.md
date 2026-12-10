@@ -18,6 +18,9 @@
   macmini's OpenSSH 9.6) and the ETM MACs; the scanner keeps every algorithm
   it had (docs/services/paperless.md).
 
+- `just test-since <base-sha>` selects tests for a committed slice and local
+  changes. Deleted paths, including rename sources, select the whole suite.
+
 - Added regression tests for USB backup bookmark pruning, retention,
   snapshot-file attestation and replication health. Monitoring tests exercise
   the rendered storage exporter, Mailgun relay probe, mail metrics and Rspamd

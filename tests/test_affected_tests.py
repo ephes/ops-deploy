@@ -97,3 +97,51 @@ def test_the_command_line_prints_the_selection_and_explains_it() -> None:
     )
     assert done.stdout.split() == sorted({"tests/test_toy.py", *SWEEPS})
     assert "tests/test_toy.py: test file: itself" in done.stderr
+
+
+def test_cli_selects_the_slice_and_local_changes(tmp_path: Path) -> None:
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    script = tmp_path / "scripts" / SCRIPT.name
+    script.parent.mkdir()
+    script.write_bytes(SCRIPT.read_bytes())
+    tests = tmp_path / "tests"
+    tests.mkdir()
+
+    def run(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True, cwd=tmp_path)
+
+    git("init", "-q")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.invalid")
+    for name in ("committed", "staged", "unstaged"):
+        (tests / f"test_{name}.py").touch()
+    git("add", ".")
+    git("commit", "-qm", "Base")
+    base = git("rev-parse", "HEAD")
+    (tests / "test_committed.py").write_text("# changed\n")
+    git("commit", "-qam", "Slice")
+    assert run("--base", base).stdout.splitlines() == ["tests/test_committed.py"]
+    clean = run("--base", "HEAD")
+    assert (clean.returncode, clean.stdout.strip()) == (0, "NONE")
+
+    (tests / "test_staged.py").write_text("# staged\n")
+    git("add", "tests/test_staged.py")
+    (tests / "test_unstaged.py").write_text("# unstaged\n")
+    (tests / "test_untracked.py").touch()
+    local = ["tests/test_staged.py", "tests/test_unstaged.py", "tests/test_untracked.py"]
+    assert run().stdout.splitlines() == local
+    assert run("--base", base).stdout.splitlines() == ["tests/test_committed.py", *local]
+
+    invalid = run("--base", "missing-revision")
+    assert invalid.returncode != 0
+    assert invalid.stderr
+    assert not invalid.stdout
+    git("mv", "tests/test_committed.py", "tests/test_renamed.py")
+    git("commit", "-qm", "Rename")
+    renamed = run("--base", base, "--explain")
+    assert (renamed.returncode, renamed.stdout.strip()) == (0, "ALL")
+    assert "tests/test_committed.py: missing" in renamed.stderr
+    (tests / "test_renamed.py").unlink()
+    assert run().stdout.strip() == "ALL"

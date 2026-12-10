@@ -7,6 +7,7 @@ The project uses [uv](https://docs.astral.sh/uv/) and [just](https://just.system
 | `just sync` | `uv sync --locked` |
 | `just test` | `pytest -n <half the CPUs, at most 4> --dist worksteal` with bytecode cached in `~/.cache/ops-deploy/pycache` (pass extra args: `just test -k toy`; `PYTEST_JOBS=auto just test` for one worker per CPU; serial, for example with `--pdb`: `just test -n 0`) |
 | `just test-changed` | only the test files the working-tree change can affect (`scripts/affected_tests.py`, see below); an inner loop, not a gate |
+| `just test-since <base-sha>` | run the affected tests since the slice base, including local changes |
 | `just typecheck` | `mypy` in strict mode over `src/` and `tests/` |
 | `just lint` | `ruff check` and `ruff format --check` |
 | `just fmt` | apply ruff fixes and formatting |
@@ -117,7 +118,25 @@ rollouts exercise recovery from a pending restart.
 `just test-changed` runs the test files that `scripts/affected_tests.py`
 selects for the working-tree change against `HEAD` (staged, unstaged and
 untracked files). `uv run python scripts/affected_tests.py --explain [PATH ...]`
-says why each path selects what. The rules:
+says why each path selects what.
+
+For a handoff, record the base SHA before the first slice commit and give it
+to the clerk. On the slice checkout, use that same SHA even after committing:
+
+```bash
+base=$(git rev-parse HEAD)  # at slice start
+# After the slice commits, preview the selection, then run it.
+uv run python scripts/affected_tests.py --base "$base" --explain
+just test-since "$base"
+```
+
+The comparison includes staged, unstaged and non-ignored untracked files.
+An identical tree prints `NONE` and the recipe skips pytest. An unknown base
+stops the recipe with an error. A deleted path, including the old name in a
+rename, selects `ALL` because its dependencies can be missing from the
+current import graph.
+
+The rules:
 
 - a changed test file selects itself;
 - a changed module selects every test file whose import closure contains it

@@ -25,17 +25,26 @@ test *args:
 # Run only the test files the working-tree change (git diff HEAD + untracked) can affect;
 # a fast inner loop, not a gate: run `just test` or `just check` before each commit.
 # Why each file is selected: uv run python scripts/affected_tests.py --explain
+[positional-arguments]
 test-changed *args:
-    #!/usr/bin/env sh
+    @just test-since HEAD "$@"
+
+# Run the tests affected since a slice's base commit, including local changes
+[positional-arguments]
+test-since base *args:
+    #!/usr/bin/env bash
     set -eu
-    selected=$(uv run --locked python scripts/affected_tests.py)
+    base=$1
+    shift
+    selected=$(uv run --locked python scripts/affected_tests.py --base="$base")
     case $selected in
-        NONE) echo "test-changed: no change against HEAD"; exit 0 ;;
-        ALL) echo "test-changed: the change reaches core, project or widely used files: whole suite"; exec just test {{args}} ;;
+        NONE) echo "test-changed: no change against $base"; exit 0 ;;
+        ALL) echo "test-changed: running the whole suite"; exec just test "$@" ;;
     esac
     echo "test-changed: $(printf '%s\n' "$selected" | wc -l | tr -d ' ') test files"
-    # One repo-relative path per line, none with spaces: split on purpose.
-    exec {{pycache}} uv run --locked pytest -n {{jobs}} --dist worksteal $selected {{args}}
+    files=()
+    while IFS= read -r path; do files+=("$path"); done <<< "$selected"
+    exec {{pycache}} uv run --locked pytest -n {{jobs}} --dist worksteal "${files[@]}" "$@"
 
 # Run mypy (strict)
 typecheck:
