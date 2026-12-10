@@ -1068,9 +1068,8 @@ dropped before their other fields are read.
 The read-only ingress acceptance probes of the transaction workflow: the
 role's `health_probe_capture` and `health_probe` task entries, checked against
 ops-library `3110a0f1`. The probe program `infra/files/traefik_health_probe.py`
-was the role's `files/traefik_health_probe.py` byte for byte, so hosts keep
-the program and its SHA256 the Ansible role installed, and a transaction
-request can name it either way.
+has its own SHA256. Install the updated program and capture a baseline before
+the next maintenance transaction.
 
 ```python
 from ops_deploy.backups import SshTarget, ssh_runner
@@ -1140,7 +1139,10 @@ Differences, on purpose:
   `--resolve` takes only IP literals and fails before connecting, which
   capture would record as the baseline and health would then accept),
   observations not matching the probes one to one, and a baseline with
-  `tls_fingerprints` but without the captured TLS leaves are refused.
+  a successful HTTPS request (curl exit zero) missing its SHA256 leaf digest
+  while fingerprinting is enabled are refused. An initially unreachable HTTPS
+  route can record an explicit null digest and its TLS error. During verification
+  a transient fingerprint read error can recover within the five existing attempts.
   Validation errors do not echo the values.
 - Failures are reported as fixed reasons (`ingress changed`, `permanent
   routing changed`, `no probes`, a refused path or mode, ...), never with the

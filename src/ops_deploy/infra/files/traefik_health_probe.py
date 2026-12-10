@@ -5,6 +5,7 @@ import argparse
 import concurrent.futures
 import hashlib
 import json
+import re
 import socket
 import ssl
 import subprocess
@@ -65,6 +66,15 @@ def observe_with_fingerprint(probe):
     return result
 
 
+def valid_fingerprint_baseline(observation):
+    if "tls_sha256" not in observation:
+        return False
+    digest = observation["tls_sha256"]
+    if digest is None:
+        return observation["exit"] != 0
+    return isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
+
+
 def acceptable(before, after):
     if before.get("tls_sha256") != after.get("tls_sha256"):
         return False
@@ -115,24 +125,21 @@ def main():
     observer = (
         observe_with_fingerprint if config.get("tls_fingerprints") is True else observe
     )
+    dynamic = Path("/etc/traefik/dynamic")
+    if args.mode == "capture":
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            config["observations"] = list(pool.map(observer, config["probes"]))
     if (
         config.get("tls_fingerprints") is True
-        and args.mode
-        not in {
-            "capture",
-            "cleanup",
-        }
+        and args.mode != "cleanup"
         and any(
-            p["scheme"] == "https" and "tls_sha256" not in b
+            p["scheme"] == "https" and not valid_fingerprint_baseline(b)
             for p, b in zip(config["probes"], config["observations"], strict=True)
         )
     ):
         raise ValueError("Missing captured TLS fingerprint baseline")
-    dynamic = Path("/etc/traefik/dynamic")
     if args.mode == "capture":
-        with concurrent.futures.ThreadPoolExecutor(8) as pool:
-            observed = list(pool.map(observer, config["probes"]))
-        print(json.dumps({"observations": observed, "dynamic": tree(dynamic)}))
+        print(json.dumps({"observations": config["observations"], "dynamic": tree(dynamic)}))
         return
     if tree(dynamic) != config["dynamic"]:
         raise RuntimeError("Permanent routing changed during the update")

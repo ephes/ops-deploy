@@ -3,8 +3,7 @@
 Port of the ``health_probe_capture`` and ``health_probe`` task entries of
 ops-library's ``traefik_deploy`` role (checked against ops-library
 ``3110a0f1``). The probe program itself, ``files/traefik_health_probe.py``,
-is vendored byte for byte, so a host set up by either tool runs the same
-program with the same SHA256.
+requires a measured TLS leaf for successful fingerprinted HTTPS probes.
 
 - :func:`capture_traefik_health_probes` (read-only): runs the program's
   ``capture`` mode from a private temporary directory on the host and
@@ -146,7 +145,8 @@ class ProbeBaseline(ProbeSpec):
         if len(self.observations) != len(self.probes):
             raise ValueError("observations must match the probes one to one")
         if self.tls_fingerprints is True and any(
-            probe.scheme == "https" and "tls_sha256" not in observed.model_fields_set
+            probe.scheme == "https"
+            and ("tls_sha256" not in observed.model_fields_set or (observed.exit == 0 and observed.tls_sha256 is None))
             for probe, observed in zip(self.probes, self.observations, strict=True)
         ):
             raise ValueError("Missing captured TLS fingerprint baseline")

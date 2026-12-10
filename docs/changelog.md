@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Traefik ingress capture and verification require a measured SHA256 leaf
+  fingerprint for each successful HTTPS request when fingerprinting is enabled.
+  Reinstall the updated probe when preparing the next maintenance transaction.
+
 - Drive fan control continues polling healthy disks when a spinning disk returns
   incomplete SMART data. Repeated read failures trigger the configured fan fail-safe.
 

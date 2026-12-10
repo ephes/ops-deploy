@@ -41,6 +41,7 @@ from ops_deploy.infra.traefik_probes import (
     PROGRAM_SHA256,
     PYTHON,
     VERIFY_SCRIPT,
+    capture_memory_traefik_health_probes,
     capture_script,
     config_json,
     probe_commands,
@@ -85,6 +86,60 @@ def test_program_refuses_an_empty_probe_list(tmp_path: Path, probes: object) -> 
         result = run_program(mode, str(config))
         assert result.returncode != 0
         assert "At least one explicit ingress probe is required" in result.stderr
+
+
+@pytest.mark.parametrize("digest", [None, "", "g" * 64])
+def test_capture_and_installed_health_refuse_unusable_https_digest(tmp_path: Path, digest: str | None) -> None:
+    data = baseline_input()
+    data["observations"][0].update(tls_sha256=digest, tls_error="TimeoutError")
+    spec = ProbeSpec.model_validate({k: data[k] for k in ("probes", "entrypoints", "tls_fingerprints")})
+    observations = {k: data[k] for k in ("observations", "dynamic")}
+    with pytest.raises(ProbeError, match="unusable result"):
+        capture_traefik_health_probes(fixed(CommandResult(0, json.dumps(observations), "")), spec)
+    with pytest.raises(ProbeError, match="unusable result"):
+        capture_memory_traefik_health_probes(fixed(CommandResult(0, json.dumps(data), "")), spec)
+
+    checks = tmp_path / "checks.json"
+    checks.write_text(json.dumps(data))
+    result = run_program("health", str(checks))
+    assert result.returncode != 0
+    assert "Missing captured TLS fingerprint baseline" in result.stderr
+
+
+@pytest.mark.parametrize("readings", [["a"], [None, "a"], ["b"] * 5, [None] * 5])
+def test_health_compares_digests_across_attempts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, readings: list[str | None]
+) -> None:
+    # Exercise the installed entry point with the HTTP redirect and unreachable
+    # HTTPS route from the fixture alongside the successful HTTPS request.
+    data = baseline_input()
+    checks = tmp_path / "checks.json"
+    checks.write_text(json.dumps(data))
+    by_host_scheme = {
+        (p["host"], p["scheme"]): obs for p, obs in zip(data["probes"], data["observations"], strict=True)
+    }
+    remaining = iter(readings)
+
+    def observe(probe: dict[str, Any]) -> dict[str, Any]:
+        before = by_host_scheme[(probe["host"], probe["scheme"])]
+        if before["status"] == "200":
+            reading = next(remaining)
+            if reading is None:
+                return {**before, "tls_sha256": None, "tls_error": "TimeoutError"}
+            return {**before, "tls_sha256": reading * 64}
+        return dict(before)
+
+    namespace: dict[str, Any] = {"__name__": "probe_test"}
+    exec(compile(PROGRAM, "health.py", "exec"), namespace)
+    namespace.update(observe_with_fingerprint=observe, tree=lambda _: data["dynamic"])
+    monkeypatch.setattr(namespace["time"], "sleep", lambda _: None)
+    monkeypatch.setattr(sys, "argv", ["health.py", "health", str(checks)])
+    if readings[-1] == "a":
+        namespace["main"]()
+    else:
+        with pytest.raises(RuntimeError, match="Ingress changed"):
+            namespace["main"]()
+    assert list(remaining) == []
 
 
 # Validation -------------------------------------------------------------------------------------
