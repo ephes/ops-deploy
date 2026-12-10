@@ -39,6 +39,11 @@ owner to the key. The updater (ops-library `dns_deploy`'s, plus the quieter logg
 below) judges every `dig` answer by its header: SERVFAIL, REFUSED, a timeout or a
 missing `aa` flag at a named nameserver is a failed query, not an empty record set.
 
+Provider and public checks compare sets of IP addresses. An expanded or uppercase
+IPv6 address matches its compressed spelling, including on read-back after an
+update. A wrong-family answer fails the provider check or marks the public
+record as mismatched, even when the desired set is empty.
+
 A run that changes nothing, fails nothing and finds every record at the public
 nameservers logs one line, `DDNS result: run_ok=True updated=0 public_ok=N/N
 errors=0 wan=<IPv4>,<IPv6>`. Any update, error or public mismatch logs the full

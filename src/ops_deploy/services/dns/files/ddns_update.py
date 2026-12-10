@@ -86,6 +86,7 @@ def fqdn(name: str, zone: str) -> str:
     return zone if name in ("", "@") else f"{name}.{zone}"
 
 
+RECORD_TYPES = {"A": 4, "AAAA": 6}
 DIG_ANSWER_FLAGS = ["+noall", "+comments", "+answer"]
 
 
@@ -114,9 +115,15 @@ def parse_dig(output: str, rtype: str, authoritative: bool) -> list[str]:
         parts = line.split()
         if not parts or parts[0].startswith(";"):
             continue
-        # owner TTL class type rdata; other types (a CNAME on the way) are skipped.
-        if len(parts) >= 5 and parts[2].upper() == "IN" and parts[3].upper() == rtype.upper():
-            values.append(" ".join(parts[4:]).rstrip("."))
+        # owner TTL class type rdata; skip CNAMEs on the way to an answer.
+        if len(parts) < 5 or parts[2].upper() != "IN":
+            continue
+        answer_type = parts[3].upper()
+        if rtype.upper() in RECORD_TYPES and answer_type in RECORD_TYPES and answer_type != rtype.upper():
+            raise DdnsError(f"received {answer_type} in {rtype} answer")
+        if answer_type == rtype.upper():
+            value = " ".join(parts[4:])
+            values.append(value if answer_type in RECORD_TYPES else value.rstrip("."))
     return sorted(values)
 
 
@@ -301,7 +308,18 @@ def dig(name: str, rtype: str, server: Optional[str]) -> Optional[list[str]]:
         return None
 
 
-RECORD_TYPES = {"A": 4, "AAAA": 6}
+def address_values(name: str, rtype: str, values: list[str]) -> list[str]:
+    """Canonical RRset for comparison with the desired A or AAAA values."""
+    parsed = set()
+    for value in values:
+        try:
+            address = ipaddress.ip_address(str(value))
+        except ValueError:
+            raise DdnsError(f"{name} {rtype} value {value!r} is not an address") from None
+        if address.version != RECORD_TYPES[rtype]:
+            raise DdnsError(f"{name} {rtype} value {value} is not IPv{RECORD_TYPES[rtype]}")
+        parsed.add(str(address))
+    return sorted(parsed)
 
 
 def parse_static_records(raw: object, names: list[str]) -> tuple[list[tuple[str, dict]], list[str]]:
@@ -329,20 +347,11 @@ def parse_static_records(raw: object, names: list[str]) -> tuple[list[tuple[str,
             if name.lower() in taken:
                 raise DdnsError(f"name {name} is already managed")
             values: dict[str, list[str]] = {}
-            for rtype, version in RECORD_TYPES.items():
+            for rtype in RECORD_TYPES:
                 given = item[rtype.lower()]
                 if not isinstance(given, list):
                     raise DdnsError(f"{name} {rtype} must be a list")
-                parsed = set()
-                for value in given:
-                    try:
-                        address = ipaddress.ip_address(str(value))
-                    except ValueError:
-                        raise DdnsError(f"{name} {rtype} value {value!r} is not an address") from None
-                    if address.version != version:
-                        raise DdnsError(f"{name} {rtype} value {value} is not IPv{version}")
-                    parsed.add(str(address))
-                values[rtype] = sorted(parsed)
+                values[rtype] = address_values(name, rtype, given)
             if not any(values.values()):
                 # No record at all would remove the name and let the wildcard answer.
                 raise DdnsError(f"{name} needs at least one A or AAAA value")
@@ -487,14 +496,14 @@ def run(config: dict, env: dict, http: HttpFunc = http_request, resolve: Resolve
             try:
                 current = backend.get(name, rtype)
                 result["values"] = current
-                if current == want:
+                if address_values(name, rtype, current) == want:
                     result["action"] = "unchanged"
                     detail(f"unchanged {tag}{rtype} {record['name']} = {desired}")
                 else:
                     backend.set(name, rtype, want)
                     after = backend.get(name, rtype)
                     result["values"] = after
-                    if after != want:
+                    if address_values(name, rtype, after) != want:
                         raise DdnsError(
                             f"{tag}{rtype} {record['name']}: read-back {after} != {want}"
                         )
@@ -561,9 +570,12 @@ def run(config: dict, env: dict, http: HttpFunc = http_request, resolve: Resolve
         answers = [resolve(record["name"], record["type"], ns) for ns in nameservers]
         seen = [a for a in answers if a is not None]
         record["public_values"] = seen[0] if seen else None
-        record["public_ok"] = bool(seen) and len(seen) == len(answers) and all(
-            a == want for a in seen
-        )
+        try:
+            record["public_ok"] = bool(seen) and len(seen) == len(answers) and all(
+                address_values(record["name"], record["type"], a) == want for a in seen
+            )
+        except DdnsError as err:
+            say(f"public query: {err}")
         if not record["public_ok"]:
             say(f"public {record['type']} {record['name']} = {seen or 'no answer'}"
                 f" (want {record['desired']}) via {','.join(nameservers) or 'no nameservers'}")

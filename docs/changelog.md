@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- DDNS compares A and AAAA records by address at the provider, on read-back
+  and at each authoritative nameserver. Equivalent IPv6 spellings no longer
+  trigger updates or public mismatch alerts.
+
 - Traefik ingress capture and verification require a measured SHA256 leaf
   fingerprint for each successful HTTPS request when fingerprinting is enabled.
   Reinstall the updated probe when preparing the next maintenance transaction.

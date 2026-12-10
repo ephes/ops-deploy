@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import importlib.util
+import ipaddress
 import json
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "src/ops_deploy/services/dns/files/ddns_update.py"
 _spec = importlib.util.spec_from_file_location("ddns_update_logging_under_test", SCRIPT)
@@ -23,6 +26,7 @@ OLD4, OLD6 = "80.171.217.153", "2a02:3100:3f53:1500:6afe:f7ff:fe0c:fc3"
 class FakeGandi:
     def __init__(self, records: dict[tuple[str, str], list[str]]) -> None:
         self.records = dict(records)
+        self.writes: list[tuple[str, str]] = []
 
     def __call__(self, method: str, url: str, headers: dict[str, str], body: bytes | None) -> tuple[int, bytes]:
         if url == "https://ipv4.icanhazip.com":
@@ -33,7 +37,11 @@ class FakeGandi:
         if method == "GET":
             if (name, rtype) not in self.records:
                 return 404, b"{}"
-            return 200, json.dumps({"rrset_values": self.records[(name, rtype)]}).encode()
+            values = self.records[(name, rtype)]
+            if rtype == "AAAA":
+                values = [ipaddress.ip_address(v).exploded.upper() for v in values]
+            return 200, json.dumps({"rrset_values": values}).encode()
+        self.writes.append((name, rtype))
         assert body is not None
         self.records[(name, rtype)] = json.loads(body)["rrset_values"]
         return 201, b"{}"
@@ -133,3 +141,66 @@ def test_main_exits_0_after_a_failed_run_that_wrote_its_status(tmp_path: Path, m
 
     assert ddns.main(["--config", str(config)]) == 0
     assert json.loads(status.read_text())["summary"]["consecutive_failures"] == 1
+
+
+@pytest.mark.parametrize(
+    ("initial", "second_ns", "action"),
+    [
+        (NEW6, NEW6, "unchanged"),
+        (OLD6, NEW6, "updated"),
+        (NEW6, OLD6, "unchanged"),
+    ],
+)
+def test_ipv6_provider_and_delegated_nameservers(initial: str, second_ns: str, action: str) -> None:
+    provider = FakeGandi({("home", "AAAA"): [initial]})
+    config = {"zone": ZONE, "names": ["home"], "ipv4": False}
+
+    def resolve(name: str, rtype: str, server: str | None) -> list[str]:
+        assert name == f"home.{ZONE}"
+        if rtype == "NS":
+            assert server is None
+            return ["ns-a", "ns-b"]
+        return [ipaddress.IPv6Address(NEW6 if server == "ns-a" else second_ns).exploded.upper()]
+
+    code, status = ddns.run(config, {"GANDI_API_TOKEN": "t"}, http=provider, resolve=resolve)
+    record = status["records"]["home_AAAA"]
+    assert code == 0
+    assert record["action"] == action
+    assert record["provider_values"] == [ipaddress.IPv6Address(NEW6).exploded.upper()]
+    assert provider.writes == ([("home", "AAAA")] if initial != NEW6 else [])
+    assert record["public_ok"] == (second_ns == NEW6)
+
+
+@pytest.mark.parametrize("answer", [[], None, [NEW4]])
+def test_empty_static_aaaa_requires_an_empty_authoritative_answer(answer: list[str] | None) -> None:
+    config = {"zone": ZONE, "static_records": [{"name": "home", "a": [NEW4], "aaaa": []}],
+              "verify_nameservers": ["ns-a"], "ipv4": False, "ipv6": False}  # fmt: skip
+    provider = FakeGandi({("home", "A"): [NEW4]})
+    code, status = ddns.run(
+        config,
+        {"GANDI_API_TOKEN": "t"},
+        http=provider,
+        resolve=lambda name, rtype, server: [NEW4] if rtype == "A" else answer,
+    )
+    record = status["records"]["home_AAAA"]
+    assert code == 0
+    assert record["public_ok"] == (answer == [])
+    assert record["public_values"] == answer
+    assert provider.writes == []
+
+
+def test_wrong_family_from_provider_fails_before_write() -> None:
+    config = {"zone": ZONE, "names": ["home"], "ipv4": False, "verify_nameservers": ["ns-a"]}
+    provider = FakeGandi({("home", "AAAA"): [NEW4]})
+    code, status = ddns.run(config, {"GANDI_API_TOKEN": "t"}, http=provider, resolve=lambda name, rtype, server: [NEW6])
+    assert code == 1
+    assert status["records"]["home_AAAA"]["action"] == "failed"
+    assert provider.writes == []
+
+
+def test_dig_distinguishes_empty_wrong_family_and_ns_answers() -> None:
+    header = ";; ->>HEADER<<- opcode: QUERY, status: NOERROR\n;; flags: qr aa;"
+    assert ddns.parse_dig(header, "AAAA", True) == []
+    with pytest.raises(ddns.DdnsError, match="received A in AAAA answer"):
+        ddns.parse_dig(f"{header}\nhome.example. 60 IN A {NEW4}", "AAAA", True)
+    assert ddns.parse_dig(f"{header}\nhome.example. 60 IN NS ns.example.", "NS", True) == ["ns.example"]
