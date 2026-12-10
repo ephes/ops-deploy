@@ -164,6 +164,13 @@ def test_rate_limits_unset_leave_the_env_byte_identical_and_set_add_two_lines() 
     only_global = render_role("mailgun-relay.env.j2", config(rate_limit_global_per_minute=120), inputs)
     assert only_global == DEFAULT_ENV + "MAILGUN_RELAY_RATE_LIMIT_GLOBAL_PER_MINUTE=120\n"
 
+    # A stray secrets key never sets or overrides a limit.
+    stray = validate_secrets(values(rate_limit_token_per_minute="5", rate_limit_global_per_minute="x"))
+    assert render_role("mailgun-relay.env.j2", config(), stray) == DEFAULT_ENV
+    assert render_role("mailgun-relay.env.j2", config(rate_limit_token_per_minute=30), stray) == (
+        DEFAULT_ENV + "MAILGUN_RELAY_RATE_LIMIT_TOKEN_PER_MINUTE=30\n"
+    )
+
 
 @pytest.mark.parametrize(
     ("ranges", "suffix"),
