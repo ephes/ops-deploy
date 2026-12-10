@@ -156,8 +156,7 @@ REFUSED; it writes `site_path/dns.json` (default `/var/lib/dns-metrics`). The
 authenticated endpoint `dns-metrics-endpoint.service` serves it on port
 **9107** at `/.well-known/dns` (`/usr/local/bin/dns_metrics_httpd.py`,
 `/etc/dns-metrics-endpoint/htpasswd`, `IPAddressAllow` localhost and the
-tailnet's IPv4 and IPv6 ranges). The role's five templates are shipped byte
-for byte and rendered as Ansible rendered them.
+tailnet's IPv4 and IPv6 ranges).
 
 In the JSON report, each endpoint lists its per-zone probe errors. Missing
 DNS headers produce `no_response`. If a header arrived but `dig` exited
