@@ -138,3 +138,25 @@ def test_repeat_with_identical_list(tmp_path: Path, update: Update, mode: str) -
         assert (tmp_path / "state/blocklist.conf.backup").read_bytes() == OLD
     else:
         assert calls == ["restart", "restart"]
+
+
+@pytest.mark.parametrize("mode", ["ok", "recover"])
+def test_retry_interrupted_activation(tmp_path: Path, update: Update, mode: str) -> None:
+    config = DnsConfig(blocklists=(), custom_blocked_domains=RULES)
+    state = tmp_path / "state"
+    # Installed candidate, running resolver still using OLD, no readiness acknowledgement.
+    candidate = b'local-zone: "custom.example" always_nxdomain\n'
+    (state / "blocklist.conf").write_bytes(candidate)
+    (state / "blocklist.conf.backup").write_bytes(OLD)
+    pending = state / "blocklist.activation-pending"
+    pending.touch()
+    result = update(config, mode)
+    assert (tmp_path / "seen-1").read_bytes() == candidate
+    assert (state / "blocklist.conf.backup").read_bytes() == OLD
+    assert not pending.exists()
+    if mode == "ok":
+        assert result.returncode == 0
+        assert (state / "blocklist.conf").read_bytes() == candidate
+    else:
+        assert result.returncode != 0
+        assert (state / "blocklist.conf").read_bytes() == (tmp_path / "seen-2").read_bytes() == OLD

@@ -8,6 +8,8 @@ BLOCKLIST_DIR="{{ dns_unbound_blocklist_dir }}"
 BLOCKLIST_FILE="${BLOCKLIST_DIR}/blocklist.conf"
 BLOCKLIST_BACKUP="${BLOCKLIST_DIR}/blocklist.conf.backup"
 
+PENDING="${BLOCKLIST_DIR}/blocklist.activation-pending"
+
 mkdir -p "${BLOCKLIST_DIR}"
 workdir="$(mktemp -d "${BLOCKLIST_DIR}/.blocklist.XXXXXXXX")"
 trap 'rm -rf -- "${workdir}"' EXIT
@@ -86,32 +88,42 @@ if [ ! -s "${BLOCKLIST_TEMP}" ]; then
     exit 1
 fi
 
-if cmp -s "${BLOCKLIST_TEMP}" "${BLOCKLIST_FILE}" && systemctl is-active --quiet unbound; then
+if [ ! -e "${PENDING}" ] && cmp -s "${BLOCKLIST_TEMP}" "${BLOCKLIST_FILE}" && systemctl is-active --quiet unbound; then
     echo "Blocklist unchanged and Unbound is active"
     exit 0
 fi
 
 chown unbound:unbound "${BLOCKLIST_TEMP}"
 chmod 644 "${BLOCKLIST_TEMP}"
-had_previous=false
-if [ -f "${BLOCKLIST_FILE}" ]; then
-    cp -p "${BLOCKLIST_FILE}" "${workdir}/previous"
-    mv "${workdir}/previous" "${BLOCKLIST_BACKUP}"
-    had_previous=true
+# Retain the same rollback point across interruptions, including during recovery.
+if [ ! -e "${PENDING}" ]; then
+    if [ -f "${BLOCKLIST_FILE}" ]; then
+        cp -p "${BLOCKLIST_FILE}" "${workdir}/previous"
+        mv "${workdir}/previous" "${BLOCKLIST_BACKUP}"
+    else
+        rm -f "${BLOCKLIST_BACKUP}"
+    fi
+    touch "${PENDING}"
 fi
 
 mv "${BLOCKLIST_TEMP}" "${BLOCKLIST_FILE}"
 # The packaged Type=notify unit acknowledges startup; its reload only sends SIGHUP.
 if systemctl restart unbound; then
+    rm -f "${PENDING}"
     echo "Blocklist updated successfully with $(wc -l < "${BLOCKLIST_FILE}") entries"
     exit 0
 fi
 
 echo "ERROR: Unbound failed to activate the new blocklist; rolling back" >&2
-if "${had_previous}"; then
-    mv "${BLOCKLIST_BACKUP}" "${BLOCKLIST_FILE}"
-    systemctl restart unbound || echo "ERROR: Unbound restart with the restored blocklist failed" >&2
+if [ -f "${BLOCKLIST_BACKUP}" ]; then
+    cp -p "${BLOCKLIST_BACKUP}" "${workdir}/previous"
+    mv "${workdir}/previous" "${BLOCKLIST_FILE}"
+    if systemctl restart unbound; then
+        rm -f "${PENDING}"
+    else
+        echo "ERROR: Unbound restart with the restored blocklist failed" >&2
+    fi
 else
-    rm -f "${BLOCKLIST_FILE}"
+    rm -f "${BLOCKLIST_FILE}" "${PENDING}"
 fi
 exit 1
