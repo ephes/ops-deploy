@@ -115,6 +115,8 @@ def test_rejects_input(payload: dict[str, str], key: str, invalid: str, tmp_path
     mode = "apply" if key == "restart_marker" else "check"
     if mode == "apply":
         payload[key] = str(tmp_path / invalid)
+        # Keep the other marker out of the live directory too, should a regression pick it.
+        payload["reload_marker"] = str(tmp_path / "invalid.reload")
     result = subprocess.run(
         [sys.executable, "-I", str(SCRIPT), mode],
         input=json.dumps(payload),
@@ -126,3 +128,33 @@ def test_rejects_input(payload: dict[str, str], key: str, invalid: str, tmp_path
     assert (result.returncode, result.stdout, result.stderr) == (1, "", WITHHELD)
     assert not canary.exists()
     assert not (tmp_path / "invalid.restart").exists()
+    assert not (tmp_path / "invalid.reload").exists()
+
+
+@pytest.mark.parametrize(
+    ("updater", "stored"),
+    [
+        # saslpasswd2 writes the password but reports failure
+        ('IFS= read -r password; printf %s "$password" > "$4"; exit 1', "fixture-pass"),
+        # saslpasswd2 reports success but leaves the store unchanged
+        ("IFS= read -r password", "old"),
+    ],
+)
+def test_failed_update(
+    helper: dict[str, Any],
+    payload: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    updater: str,
+    stored: str,
+) -> None:
+    path = Path(payload["path"])
+    path.write_text("old")
+    (tmp_path / "saslpasswd2").write_text("#!/bin/sh\n" + updater + "\n")
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "apply"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    with pytest.raises(RuntimeError, match="credential update failed"):
+        helper["main"]()
+    assert capsys.readouterr() == ("", "")
+    assert path.read_text() == stored

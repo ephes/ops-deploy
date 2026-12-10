@@ -148,6 +148,7 @@ def influx(tmp_path: Path) -> Influx:
         ("stray", "stale"),
         ("wrong-id", "stale"),
         ("write", "stale"),
+        ("other-bucket", "stale"),
     ],
 )
 def test_check(
@@ -167,6 +168,8 @@ def test_check(
         influx.auths[0]["id"] = "other"
     elif scenario == "write":
         influx.auths[0]["permissions"].append("write:orgs/org-id/buckets/bucket-id")
+    elif scenario == "other-bucket":
+        influx.auths[0]["permissions"].append("read:orgs/org-id/buckets/other-bucket-id")
     assert influx.run("check", monkeypatch, capsys) == expected + "\n"
 
 
@@ -188,6 +191,11 @@ def test_rotate_unbound_token(
     influx.auths[0]["token"] = "fixture-mismatch"
     influx.auths.append(auth("other", "fixture-other", "foreign"))
     assert influx.run("ensure", monkeypatch, capsys) == "created\n"
+    # The replacement is handed to root and the reader group before it is installed.
+    (tmp, uid, gid), _ = influx.chown.call_args
+    assert tmp.startswith(str(influx.path) + ".")
+    assert tmp.endswith(".tmp")
+    assert (uid, gid) == (0, 123)
     assert influx.deleted == [("old", NEW + "\nnew\n")]
     assert influx.path.read_text() == NEW + "\nnew\n"
     assert influx.path.stat().st_mode & 0o777 == 0o640
