@@ -5,6 +5,9 @@
 - Compose app Servarr item steps now report the object IDs when a requested
   match is ambiguous and stop before writing any tags or items in that step.
 
+- OS lifecycle pulls keep the last dated report and successful pull time when
+  a host sends a missing or invalid `generated_at_epoch`.
+
 - NFS TLS status now marks the trust check and overall report unhealthy when
   the configured CA file or the bundle visible to tlshd is empty or malformed
   (as GnuTLS reads PEM) or holds a legacy `X509 CERTIFICATE` block; use

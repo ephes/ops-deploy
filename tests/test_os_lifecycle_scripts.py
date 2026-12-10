@@ -680,9 +680,46 @@ def test_pull_combines_and_keeps_the_last_good_report() -> None:
     assert heis["report"]["host"] == "heis"
 
 
+def test_pull_tracks_each_hosts_last_dated_report_across_failure_and_recovery() -> None:
+    def run(previous: dict[str, Any], now: float, heis_report: bytes) -> dict[str, Any]:
+        def fetch(config: dict[str, Any], target: dict[str, Any]) -> tuple[int, bytes, bytes]:
+            return 0, heis_report if target["name"] == "heis" else report_for("marina", now), b""
+
+        hosts: dict[str, Any] = pull.pull(CONFIG, previous, now=now, fetch=fetch)["hosts"]
+        return hosts
+
+    first = run({}, NOW, report_for("heis", NOW - 1800))
+    assert first["heis"]["pull_ok"] is True
+    assert first["heis"]["report_age_hours"] == 0.5
+
+    failed = run(first, NOW + 3600, b'{"schema_version": 1, "host": "heis"}')
+    heis = failed["heis"]
+    assert heis["pull_ok"] is False
+    assert "generated_at_epoch" in heis["pull_error"]
+    assert heis["last_attempt_epoch"] == NOW + 3600
+    assert heis["last_pull_success_epoch"] == NOW
+    assert heis["last_pull_success_age_hours"] == 1
+    assert heis["report"] == first["heis"]["report"]
+    assert heis["report_age_hours"] == 1.5
+    assert failed["marina"]["pull_ok"] is True
+    assert failed["marina"]["report"]["generated_at_epoch"] == NOW + 3600
+
+    recovered = run(failed, NOW + 7200, report_for("heis", NOW + 7210))["heis"]
+    assert recovered["pull_ok"] is True
+    assert recovered["pull_error"] is None
+    assert recovered["last_pull_success_epoch"] == NOW + 7200
+    assert recovered["report"]["generated_at_epoch"] == NOW + 7210
+    assert recovered["report_age_hours"] == 0
+
+
 @pytest.mark.parametrize(
     ("stdout", "error"),
     [
+        (b'{"schema_version": 1, "host": "marina"}', "generated_at_epoch"),
+        *[
+            (b'{"schema_version": 1, "host": "marina", "generated_at_epoch": ' + epoch + b"}", "generated_at_epoch")
+            for epoch in (b"true", b"null", b'"123"', b"12.5", b"NaN", b"1e999", b"1" + b"0" * 400)
+        ],
         (report_for("other", NOW), "names host 'other'"),
         (b'{"schema_version": 2, "host": "marina"}', "schema_version"),
         (b'{"error": "no readable report: OSError"}', "host reported"),

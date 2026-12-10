@@ -102,7 +102,7 @@ def _hours(since: Any, now: float) -> float | None:
 
 
 def parse_report(name: str, stdout: bytes) -> dict[str, Any]:
-    """The host's report, refused unless it is a schema-1 object naming ``name``."""
+    """The host's report, refused unless it is a dated schema-1 object naming ``name``."""
 
     if len(stdout) > MAX_REPORT_BYTES:
         raise ValueError("report larger than 1 MiB")
@@ -115,6 +115,9 @@ def parse_report(name: str, stdout: bytes) -> dict[str, Any]:
         raise ValueError(f"unsupported schema_version {report.get('schema_version')!r}")
     if report.get("host") != name:
         raise ValueError(f"report names host {str(report.get('host'))[:64]!r}, expected {name!r}")
+    epoch = report.get("generated_at_epoch")
+    if type(epoch) is not int or not -(2**63) <= epoch < 2**63:
+        raise ValueError("generated_at_epoch must be a signed 64-bit integer in Unix seconds")
     return report
 
 

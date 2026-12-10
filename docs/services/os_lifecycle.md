@@ -126,11 +126,15 @@ no command sent). The combined file `remote.json` is served by
 {"schema_version": 1, "generated_at_epoch": 0,
  "hosts": {"web": {"pull_ok": true, "pull_error": null, "last_attempt_epoch": 0,
                    "last_pull_success_epoch": 0, "last_pull_success_age_hours": 0.0,
-                   "report_age_hours": 0.4, "report": {"schema_version": 1, "host": "web", "...": "..."}}}}
+                   "report_age_hours": 0.0, "report": {"schema_version": 1, "host": "web", "generated_at_epoch": 0, "...": "..."}}}}
 ```
 
 A failed pull keeps the last good report next to `pull_ok: false` and the
-error; a report that is not schema 1 or names another host is refused.
+error. Each report must name the configured host, use schema 1 and include
+`generated_at_epoch` as a signed 64-bit integer in Unix seconds. On failure,
+both ages continue from the last successful pull and its report. Until the
+first success, the report and ages are null. A host clock ahead of the
+monitor gives a report age of zero.
 
 ### `exposure: ssh`
 
