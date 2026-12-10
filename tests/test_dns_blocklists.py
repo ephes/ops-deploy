@@ -24,7 +24,7 @@ def update(tmp_path: Path) -> Update:
     commands.mkdir()
     for name, body in {
         "curl": 'set -eu\necho download >> downloads\ncp "${2##*/}" "$4"',
-        "chown": 'test "$1" = unbound:unbound',
+        "setpriv": 'set -eu\ntest "$1 $2 $3" = "--reuid=unbound --regid=unbound --init-groups"\nshift 3\nexec "$@"',
         "systemctl": (
             'set -eu\nif [ "$1" = is-active ]; then\n'
             '  test "$2" = --quiet && test "$3" = unbound && test "$MODE" != inactive\n  exit $?\nfi\n'
@@ -40,6 +40,7 @@ def update(tmp_path: Path) -> Update:
         command.write_text("#!/bin/sh\n" + body + "\n")
         command.chmod(0o755)
     (tmp_path / "state").mkdir()
+    (tmp_path / "private").mkdir(mode=0o700)
     (tmp_path / "old").write_bytes(OLD)
     (tmp_path / "state/blocklist.conf").write_bytes(OLD)
     (tmp_path / "hosts").write_text("127.0.0.1 hosts.example\n0.0.0.0 custom.example\n")
@@ -52,7 +53,12 @@ def update(tmp_path: Path) -> Update:
             ["bash"],
             input=render("update-blocklists.sh.j2", variables),
             cwd=tmp_path,
-            env={**os.environ, "PATH": f"{commands}:{os.environ['PATH']}", "MODE": mode},
+            env={
+                **os.environ,
+                "PATH": f"{commands}:{os.environ['PATH']}",
+                "MODE": mode,
+                "STATE_DIRECTORY": str(tmp_path / "private"),
+            },
             capture_output=True,
             text=True,
             timeout=10,
@@ -83,7 +89,7 @@ def test_complete_candidate(tmp_path: Path, update: Update) -> None:
     )
     assert (tmp_path / "state/blocklist.conf").read_text() == (tmp_path / "seen-1").read_text() == expected
     assert (tmp_path / "calls").read_text().splitlines() == ["restart"]
-    assert (tmp_path / "state/blocklist.conf.backup").read_bytes() == OLD
+    assert (tmp_path / "private/blocklist.conf.backup").read_bytes() == OLD
 
 
 @pytest.mark.parametrize("mode", ["recover", "fail"])
@@ -100,14 +106,16 @@ def test_activation_failure_restores_and_restarts(tmp_path: Path, update: Update
     assert (tmp_path / "state/blocklist.conf").read_bytes() == (tmp_path / "seen-2").read_bytes() == OLD
 
 
-def test_failed_first_activation_discards_candidate(tmp_path: Path, update: Update) -> None:
+def test_failed_first_activation_restores_valid_include(tmp_path: Path, update: Update) -> None:
     active = tmp_path / "state/blocklist.conf"
     active.unlink()
-    (tmp_path / "state/blocklist.conf.backup").write_bytes(b"stale")
-    result = update(DnsConfig(blocklists=URLS), "fail")
+    (tmp_path / "private/blocklist.conf.backup").write_bytes(b"stale")
+    (tmp_path / "old").write_bytes(b"")
+    result = update(DnsConfig(blocklists=URLS), "recover")
     assert result.returncode != 0
-    assert not active.exists()
-    assert (tmp_path / "calls").read_text().splitlines() == ["restart"]
+    assert active.read_bytes() == (tmp_path / "seen-2").read_bytes() == b""
+    assert (tmp_path / "calls").read_text().splitlines() == ["restart", "restart"]
+    assert not (tmp_path / "private/activation-pending").exists()
 
 
 @pytest.mark.parametrize("rules", [RULES, ()])
@@ -135,7 +143,7 @@ def test_repeat_with_identical_list(tmp_path: Path, update: Update, mode: str) -
     if mode == "ok":
         assert calls == ["restart"]
         assert active.stat().st_ino == previous_inode
-        assert (tmp_path / "state/blocklist.conf.backup").read_bytes() == OLD
+        assert (tmp_path / "private/blocklist.conf.backup").read_bytes() == OLD
     else:
         assert calls == ["restart", "restart"]
 
@@ -144,9 +152,8 @@ def test_repeat_with_identical_list(tmp_path: Path, update: Update, mode: str) -
 def test_recover_before_fetching_after_interruption(tmp_path: Path, update: Update, mode: str) -> None:
     state = tmp_path / "state"
     (state / "blocklist.conf").write_bytes(b"invalid candidate")
-    (state / "blocklist.conf.backup").write_bytes(OLD)
-    pending = state / "blocklist.activation-pending"
-    pending.touch()
+    pending = tmp_path / "private/activation-pending"
+    pending.write_bytes(OLD)
     (tmp_path / "hosts").unlink()
     result = update(DnsConfig(blocklists=URLS), mode)
     assert result.returncode != 0
@@ -154,5 +161,15 @@ def test_recover_before_fetching_after_interruption(tmp_path: Path, update: Upda
     assert not (tmp_path / "downloads").exists()
     assert (tmp_path / "calls").read_text().splitlines() == ["restart"]
     assert (state / "blocklist.conf").read_bytes() == (tmp_path / "seen-1").read_bytes() == OLD
-    assert (state / "blocklist.conf.backup").read_bytes() == OLD
+    saved = pending if mode == "fail" else tmp_path / "private/blocklist.conf.backup"
+    assert saved.read_bytes() == OLD
     assert pending.exists() == (mode == "fail")
+
+
+def test_only_private_state_supplies_recovery(tmp_path: Path, update: Update) -> None:
+    state = tmp_path / "state"
+    (state / "activation-pending").write_bytes(b"unrelated file")
+    result = update(DnsConfig(blocklists=URLS), "ok")
+    assert result.returncode == 0, result.stderr
+    assert (state / "activation-pending").read_bytes() == b"unrelated file"
+    assert (tmp_path / "private/blocklist.conf.backup").read_bytes() == OLD

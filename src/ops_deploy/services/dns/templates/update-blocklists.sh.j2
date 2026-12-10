@@ -6,27 +6,38 @@ set -euo pipefail
 
 BLOCKLIST_DIR="{{ dns_unbound_blocklist_dir }}"
 BLOCKLIST_FILE="${BLOCKLIST_DIR}/blocklist.conf"
-BLOCKLIST_BACKUP="${BLOCKLIST_DIR}/blocklist.conf.backup"
-
-PENDING="${BLOCKLIST_DIR}/blocklist.activation-pending"
-
-mkdir -p "${BLOCKLIST_DIR}"
-workdir="$(mktemp -d "${BLOCKLIST_DIR}/.blocklist.XXXXXXXX")"
+# systemd creates this private directory under /var/lib for the root oneshot.
+BLOCKLIST_BACKUP="${STATE_DIRECTORY:?}/blocklist.conf.backup"
+PENDING="${STATE_DIRECTORY}/activation-pending"
+workdir="$(mktemp -d "${STATE_DIRECTORY}/.blocklist.XXXXXXXX")"
 trap 'rm -rf -- "${workdir}"' EXIT
 BLOCKLIST_TEMP="${workdir}/candidate"
 SOURCE_TEMP="${workdir}/source"
 
+# Only the resolver account opens paths for writing in its own state directory.
+# stdin is already open on the root-owned candidate or rollback snapshot.
+publish() {
+    setpriv --reuid=unbound --regid=unbound --init-groups python3 -Ic '
+import os, shutil, sys, tempfile
+from pathlib import Path
+target = Path(sys.argv[1])
+with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as f:
+    try:
+        shutil.copyfileobj(sys.stdin.buffer, f)
+        f.flush()
+        os.fchmod(f.fileno(), 0o644)
+        os.replace(f.name, target)
+    finally:
+        Path(f.name).unlink(missing_ok=True)
+' "${BLOCKLIST_FILE}" < "$1"
+}
+
 rollback() {
-    if [ -f "${BLOCKLIST_BACKUP}" ]; then
-        cp -p "${BLOCKLIST_BACKUP}" "${workdir}/previous"
-        mv "${workdir}/previous" "${BLOCKLIST_FILE}"
-        if systemctl restart unbound; then
-            rm -f "${PENDING}"
-        else
-            echo "ERROR: Unbound restart with the restored blocklist failed" >&2
-        fi
+    publish "${PENDING}"
+    if systemctl restart unbound; then
+        mv "${PENDING}" "${BLOCKLIST_BACKUP}"
     else
-        rm -f "${BLOCKLIST_FILE}" "${PENDING}"
+        echo "ERROR: Unbound restart with the restored blocklist failed" >&2
     fi
 }
 
@@ -109,25 +120,24 @@ if [ ! -s "${BLOCKLIST_TEMP}" ]; then
     exit 1
 fi
 
-if cmp -s "${BLOCKLIST_TEMP}" "${BLOCKLIST_FILE}" && systemctl is-active --quiet unbound; then
+# Even without a previous list, Unbound needs a valid include to recover.
+if [ -f "${BLOCKLIST_FILE}" ]; then
+    setpriv --reuid=unbound --regid=unbound --init-groups cat "${BLOCKLIST_FILE}" > "${workdir}/previous"
+else
+    : > "${workdir}/previous"
+fi
+if cmp -s "${BLOCKLIST_TEMP}" "${workdir}/previous" && systemctl is-active --quiet unbound; then
     echo "Blocklist unchanged and Unbound is active"
     exit 0
 fi
 
-chown unbound:unbound "${BLOCKLIST_TEMP}"
-chmod 644 "${BLOCKLIST_TEMP}"
-if [ -f "${BLOCKLIST_FILE}" ]; then
-    cp -p "${BLOCKLIST_FILE}" "${workdir}/previous"
-    mv "${workdir}/previous" "${BLOCKLIST_BACKUP}"
-else
-    rm -f "${BLOCKLIST_BACKUP}"
-fi
-touch "${PENDING}"
-mv "${BLOCKLIST_TEMP}" "${BLOCKLIST_FILE}"
+# The rollback snapshot itself marks activation as pending.
+mv "${workdir}/previous" "${PENDING}"
+publish "${BLOCKLIST_TEMP}"
 # The packaged Type=notify unit acknowledges startup; its reload only sends SIGHUP.
 if systemctl restart unbound; then
-    rm -f "${PENDING}"
-    echo "Blocklist updated successfully with $(wc -l < "${BLOCKLIST_FILE}") entries"
+    mv "${PENDING}" "${BLOCKLIST_BACKUP}"
+    echo "Blocklist updated successfully with $(wc -l < "${BLOCKLIST_TEMP}") entries"
     exit 0
 fi
 

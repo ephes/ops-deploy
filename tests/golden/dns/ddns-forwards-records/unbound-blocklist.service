@@ -10,6 +10,8 @@ StandardOutput=journal
 StandardError=journal
 User=root
 Group=root
+StateDirectory=unbound-blocklist-update
+StateDirectoryMode=0700
 
 # Security hardening
 PrivateTmp=yes

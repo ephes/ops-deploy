@@ -85,16 +85,17 @@ URLs. For local-only filtering, set `blocklists=()` and provide at least one
 unit before it changes the installed file or restarts Unbound.
 
 After sorting and deduplicating the complete list, the updater skips installation
-and restart if the bytes are unchanged and Unbound is active. Otherwise it saves the
-previous file as `blocklist.conf.backup` and installs the candidate. It restarts
-Unbound and waits for the packaged unit to signal readiness. An ordinary
-reload acknowledges only delivery of SIGHUP. If startup fails, it copies the backup back
-into place and tries to restart Unbound with the restored list. On a first
-installation with no previous file it removes the candidate. A pending
-activation marker, written before replacement, preserves the rollback point
-across interrupted runs. The next invocation rolls back before fetching any feeds, since DNS may be
-unavailable. It reports failure so the interruption is visible. Run the unit
-again after recovery to fetch a fresh list. The unit stays
+and restart if the bytes are unchanged and Unbound is active. Otherwise it saves
+the previous bytes in the root-only `/var/lib/unbound-blocklist-update`
+directory. The updater publishes the candidate as the Unbound user and waits
+for the restarted unit to signal readiness. An ordinary reload acknowledges
+only delivery of SIGHUP. If startup fails, the updater restores the saved
+bytes and restarts the resolver. A first installation uses an empty include
+as its recovery point so Unbound can start. The snapshot itself marks a pending
+activation until a successful restart renames it to `blocklist.conf.backup`.
+After an interruption the next invocation rolls back before fetching any
+feeds, since DNS may be unavailable. Run the unit again after recovery to
+fetch a fresh list. The unit stays
 failed even after successful recovery. Check
 `journalctl -u unbound-blocklist.service -u unbound.service` for activation
 and recovery errors.

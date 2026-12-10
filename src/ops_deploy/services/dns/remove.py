@@ -47,6 +47,7 @@ LEFTOVERS = (
     "/etc/bash_completion.d/pihole",
     "/etc/unbound",
     "/var/lib/unbound",
+    "/var/lib/unbound-blocklist-update",
 )
 RESOLVED_FILE = "/lib/systemd/system/systemd-resolved.service"
 FALLBACK = "# Fallback DNS configuration\nnameserver 1.1.1.1\nnameserver 1.0.0.1\nnameserver 8.8.8.8\n"
