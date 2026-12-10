@@ -97,6 +97,21 @@ poll interval, passed to the proof in its spec) along with `SETTLE` and
   when the block raises), and the umask (host programs run in-process set
   `0o077`).
 
+## Infra host-script tests
+
+Run the four standalone reconciler tests together with:
+
+```sh
+uv run --locked pytest tests/test_tailscale_repo_key.py tests/test_tailscale_host.py \
+  tests/test_sanoid_host.py tests/test_monitoring_infra_host.py
+```
+
+The tests call the scripts with their JSON stdin payloads. Temporary files
+hold keys, policy and rollout state. Executable doubles stand in for GPG
+and the Tailscale CLI, and in-process fakes supply HTTP, LocalAPI, systemd
+and Postfix responses. A second check or apply verifies convergence; failed
+rollouts exercise recovery from a pending restart.
+
 ## Only the affected tests: `just test-changed`
 
 `just test-changed` runs the test files that `scripts/affected_tests.py`

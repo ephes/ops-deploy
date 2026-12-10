@@ -12,6 +12,10 @@
   days left and carry only expiry times, never token or login contents
   (docs/services/obs_daily.md, `login-weeknotes`, `login-openclaw`).
 
+- Added offline host-script tests for Tailscale repository key rotation, daemon
+  preferences and private-file join failure, and for Sanoid, SMART, ZED and
+  Postfix relay configuration and restart handling.
+
 - voice_session_proxy: the deploy refuses a foreign listener on the
   proxy's port before any change (`port_preflight`), uses `service_rollout`
   (daemon-reload only on a unit change, no restart right after a start) and
