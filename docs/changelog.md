@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- NFS TLS status now marks the trust check and overall report unhealthy when
+  the configured CA file or the bundle visible to tlshd is empty or malformed.
+
 - DNS timer rollouts now bound each status query by the remaining 180-second
   wait budget and distinguish a timeout from an unreadable status or failed job.
 

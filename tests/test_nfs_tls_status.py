@@ -721,16 +721,19 @@ def test_the_check_must_write_this_nyxmon() -> None:
 
 # -- tlshd's trust bundle ---------------------------------------------------------------------------
 
-NFS_CA = "-----BEGIN CERTIFICATE-----\nTkZTIENB\n-----END CERTIFICATE-----\n"
-PUBLIC = "".join(f"-----BEGIN CERTIFICATE-----\nUFVC{index:02d}\n-----END CERTIFICATE-----\n" for index in range(112))
+NFS_CA = (Path(__file__).parent / "fixtures/nfs_tls_status/ca.pem").read_text()
+PUBLIC = NFS_CA * 112
+TRUNCATED = NFS_CA.split("-----END CERTIFICATE-----")[0]
+INVALID = "-----BEGIN CERTIFICATE-----\nTkZTIENB\n-----END CERTIFICATE-----\n"
 
 
-def test_tlshd_seeing_the_nfs_ca_passes(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("bundle", "count"), [(NFS_CA, 1), ("# first CA\n" + NFS_CA + "\n# second CA\n" + NFS_CA, 2)])
+def test_tlshd_seeing_the_nfs_ca_passes(tmp_path: Path, bundle: str, count: int) -> None:
     cfg = server_cfg(tlshd_ca="/etc/tlshd/nfs-ca.pem")
     units = {"nfs-server.service": "active", "tlshd.service": "active"}
     certificates = {str(path): not_after(400) for path in cfg.certificates}
 
-    report = run_exporter(tmp_path, cfg, units=units, certificates=certificates, tlshd=(NFS_CA, NFS_CA))
+    report = run_exporter(tmp_path, cfg, units=units, certificates=certificates, tlshd=(bundle, bundle))
 
     assert report["tlshd_trust"] == {
         "unit": "tlshd.service",
@@ -739,7 +742,7 @@ def test_tlshd_seeing_the_nfs_ca_passes(tmp_path: Path) -> None:
         "trust_dir": str(tmp_path / "trust"),
         "pid": 4242,
         "dir_bound": True,
-        "bundle_certificates": 1,
+        "bundle_certificates": count,
         "ok": True,
         "problems": [],
     }
@@ -750,6 +753,12 @@ def test_tlshd_seeing_the_nfs_ca_passes(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("tlshd", "mainpid", "bound", "problems"),
     [
+        (("", ""), "4242", True, ["CA file contains no certificates"]),
+        ((TRUNCATED, TRUNCATED), "4242", True, ["CA file contains invalid PEM certificate data"]),
+        ((INVALID, INVALID), "4242", True, ["CA file contains invalid PEM certificate data"]),
+        ((NFS_CA + TRUNCATED, NFS_CA + TRUNCATED), "4242", True, ["CA file contains invalid PEM certificate data"]),
+        ((NFS_CA, ""), "4242", True, ["tlshd bundle contains no certificates"]),
+        ((NFS_CA, INVALID), "4242", True, ["tlshd bundle contains invalid PEM certificate data"]),
         # 2026-12-01: ca-certificates replaced the bundle and the file bind was gone.
         (
             (NFS_CA, PUBLIC),
@@ -764,7 +773,20 @@ def test_tlshd_seeing_the_nfs_ca_passes(tmp_path: Path) -> None:
         ((None, NFS_CA), "4242", True, ["cannot read the CA file: FileNotFoundError"]),
         ((NFS_CA, NFS_CA), "0", True, ["tlshd.service has no main process"]),
     ],
-    ids=["public bundle", "old file bind", "wrong bundle in the trust dir", "no bundle", "no CA file", "not running"],
+    ids=[
+        "empty",
+        "truncated",
+        "invalid DER",
+        "damaged second",
+        "empty seen",
+        "invalid seen",
+        "public bundle",
+        "old file bind",
+        "wrong bundle in the trust dir",
+        "no bundle",
+        "no CA file",
+        "not running",
+    ],
 )
 def test_tlshd_not_seeing_the_nfs_ca_is_critical(
     tmp_path: Path, tlshd: tuple[str | None, str | None], mainpid: str, bound: bool, problems: list[str]

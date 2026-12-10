@@ -20,7 +20,7 @@ atomically (temporary file and rename, ``<owner>:<state_group> 0640``):
   the CA bundle as the running ``tlshd`` sees it, read through
   ``/proc/<MainPID>/root`` (its mount namespace); ``ok`` when its directory is
   ``trust_dir`` itself (same device and inode: the directory bind is in place)
-  and the bundle is byte for byte the private CA file. A ``ca-certificates`` update once left tlshd with
+  and the bundle matches a nonempty, readable private CA bundle byte for byte. A ``ca-certificates`` update once left tlshd with
   the public bundle while the mount still looked fine.
 
 Every entry keeps its unit or path, carries ``problems`` (empty when ``ok``)
@@ -38,6 +38,7 @@ import json
 import math
 import os
 import re
+import ssl
 import subprocess
 import sys
 import time
@@ -171,8 +172,34 @@ def certificate_status(path: str, warn_days: int, now: float) -> dict[str, Any]:
     return {**entry, "ok": not problems, "problems": problems}
 
 
-def _count_certificates(data: bytes) -> int:
-    return data.count(b"-----BEGIN CERTIFICATE-----")
+def _check_bundle(data: bytes) -> tuple[int, str]:
+    """Count readable PEM certificates, stopping at the first malformed entry."""
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    block: list[bytes] = []
+    count = 0
+    invalid = "contains invalid PEM certificate data"
+    for line in data.splitlines():
+        line = line.strip()
+        if not block:
+            if not line or line.startswith(b"#"):
+                continue
+            if line != b"-----BEGIN CERTIFICATE-----":
+                return count, invalid
+        elif line == b"-----BEGIN CERTIFICATE-----":
+            return count, invalid
+        block.append(line)
+        if line == b"-----END CERTIFICATE-----":
+            try:
+                # A bundle-level load can accept just the first readable certificate.
+                context.load_verify_locations(cadata=b"\n".join(block).decode("ascii"))
+            except (ssl.SSLError, ValueError):
+                return count, invalid
+            count += 1
+            block.clear()
+    if block:
+        return count, invalid
+    return count, "" if count else "contains no certificates"
 
 
 def tlshd_trust_status(spec: dict[str, Any], proc: str) -> dict[str, Any]:
@@ -200,6 +227,10 @@ def tlshd_trust_status(spec: dict[str, Any], proc: str) -> dict[str, Any]:
         except OSError as error:
             problems.append(f"cannot read the CA file: {type(error).__name__}")
             expected = None
+        else:
+            expected_count, expected_problem = _check_bundle(expected)
+            if expected_problem:
+                problems.append(f"CA file {expected_problem}")
         root = f"{proc}/{int(pid)}/root"
         try:
             seen_dir = os.stat(root + os.path.dirname(spec["bundle"]))
@@ -216,11 +247,15 @@ def tlshd_trust_status(spec: dict[str, Any], proc: str) -> dict[str, Any]:
         except OSError as error:
             problems.append(f"cannot read the bundle tlshd sees: {type(error).__name__}")
         else:
-            entry["bundle_certificates"] = _count_certificates(seen)
-            if expected is not None and seen != expected:
-                problems.append(
-                    f"tlshd sees a bundle of {entry['bundle_certificates']} certificates, not the CA file"
-                )
+            if seen == expected:
+                entry["bundle_certificates"] = expected_count
+            else:
+                count, problem = _check_bundle(seen)
+                entry["bundle_certificates"] = count
+                if problem:
+                    problems.append(f"tlshd bundle {problem}")
+                elif expected is not None:
+                    problems.append(f"tlshd sees a bundle of {count} certificates, not the CA file")
     return {**entry, "ok": not problems, "problems": problems}
 
 
