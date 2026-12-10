@@ -20,10 +20,11 @@ import os
 import subprocess
 import sys
 import time
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, Iterator, List, Optional, Set, Tuple
 
 GLUETUN_CONTAINER = "{{ torrent_vpn_metrics_endpoint_gluetun_container }}"
 ATTACHED_CONTAINERS = {{ torrent_vpn_metrics_endpoint_attached_containers | to_json }}
+PROBE_BUDGET = {{ torrent_vpn_metrics_endpoint_timer_interval }} / 4
 SCRIPT_TIMEOUT = {{ torrent_vpn_metrics_endpoint_script_timeout }}
 HOST_IP_URL = "{{ torrent_vpn_metrics_endpoint_host_ip_url }}"
 # Tried in order after HOST_IP_URL; each must return {"ip": "<IPv4>"}.
@@ -41,7 +42,7 @@ DOCKER_ENV_FORMAT = "{% raw %}{{json .Config.Env}}{% endraw %}"
 ENV_KEYS = ("VPN_SERVICE_PROVIDER", "FIREWALL_VPN_INPUT_PORTS")
 
 
-def _run(cmd: List[str], timeout: Optional[int] = None) -> subprocess.CompletedProcess[str]:
+def _run(cmd: List[str], timeout: Optional[float] = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=timeout)
 
 
@@ -194,11 +195,28 @@ class Collector:
         self.probe_errors.append(error_type)
         self.fail(error_type, message)
 
+    def requests(self, urls: List[str], deadline: float) -> Iterator[Tuple[str, float]]:
+        for attempt in range(2):
+            if attempt:
+                remaining = deadline - time.monotonic()
+                if remaining <= PROBE_RETRY_DELAY:
+                    return
+                time.sleep(PROBE_RETRY_DELAY)
+            for url in urls:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                yield url, remaining
+
     @staticmethod
-    def fetch_json(cmd: List[str], label: str) -> Tuple[Optional[dict], str]:
+    def fetch_json(prefix: List[str], url: str, label: str, remaining: float, ipv4: bool = False) -> Tuple[Optional[dict], str]:
         """One request; the parsed object, or None and why it failed."""
+        curl_time = min(SCRIPT_TIMEOUT, remaining)
+        cmd = [*prefix, "curl", "-fsS", "--max-time", f"{max(0.001, curl_time):.3f}"]
+        if ipv4:
+            cmd.append("-4")
         try:
-            result = _run(cmd, timeout=SCRIPT_TIMEOUT + 2)
+            result = _run([*cmd, url], timeout=min(SCRIPT_TIMEOUT + 2, remaining))
         except subprocess.TimeoutExpired:
             return None, f"{label} request timed out"
         if result.returncode != 0:
@@ -211,28 +229,25 @@ class Collector:
             return None, f"{label} response was not a JSON object"
         return data, ""
 
-    def public_ipv4(self, prefix: List[str], curl: List[str], label: str) -> Optional[str]:
+    def public_ipv4(self, prefix: List[str], deadline: float, label: str) -> Optional[str]:
         """Public IPv4 through the IP services in order, then once more after a pause."""
         reason = f"{label} request failed"
-        for attempt in range(2):
-            if attempt:
-                time.sleep(PROBE_RETRY_DELAY)
-            for url in [HOST_IP_URL, *IP_FALLBACK_URLS]:
-                data, why = self.fetch_json([*prefix, *curl, "-4", url], label)
-                ip = parse_ipv4_value((data or {}).get("ip")) if data is not None else None
-                if ip is not None:
-                    return ip
-                reason = why or f"{label} response from {url} had no IPv4 ip"
+        for url, remaining in self.requests([HOST_IP_URL, *IP_FALLBACK_URLS], deadline):
+            data, why = self.fetch_json(prefix, url, label, remaining, ipv4=True)
+            ip = parse_ipv4_value((data or {}).get("ip")) if data is not None else None
+            if ip is not None:
+                return ip
+            reason = why or f"{label} response from {url} had no IPv4 ip"
+        if time.monotonic() >= deadline:
+            reason = "external probe budget exhausted"
         self.probe_failed(f"{label}_failed", reason)
         return None
 
-    def provider_flag(self, prefix: List[str], curl: List[str], check: Dict[str, str]) -> Tuple[Optional[bool], object]:
+    def provider_flag(self, prefix: List[str], deadline: float, check: Dict[str, str]) -> Tuple[Optional[bool], object]:
         """The provider's explicit yes/no and the exit country; None when it gave no answer."""
         reason = "provider request failed"
-        for attempt in range(2):
-            if attempt:
-                time.sleep(PROBE_RETRY_DELAY)
-            data, why = self.fetch_json([*prefix, *curl, check["url"]], "provider")
+        for url, remaining in self.requests([check["url"]], deadline):
+            data, why = self.fetch_json(prefix, url, "provider", remaining)
             if data is None:
                 reason = why
                 continue
@@ -240,6 +255,8 @@ class Collector:
             if flag is not None:
                 return flag, json_path(data, check["country"])
             reason = f"provider response missing {check['flag']}"
+        if time.monotonic() >= deadline:
+            reason = "external probe budget exhausted"
         self.probe_failed("provider_failed", reason)
         return None, None
 
@@ -291,12 +308,12 @@ class Collector:
             self.probe_errors.append("namespace_unavailable")
             return self.payload(topology, vpn)
 
-        curl = ["curl", "-fsS", "--max-time", str(SCRIPT_TIMEOUT)]
+        deadline = time.monotonic() + PROBE_BUDGET
         netns = ["nsenter", "-t", str(pid), "-n"]
 
         # Egress: the namespace's public IPv4 must differ from the host's.
-        host_ip = self.public_ipv4([], curl, "host_ip")
-        exit_ip = self.public_ipv4(netns, curl, "egress_ip")
+        host_ip = self.public_ipv4([], deadline, "host_ip")
+        exit_ip = self.public_ipv4(netns, deadline, "egress_ip")
         vpn["exit_ip_v4"] = exit_ip
         vpn["egress_ok"] = egress_verdict(host_ip, exit_ip)
 
@@ -305,7 +322,7 @@ class Collector:
         if check is None:
             self.probe_failed("provider_unknown", f"no provider check for {vpn['provider']!r}")
         else:
-            flag, country = self.provider_flag(netns, curl, check)
+            flag, country = self.provider_flag(netns, deadline, check)
             vpn["provider_exit"] = provider_verdict(flag)
             vpn["exit_country"] = country
 

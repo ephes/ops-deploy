@@ -128,7 +128,16 @@ answer the value is `null` (unknown), not `0`. The public IPv4 is asked from
 `host_ip_url` and then each of `ip_fallback_urls` (default
 `https://ipinfo.io/json`; every service must answer `{"ip": "<IPv4>"}`); if all
 fail, or the provider probe fails, the collector waits `probe_retry_delay`
-seconds (default `5`) and tries once more.
+seconds (default `5`) and tries once more if the delay leaves time for another request.
+
+Host IP, namespace IP and provider requests share a monotonic deadline of
+one quarter of `timer_interval` (75 seconds by default), including fallbacks
+and retry delays. With the default 10-second request timeout this leaves room
+for both IP sources on both paths and a provider check. The remaining three
+quarters of the interval leave time for local checks and publication before
+the next tick, within the two-interval payload freshness window. At the
+deadline the collector keeps completed results, leaves unanswered verdicts
+unknown and counts the run once in `probe_failures`.
 
 Each payload adds `vpn.probe_failed` (`1` when `egress_ok` or `provider_exit`
 is unknown), `vpn.probe_errors` (for example `["egress_ip_failed",

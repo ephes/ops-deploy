@@ -204,3 +204,55 @@ def test_unwritable_probe_state_makes_the_failure_count_unknown(
 
 def test_healthy_run_reports_state_ok(collector: ModuleType) -> None:
     assert collect(collector, FakeHost())["vpn"]["probe_state_ok"] == 1
+
+
+@pytest.mark.parametrize("expire_on", ["egress", "provider"])
+def test_shared_deadline_publishes_partial_result(
+    collector: ModuleType, monkeypatch: pytest.MonkeyPatch, expire_on: str
+) -> None:
+    host = FakeHost()
+    now = 100.0
+    calls: list[tuple[str, float, float]] = []
+
+    def run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        nonlocal now
+        if "curl" in cmd:
+            calls.append((cmd[-1], float(cmd[cmd.index("--max-time") + 1]), timeout))
+            if len(calls) == (2 if expire_on == "egress" else 3):
+                now += timeout
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            now += 1
+        return host.run(cmd, timeout)
+
+    assert collector.PROBE_BUDGET == 75
+    monkeypatch.setattr(collector, "PROBE_BUDGET", 4.5)
+    monkeypatch.setattr(collector.time, "monotonic", lambda: now)
+    monkeypatch.setattr(collector, "_run", run)
+    payload = collector.Collector().collect()
+    vpn = payload["vpn"]
+    expected = [4.5, 3.5] if expire_on == "egress" else [4.5, 3.5, 2.5]
+    assert [(curl, process) for _, curl, process in calls] == [(t, t) for t in expected]
+    assert now == 104.5
+    assert vpn["listen_tun_ok"] == 1
+    assert vpn["provider_exit"] is None
+    if expire_on == "egress":
+        assert (vpn["egress_ok"], vpn["exit_ip_v4"]) == (None, None)
+        assert vpn["probe_errors"] == ["egress_ip_failed", "provider_failed"]
+    else:
+        assert (vpn["egress_ok"], vpn["exit_ip_v4"]) == (1, EXIT_IP)
+        assert vpn["probe_errors"] == ["provider_failed"]
+    assert (vpn["probe_failed"], vpn["probe_failures"]) == (1, 1)
+
+
+def test_retry_delay_that_would_consume_budget_leaves_time_for_provider(
+    collector: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = FakeHost()
+    host.failures = {(True, "ipify"): 1, (True, "ipinfo"): 1}
+    monkeypatch.setattr(collector, "PROBE_BUDGET", 2)
+    monkeypatch.setattr(collector, "PROBE_RETRY_DELAY", 3)
+    monkeypatch.setattr(collector.time, "monotonic", lambda: 10)
+    monkeypatch.setattr(collector.time, "sleep", lambda _: pytest.fail("retry would exceed the deadline"))
+    vpn = collect(collector, host)["vpn"]
+    assert host.curls == [(False, "ipify"), (True, "ipify"), (True, "ipinfo"), (True, "provider")]
+    assert (vpn["egress_ok"], vpn["provider_exit"], vpn["probe_failures"]) == (None, 1, 1)

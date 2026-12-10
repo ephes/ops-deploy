@@ -17,6 +17,9 @@
   mongod writes the current log. Disabling policy management preserves the
   file.
 
+- Torrent VPN metrics now limit external probes to a quarter of the timer interval
+  and publish partial results when slow sources exhaust that budget.
+
 - DNS timer rollouts now bound each status query by the remaining 180-second
   wait budget and distinguish a timeout from an unreadable status or failed job.
 
