@@ -69,12 +69,15 @@ headers. An unreachable gateway answers `503`.
 | `/usr/local/lib/voice-session-proxy/voice_session_proxy.py` | `root:root 0644` | the proxy, standard library only, run as `/usr/bin/python3 -I` |
 | `/etc/systemd/system/voice-session-proxy.service` | `root:root 0644` | the unit |
 
-The deploy goes through the shared `service_rollout`: it reloads systemd
-when the unit changed, enables and starts the service, and restarts it when
-the script or the unit changed (not right after this run started it). Then
-it waits up to 30 s for `127.0.0.1:<listen_port>` to accept connections
-(`wait_port`, a read-only check that also runs on a deploy that changed
-nothing).
+Before any change the deploy refuses to run when a TCP listener on
+`listen_port` (loopback or wildcard address) belongs to anything but
+`voice-session-proxy.service` (`port_preflight`, read-only, the check
+opaq_app uses). It then goes through the shared `service_rollout`: it reloads
+systemd when the unit changed, enables and starts the service, and restarts it
+when the script or the unit changed (not right after this run started it).
+Last, `wait_port` tries `127.0.0.1:<listen_port>` 30 times, one second apart,
+until it accepts a connection (read-only; it also runs on a deploy that
+changed nothing).
 
 ## Unit hardening
 
@@ -104,9 +107,12 @@ A script that fails at start never opens the port while systemd restarts
 the unit every 2 s, so the deploy fails at the port check; the journal
 (`journalctl -u voice-session-proxy`) shows why. The check proves only that
 the port opened once: a script that listens and fails later, or only on a
-request, still gives a successful deploy. It does not contact the gateway.
+request, still gives a successful deploy, and so does another process that
+takes the port between the preflight and the port check. It does not contact
+the gateway.
 
 Tests: `tests/test_voice_session_proxy.py` (the day rollover, the request
 rewrite, a proxied and streamed request against a local upstream, the
 loopback check of `upstream_url`, and the rollout: first deploy, converged
-rerun, restart after a script change and the failed port check).
+rerun, restart after a script change, the failed port check and a foreign
+listener).

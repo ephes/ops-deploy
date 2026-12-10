@@ -19,6 +19,7 @@ from ops_deploy.core.config import BaseServiceConfig, ServiceName, UnixUser
 from ops_deploy.core.templates import render
 from ops_deploy.helpers.checks import wait_port
 from ops_deploy.helpers.systemd import UNIT_DIR, service_rollout, systemd_unit
+from ops_deploy.services._login_app import port_preflight
 
 TEMPLATE_PACKAGE = "ops_deploy.services.voice_session_proxy"
 ROOT = Path(__file__).parent
@@ -53,6 +54,9 @@ class VoiceSessionProxyConfig(BaseServiceConfig):
 
 @deploy("Deploy voice session proxy")
 def deploy_voice_session_proxy(cfg: VoiceSessionProxyConfig) -> None:
+    # Only this unit may hold the port, so the port check below cannot be
+    # answered by some other listener while the proxy fails to bind.
+    port_preflight(cfg.service_name, cfg.listen_port)
     files.directory(
         name="Create script directory",
         path=str(cfg.site_path),

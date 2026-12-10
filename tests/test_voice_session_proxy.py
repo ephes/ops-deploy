@@ -210,8 +210,11 @@ def test_converged_deploy_changes_nothing_and_still_checks_the_port() -> None:
     assert run.mutating_changed_ops == []
     commands = run.executed_commands
     assert not any(command.startswith("systemctl") for command in commands)
-    assert len(commands) == 1
-    assert PORT_PROBE in commands[0]
+    assert len(commands) == 2
+    assert "ss -Hltnp" in commands[0]
+    assert "sport = :18790" in commands[0]
+    assert run.op("Deploy voice session proxy | Port preflight tcp/18790").read_only
+    assert PORT_PROBE in commands[1]
     assert run.op(WAIT_OP).read_only
 
 
@@ -243,3 +246,16 @@ def test_deploy_fails_when_the_port_never_opens() -> None:
     assert not run.succeeded
     assert f"systemctl restart {UNIT}" in run.executed_commands
     assert [op.name for op in run.ops if not op.succeeded] == [WAIT_OP]
+
+
+def test_foreign_listener_on_the_port_stops_the_deploy_before_any_change() -> None:
+    cfg = VoiceSessionProxyConfig()
+    responses = {"ss -Hltnp": {"success": False, "stderr": "port in use"}, **_converged(cfg, script="# older\n")}
+
+    run = run_deploy_fake(deploy_voice_session_proxy, cfg, responses=responses, host_data=HOST_DATA)
+
+    assert not run.succeeded
+    assert run.uploaded_paths == []
+    commands = run.executed_commands
+    assert len(commands) == 1
+    assert "ss -Hltnp" in commands[0]
