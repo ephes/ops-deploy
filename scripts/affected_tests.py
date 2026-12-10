@@ -152,6 +152,8 @@ def _parents(name: str) -> Iterable[str]:
         yield ".".join(parts[:end])
 
 
+# 3: records of files that do not parse are no longer cached (version 2 kept them, with imports missing).
+CACHE_VERSION = 3
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "ops-deploy" / "affected-tests.json"
 # Dotted names in strings: importlib.import_module("ops_deploy.x"), monkeypatch targets, f"ops_deploy.services.{name}".
 _DOTTED = re.compile(r"""["'](ops_deploy(?:\.\w+)*|tests(?:\.\w+)+)""")
@@ -199,7 +201,9 @@ def _cached_targets() -> dict[str, list[str]]:
     except (OSError, ValueError, RecursionError):
         old = {}
     entries = (
-        old.get("files") if isinstance(old, dict) and type(old.get("version")) is int and old["version"] == 2 else None
+        old.get("files")
+        if isinstance(old, dict) and type(old.get("version")) is int and old["version"] == CACHE_VERSION
+        else None
     )
     rebuild = not isinstance(entries, dict)
     if not isinstance(entries, dict):
@@ -236,7 +240,7 @@ def _cached_targets() -> dict[str, list[str]]:
         try:
             CACHE.parent.mkdir(parents=True, exist_ok=True)
             scratch = CACHE.with_name(f".{CACHE.name}.{os.getpid()}")
-            scratch.write_text(json.dumps({"version": 2, "files": fresh}))
+            scratch.write_text(json.dumps({"version": CACHE_VERSION, "files": fresh}))
             os.replace(scratch, CACHE)
         except OSError:
             pass
@@ -490,11 +494,13 @@ def select(paths: Iterable[str], explain: list[str] | None = None) -> set[str] |
         for relative in paths:
             selected |= select_for(relative, explain)
     except Full:
-        return None
+        full = True
+    else:
+        full = False
     imports()
-    if UNPARSABLE:
-        if explain is not None:
-            explain.extend(f"{where}: does not parse, imports unknown: whole suite" for where in UNPARSABLE.values())
+    if explain is not None:
+        explain.extend(f"{where}: does not parse, imports unknown: whole suite" for where in UNPARSABLE.values())
+    if full or UNPARSABLE:
         return None
     if any(relative.startswith("src/") for relative in paths):
         selected.update(SOURCE_SWEEPS)

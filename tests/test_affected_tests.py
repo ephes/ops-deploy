@@ -239,16 +239,21 @@ def test_a_module_that_does_not_parse_selects_the_whole_suite(
     consumer = tests / "test_consumer.py"
     consumer.write_text("from . import support\ndef broken(:\n")
     cache_path = tmp_path / "cache.json"
-    cache_path.write_text(json.dumps({"version": 2, "files": []}))
+    stat = consumer.stat()
+    # A version 2 cache could hold the record of a file that did not parse, its imports missing.
+    legacy = ["tests.test_consumer", stat.st_mtime_ns, stat.st_size, []]
+    cache_path.write_text(json.dumps({"version": 2, "files": {str(consumer): legacy}}))
 
-    def run() -> tuple[str, str]:
+    def run(*paths: str) -> tuple[str, str]:
         selector = _load()
         with patch.multiple(selector, ROOT=tmp_path, SRC=tmp_path / "src", TESTS=tests, CACHE=cache_path):
-            assert selector.main(["--explain", "tests/support.py"]) == 0
+            assert selector.main(["--explain", "tests/support.py", *paths]) == 0
         return capsys.readouterr()
 
-    for _ in range(2):  # Recovery from the damaged cache, then the repeat run.
-        out, err = run()
+    # Recovery from the legacy cache, the repeat run, and a path that selects the whole suite on its own.
+    for paths in ((), (), ("unmapped.txt",)):
+        (tmp_path / "unmapped.txt").touch()
+        out, err = run(*paths)
         assert out == "ALL\n"
         assert "\ntests/test_consumer.py:2: " in err  # The message wording varies between Python versions.
         assert err.endswith(": does not parse, imports unknown: whole suite\n")
