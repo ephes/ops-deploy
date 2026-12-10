@@ -63,7 +63,8 @@ def test_time_edits_preserve_summary(
         calls.append(method)
         if method == "GET":
             return 200, body, {"etag": '"version"'}
-        assert method == "PUT" and kwargs["headers"]["If-Match"] == '"version"'
+        assert method == "PUT"
+        assert kwargs["headers"]["If-Match"] == '"version"'
         body = kwargs["body"]
         return 204, b"", {}
 
@@ -96,7 +97,8 @@ def test_text_round_trip_and_octet_folding(handler: ModuleType) -> None:
     value = "Ä" * 38 + ",;\\n\nend"
     folded = handler._fold_ical_line("SUMMARY:" + handler._escape_ical_text(value))
     physical = folded.split("\r\n")
-    assert len(physical) == 2 and physical[1].startswith(" ")
+    assert len(physical) == 2
+    assert physical[1].startswith(" ")
     assert all(len(line.encode()) <= 75 for line in physical)
     (line,) = handler._unfold_ical_lines(folded)
     assert handler._unescape_ical_text(handler._parse_property_line(line)[2]) == value
@@ -126,23 +128,21 @@ def test_write_guards(
     href: str,
     confirm: bool,
     message: str,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setattr(handler, "_caldav_request_with_headers", lambda **kw: pytest.fail("unexpected HTTP"))
     config["calendars"]["work"]["write"] = writable
     event_id = handler._build_event_id("work", href)
-    with pytest.raises(handler.CalendarSkillError, match=message):
-        if command == "delete":
-            handler._delete_event(config=config, event_id=event_id, confirm=confirm)
-        elif command == "edit":
-            handler._edit_event(config=config, event_id=event_id, title=None, start=None, duration=30)
-        else:
-            handler._create_event(
-                config=config,
-                calendar_id="work",
-                title="New",
-                start="2026-12-10T09:00",
-                duration=30,
-                repeat=None,
-                count=None,
-                until=None,
-            )
+    if command == "create":
+        argv = ["create", "--calendar", "work", "--title", "New", "--start", "2026-12-10T09:00"]
+    elif command == "edit":
+        argv = ["edit", event_id, "--duration", "30"]
+    else:
+        argv = ["delete", event_id]
+        if confirm:
+            argv.append("--confirm")
+    monkeypatch.setattr(handler.sys, "argv", ["handler.py", *argv])
+    monkeypatch.setattr(handler, "_load_config", lambda _: config)
+    assert handler.main() != 0
+    captured = capsys.readouterr()
+    assert message in captured.out + captured.err
