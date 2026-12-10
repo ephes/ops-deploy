@@ -6,15 +6,13 @@ set -euo pipefail
 
 BLOCKLIST_DIR="/var/lib/unbound"
 BLOCKLIST_FILE="${BLOCKLIST_DIR}/blocklist.conf"
-BLOCKLIST_TEMP="${BLOCKLIST_DIR}/blocklist.conf.tmp"
 BLOCKLIST_BACKUP="${BLOCKLIST_DIR}/blocklist.conf.backup"
-SOURCE_TEMP="$(mktemp)"
 
-cleanup() {
-    rm -f "${SOURCE_TEMP}"
-}
-
-trap cleanup EXIT
+mkdir -p "${BLOCKLIST_DIR}"
+workdir="$(mktemp -d "${BLOCKLIST_DIR}/.blocklist.XXXXXXXX")"
+trap 'rm -rf -- "${workdir}"' EXIT
+BLOCKLIST_TEMP="${workdir}/candidate"
+SOURCE_TEMP="${workdir}/source"
 
 append_domains_from_url() {
     local url="$1"
@@ -22,8 +20,8 @@ append_domains_from_url() {
 
     echo "Downloading ${label}..."
     if ! curl -fsSL "${url}" -o "${SOURCE_TEMP}"; then
-        echo "WARNING: Failed to download ${url}; keeping existing entries from other sources" >&2
-        return 0
+        echo "ERROR: Failed to download ${label}" >&2
+        return 1
     fi
 
     awk '
@@ -34,7 +32,8 @@ append_domains_from_url() {
           return
         }
         if (domain ~ /^[*A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/) {
-          print domain
+          printf "local-zone: \"%s\" always_nxdomain\n", domain
+          emitted = 1
         }
       }
 
@@ -52,14 +51,14 @@ append_domains_from_url() {
         emit(domain)
         next
       }
-    ' "${SOURCE_TEMP}" | while read -r domain; do
-        [ -n "${domain}" ] || continue
-        echo "local-zone: \"${domain}\" always_nxdomain" >> "${BLOCKLIST_TEMP}"
-    done
+      END {
+        if (!emitted) {
+          print "ERROR: No usable domains in " label > "/dev/stderr"
+          exit 1
+        }
+      }
+    ' label="${label}" "${SOURCE_TEMP}" >> "${BLOCKLIST_TEMP}"
 }
-
-# Ensure directory exists
-mkdir -p "${BLOCKLIST_DIR}"
 
 # Initialize temporary file
 > "${BLOCKLIST_TEMP}"
@@ -80,21 +79,26 @@ if [ ! -s "${BLOCKLIST_TEMP}" ]; then
     exit 1
 fi
 
-# Backup current blocklist if it exists
+chown unbound:unbound "${BLOCKLIST_TEMP}"
+chmod 644 "${BLOCKLIST_TEMP}"
+had_previous=false
 if [ -f "${BLOCKLIST_FILE}" ]; then
-    cp "${BLOCKLIST_FILE}" "${BLOCKLIST_BACKUP}"
+    cp -p "${BLOCKLIST_FILE}" "${workdir}/previous"
+    mv "${workdir}/previous" "${BLOCKLIST_BACKUP}"
+    had_previous=true
 fi
 
-# Move new blocklist into place
 mv "${BLOCKLIST_TEMP}" "${BLOCKLIST_FILE}"
+if systemctl reload unbound || systemctl restart unbound; then
+    echo "Blocklist updated successfully with $(wc -l < "${BLOCKLIST_FILE}") entries"
+    exit 0
+fi
 
-# Set proper permissions
-chown unbound:unbound "${BLOCKLIST_FILE}"
-chmod 644 "${BLOCKLIST_FILE}"
-
-echo "Blocklist updated successfully with $(wc -l < ${BLOCKLIST_FILE}) entries"
-
-# Reload Unbound
-systemctl reload unbound || systemctl restart unbound
-
-echo "Unbound reloaded with new blocklist"
+echo "ERROR: Unbound failed to activate the new blocklist; rolling back" >&2
+if "${had_previous}"; then
+    mv "${BLOCKLIST_BACKUP}" "${BLOCKLIST_FILE}"
+    systemctl restart unbound || echo "ERROR: Unbound restart with the restored blocklist failed" >&2
+else
+    rm -f "${BLOCKLIST_FILE}"
+fi
+exit 1

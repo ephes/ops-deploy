@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- DNS blocklist updates keep the installed list if any configured feed fails
+  or yields no usable domains. Failed activation restores the previous file
+  and reports a failed update even when Unbound recovers.
+
 - voxhelm: `voxhelm_cohere_enabled` (default `false`) installs the `cohere`
   extra, downloads Cohere Transcribe 2 (`mlx-community/cohere-transcribe-2.0-bf16`,
   seven SHA-256-pinned files at a fixed revision, about 4.3 GB) into
