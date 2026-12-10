@@ -404,11 +404,18 @@ def test_first_deploy_follows_the_roles_order() -> None:
         ("qr aa;", "qr aa tc;", 0, "truncated_response", None),
         ("", "", 9, "dig_failed", None),
         (
-            "ANSWER: 1,",
-            "ANSWER: 2,",
+            " 86400 300",
+            " 86400 300\n;; Warning: Message parser reports malformed message packet.",
             0,
             "malformed_response",
             None,
+        ),
+        (
+            " 86400 300",
+            " 86400 300\n; EDE: 22 (No Reachable Authority): (upstream reply was malformed)",
+            0,
+            None,
+            0,
         ),
         (
             " 86400 300",
@@ -427,6 +434,7 @@ def test_soa_response_in_endpoint_and_summary(
     exec(compile(dns.render_role("dns_metrics_collector.py.j2", cfg, BIND), "collector", "exec"), collector)
     good = (Path(__file__).parent / "fixtures/dns_metrics_endpoint/soa.dig").read_text()
     candidate = good.replace(before, after)
+    candidate = candidate.replace("ANSWER: 1,", f"ANSWER: {candidate.count(' IN SOA ')},")
 
     def fake_run(argv: list[str], timeout: int) -> tuple[int, str, str]:
         if argv[-1] != "SOA":
@@ -434,8 +442,6 @@ def test_soa_response_in_endpoint_and_summary(
         if "tc;" in candidate and "+ignore" not in argv:
             return 0, good, ""  # Default dig retries a truncated UDP reply over TCP.
         if "@192.0.2.53" in argv:
-            if "ANSWER: 2," in candidate:
-                return rc, candidate + "\n;; Warning: Message parser reports malformed message packet.", ""
             return rc, candidate, ""
         # Both endpoints report the same serial in each successful scenario.
         return 0, candidate if error is None else good, ""

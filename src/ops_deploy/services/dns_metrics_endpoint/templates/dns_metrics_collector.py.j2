@@ -181,8 +181,9 @@ def _dig(address: str, transport: str, qname: str, qtype: str, recurse: bool) ->
         "responded": status_match is not None,
         "status": status_match.group(1) if status_match else None,
         "flags": flags,
+        # dig's own parser warning; server-supplied EDNS text never starts this way.
         "malformed": any(
-            line.startswith(";") and "malformed" in line.lower()
+            line.startswith(";; Warning: Message parser reports malformed message packet")
             for line in [*stdout.splitlines(), *stderr.splitlines()]
         ),
         "aa": "aa" in flags,
