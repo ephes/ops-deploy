@@ -172,6 +172,16 @@ frozen as literals in `tests/test_macos_ssh_tunnel_transport.py`). The owned nat
 under `tests/integration/` and their workflows run pyinfra only: since
 2026-11-16 none installs Ansible or checks out ops-library.
 
+The USB backup tests exercise bookmark pruning, retention and attestation with
+in-memory ZFS responses and temporary files. The storage and mail monitoring
+tests run the packaged renderers with local fixtures. To run these checks:
+
+```sh
+uv run --locked pytest tests/test_zfs_usb_bookmark_anchors.py tests/test_zfs_usb_snapshot_retention.py \
+  tests/test_zfs_snapshot_file_attestation.py tests/test_usb_replication_health.py \
+  tests/test_nyxmon_storage_exporter.py tests/test_mailgun_relay_probe.py tests/test_mail_monitoring_probe_settings.py
+```
+
 ## Rules enforced by tests and lint
 
 - Never enable pyinfra privilege arguments or choose another user in `ops_deploy`

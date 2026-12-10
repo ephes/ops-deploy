@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added regression tests for USB backup bookmark pruning, retention,
+  snapshot-file attestation and replication health. Monitoring tests exercise
+  the rendered storage exporter, Mailgun relay probe, mail metrics and Rspamd
+  probe exemption with local fixtures.
+
 - obs_daily: the status endpoint now reports Weeknotes and OpenClaw OpenAI
   login expiry under `logins`. The Studio submits its Weeknotes report, and
   setting `openclaw_state_db` enables an hourly read-only probe that reads
