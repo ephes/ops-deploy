@@ -228,3 +228,28 @@ def test_selection_recovers_from_cache_damage(tmp_path: Path, damage: str, capsy
     assert set(parsed) == ({helper, consumer} if damage in {"files-list", "nested"} else {consumer})
     assert cache_path.read_text() == pristine
     assert run() == (cold, [])
+
+
+def test_a_module_that_does_not_parse_selects_the_whole_suite(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "support.py").touch()
+    consumer = tests / "test_consumer.py"
+    consumer.write_text("from . import support\ndef broken(:\n")
+    cache_path = tmp_path / "cache.json"
+    cache_path.write_text(json.dumps({"version": 2, "files": []}))
+
+    def run() -> tuple[str, str]:
+        selector = _load()
+        with patch.multiple(selector, ROOT=tmp_path, SRC=tmp_path / "src", TESTS=tests, CACHE=cache_path):
+            assert selector.main(["--explain", "tests/support.py"]) == 0
+        return capsys.readouterr()
+
+    for _ in range(2):  # Recovery from the damaged cache, then the repeat run.
+        out, err = run()
+        assert out == "ALL\n"
+        assert "\ntests/test_consumer.py:2: " in err  # The message wording varies between Python versions.
+        assert err.endswith(": does not parse, imports unknown: whole suite\n")
+        assert str(consumer) not in json.loads(cache_path.read_text())["files"]

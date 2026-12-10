@@ -26,7 +26,8 @@ run for any change under ``src/``. Some changes select the whole suite
 (fail open): the core packages (:data:`CORE`), ``conftest.py``, test helpers
 imported by many test files (:data:`WIDELY_USED`), the project and lock
 files, the justfile, paths missing from the working tree (including rename
-sources), and any path no rule maps to a test.
+sources), any path no rule maps to a test, and any module that does not
+parse (its imports are unknown; such a file is never cached).
 
 The rules were checked against a full run recording what each test file
 executed (coverage contexts) and opened, ran or imported, also in child
@@ -162,17 +163,17 @@ _BODIES = ("body", "orelse", "finalbody", "handlers", "cases")
 
 
 def _targets(name: str, path: Path, text: str) -> list[str]:
-    """What a module imports or names by its dotted name, resolved but not yet checked against the modules."""
+    """What a module imports or names by its dotted name, resolved but not yet checked against the modules.
+
+    Raises ``SyntaxError`` when the module does not parse: its imports are then unknown.
+    """
 
     is_package = path.name == "__init__.py"
     found: set[str] = set(_DOTTED.findall(text))
     for base, names in _IMPORT_LINE.findall(text):
         found.add(base)
         found.update(f"{base}.{alias.strip()}" for alias in names.split(",") if alias.strip())
-    try:
-        stack: list[ast.AST] = list(ast.parse(text, filename=str(path)).body)
-    except SyntaxError:
-        stack = []
+    stack: list[ast.AST] = list(ast.parse(text, filename=str(path)).body)
     while stack:  # statements only: imports are statements, at any depth of def/if/try/with/match
         node = stack.pop()
         if isinstance(node, ast.Import):
@@ -184,6 +185,10 @@ def _targets(name: str, path: Path, text: str) -> list[str]:
         for field in _BODIES:
             stack.extend(getattr(node, field, None) or ())
     return sorted(found)
+
+
+# Module -> why it does not parse; filled by _cached_targets (an incomplete import graph selects the whole suite).
+UNPARSABLE: dict[str, str] = {}
 
 
 def _cached_targets() -> dict[str, list[str]]:
@@ -217,8 +222,14 @@ def _cached_targets() -> dict[str, list[str]]:
         ):
             targets = entry[3]
         else:
-            targets = _targets(name, path, texts()[name])
             rebuild = True
+            try:
+                targets = _targets(name, path, texts()[name])
+            except SyntaxError as error:
+                # Never cached, so the next run parses the file again.
+                UNPARSABLE[name] = f"{path.relative_to(ROOT)}:{error.lineno}: {error.msg}"
+                result[name] = []
+                continue
         fresh[key] = [*metadata, targets]
         result[name] = targets
     if rebuild or len(fresh) != len(entries):
@@ -479,6 +490,11 @@ def select(paths: Iterable[str], explain: list[str] | None = None) -> set[str] |
         for relative in paths:
             selected |= select_for(relative, explain)
     except Full:
+        return None
+    imports()
+    if UNPARSABLE:
+        if explain is not None:
+            explain.extend(f"{where}: does not parse, imports unknown: whole suite" for where in UNPARSABLE.values())
         return None
     if any(relative.startswith("src/") for relative in paths):
         selected.update(SOURCE_SWEEPS)

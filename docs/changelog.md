@@ -9,7 +9,8 @@
   a host sends a missing or invalid `generated_at_epoch`.
 
 - `just test-changed` recovers from malformed import cache records and reuses
-  the valid records when selecting tests.
+  the valid records when selecting tests. A Python file that does not parse
+  now selects the whole suite instead of a selection that may miss its tests.
 
 - NFS TLS status now marks the trust check and overall report unhealthy when
   the configured CA file or the bundle visible to tlshd is empty or malformed
