@@ -18,6 +18,11 @@ The project uses [uv](https://docs.astral.sh/uv/) and [just](https://just.system
 | `just rust-check`, `just rust-check-apt` | the Rust workspace under `rust/` (not part of `just check`; see [Rust binaries](rust.md)) |
 | `just rust-release <crate>`, `just rust-release-publish <crate>` | local release build of a Rust crate and its GitHub release ([Rust binaries](rust.md)) |
 
+Run the Influx token, mail relay SASL and tree ownership helper tests locally with
+`uv run pytest tests/test_influx_read_token.py tests/test_mail_relay_sasl.py tests/test_own_tree.py`.
+They use temporary files, synthetic credentials and the current user's UID and GID.
+They require neither root nor Docker.
+
 The GitHub Actions workflows run only on manual dispatch (`workflow_dispatch`,
 since 2026-11-15), never on a push or pull request. `.github/workflows/ci.yml`,
 when started by hand, runs the steps of `just check` on Python 3.12 and 3.13;
