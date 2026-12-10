@@ -7,9 +7,11 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -236,24 +238,23 @@ def save_json_atomic(path: str, payload: dict[str, Any], mode: int | None = None
     output_dir = os.path.dirname(path)
     if output_dir:
         os.makedirs(output_dir, exist_ok=True)
-    tmp_path = f"{path}.tmp"
-    with open(tmp_path, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, sort_keys=True)
-    os.replace(tmp_path, path)
-    if mode is not None:
-        os.chmod(path, mode)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=output_dir or ".", delete=False) as handle:
+        try:
+            json.dump(payload, handle, sort_keys=True)
+            handle.flush()
+            if mode is not None:
+                os.fchmod(handle.fileno(), mode)
+            os.replace(handle.name, path)
+        finally:
+            Path(handle.name).unlink(missing_ok=True)
 
 
 def build_canary_attempt_session_id(base_session_id: str, epoch: int, attempt: int) -> str:
-    base = (base_session_id or "").strip() or "probe-openclaw-canary"
-    return f"{base}-{int(epoch)}-a{max(1, int(attempt))}"
+    return f"{base_session_id}-{int(epoch)}-a{max(1, int(attempt))}"
 
 
 def canary_session_file_matches(name: str, base_session_id: str) -> bool:
-    base = (base_session_id or "").strip()
-    if not base:
-        return False
-    return name == base or name.startswith(f"{base}.") or name.startswith(f"{base}-")
+    return re.fullmatch(rf"{re.escape(base_session_id)}-[0-9]+-a[1-9][0-9]*\..+", name) is not None
 
 
 def cleanup_synthetic_canary_sessions(
@@ -443,9 +444,7 @@ def run_synthetic_canary(args: argparse.Namespace, payload: dict[str, Any]) -> N
     canary["interval_seconds"] = int(args.synthetic_canary_interval)
     canary_timeout = max(1, int(args.synthetic_canary_timeout))
     canary_agent_id = (args.synthetic_canary_agent or "").strip()
-    canary_session_id = (args.synthetic_canary_session_id or "").strip()
-    if not canary_session_id:
-        canary_session_id = "probe-openclaw-canary"
+    canary_session_id = args.synthetic_canary_session_id
     canary["agent"] = canary_agent_id or None
     canary["timeout_seconds"] = canary_timeout
     canary["session_id"] = canary_session_id
@@ -725,6 +724,8 @@ def main() -> int:
         help="Force canary execution even when interval has not elapsed",
     )
     args = parser.parse_args()
+    if args.synthetic_canary_enabled and not re.fullmatch(r"probe-[a-z0-9-]+", args.synthetic_canary_session_id):
+        parser.error("--synthetic-canary-session-id must match probe-[a-z0-9-]+")
 
     payload = build_payload()
     openclaw = payload["openclaw"]

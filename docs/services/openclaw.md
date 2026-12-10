@@ -139,6 +139,13 @@ account stay unless their toggles are set; the route goes by default. Like the
 role it leaves the metrics endpoint in place; the weekly restart timer and its
 service go.
 
+## Synthetic canary sessions
+
+An enabled metrics canary requires a session ID matching `probe-[a-z0-9-]+`
+(default `probe-openclaw-canary`). Cleanup removes only files named
+`<id>-<epoch>-a<attempt>.<extension>` once their modification time reaches
+the retention limit (default 24 hours). Zero retention disables cleanup.
+
 ## Calendar writes
 
 The calendar skill allows `create`, `edit` and `delete` only on calendars

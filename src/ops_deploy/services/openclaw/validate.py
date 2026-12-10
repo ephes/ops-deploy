@@ -30,7 +30,7 @@ from ops_deploy.services.openclaw.variables import FILES, evaluate, to_bool
 HOST_REGISTERED = ("openclaw_weeknotes_s3_mc_stat", "openclaw_ca_bundle")
 
 # tasks/metrics.yml's asserts; the block's ``when`` is folded into each task's.
-METRICS_ASSERTS = """
+METRICS_ASSERTS = r"""
 - name: metrics | Validate required variables
   ansible.builtin.assert:
     that:
@@ -48,7 +48,8 @@ METRICS_ASSERTS = """
 - name: metrics | Validate synthetic canary settings
   ansible.builtin.assert:
     that:
-      - openclaw_metrics_endpoint_synthetic_canary_session_id | trim | length > 0
+      - openclaw_metrics_endpoint_synthetic_canary_session_id is string
+      - openclaw_metrics_endpoint_synthetic_canary_session_id is match('^probe-[a-z0-9-]+\\Z')
       - openclaw_metrics_endpoint_synthetic_canary_message | trim | length > 0
       - openclaw_metrics_endpoint_synthetic_canary_expected_text | trim | length > 0
       - openclaw_metrics_endpoint_synthetic_canary_state_path | length > 0

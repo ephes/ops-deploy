@@ -5,6 +5,10 @@
 - Added rootless regression tests for obs_daily token rotation, mail relay SASL
   credential reconciliation and vibe_coding ownership changes around symlinks.
 
+- OpenClaw canary cleanup now removes only expired attempt files with the
+  configured probe ID. The metrics collector sets JSON file permissions before
+  publishing the file.
+
 - OpenClaw calendar time edits preserve the stored title. Calendar listings decode
   iCalendar text escapes in titles and locations.
 
