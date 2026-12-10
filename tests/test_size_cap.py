@@ -64,3 +64,43 @@ def test_current_tree_is_under_the_cap(size_cap: ModuleType, capsys: pytest.Capt
 def test_exceeding_the_cap_fails(size_cap: ModuleType, capsys: pytest.CaptureFixture[str]) -> None:
     assert size_cap.main(["--cap", "10"]) == 1
     assert "size cap exceeded" in capsys.readouterr().err
+
+
+def test_file_contributions_at_and_above_cap(
+    size_cap: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(size_cap, "PACKAGE", tmp_path)
+    files = {
+        "helpers/b.py": 50,
+        "core/a.py": 50,
+        "ops/nested/big.py": 1570,
+        "core/c.py": 20,
+        "ops/d.py": 10,
+        "ops/empty.py": 0,
+    }
+    for name, count in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('"""Documentation."""\n# comment\n' + "x = 1\n" * count)
+
+    assert size_cap.main(["--files"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    summary, ranking = captured.out.split("File contributions to the total (code lines):\n")
+    assert "1700 code lines (cap 1700)" in summary
+    rows = [line.split() for line in ranking.splitlines()]
+    assert [(int(count), name) for count, name in rows] == [
+        (1570, "ops/nested/big.py"),
+        (50, "core/a.py"),
+        (50, "helpers/b.py"),
+        (20, "core/c.py"),
+        (10, "ops/d.py"),
+        (0, "ops/empty.py"),
+    ]
+
+    (tmp_path / "ops/d.py").write_text("x = 1\n" * 11)
+    assert size_cap.main([]) == 1
+    captured = capsys.readouterr()
+    assert "1701 code lines (cap 1700)" in captured.out
+    assert "size cap exceeded by 1 code lines" in captured.err
+    assert [line.split()[1] for line in captured.err.splitlines()[2:]] == [name for _, name in rows[:5]]

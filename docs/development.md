@@ -260,6 +260,12 @@ docstrings are free, since the rendered documentation is built from them. Only
 host-level base deploys (`base/`) and the shared host services (`infra/`) are deploys, not part of the shared layer, and do not
 count.
 
+Run `uv run --locked python scripts/size_cap.py --files` for every file's
+contribution to the current total, largest first. Ties are ordered by path
+relative to `src/ops_deploy`. Above the cap, the default invocation prints
+the five largest contributions to standard error. These counts describe the
+current tree, regardless of which files changed.
+
 `just check` runs it, and `tests/test_size_cap.py` also fails the suite
 above the cap. Record the numbers at each phase gate. Raising the cap is an
 owner decision; change `DEFAULT_CAP` only together with that decision.

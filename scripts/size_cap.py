@@ -6,7 +6,7 @@ a module, class or function). Blank lines, comments and docstrings are free:
 the rendered documentation is built from them. Only ``*.py`` files count;
 templates do not.
 
-Usage: ``python scripts/size_cap.py [--cap N]``; exits 1 above the cap.
+Usage: ``python scripts/size_cap.py [--cap N] [--files]``; exits 1 above the cap.
 """
 
 from __future__ import annotations
@@ -67,22 +67,32 @@ def code_lines(source: str) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--cap", type=int, default=DEFAULT_CAP)
+    parser.add_argument("--files", action="store_true", help="list every file's contribution to the total")
     args = parser.parse_args(argv)
+    contributions: list[tuple[str, int]] = []
     total_lines = total_code = 0
     for layer in LAYERS:
         layer_lines = layer_code = 0
-        for path in sorted((PACKAGE / layer).rglob("*.py")):
+        for path in (PACKAGE / layer).rglob("*.py"):
             source = path.read_text()
             layer_lines += len(source.splitlines())
-            layer_code += code_lines(source)
+            count = code_lines(source)
+            layer_code += count
+            contributions.append((path.relative_to(PACKAGE).as_posix(), count))
         print(f"{layer:<8} {layer_lines:>5} lines {layer_code:>5} code lines")
         total_lines += layer_lines
         total_code += layer_code
     print(f"{'total':<8} {total_lines:>5} lines {total_code:>5} code lines (cap {args.cap})")
-    if total_code > args.cap:
+    exceeded = total_code > args.cap
+    if exceeded:
         print(f"size cap exceeded by {total_code - args.cap} code lines", file=sys.stderr)
-        return 1
-    return 0
+    if args.files or exceeded:
+        contributions.sort(key=lambda item: (-item[1], item[0]))
+        stream = sys.stdout if args.files else sys.stderr
+        print("File contributions to the total (code lines):", file=stream)
+        for name, count in contributions if args.files else contributions[:5]:
+            print(f"{count:>5}  {name}", file=stream)
+    return int(exceeded)
 
 
 if __name__ == "__main__":

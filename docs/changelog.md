@@ -13,6 +13,9 @@
 - OpenClaw calendar time edits preserve the stored title. Calendar listings decode
   iCalendar text escapes in titles and locations.
 
+- The shared-layer size gate lists the five largest file contributions when
+  over the cap. Use `scripts/size_cap.py --files` to see the full ranking.
+
 - voxhelm: `voxhelm_parakeet_cli_enabled` (default `false`) installs the
   `parakeet` extra into the root-owned app venv and renders
   `VOXHELM_PARAKEET_BIN` pointing at its `parakeet-mlx` CLI, so sync
