@@ -31,7 +31,7 @@ log_state() {
   fi
   for fd in "${fds[@]}"; do
     # A descriptor closed meanwhile is skipped; any other lookup error fails.
-    if ! target=$(readlink "${fd}") || ! id=$(stat -L -c %d:%i "${fd}"); then
+    if ! target=$(readlink "${fd}" 2>/dev/null) || ! id=$(stat -L -c %d:%i "${fd}" 2>/dev/null); then
       [[ -L "${fd}" ]] || continue
       echo "cannot inspect ${fd} of mongod" >&2
       exit 1

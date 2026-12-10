@@ -644,7 +644,7 @@ def _monitor(
         # kernel's /proc magic links, a descriptor of a renamed or deleted file resolves.
         "stat": 'case $1 in -c%s) wc -c < "$2"; exit ;; esac\n'
         'case $(readlink "$4") in *unreadable*) exit 1 ;; esac\n'
-        '/usr/bin/stat -L -f %d:%i "$4" 2>/dev/null || /usr/bin/stat -L -c %d:%i "$4" 2>/dev/null'
+        '/usr/bin/stat -L -c %d:%i "$4" 2>/dev/null || /usr/bin/stat -L -f %d:%i "$4" 2>/dev/null'
         ' || { test -L "$4" && echo "gone:$4"; }',
         "logger": "cat >> messages",
         "sleep": ":",

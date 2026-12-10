@@ -353,7 +353,7 @@ signal MongoDB to reopen its log. It deletes nothing (MongoDB renames a
 leftover `mongod.log` itself) and fails when the log is still not open after
 five seconds or mongod stopped meanwhile. A stopped or starting mongod without
 a log descriptor is left alone; a MainPID, descriptor table or descriptor it
-cannot read fails the run before any signal. While mongod writes the log
+cannot read before it finds the log itself fails the run before any signal. While mongod writes the log
 itself, the monitor forces rotation once it exceeds the threshold and returns
 logrotate’s exit status to cron (the rotation signals mongod as well, so a
 stopped or starting mongod is not rotated). The managed policy signals the main
