@@ -39,7 +39,7 @@ test-since base *args:
     selected=$(uv run --locked python scripts/affected_tests.py --base="$base")
     case $selected in
         NONE) echo "no change against $base"; exit 0 ;;
-        ALL) echo "running the whole suite"; exec just test "$@" ;;
+        ALL) echo "running the whole suite"; exec {{pycache}} uv run --locked pytest -n {{jobs}} --dist worksteal "$@" ;;
     esac
     echo "$(printf '%s\n' "$selected" | wc -l | tr -d ' ') test files"
     files=()

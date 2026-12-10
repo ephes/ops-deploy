@@ -470,6 +470,24 @@ def select(paths: Iterable[str], explain: list[str] | None = None) -> set[str] |
     return {test for test in selected if (ROOT / test).is_file()}
 
 
+def in_tree(path: str) -> bool:
+    """Whether ``path`` is a file in the working tree, spelled exactly so.
+
+    A case-insensitive file system also finds a renamed file under its old
+    spelling (``test_demo.py`` after a rename to ``test_Demo.py``), so each
+    component must appear verbatim in its directory listing.
+    """
+    current = ROOT
+    for part in Path(path).parts:
+        try:
+            if part not in os.listdir(current):
+                return False
+        except OSError:
+            return False
+        current = current / part
+    return current.is_file()
+
+
 def changed_paths(base: str = "HEAD") -> list[str]:
     def git(*args: str) -> list[str]:
         out = subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
@@ -502,7 +520,7 @@ def main(argv: list[str] | None = None) -> int:
     explain: list[str] | None = [] if args.explain else None
     # A deleted module is absent from the import graph, including the old side of a rename.
     for path in paths:
-        if not (ROOT / path).is_file():
+        if not in_tree(path):
             if args.explain:
                 print(f"{path}: missing from working tree: whole suite", file=sys.stderr)
             print("ALL")

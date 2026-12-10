@@ -150,6 +150,13 @@ def test_cli_selects_the_slice_and_local_changes(tmp_path: Path, monkeypatch: py
     renamed = run("--base", base, "--explain")
     assert (renamed.returncode, renamed.stdout.strip()) == (0, "ALL")
     assert "tests/test_committed.py: missing" in renamed.stderr
-    (tests / "test_renamed.py").unlink()
+    renamed_base = git("rev-parse", "HEAD")
+    # A case-only rename: a case-insensitive file system still finds the old spelling.
+    git("mv", "tests/test_renamed.py", "tests/test_Renamed.py")
+    git("commit", "-qm", "Rename case")
+    case_only = run("--base", renamed_base, "--explain")
+    assert (case_only.returncode, case_only.stdout.strip()) == (0, "ALL")
+    assert "tests/test_renamed.py: missing" in case_only.stderr
+    (tests / "test_Renamed.py").unlink()
     assert run().stdout.strip() == "ALL"
-    assert run("tests/test_renamed.py").stdout.strip() == "ALL"
+    assert run("tests/test_Renamed.py").stdout.strip() == "ALL"
