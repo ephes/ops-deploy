@@ -26,10 +26,12 @@ def update(tmp_path: Path) -> Update:
         "curl": 'set -eu\ncp "${2##*/}" "$4"',
         "chown": 'test "$1" = unbound:unbound',
         "systemctl": (
-            'set -eu\ntest "$2" = unbound\necho "$1" >> calls\n'
+            'set -eu\nif [ "$1" = is-active ]; then\n'
+            '  test "$2" = --quiet && test "$3" = unbound && test "$MODE" != inactive\n  exit $?\nfi\n'
+            'test "$2" = unbound\necho "$1" >> calls\n'
             "cat state/blocklist.conf >> \"seen-$(wc -l < calls | tr -d ' ')\"\n"
             'case "$MODE:$1" in\n'
-            "  *:reload|ok:restart) exit 0 ;;\n"
+            "  *:reload|ok:restart|inactive:restart) exit 0 ;;\n"
             "  recover:restart) cmp -s old state/blocklist.conf ;;\n"
             "  *) exit 1 ;;\nesac"
         ),
@@ -119,3 +121,20 @@ def test_local_only(tmp_path: Path, update: Update, rules: tuple[str, ...]) -> N
         assert result.returncode != 0
         assert active == OLD
         assert not (tmp_path / "calls").exists()
+
+
+@pytest.mark.parametrize("mode", ["ok", "inactive"])
+def test_repeat_with_identical_list(tmp_path: Path, update: Update, mode: str) -> None:
+    config = DnsConfig(blocklists=(), custom_blocked_domains=RULES)
+    assert update(config, "ok").returncode == 0
+    active = tmp_path / "state/blocklist.conf"
+    previous_inode = active.stat().st_ino
+    result = update(config, mode)
+    assert result.returncode == 0, result.stderr
+    calls = (tmp_path / "calls").read_text().splitlines()
+    if mode == "ok":
+        assert calls == ["restart"]
+        assert active.stat().st_ino == previous_inode
+        assert (tmp_path / "state/blocklist.conf.backup").read_bytes() == OLD
+    else:
+        assert calls == ["restart", "restart"]

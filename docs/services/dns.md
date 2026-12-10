@@ -84,7 +84,8 @@ URLs. For local-only filtering, set `blocklists=()` and provide at least one
 `custom_blocked_domains` entry. A failed feed or empty combined list fails the
 unit before it changes the installed file or restarts Unbound.
 
-After sorting and deduplicating the complete list, the updater saves the
+After sorting and deduplicating the complete list, the updater skips installation
+and restart if the bytes are unchanged and Unbound is active. Otherwise it saves the
 previous file as `blocklist.conf.backup` and installs the candidate. It restarts
 Unbound and waits for the packaged unit to signal readiness. An ordinary
 reload acknowledges only delivery of SIGHUP. If startup fails, it moves the backup back

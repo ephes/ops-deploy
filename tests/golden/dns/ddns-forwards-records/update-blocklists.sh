@@ -77,6 +77,11 @@ if [ ! -s "${BLOCKLIST_TEMP}" ]; then
     exit 1
 fi
 
+if cmp -s "${BLOCKLIST_TEMP}" "${BLOCKLIST_FILE}" && systemctl is-active --quiet unbound; then
+    echo "Blocklist unchanged and Unbound is active"
+    exit 0
+fi
+
 chown unbound:unbound "${BLOCKLIST_TEMP}"
 chmod 644 "${BLOCKLIST_TEMP}"
 had_previous=false

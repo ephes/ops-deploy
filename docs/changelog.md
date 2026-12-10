@@ -4,7 +4,8 @@
 
 - DNS blocklist updates keep the installed list if any configured feed fails
   or yields no usable domains. Activation now waits for Unbound to restart
-  with the complete list. Failed activation restores the previous file
+  with the complete list. An unchanged list leaves an active resolver running.
+  Failed activation restores the previous file
   and reports a failed update even when Unbound recovers.
 
 - voxhelm: `voxhelm_cohere_enabled` (default `false`) installs the `cohere`
