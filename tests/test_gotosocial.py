@@ -8,8 +8,11 @@ import json
 import subprocess
 import sys
 import tarfile
+import urllib.request
+from email.message import Message
 from pathlib import Path
 from typing import Any
+from urllib.response import addinfourl
 
 import pytest
 from pydantic import SecretStr, ValidationError
@@ -717,31 +720,41 @@ def test_readiness_check_needs_no_curl(cfg: GotosocialConfig) -> None:
     assert '"delay": 2' in check
 
 
-def test_readiness_script_waits_for_200(tmp_path: Path) -> None:
-    import http.server
-    import threading
+@pytest.mark.parametrize(
+    ("statuses", "expected", "diagnostic"),
+    [
+        ([302, 302], 1, "attempt 1: HTTP 302\nattempt 2: HTTP 302\n"),
+        ([503, 200], 0, ""),
+        ([500, 500], 1, "http://127.0.0.1/readyz answered 500, expected 200\n"),
+    ],
+)
+def test_readiness_script_waits_for_direct_200(
+    statuses: list[int],
+    expected: int,
+    diagnostic: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    url = "http://127.0.0.1/readyz"
+    target = "http://127.0.0.1/other"
+    calls: list[str] = []
+    sleeps: list[int] = []
 
-    answers = [503, 200]
+    class Response(addinfourl):
+        msg = "fixture"
 
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            self.send_response(answers.pop(0) if answers else 200)
-            self.end_headers()
+    def http_open(handler: urllib.request.HTTPHandler, request: urllib.request.Request) -> addinfourl:
+        calls.append(request.full_url)
+        status = 200 if request.full_url == target else statuses[len(calls) - 1]
+        headers = Message()
+        if status == 302:
+            headers["Location"] = target
+        return Response(io.BytesIO(), headers, request.full_url, status)
 
-        def log_message(self, *args: Any) -> None:
-            pass
-
-    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        url = f"http://127.0.0.1:{server.server_port}/readyz"
-        ready = _script(READY_SCRIPT, "ready_host")
-        assert ready.main({"url": url, "retries": 3, "delay": 0, "timeout": 5}) == 0
-        answers[:] = [500, 500]
-        payload = json.dumps({"url": url, "retries": 2, "delay": 0, "timeout": 5})
-        result = subprocess.run([sys.executable, "-I", "-c", READY_SCRIPT, payload], capture_output=True, text=True)
-        assert result.returncode == 1
-        assert result.stderr.strip() == f"{url} answered 500, expected 200"
-    finally:
-        server.shutdown()
+    ready = _script(READY_SCRIPT, "ready_host")
+    monkeypatch.setattr(urllib.request.HTTPHandler, "http_open", http_open)
+    monkeypatch.setattr(ready.time, "sleep", sleeps.append)
+    assert ready.main({"url": url, "retries": 2, "delay": 3, "timeout": 5}) == expected
+    assert calls == [url, url]
+    assert sleeps == [3]
+    assert capsys.readouterr().err == diagnostic

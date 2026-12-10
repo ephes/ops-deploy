@@ -2,33 +2,43 @@
 
 The role polls ``GET /readyz`` with ``ansible.builtin.uri`` (Python), so the
 host needs no curl; neither does this check. Argument: JSON with ``url``,
-``retries``, ``delay`` and ``timeout``. Exits 0 on HTTP 200; otherwise prints
-the last answer (a status code or an error class, never a body) and exits 1.
+``retries``, ``delay`` and ``timeout``. Exits 0 on a direct HTTP 200. Redirects report the
+attempt and status. Exits 1 when all attempts fail.
 """
 import json
 import sys
 import time
-import urllib.error
 import urllib.request
+
+
+class DirectResponse(urllib.request.HTTPErrorProcessor):
+    # Return the listener's response before urllib dispatches redirects or errors.
+    def http_response(self, request, response):
+        return response
+
+    https_response = http_response
 
 
 def main(cfg):
     # Loopback only: never through a proxy from the environment.
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), DirectResponse())
     last = 'nothing'
     for attempt in range(cfg['retries']):
         try:
             with opener.open(cfg['url'], timeout=cfg['timeout']) as response:
                 if response.status == 200:
                     return 0
-                last = str(response.status)
-        except urllib.error.HTTPError as exc:
-            last = str(exc.code)
+                if 300 <= response.status < 400:
+                    last = f'attempt {attempt + 1}: HTTP {response.status}'
+                    if attempt + 1 < cfg['retries']:
+                        print(last, file=sys.stderr)
+                else:
+                    last = cfg['url'] + ' answered ' + str(response.status) + ', expected 200'
         except Exception as exc:
-            last = type(exc).__name__
+            last = cfg['url'] + ' answered ' + type(exc).__name__ + ', expected 200'
         if attempt + 1 < cfg['retries']:
             time.sleep(cfg['delay'])
-    print(cfg['url'] + ' answered ' + last + ', expected 200', file=sys.stderr)
+    print(last, file=sys.stderr)
     return 1
 
 

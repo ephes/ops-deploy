@@ -23,6 +23,9 @@
 - At boot, hdparm applies settings to available disks immediately. Missing disks
   share one discovery timeout (60 seconds by default).
 
+- GoToSocial rollouts require a direct HTTP 200 from the local readiness endpoint.
+  Redirects trigger another attempt while retries remain.
+
 - DNS timer rollouts now bound each status query by the remaining 180-second
   wait budget and distinguish a timeout from an unreadable status or failed job.
 
