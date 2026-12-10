@@ -7,21 +7,23 @@
 set -u
 
 wait_sec=60
+deadline=$((SECONDS + wait_sec))
+attempted=()
 rc=0
 
-apply() {
-  local dev="$1"
-  shift
-  local waited=0
-  while [[ ! -b "${dev}" && "${waited}" -lt "${wait_sec}" ]]; do
-    sleep 1
-    waited=$((waited + 1))
-  done
-  if [[ ! -b "${dev}" ]]; then
-    echo "hdparm-tune: ${dev} not found after ${wait_sec}s" >&2
-    rc=1
+apply_if_ready() {
+  local index="$1" dev="$2"
+  shift 2
+  [[ -z ${attempted[index]:-} ]] || return
+  if ! test -b "${dev}"; then
+    pending=1
+    if (( final_scan )); then
+      echo "hdparm-tune: ${dev} not found after ${wait_sec}s" >&2
+      rc=1
+    fi
     return
   fi
+  attempted[index]=1
   if hdparm "$@" "${dev}" >/dev/null; then
     echo "hdparm-tune: applied $* to ${dev}"
   else
@@ -30,7 +32,15 @@ apply() {
   fi
 }
 
-apply /dev/disk/by-id/owned-a -B 127 -S 241
-apply /dev/disk/by-id/owned-b -B 127 -M 128 -S 241
-apply /dev/disk/by-id/owned-c -S 0
+while true; do
+  pending=0
+  final_scan=$((SECONDS >= deadline))
+  apply_if_ready 0 /dev/disk/by-id/owned-a -B 127 -S 241
+  apply_if_ready 1 /dev/disk/by-id/owned-b -B 127 -M 128 -S 241
+  apply_if_ready 2 /dev/disk/by-id/owned-c -S 0
+  (( pending && ! final_scan )) || break
+  if (( SECONDS < deadline )); then
+    sleep 1
+  fi
+done
 exit "${rc}"

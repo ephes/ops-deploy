@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import re
 import shutil
-import stat
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -183,27 +181,20 @@ def test_boot_unit_needs_systemd() -> None:
     assert "systemd" in str(run.error)
 
 
-def block_device() -> str | None:
-    """Any block device node of this machine; the fake hdparm never opens it."""
-
-    for path in sorted(Path("/dev").iterdir()):
-        try:
-            if stat.S_ISBLK(path.stat().st_mode) and re.fullmatch(r"[A-Za-z0-9_.+/-]+", str(path)):
-                return str(path)
-        except OSError:
-            continue
-    return None
-
-
-def run_boot_script(tmp_path: Path, cfg: HdparmTuneConfig) -> tuple[subprocess.CompletedProcess[str], Path]:
+def run_boot_script(
+    tmp_path: Path, cfg: HdparmTuneConfig, *, setup: str = ""
+) -> tuple[subprocess.CompletedProcess[str], Path]:
     calls = tmp_path / "calls"
-    (tmp_path / "hdparm").write_text(f'#!/bin/sh\necho "$@" >> {calls}\n')
+    bash_env = tmp_path / "boot-env"
+    bash_env.write_text(setup)
+    (tmp_path / "hdparm").write_text('#!/bin/sh\necho "$@" >> "$CALLS"\n')
     (tmp_path / "hdparm").chmod(0o755)
     script = tmp_path / "apply"
     script.write_text(render_boot(cfg, "script"))
     result = subprocess.run(
         ["bash", str(script)],
-        env={"PATH": f"{tmp_path}:/usr/bin:/bin"},
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin", "CALLS": str(calls), "BASH_ENV": str(bash_env)},
+        timeout=5,
         capture_output=True,
         text=True,
         check=False,
@@ -212,15 +203,53 @@ def run_boot_script(tmp_path: Path, cfg: HdparmTuneConfig) -> tuple[subprocess.C
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available")
-def test_boot_script_applies_each_present_device_once(tmp_path: Path) -> None:
-    device = block_device()
-    if device is None:
-        pytest.skip("no block device node on this machine")
-    cfg = HdparmTuneConfig(devices=(HdparmDevice(device=device, apm=127, acoustic_management=128, spindown_time=241),))
-    result, calls = run_boot_script(tmp_path, cfg)
+def test_boot_script_polls_all_devices_until_one_deadline(tmp_path: Path) -> None:
+    cfg = HdparmTuneConfig(
+        devices=tuple(
+            HdparmDevice(device=f"/dev/{name}", apm=127, acoustic_management=128, spindown_time=241)
+            for name in ("missing-a", "missing-b", "last", "ready", "late")
+        ),
+        boot_device_wait_sec=3,
+    )
+    setup = """
+unset SECONDS
+SECONDS=0
+test() {
+  [[ $1 == -b ]] || return 1
+  case "$2" in
+    /dev/ready) return 0 ;;
+    /dev/late) (( SECONDS >= 1 )) ;;
+    /dev/last) (( SECONDS >= 3 )) ;;
+    *) return 1 ;;
+  esac
+}
+sleep() {
+  (( SECONDS += $1 ))
+  echo "sleep $SECONDS" >> "$CALLS"
+}
+"""
+    result, calls = run_boot_script(tmp_path, cfg, setup=setup)
+    assert result.returncode == 1
+    assert calls.read_text().splitlines() == [
+        "-B 127 -M 128 -S 241 /dev/ready",
+        "sleep 1",
+        "-B 127 -M 128 -S 241 /dev/late",
+        "sleep 2",
+        "sleep 3",
+        "-B 127 -M 128 -S 241 /dev/last",
+    ]
+    assert result.stderr.splitlines() == [
+        "hdparm-tune: /dev/missing-a not found after 3s",
+        "hdparm-tune: /dev/missing-b not found after 3s",
+    ]
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available")
+def test_boot_script_finishes_when_all_devices_are_ready(tmp_path: Path) -> None:
+    cfg = policy()
+    result, calls = run_boot_script(tmp_path, cfg, setup="test() { [[ $1 == -b ]]; }")
     assert result.returncode == 0, result.stderr
-    assert calls.read_text() == f"-B 127 -M 128 -S 241 {device}\n"
-    assert result.stdout == f"hdparm-tune: applied -B 127 -M 128 -S 241 to {device}\n"
+    assert calls.read_text().splitlines() == [f"-B 127 -S 241 {device.device}" for device in cfg.devices]
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available")

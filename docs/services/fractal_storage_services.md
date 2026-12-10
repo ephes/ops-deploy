@@ -41,17 +41,18 @@ hook (`/lib/udev/hdparm`) hands APM (`-B`) and spindown (`-S`) to
 after every reboot they ran at factory APM 128 with no standby timer and never
 spun down. Like ops-library `29b353c4`, the deploy therefore installs:
 
-- `/usr/local/sbin/hdparm-tune-apply` (root, 0755): waits up to
-  `boot_device_wait_sec` seconds for each device node, then runs
-  `hdparm -B -M -S` (only the configured settings) per device. A missing device
-  or a failing call is logged and makes the unit fail; the other devices are
-  still applied.
+- `/usr/local/sbin/hdparm-tune-apply` (root, 0755): checks all configured device
+  nodes on startup and polls the missing ones once per second. Each available
+  disk gets one `hdparm` call with its configured settings. All disks share
+  `boot_device_wait_sec` seconds from script start, including a final check at
+  the deadline. Zero means a single immediate check. The script reports each
+  still-missing disk and each failed call and returns failure if either occurs.
 - `/etc/systemd/system/hdparm-tune.service` (root, 0644): `Type=oneshot`,
   `RemainAfterExit=yes`, `After=local-fs.target`, `WantedBy=multi-user.target`.
 
 The deploy reloads systemd when the unit changed and **enables** the unit. It
 never starts or restarts it, so a deploy wakes no disk; immediate application
-stays with `apply_now`. Both files are byte-equal to the role's templates.
+stays with `apply_now`.
 
 | Setting | Default |
 | --- | --- |

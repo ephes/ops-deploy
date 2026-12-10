@@ -7,21 +7,23 @@
 set -u
 
 wait_sec={{ hdparm_tune_boot_device_wait_sec | int }}
+deadline=$((SECONDS + wait_sec))
+attempted=()
 rc=0
 
-apply() {
-  local dev="$1"
-  shift
-  local waited=0
-  while [[ ! -b "${dev}" && "${waited}" -lt "${wait_sec}" ]]; do
-    sleep 1
-    waited=$((waited + 1))
-  done
-  if [[ ! -b "${dev}" ]]; then
-    echo "hdparm-tune: ${dev} not found after ${wait_sec}s" >&2
-    rc=1
+apply_if_ready() {
+  local index="$1" dev="$2"
+  shift 2
+  [[ -z ${attempted[index]:-} ]] || return
+  if ! test -b "${dev}"; then
+    pending=1
+    if (( final_scan )); then
+      echo "hdparm-tune: ${dev} not found after ${wait_sec}s" >&2
+      rc=1
+    fi
     return
   fi
+  attempted[index]=1
   if hdparm "$@" "${dev}" >/dev/null; then
     echo "hdparm-tune: applied $* to ${dev}"
   else
@@ -30,8 +32,16 @@ apply() {
   fi
 }
 
+while true; do
+  pending=0
+  final_scan=$((SECONDS >= deadline))
 {% for device in hdparm_tune_devices %}
-apply {{ device.device | quote }}{% if device.apm is defined %} -B {{ device.apm | int }}{% endif %}{% if device.acoustic_management is defined %} -M {{ device.acoustic_management | int }}{% endif %}{% if device.spindown_time is defined %} -S {{ device.spindown_time | int }}{% endif %}
+  apply_if_ready {{ loop.index0 }} {{ device.device | quote }}{% if device.apm is defined %} -B {{ device.apm | int }}{% endif %}{% if device.acoustic_management is defined %} -M {{ device.acoustic_management | int }}{% endif %}{% if device.spindown_time is defined %} -S {{ device.spindown_time | int }}{% endif %}
 
 {% endfor %}
+  (( pending && ! final_scan )) || break
+  if (( SECONDS < deadline )); then
+    sleep 1
+  fi
+done
 exit "${rc}"

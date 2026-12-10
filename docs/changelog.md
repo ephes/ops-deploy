@@ -20,6 +20,9 @@
 - Torrent VPN metrics now limit external probes to a quarter of the timer interval
   and publish partial results when slow sources exhaust that budget.
 
+- At boot, hdparm applies settings to available disks immediately. Missing disks
+  share one discovery timeout (60 seconds by default).
+
 - DNS timer rollouts now bound each status query by the remaining 180-second
   wait budget and distinguish a timeout from an unreadable status or failed job.
 
