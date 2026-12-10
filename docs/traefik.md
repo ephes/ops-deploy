@@ -805,7 +805,7 @@ recovery is covered under [The rollback set](#the-rollback-set).
 
 | Field | Default | |
 |---|---|---|
-| `version` | `"3.8.0"` | the deploy's default release |
+| `version` | `"3.8.1"` | the deploy's default release |
 | `checksum` | required | `sha256:<hex>` of the release archive; the role allows none |
 | `arch` | `None` | `None`: from `uname -m` (`x86_64`, `aarch64`, `armv7l`, `armv6l`) |
 | `letsencrypt_email` | required | the role refuses its `CHANGEME@` placeholder; here a plain address is required |

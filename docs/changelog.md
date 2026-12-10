@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- traefik_deploy: the default release is 3.8.1 (from 3.8.0; under the owner's
+  standing approval for the 3.8 line). It fixes GHSA-h422-c34x-hh7w,
+  GHSA-mr26-95m4-7g93 and GHSA-wggr-xpvg-397w (all high, `<= 3.8.0`).
+  Archive digests checked against the release's checksums file and the GitHub
+  asset digests (amd64 `555c2074…`, arm64 `5415b70f…`). heis and verfuerth
+  take it with their ordinary deploy and their `*_traefik_checksum`; the smoke
+  VM provisions 3.8.1. No 3.8.1 migration item applies to the configurations
+  here (review in ops-control's `docs/TRAEFIK_UPDATES.md`).
+
 - snappymail 3.3.1 (from 3.2.1; signed archive verified with the release
   key): security fixes for the image proxy's SSRF guard, which checked only A
   records and let internal AAAA addresses through (GHSA-c7cr-pr8h-mpp5), an
