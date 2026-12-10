@@ -193,20 +193,35 @@ def _cached_targets() -> dict[str, list[str]]:
         old = json.loads(CACHE.read_text())
     except (OSError, ValueError):
         old = {}
-    if not isinstance(old, dict) or old.get("version") != 2:
-        old = {}
-    entries: dict[str, list[object]] = old.get("files", {})
+    entries = (
+        old.get("files") if isinstance(old, dict) and type(old.get("version")) is int and old["version"] == 2 else None
+    )
+    rebuild = not isinstance(entries, dict)
+    if not isinstance(entries, dict):
+        entries = {}
     fresh: dict[str, list[object]] = {}
     result: dict[str, list[str]] = {}
     for name, path in modules().items():
         stat = path.stat()
         key = str(path)
         entry = entries.get(key)
-        if entry is None or entry[:3] != [name, stat.st_mtime_ns, stat.st_size]:
-            entry = [name, stat.st_mtime_ns, stat.st_size, _targets(name, path, texts()[name])]
-        fresh[key] = entry
-        result[name] = list(entry[3])  # type: ignore[call-overload]
-    if fresh != entries:
+        metadata = [name, stat.st_mtime_ns, stat.st_size]
+        if (
+            isinstance(entry, list)
+            and len(entry) == 4
+            and type(entry[1]) is int
+            and type(entry[2]) is int
+            and entry[:3] == metadata
+            and isinstance(entry[3], list)
+            and all(isinstance(target, str) for target in entry[3])
+        ):
+            targets = entry[3]
+        else:
+            targets = _targets(name, path, texts()[name])
+            rebuild = True
+        fresh[key] = [*metadata, targets]
+        result[name] = targets
+    if rebuild or len(fresh) != len(entries):
         try:
             CACHE.parent.mkdir(parents=True, exist_ok=True)
             scratch = CACHE.with_name(f".{CACHE.name}.{os.getpid()}")

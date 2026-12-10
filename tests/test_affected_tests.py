@@ -6,11 +6,13 @@ It keeps its parse cache in ``~/.cache/ops-deploy`` (keyed by file size and mtim
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import patch
 
 import pytest
 
@@ -168,3 +170,57 @@ def test_cli_selects_the_slice_and_local_changes(tmp_path: Path, monkeypatch: py
     (tests / "test_Renamed.py").unlink()
     assert run().stdout.strip() == "ALL"
     assert run("tests/test_Renamed.py").stdout.strip() == "ALL"
+
+
+@pytest.mark.parametrize(
+    "damage", ["files-list", "wrong-key", "mapping", "short", "extra", "name", "mtime", "size", "string", "mixed"]
+)
+def test_selection_recovers_from_cache_damage(tmp_path: Path, damage: str, capsys: pytest.CaptureFixture[str]) -> None:
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    helper = tests / "support.py"
+    helper.touch()
+    consumer = tests / "test_consumer.py"
+    consumer.write_text("from . import support")
+    cache_path = tmp_path / "cache.json"
+    changed = "tests/support.py"
+
+    def run() -> tuple[tuple[str, str], list[Path]]:
+        selector = _load()
+        with (
+            patch.multiple(selector, ROOT=tmp_path, SRC=tmp_path / "src", TESTS=tests, CACHE=cache_path),
+            patch.object(selector, "_targets", wraps=selector._targets) as parse,
+        ):
+            assert selector.main(["--explain", changed]) == 0
+        out, err = capsys.readouterr()
+        return (out, err), [call.args[1] for call in parse.call_args_list]
+
+    cold, parsed = run()
+    assert cold == ("tests/test_consumer.py\n", f"{changed}: imported by 1 test files\n")
+    assert set(parsed) == {helper, consumer}
+    pristine = cache_path.read_text()
+    cache = json.loads(pristine)
+    files = cache["files"]
+    entry = files[str(consumer)]
+    if damage == "files-list":
+        cache["files"] = []
+    elif damage == "wrong-key":
+        files[consumer.name] = files.pop(str(consumer))
+    else:
+        name, mtime, size, targets = entry
+        files[str(consumer)] = {
+            "mapping": {},
+            "short": entry[:3],
+            "extra": [*entry, None],
+            "name": ["another.module", mtime, size, targets],
+            "mtime": [name, str(mtime), size, targets],
+            "size": [name, mtime, float(size), targets],
+            "string": [name, mtime, size, targets[-1]],
+            "mixed": [name, mtime, size, [*targets, None]],
+        }[damage]
+    cache_path.write_text(json.dumps(cache))
+    recovered, parsed = run()
+    assert recovered == cold
+    assert set(parsed) == ({helper, consumer} if damage == "files-list" else {consumer})
+    assert cache_path.read_text() == pristine
+    assert run() == (cold, [])

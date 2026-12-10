@@ -171,6 +171,8 @@ The rules:
 
 The script caches what it parses in `~/.cache/ops-deploy/affected-tests.json`
 (per file, by size and modification time); a selection takes about a second.
+An unreadable or malformed cache is rebuilt. If only individual file records
+are malformed, the selector reparses those files and reuses the valid records.
 For one changed source file it typically picks a few dozen of the roughly 500
 test files.
 
