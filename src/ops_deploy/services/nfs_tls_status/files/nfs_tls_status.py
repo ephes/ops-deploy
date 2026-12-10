@@ -186,23 +186,25 @@ def _single_der_certificate(der: bytes) -> bool:
 
 
 # GnuTLS (tlshd) starts a certificate at either prefix, without the closing dashes.
-_PEM_BEGIN = re.compile(rb"-----BEGIN (?:X509 )?CERTIFICATE")
+_PEM_BEGIN = re.compile(rb"-----BEGIN (X509 )?CERTIFICATE")
 
 
 def _check_bundle(data: bytes) -> tuple[int, str]:
     """Count readable PEM certificates, stopping at the first malformed entry.
 
     Blocks are found the way GnuTLS (tlshd) finds them: a block starts at every
-    ``-----BEGIN CERTIFICATE`` or ``-----BEGIN X509 CERTIFICATE`` anywhere in
-    the data, also inside a comment or a truncated header; its payload runs
-    from the next ``-----`` to the next ``-----END ``. Text outside the
-    blocks is ignored.
+    ``-----BEGIN CERTIFICATE`` anywhere in the data, also inside a comment or a
+    truncated header; its payload runs from the next ``-----`` to the next
+    ``-----END ``. Text outside the blocks is ignored. GnuTLS may skip a legacy
+    ``X509 CERTIFICATE`` block, so the bundle may not contain one.
     """
 
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     count = 0
     invalid = "contains invalid PEM certificate data"
     for match in _PEM_BEGIN.finditer(data):
+        if match.group(1):
+            return count, "contains a legacy X509 CERTIFICATE header"
         start = data.find(b"-----", match.end())
         end = data.find(b"-----END ", start + 5) if start != -1 else -1
         if end == -1:

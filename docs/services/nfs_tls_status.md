@@ -165,8 +165,8 @@ endpoint (`age_seconds` is the file's age):
   X.509 PEM certificate. Markers are found as GnuTLS (`tlshd`) finds them:
   text outside a `BEGIN`/`END CERTIFICATE` pair (comments, `Subject:` or
   `Bag Attributes` lines) is ignored, but a marker inside a comment counts,
-  as does a `-----BEGIN CERTIFICATE` or `-----BEGIN X509 CERTIFICATE` header
-  without its closing dashes.
+  as does a `-----BEGIN CERTIFICATE` header without its closing dashes. A
+  legacy `-----BEGIN X509 CERTIFICATE` block is refused: GnuTLS may skip it.
   An empty bundle, a malformed certificate (including a later certificate in
   a bundle) or a byte mismatch makes the trust entry and the overall report
   unhealthy, and the problem text says which. The old file bind fails

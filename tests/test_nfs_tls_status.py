@@ -741,7 +741,6 @@ INVALID_CA = "CA file contains invalid PEM certificate data"
         ("# first CA\n" + NFS_CA + "\n# second CA\n" + NFS_CA, 2),
         # GnuTLS ignores text outside the markers, as in `openssl pkcs12` exports.
         ("Bag Attributes\n    friendlyName: nfs\nsubject=CN = NFS CA\n" + NFS_CA + "trailing note\n", 1),
-        (NFS_CA + NFS_CA.replace("CERTIFICATE", "X509 CERTIFICATE"), 2),
     ],
 )
 def test_tlshd_seeing_the_nfs_ca_passes(tmp_path: Path, bundle: str, count: int) -> None:
@@ -784,7 +783,13 @@ def test_tlshd_seeing_the_nfs_ca_passes(tmp_path: Path, bundle: str, count: int)
         ),
         # GnuTLS starts a block at the prefix, also without the closing dashes.
         ((NFS_CA + TRUNCATED.replace("CATE-----", "CATE----", 1),) * 2, "4242", True, [INVALID_CA]),
-        ((NFS_CA + TRUNCATED.replace("BEGIN CERT", "BEGIN X509 CERT", 1),) * 2, "4242", True, [INVALID_CA]),
+        # GnuTLS may skip a legacy block (it prefers a later standard header), so none is accepted.
+        (
+            (NFS_CA.replace("CERTIFICATE", "X509 CERTIFICATE") + NFS_CA,) * 2,
+            "4242",
+            True,
+            ["CA file contains a legacy X509 CERTIFICATE header"],
+        ),
         ((NFS_CA, ""), "4242", True, ["tlshd bundle contains no certificates"]),
         ((NFS_CA, INVALID), "4242", True, ["tlshd bundle contains invalid PEM certificate data"]),
         # 2026-12-01: ca-certificates replaced the bundle and the file bind was gone.
@@ -810,7 +815,7 @@ def test_tlshd_seeing_the_nfs_ca_passes(tmp_path: Path, bundle: str, count: int)
         "damaged second",
         "marker in a comment",
         "second header without closing dashes",
-        "truncated X509 CERTIFICATE",
+        "legacy X509 CERTIFICATE block",
         "empty seen",
         "invalid seen",
         "public bundle",
