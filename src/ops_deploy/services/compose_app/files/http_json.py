@@ -345,14 +345,14 @@ def matched_items(collection, match, requested):
     for obj in collection or []:
         if isinstance(obj, dict):
             key = obj.get(match)
-            if isinstance(key, (str, int)) and key in matches:
+            if isinstance(key, (str, int, float)) and key in matches:
                 matches[key].append(obj)
 
     existing = {}
     for key, found in matches.items():
         if len(found) > 1:
-            ids = sorted(obj["id"] for obj in found if type(obj.get("id")) is int)
-            raise Fail(f"ambiguous {match}={key}: {len(found)} objects (IDs: {', '.join(map(str, ids))})")
+            ids = sorted(json.dumps(obj["id"]) for obj in found if isinstance(obj.get("id"), (int, str)))
+            raise Fail(f"ambiguous {match}={key}: {len(found)} objects (IDs: {', '.join(ids)})")
         if found:
             existing[key] = found[0]
     return existing

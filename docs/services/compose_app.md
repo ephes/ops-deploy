@@ -214,8 +214,9 @@ or a response body, and gets its secrets on stdin.
     starting from the `schema` entry whose `key` (`implementation`) equals the
     item's; `PUT <path>/<id>` when it differs. Items that are not listed are
     never changed or deleted. If a requested match value identifies multiple
-    objects, probe and apply report their IDs and stop before creating tags or
-    writing items. Inspect those IDs in the collection at `GET <path>`, give
+    objects, the host probe and apply both fail before creating tags or writing
+    items. A deployment dry run logs a generic probe failure. The apply error
+    lists the conflicting IDs. Inspect them in the collection at `GET <path>`, give
     the intended object a unique match value in Servarr, update the step to
     match it, and rerun. Duplicates of unlisted values can stay.
     Servarr shapes: `fields` is a mapping written

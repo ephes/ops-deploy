@@ -319,9 +319,9 @@ def test_a_missing_item_is_created_from_the_schema_with_tags(
     quiet(probe, applied, again)
 
 
-@pytest.mark.parametrize("ids", [(23, 41), (41, 23)])
+@pytest.mark.parametrize(("ids", "reported"), [((23, 41), "23, 41"), ((41, 23), "23, 41"), (("b", "a"), '"a", "b"')])
 def test_late_ambiguous_match_stops_the_step_before_writing(
-    ids: tuple[int, int], api: tuple[FakeServarr, int], keyfile: Path, tmp_path: Path
+    ids: tuple[int | str, int | str], reported: str, api: tuple[FakeServarr, int], keyfile: Path, tmp_path: Path
 ) -> None:
     fake, port = api
     fake.clients.extend({"id": item_id, "name": "Repeated"} for item_id in ids)
@@ -331,9 +331,22 @@ def test_late_ambiguous_match_stops_the_step_before_writing(
     for mode in ("items-probe", "items-apply"):
         result = run(mode, request)
         assert result.returncode == 1
-        assert result.stderr == "fixture step: ambiguous name=Repeated: 2 objects (IDs: 23, 41)\n"
+        assert result.stderr == f"fixture step: ambiguous name=Repeated: 2 objects (IDs: {reported})\n"
         assert fake.writes == []
         assert not Path(request["state"]).exists()
+
+
+def test_integer_match_updates_the_existing_numeric_target(
+    api: tuple[FakeServarr, int], keyfile: Path, tmp_path: Path
+) -> None:
+    fake, port = api
+    fake.clients[0]["priority"] = 1.0
+    request = items_request(port, keyfile, tmp_path)
+    request.update(match="priority", items=[{"priority": 1, "enable": True}])
+
+    assert run("items-probe", request).stdout == "drift 1:enable\n"
+    assert run("items-apply", request).stdout == "changed\n"
+    assert fake.writes == [("PUT", "/api/v3/downloadclient/7")]
 
 
 def test_a_differing_field_is_corrected_in_place(api: tuple[FakeServarr, int], keyfile: Path, tmp_path: Path) -> None:
