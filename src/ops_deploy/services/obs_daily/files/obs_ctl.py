@@ -4,9 +4,10 @@
 Run by root over SSH from the machine that runs the triage. It reads its
 config as root, then does every file access in the state directory as the
 Nyxmon user (``sender.user``, who owns that directory): root never opens a
-path there, so a link planted in it cannot reach a privileged file. Only the
-sender starts while still root, through ``systemd-run`` as the Nyxmon user,
-with the message on standard input.
+path there, so a link planted in it cannot reach a privileged file. The
+sender starts through ``systemd-run`` as the Nyxmon user, with the message
+on standard input. The OpenClaw probe reads its database in a child running
+as the numeric owner and group of the database's parent directory.
 
 - ``obs_ctl.py --config FILE pack`` prints the latest evidence pack
   (``packs/latest.json``); exit 3 when there is none;
@@ -44,22 +45,28 @@ with the message on standard input.
   progress, the cross-check against the bundle's newest band write on the
   backup server) and keeps the validated fields as ``timemachine.json`` with
   the time it arrived; the status endpoint reports them to Nyxmon.
+- ``obs_ctl.py --config FILE login-weeknotes`` keeps the validated login
+  expiry report from standard input as ``login-weeknotes.json``.
+- ``obs_ctl.py --config FILE login-openclaw`` computes a login expiry report
+  from OpenClaw's read-only SQLite database in that child and sends only
+  the report back to be kept as ``login-openclaw.json``.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import fcntl
 import hashlib
 import json
 import math
-from fractions import Fraction
 import os
 import pwd
 import re
 import select
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -67,7 +74,9 @@ import tempfile
 import threading
 import time
 from collections.abc import Iterator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from fractions import Fraction
+from pathlib import Path
 from typing import Any
 
 MAX_INPUT = 256 * 1024
@@ -83,8 +92,34 @@ MAX_STATE = 1024 * 1024  # as obs_status.py reads it
 LOCK = "/run/obs-daily-ctl.lock"
 LAUNCHD_LOCK = "/run/obs-daily-launchd.lock"
 TIMEMACHINE_LOCK = "/run/obs-daily-timemachine.lock"
+WEEKNOTES_LOGIN_LOCK = "/run/obs-daily-login-weeknotes.lock"
+OPENCLAW_LOGIN_LOCK = "/run/obs-daily-login-openclaw.lock"
+# The complete report fits in a pipe before the parent waits for the child.
+MAX_OPENCLAW_REPORT = 512  # POSIX minimum PIPE_BUF
+OPENCLAW_LOGIN_REASONS = frozenset(
+    {"db_unreadable", "store_missing", "store_invalid", "no_openai_profile", "token_unreadable", "login_time_missing"}
+)
+# Daybook's ``weeknotes auth-expiry`` codes (``daybook/weeknotes_auth_expiry.py``, ``cli.py``); as obs_status.py.
+WEEKNOTES_LOGIN_REASONS = frozenset(
+    {
+        "agent_dir_unset",
+        "agent_dir_invalid",
+        "auth_missing",
+        "auth_unreadable",
+        "auth_too_large",
+        "auth_changed",
+        "auth_invalid",
+        "provider_missing",
+        "token_unreadable",
+        "login_time_missing",
+    }
+)
 TM_STATES = ("ok", "timeout", "hung", "error")
 TM_BAND_CHECKS = ("ok", "failed", "skipped")
+LOGIN_STATUSES = ("ok", "expiring", "expired")
+LOGIN_LIFETIME = timedelta(days=30)
+WARN_BELOW_DAYS = 5
+LOGIN_TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z")
 SENDER_TIMEOUT = 180
 STATUSES = ("ok", "skipped", "failed")
 # Drill-down queries (``query``).
@@ -591,19 +626,235 @@ def timemachine_report(config: dict[str, Any], raw: str, now: float) -> int:
     except (ValueError, TypeError) as error:
         print(f"obs-ctl: unusable timemachine report: {error}", file=sys.stderr)
         return 2
+    return keep_probe_report(config, "timemachine", TIMEMACHINE_LOCK, report, now)
+
+
+def keep_probe_report(config: dict[str, Any], name: str, lock: str, report: dict[str, Any], now: float) -> int:
+    """Keep one report at a time, recording when it was received on this host."""
+
     report["epoch"] = int(now)
     try:
-        with exclusive(TIMEMACHINE_LOCK):
+        with exclusive(lock):
             # A writer stuck in I/O is killed and left behind after 5 s: the lock never waits for it.
-            path = os.path.join(config["state_dir"], "timemachine.json")
+            path = os.path.join(config["state_dir"], f"{name}.json")
             write_as(config["sender"]["user"], path, report, grace=5.0)
     except Busy as busy:
-        print(f"obs-ctl: timemachine report not kept: {busy}", file=sys.stderr)
+        print(f"obs-ctl: {name} report not kept: {busy}", file=sys.stderr)
         return 3
     except Unreadable as error:
-        print(f"obs-ctl: timemachine report not kept: {error}", file=sys.stderr)
+        print(f"obs-ctl: {name} report not kept: {error}", file=sys.stderr)
         return 1
     return 0
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("duplicate keys")
+    return data
+
+
+def parse_login_report(raw: str, reasons: frozenset[str]) -> dict[str, Any]:
+    """Accept the two closed forms printed by ``weeknotes auth-expiry``, an unknown one only with a code in ``reasons``."""
+
+    data = json.loads(raw, object_pairs_hook=_unique_object)
+    if not isinstance(data, dict):
+        raise ValueError("needs an object")
+    warn = data.get("warn_below_days")
+    if type(warn) is not int or warn != WARN_BELOW_DAYS:
+        raise ValueError("warn_below_days must be the integer 5")
+    keys = {"status", "warn_below_days"}
+    status = data.get("status")
+    if status == "unknown":
+        reason = data.get("reason")
+        if data.keys() != keys | {"reason"} or not isinstance(reason, str) or reason not in reasons:
+            raise ValueError("unknown needs only a known reason code and warn_below_days")
+        return data
+    if status not in LOGIN_STATUSES or data.keys() != keys | {"expires_at", "days_remaining"}:
+        raise ValueError("ok, expiring and expired need expires_at, days_remaining and warn_below_days")
+    days = data["days_remaining"]
+    if type(days) not in (int, float) or (isinstance(days, float) and not math.isfinite(days)):
+        raise ValueError("days_remaining must be a finite number")
+    expires = data["expires_at"]
+    if not isinstance(expires, str) or not LOGIN_TIMESTAMP.fullmatch(expires):
+        raise ValueError("expires_at must be an ISO UTC timestamp ending in Z")
+    datetime.fromisoformat(expires[:-1] + "+00:00")
+    return data
+
+
+def login_weeknotes_report(config: dict[str, Any], raw: str, now: float) -> int:
+    try:
+        report = parse_login_report(raw, WEEKNOTES_LOGIN_REASONS)
+    except (ValueError, RecursionError) as error:
+        print(f"obs-ctl: unusable login-weeknotes report: {error}", file=sys.stderr)
+        return 2
+    return keep_probe_report(config, "login-weeknotes", WEEKNOTES_LOGIN_LOCK, report, now)
+
+
+class UnknownLogin(ValueError):
+    """A login's deadline could not be determined, with a fixed reason code."""
+
+
+def _openclaw_profiles(path: str) -> list[dict[str, Any]]:
+    """Read the profile store without modifying the database or keeping profile IDs."""
+
+    try:
+        uri = Path(path).as_uri() + "?mode=ro"
+        with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=3)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("PRAGMA query_only=ON")
+            row = db.execute(
+                "SELECT value_json FROM config_machine_state WHERE state_key = ?", ("authProfiles.store",)
+            ).fetchone()
+    except (sqlite3.Error, OSError, ValueError) as error:
+        if isinstance(error, sqlite3.OperationalError) and str(error) == "no such table: config_machine_state":
+            raise UnknownLogin("store_missing") from None
+        raise UnknownLogin("db_unreadable") from None
+    if row is None:
+        raise UnknownLogin("store_missing")
+    try:
+        store = json.loads(row[0])
+    except (TypeError, ValueError, RecursionError):
+        raise UnknownLogin("store_invalid") from None
+    if not isinstance(store, dict) or type(store.get("version")) is not int:
+        raise UnknownLogin("store_invalid")
+    profiles = store.get("profiles")
+    if not isinstance(profiles, dict):
+        raise UnknownLogin("store_invalid")
+    return [
+        profile
+        for profile in profiles.values()
+        if isinstance(profile, dict) and profile.get("provider") == "openai" and profile.get("type") == "oauth"
+    ]
+
+
+def _openclaw_login_deadline(access: Any) -> datetime:
+    if not isinstance(access, str) or access.count(".") != 2:
+        raise UnknownLogin("token_unreadable")
+    payload = access.split(".")[1]
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", payload):
+        raise UnknownLogin("token_unreadable")
+    try:
+        decoded = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+        claims = json.loads(decoded, object_pairs_hook=_unique_object)
+    except (ValueError, RecursionError):
+        raise UnknownLogin("token_unreadable") from None
+    if not isinstance(claims, dict):
+        raise UnknownLogin("token_unreadable")
+    signed_in_ms = claims.get("pwd_auth_time")
+    # Match Daybook's millisecond range (years 2001 through 2286).
+    if type(signed_in_ms) is not int or not 10**12 <= signed_in_ms < 10**13:
+        raise UnknownLogin("login_time_missing")
+    return datetime.fromtimestamp(signed_in_ms / 1000, timezone.utc) + LOGIN_LIFETIME
+
+
+def _live_openclaw_profile(profile: dict[str, Any]) -> bool:
+    expires = profile.get("expires")
+    if isinstance(expires, float) and not math.isfinite(expires):
+        return False
+    # OpenClaw refreshes access tokens on demand and sets expires to 1 for dead logins.
+    return type(expires) in (int, float) and expires >= 10**12
+
+
+def _openclaw_login_status(path: str, now: float) -> dict[str, Any]:
+    try:
+        profiles = _openclaw_profiles(path)
+        if not profiles:
+            raise UnknownLogin("no_openai_profile")
+        live = [profile for profile in profiles if _live_openclaw_profile(profile)]
+        deadlines = []
+        reasons = set()
+        for profile in live or profiles:
+            try:
+                deadlines.append(_openclaw_login_deadline(profile.get("access")))
+            except UnknownLogin as error:
+                reasons.add(str(error))
+        if not deadlines:
+            reason = "login_time_missing" if "login_time_missing" in reasons else "token_unreadable"
+            raise UnknownLogin(reason)
+    except UnknownLogin as error:
+        return {"status": "unknown", "reason": str(error), "warn_below_days": WARN_BELOW_DAYS}
+
+    deadline = max(deadlines)
+    remaining = (deadline - datetime.fromtimestamp(now, timezone.utc)).total_seconds()
+    # Floor to a tenth of a day, including for a deadline that has passed.
+    days = math.floor(remaining / 8640) / 10 if live else 0
+    if not live or remaining <= 0:
+        status = "expired"
+    elif remaining < WARN_BELOW_DAYS * 86400:
+        status = "expiring"
+    else:
+        status = "ok"
+    return {
+        "status": status,
+        "expires_at": deadline.isoformat().replace("+00:00", "Z"),
+        "days_remaining": days,
+        "warn_below_days": WARN_BELOW_DAYS,
+    }
+
+
+def _openclaw_report_as_owner(path: str, now: float) -> dict[str, Any]:
+    db = Path(path)
+    directory = db.parent.lstat()
+    uid, gid = directory.st_uid, directory.st_gid
+    if uid == 0 or gid == 0 or not stat.S_ISDIR(directory.st_mode):
+        raise Unreadable("OpenClaw database needs a parent directory owned by a non-root user and group")
+    if os.geteuid() == 0:
+        # Numeric IDs: the owner is the container's user, which the host's passwd database need not know.
+        os.setgroups([])
+        os.setgid(gid)
+        os.setuid(uid)
+    if os.geteuid() != uid:
+        raise Unreadable("OpenClaw probe must run as the database directory owner")
+    current = db.parent.lstat()
+    if not stat.S_ISDIR(current.st_mode) or not os.path.samestat(directory, current) or current.st_uid != uid:
+        raise Unreadable("OpenClaw database parent directory changed")
+    if not stat.S_ISREG(db.lstat().st_mode):
+        raise Unreadable("OpenClaw database needs a regular file")
+    return _openclaw_login_status(path, now)
+
+
+def _read_openclaw_login_report(path: str, now: float) -> dict[str, Any]:
+    """Read only a bounded login report from a child running as the database directory owner."""
+
+    unreadable = {"status": "unknown", "reason": "db_unreadable", "warn_below_days": WARN_BELOW_DAYS}
+    try:
+        reader, writer = os.pipe()
+        with os.fdopen(reader, "rb", buffering=0) as pipe:
+            try:
+                pid = os.fork()
+                if pid == 0:
+                    code = 1
+                    try:
+                        # Keep only the report pipe, even if the child outlives the timeout.
+                        os.closerange(0, writer)
+                        os.closerange(writer + 1, os.sysconf("SC_OPEN_MAX"))
+                        report = _openclaw_report_as_owner(path, now)
+                        raw = json.dumps(report, allow_nan=False).encode("ascii")
+                        if len(raw) <= MAX_OPENCLAW_REPORT and os.write(writer, raw) == len(raw):
+                            code = 0
+                    finally:
+                        os._exit(code)
+            finally:
+                os.close(writer)
+            if wait_child(pid, READ_TIMEOUT, grace=1.0) != 0:
+                return unreadable
+            os.set_blocking(reader, False)
+            raw = pipe.read(MAX_OPENCLAW_REPORT + 1)
+        if not raw or len(raw) > MAX_OPENCLAW_REPORT:
+            return unreadable
+        return parse_login_report(raw.decode("ascii"), OPENCLAW_LOGIN_REASONS)
+    except (OSError, ValueError, RecursionError):
+        return unreadable
+
+
+def login_openclaw_report(config: dict[str, Any], now: float) -> int:
+    path = config.get("openclaw_state_db")
+    if not path:
+        return 0
+    # The database the report is about: the endpoint shows it only while that is still the configured one.
+    report = {**_read_openclaw_login_report(path, now), "source": path}
+    return keep_probe_report(config, "login-openclaw", OPENCLAW_LOGIN_LOCK, report, now)
 
 
 def read_pack(state_dir: str) -> bytes | None:
@@ -922,7 +1173,9 @@ def queries(config: dict[str, Any], raw: str, now: float, clients: dict[str, Any
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Hand-over point for the observability triage")
     parser.add_argument("--config", required=True)
-    parser.add_argument("action", choices=("pack", "deliver", "launchd", "query", "timemachine"))
+    parser.add_argument(
+        "action", choices=("pack", "deliver", "launchd", "query", "timemachine", "login-weeknotes", "login-openclaw")
+    )
     args = parser.parse_args(argv)
     with open(args.config, encoding="utf-8") as handle:
         config = json.load(handle)
@@ -937,7 +1190,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.action == "query":
         # The Nyxmon user can read the InfluxDB token; nothing here needs root.
         drop_privileges(config["sender"]["user"])
-    raw = sys.stdin.read(MAX_INPUT + 1)
+    if args.action == "login-openclaw":
+        return login_openclaw_report(config, time.time())
+    try:
+        raw = sys.stdin.read(MAX_INPUT + 1)
+    except UnicodeError:
+        print("obs-ctl: input is not readable text", file=sys.stderr)
+        return 2
     if len(raw) > MAX_INPUT:
         print("obs-ctl: input too large", file=sys.stderr)
         return 2
@@ -947,6 +1206,8 @@ def main(argv: list[str] | None = None) -> int:
         return launchd_report(config, raw, time.time())
     if args.action == "timemachine":
         return timemachine_report(config, raw, time.time())
+    if args.action == "login-weeknotes":
+        return login_weeknotes_report(config, raw, time.time())
     return deliver(config, raw, time.time())
 
 

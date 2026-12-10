@@ -33,7 +33,9 @@
   or percent and no new band write on the backup server; 0 when no backup
   runs), ``cross_check_ok`` (the band read on the server worked, or no
   backup runs) and, for the reader only, ``state`` (``disabled`` when
-  automatic backups are off and none runs: OK, information only).
+  automatic backups are off and none runs: OK, information only);
+- ``logins``: age, status, days remaining and expiry of the last Weeknotes
+  and OpenClaw sign-in reports, with ``known`` and ``expiring`` for checks.
 
 A missing file reads as age ``999999999``, so a threshold check fails instead
 of passing on a missing value.
@@ -46,6 +48,7 @@ import importlib.util
 import json
 import math
 import os
+import re
 import stat
 import sys
 import threading
@@ -159,6 +162,27 @@ PATH = "/.well-known/obs-daily"
 LOKI_TIMEOUT = 30
 MAX_STATE = 1024 * 1024
 LOOP_HOLD = 1800  # as obs_ctl.py
+LOGIN_TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z")
+# The reason codes obs_ctl.py accepts and writes, per report.
+LOGIN_REASONS = {
+    "weeknotes": frozenset(
+        {
+            "agent_dir_unset",
+            "agent_dir_invalid",
+            "auth_missing",
+            "auth_unreadable",
+            "auth_too_large",
+            "auth_changed",
+            "auth_invalid",
+            "provider_missing",
+            "token_unreadable",
+            "login_time_missing",
+        }
+    ),
+    "openclaw": frozenset(
+        {"db_unreadable", "store_missing", "store_invalid", "no_openai_profile", "token_unreadable", "login_time_missing"}
+    ),
+}
 
 
 def _pack_module() -> ModuleType:
@@ -297,14 +321,15 @@ TM_INFO = (
 )  # fmt: skip
 
 
+def _whole(value: Any) -> int | None:
+    # Integers only (obs_ctl.py writes no others), in a sane range: never a float that overflows.
+    return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 10**10 else None
+
+
 def timemachine_section(report: dict[str, Any], now: float) -> dict[str, Any]:
     """The Time Machine probe report for Nyxmon; a missing report fails every rule (age, booleans absent)."""
 
-    def whole(value: Any) -> int | None:
-        # Integers only (obs_ctl.py writes no others), in a sane range: never a float that overflows.
-        return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 10**10 else None
-
-    epoch = whole(report.get("epoch"))
+    epoch = _whole(report.get("epoch"))
     if epoch is None:
         return {"age_seconds": NEVER, "state": "no report"}
 
@@ -319,11 +344,11 @@ def timemachine_section(report: dict[str, Any], now: float) -> dict[str, Any]:
         return None
 
     section: dict[str, Any] = {key: plain(report.get(key)) for key in TM_INFO}
-    stalled = whole(report.get("stalled_seconds"))
+    stalled = _whole(report.get("stalled_seconds"))
     section["stalled_seconds"] = NEVER if stalled is None else stalled
     section["tmutil_ok"] = report.get("tmutil") == "ok"
     section["cross_check_ok"] = report.get("cross_check_ok") is True
-    band = whole(report.get("band_newest_epoch"))
+    band = _whole(report.get("band_newest_epoch"))
     section["band_age_seconds"] = None if band is None else int(now - band)
     section["age_seconds"] = int(now - epoch)
     if not section["tmutil_ok"]:
@@ -336,6 +361,29 @@ def timemachine_section(report: dict[str, Any], now: float) -> dict[str, Any]:
     else:
         section["state"] = "idle"
     return section
+
+
+def login_section(report: dict[str, Any], now: float, reasons: frozenset[str]) -> dict[str, Any]:
+    epoch = _whole(report.get("epoch"))
+    status = report.get("status")
+    if epoch is None or status not in ("ok", "expiring", "expired", "unknown"):
+        return {"age_seconds": NEVER, "state": "no report"}
+
+    known = status != "unknown"
+    days = report.get("days_remaining") if known else None
+    if type(days) not in (int, float) or (isinstance(days, float) and not math.isfinite(days)):
+        days = None
+    expires = report.get("expires_at") if known else None
+    reason = report.get("reason") if not known else None
+    return {
+        "age_seconds": int(now - epoch),
+        "status": status,
+        "days_remaining": days,
+        "expires_at": expires if isinstance(expires, str) and LOGIN_TIMESTAMP.fullmatch(expires) else None,
+        "reason": reason if isinstance(reason, str) and reason in reasons else None,
+        "expiring": status in ("expiring", "expired"),
+        "known": known,
+    }
 
 
 class Status:
@@ -383,6 +431,10 @@ class Status:
         delivery_epoch = triage.get("epoch")
         launchd = _read(os.path.join(state, "launchd.json"))
         launchd_epoch = launchd.get("epoch")
+        openclaw_db = self.config.get("openclaw_state_db")
+        openclaw = _read(os.path.join(state, "login-openclaw.json")) if openclaw_db else {}
+        if openclaw.get("source") != openclaw_db:
+            openclaw = {}  # a report about another (or no longer any) database
         # Each loop counts only within its hold after its last sighting, also when reports pause.
         held = [
             loop
@@ -414,6 +466,12 @@ class Status:
                 "age_seconds": int(now - launchd_epoch) if isinstance(launchd_epoch, int | float) else NEVER,
             },
             "timemachine": timemachine_section(_read(os.path.join(state, "timemachine.json")), now),
+            "logins": {
+                "weeknotes": login_section(
+                    _read(os.path.join(state, "login-weeknotes.json")), now, LOGIN_REASONS["weeknotes"]
+                ),
+                "openclaw": login_section(openclaw, now, LOGIN_REASONS["openclaw"]),
+            },
         }
 
 

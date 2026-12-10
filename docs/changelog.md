@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- obs_daily: the status endpoint now reports Weeknotes and OpenClaw OpenAI
+  login expiry under `logins`. The Studio submits its Weeknotes report, and
+  setting `openclaw_state_db` enables an hourly read-only probe that reads
+  the database as the numeric owner and group of its directory (no passwd
+  entry needed; root-owned directories are refused) and may create SQLite's
+  `-wal`/`-shm` files there. Access tokens awaiting refresh count toward the
+  password sign-in deadline. Both reports flag logins with fewer than five
+  days left and carry only expiry times, never token or login contents
+  (docs/services/obs_daily.md, `login-weeknotes`, `login-openclaw`).
+
 - voice_session_proxy: the deploy refuses a foreign listener on the
   proxy's port before any change (`port_preflight`), uses `service_rollout`
   (daemon-reload only on a unit change, no restart right after a start) and

@@ -22,7 +22,8 @@ so it holds no list of known problems:
   ``GET /.well-known/obs-daily`` on loopback for Nyxmon: age of the last pack
   and of the last delivered triage, systemd units in a restart or failure
   loop on any log-shipping host (from Loki), and the last launchd and Time
-  Machine reports from the Studio.
+  Machine reports from the Studio, as well as the Weeknotes and OpenClaw
+  login expiry reports.
 
 The deploy also provisions the read-only InfluxDB token
 (``files/influx_read_token.py``: ``influx auth create --read-bucket`` inside
@@ -34,15 +35,19 @@ message itself.
 from __future__ import annotations
 
 import json
+import re
 import shlex
 from io import StringIO
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any
 
 from pydantic import Field, StrictFloat, StrictInt, model_validator
+from pyinfra import host
 from pyinfra.api import DeployError, deploy
 from pyinfra.api.operation import OperationMeta
-from pyinfra.operations import files, server
+from pyinfra.facts.files import File
+from pyinfra.operations import files, server, systemd
+from pyinfra.operations.util import any_changed
 
 from ops_deploy.base import RoleConfig
 from ops_deploy.core.config import BaseServiceConfig, ServiceName, UnixUser
@@ -50,6 +55,7 @@ from ops_deploy.core.secrets import SecretValues
 from ops_deploy.helpers import service_rollout, systemd_unit
 from ops_deploy.helpers.checks import mark_read_only
 from ops_deploy.helpers.probes import probe, verify_probe
+from ops_deploy.helpers.systemd import UNIT_DIR
 from ops_deploy.services.nyxmon_site_checks.deploy import PlainPath
 
 FILES = Path(__file__).parent / "files"
@@ -59,6 +65,8 @@ CTL_SCRIPT = (FILES / "obs_ctl.py").read_text()
 SEND_SCRIPT = (FILES / "obs_daily_send.py").read_text()
 TOKEN_SCRIPT = (FILES / "influx_read_token.py").read_text()
 PYTHON = "/usr/bin/python3"
+# At least a directory and a file below /, no "." or ".." part, no character systemd's path lists split or unquote.
+STATE_DB = re.compile(r"(?:/(?!\.\.?(?:/|$))[A-Za-z0-9_.-]+){2,}")
 TOKEN_DESCRIPTION = "obs-daily read-only"  # followed by the token file: one deployment's tokens only
 
 Name = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")]
@@ -106,7 +114,8 @@ class ObsDailyConfig(BaseServiceConfig):
     included, so a Mac must not be listed; without hosts there is no swap-in
     check. ``swap_in_floor_bytes_per_second`` is the swap-in rate below which
     a rise against the host's own past is not reported (swap levels are never
-    a deviation).
+    a deviation). ``openclaw_state_db`` enables the hourly OpenClaw login
+    expiry probe when set to an absolute path.
     """
 
     service_name: ServiceName = "obs-daily"
@@ -123,6 +132,7 @@ class ObsDailyConfig(BaseServiceConfig):
     influx_org: Name = "graphyard"
     influx_bucket: Name = "graphyard"
     status_listen: Listen = "127.0.0.1:9123"
+    openclaw_state_db: str = ""
     sleeping_hosts: tuple[Name, ...] = ()
     log_hosts: tuple[Name, ...] = ()
     non_systemd_hosts: tuple[Name, ...] = ()
@@ -155,6 +165,13 @@ class ObsDailyConfig(BaseServiceConfig):
         for path in (self.site_path, self.lib_dir, self.config_dir, self.nyxmon_site):
             if str(path).startswith("//"):
                 raise ValueError(f"{path} must start with a single slash")
+        db = self.openclaw_state_db
+        # It also goes into the probe unit's ReadWritePaths=, which splits on whitespace and reads quotes.
+        if db and not STATE_DB.fullmatch(db):
+            raise ValueError(
+                "openclaw_state_db must be an absolute path to a file below a directory,"
+                " of letters, digits, '.', '_', '-' and single slashes"
+            )
         # Root runs obs_ctl.py from lib_dir with config_dir's config: neither may sit in (or hold)
         # a directory the Nyxmon user can change.
         for trusted in (self.lib_dir, self.config_dir):
@@ -170,6 +187,10 @@ class ObsDailyConfig(BaseServiceConfig):
     @property
     def status_unit(self) -> str:
         return f"{self.service_name}-status"
+
+    @property
+    def login_openclaw_unit(self) -> str:
+        return f"{self.service_name}-login-openclaw"
 
     @property
     def config_path(self) -> PurePosixPath:
@@ -199,7 +220,7 @@ class ObsDailyConfig(BaseServiceConfig):
         return f"http://{self.status_listen}/.well-known/obs-daily"
 
     def ctl_command(self, action: str) -> str:
-        """The command the triage machine runs over root SSH."""
+        """The hand-over command for root SSH or the local probe service."""
 
         return shlex.join([PYTHON, "-I", str(self.script("obs_ctl.py")), "--config", str(self.config_path), action])
 
@@ -220,6 +241,7 @@ def render_config(cfg: ObsDailyConfig) -> str:
             "token_file": str(cfg.token_path),
         },
         "nyxmon_db": str(cfg.nyxmon_db),
+        "openclaw_state_db": cfg.openclaw_state_db,
         "sleeping_hosts": list(cfg.sleeping_hosts),
         "log_hosts": list(cfg.log_hosts),
         "non_systemd_hosts": list(cfg.non_systemd_hosts),
@@ -322,6 +344,47 @@ def render_status_service(cfg: ObsDailyConfig) -> str:
             "",
             "[Install]",
             "WantedBy=multi-user.target",
+            "",
+        ]
+    )
+
+
+def _render_login_openclaw_service(cfg: ObsDailyConfig) -> str:
+    return "\n".join(
+        [
+            "[Unit]",
+            "Description=Check OpenClaw login expiry",
+            "",
+            "[Service]",
+            "Type=oneshot",
+            "User=root",
+            "UMask=0027",
+            f"ExecStart={cfg.ctl_command('login-openclaw')}",
+            "TimeoutStartSec=120",
+            "NoNewPrivileges=yes",
+            "ProtectSystem=full",  # the probe's lock is in /run
+            "ProtectHome=read-only",
+            # SQLite creates -wal/-shm next to a WAL database the gateway closed cleanly, even for a read-only
+            # reader; the child that opens it runs as the directory's owner.
+            f"ReadWritePaths={cfg.site_path} -{PurePosixPath(cfg.openclaw_state_db).parent}",
+            "",
+        ]
+    )
+
+
+def _render_login_openclaw_timer() -> str:
+    return "\n".join(
+        [
+            "[Unit]",
+            "Description=Check OpenClaw login expiry hourly",
+            "",
+            "[Timer]",
+            "OnBootSec=5min",
+            "OnUnitActiveSec=1h",
+            "RandomizedDelaySec=30s",
+            "",
+            "[Install]",
+            "WantedBy=timers.target",
             "",
         ]
     )
@@ -446,6 +509,22 @@ def _nyxmon_present(cfg: ObsDailyConfig) -> None:
     )
 
 
+def _login_openclaw_units(cfg: ObsDailyConfig) -> None:
+    service, timer = f"{cfg.login_openclaw_unit}.service", f"{cfg.login_openclaw_unit}.timer"
+    if cfg.openclaw_state_db:
+        service_file = systemd_unit(service, _render_login_openclaw_service(cfg))
+        timer_file = systemd_unit(timer, _render_login_openclaw_timer())
+        service_rollout(timer, units=[service_file, timer_file])
+        return
+
+    if host.get_fact(File, path=str(UNIT_DIR / timer)):
+        systemd.service(name=f"Stop {timer}", service=timer, running=False, enabled=False)
+    if host.get_fact(File, path=str(UNIT_DIR / service)):
+        systemd.service(name=f"Stop {service}", service=service, running=False)
+    removed = [files.file(name=f"Remove {unit}", path=str(UNIT_DIR / unit), present=False) for unit in (timer, service)]
+    systemd.daemon_reload(name="Reload removed OpenClaw login units", _if=any_changed(*removed))
+
+
 @deploy("Observability routine: daily evidence pack and status endpoint")
 def deploy_obs_daily(cfg: ObsDailyConfig, secrets: SecretValues | None = None) -> None:
     del secrets  # no deploy secrets: the InfluxDB token is made on the host, Telegram is Nyxmon's
@@ -485,6 +564,7 @@ def deploy_obs_daily(cfg: ObsDailyConfig, secrets: SecretValues | None = None) -
     service_rollout(
         f"{cfg.status_unit}.service", units=[status_service], restart_when=[pack_script, status_script, config]
     )
+    _login_openclaw_units(cfg)
     verify_probe(status_probe_command(cfg), name="status endpoint answers", expect="sections ok")
 
 

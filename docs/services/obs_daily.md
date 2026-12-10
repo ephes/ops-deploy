@@ -19,7 +19,7 @@ known problems. Three parts:
    since 2026-11-23; with Codex before).
 3. **Status endpoint** (`obs-daily-status.service`): a loopback JSON endpoint
    for Nyxmon checks (pack and triage freshness, systemd restart loops,
-   launchd crash loops reported from a Mac).
+   launchd crash loops reported from a Mac, and Weeknotes and OpenClaw login expiry).
 
 ```python
 from ops_deploy.services.obs_daily import ObsDailyConfig, deploy_obs_daily
@@ -37,9 +37,10 @@ deploy_obs_daily(ObsDailyConfig(sleeping_hosts=["atlas"]))
 | `/usr/local/lib/obs-daily/obs_daily_send.py` | the sender: Nyxmon's `AsyncTelegramNotifier` |
 | `/etc/obs-daily/config.json` | the shared rendered config (directory `root:nyxmon 0750`) |
 | `/etc/obs-daily/influx-token` | read-only InfluxDB token and its authorization ID (`root:nyxmon 0640`) |
-| `/var/lib/obs-daily/` | `packs/<date>.json` and `packs/latest.json`, `signatures.json`, `status.json`, `triage/<date>-<ns>-<pid>.json`, `triage.json`, `launchd.json`, `timemachine.json` (`nyxmon:adm 2750`, files `0640`) |
+| `/var/lib/obs-daily/` | `packs/<date>.json` and `packs/latest.json`, `signatures.json`, `status.json`, `triage/<date>-<ns>-<pid>.json`, `triage.json`, `launchd.json`, `timemachine.json`, `login-weeknotes.json`, `login-openclaw.json` (`nyxmon:adm 2750`, files `0640`) |
 | `obs-daily-pack.service` / `.timer` | oneshot as the Nyxmon user at `on_calendar` (default `*-*-* 06:30:00`, `Persistent=true`), `ProtectSystem=strict`, only `site_path` writable, up to an hour (the first run fills the baseline) |
 | `obs-daily-status.service` | the endpoint as the Nyxmon user on `status_listen` (default `127.0.0.1:9123`), read-only system |
+| `obs-daily-login-openclaw.service` / `.timer` | root oneshot enabled by `openclaw_state_db` (the database is read by a child as its directory's owner), five minutes after boot and hourly thereafter with up to 30 seconds of jitter |
 
 The pack runs as the Nyxmon user because it reads Nyxmon's database
 (read-only, `mode=ro`) for the checks that are not ok and the HTTPS hosts
@@ -207,6 +208,7 @@ ssh root@<host> /usr/bin/python3 -I /usr/local/lib/obs-daily/obs_ctl.py --config
 ssh root@<host> /usr/bin/python3 -I /usr/local/lib/obs-daily/obs_ctl.py --config /etc/obs-daily/config.json deliver < result.json
 ssh root@<host> /usr/bin/python3 -I /usr/local/lib/obs-daily/obs_ctl.py --config /etc/obs-daily/config.json launchd < report.json
 ssh root@<host> /usr/bin/python3 -I /usr/local/lib/obs-daily/obs_ctl.py --config /etc/obs-daily/config.json timemachine < report.json
+ssh root@<host> /usr/bin/python3 -I /usr/local/lib/obs-daily/obs_ctl.py --config /etc/obs-daily/config.json login-weeknotes < report.json
 ssh root@<host> /usr/bin/python3 -I /usr/local/lib/obs-daily/obs_ctl.py --config /etc/obs-daily/config.json query < queries.json
 ```
 
@@ -220,8 +222,10 @@ token file root uses, and every existing directory above them and above
 `site_path` is no link. It reads its config as root and does every file access in `site_path` as
 the Nyxmon user, who owns it: root never opens a path there, so a link
 planted in the directory cannot reach a privileged file. Files are written
-through a fresh temporary file and renamed. Only the sender starts while
-still root, through `systemd-run` as the Nyxmon user.
+through a fresh temporary file and renamed. The sender starts through
+`systemd-run` as the Nyxmon user. The OpenClaw probe never reads its
+database as root: a child drops to the numeric owner and group of the
+database's directory first (see `login-openclaw` below).
 
 - `pack` prints `packs/latest.json` (at most 4 MiB, a regular file reached
   without following any link below `site_path`); exit 3 when there is none.
@@ -329,6 +333,61 @@ still root, through `systemd-run` as the Nyxmon user.
   `band_age_seconds`; the other fields pass only as strings, booleans or
   finite numbers (anything else becomes null). Exit 0 kept, 1 not
   written, 2 unusable input, 3 another report held the lock.
+- `login-weeknotes` reads the Studio's `weeknotes auth-expiry` JSON on
+  standard input (up to 256 KiB) and replaces `login-weeknotes.json`.
+  An `ok`, `expiring` or `expired` report has exactly `status`, `expires_at`
+  (ISO UTC with `Z`), `days_remaining` (a finite number) and
+  `warn_below_days` (the integer `5`). An `unknown` report has exactly
+  `status`, `reason` and `warn_below_days`, where `reason` is one of
+  Daybook's fixed codes (`agent_dir_unset`, `agent_dir_invalid`,
+  `auth_missing`, `auth_unreadable`, `auth_too_large`, `auth_changed`,
+  `auth_invalid`, `provider_missing`, `token_unreadable`,
+  `login_time_missing`); a new code in Daybook needs this list extended in
+  `obs_ctl.py` and `obs_status.py`. Invalid input exits 2 and leaves the last
+  report in place.
+- `login-openclaw` takes no input. Set `ObsDailyConfig.openclaw_state_db`
+  to an absolute SQLite database path to install and enable its timer.
+  The default `""` disables the probe and hides any saved report. Deployment
+  stops and removes the units when the setting is cleared. The path is
+  absolute, names a file below a directory and uses only letters, digits,
+  `.`, `_`, `-` and single slashes (no `.` or `..` part). A child uses
+  `lstat` to find the parent directory's owner and group and drops to their
+  numeric IDs (without supplementary groups) before checking the database
+  file and opening SQLite, so the owner need not exist in the host's passwd
+  database (OpenClaw's container user `1000`). A parent owned by root or by
+  group root, or a symlink at either path, yields `db_unreadable`. The unit
+  keeps `/home` read-only but makes the database's directory writable
+  (`ReadWritePaths=-<dir>`): after the gateway stopped cleanly a WAL database
+  has no `-wal` and `-shm` files, and SQLite must create them even for a
+  read-only reader. The child uses `mode=ro`,
+  `PRAGMA trusted_schema=OFF`, and `PRAGMA query_only=ON` to read `value_json`
+  from the `config_machine_state` row for `authProfiles.store`. It sends only
+  the login report to the parent over a pipe, up to 512 bytes of JSON. The
+  parent kills the child by PID if it runs for more than 20 seconds and
+  records `db_unreadable`.
+
+  Among OAuth profiles for the `openai` provider with a plausible millisecond
+  `expires` value (a finite number at least `10**12`), the probe reports the
+  latest deadline it can determine. OpenClaw refreshes elapsed access tokens
+  on the next use, so these profiles still count. The child decodes the JWT
+  payload to read the top-level `pwd_auth_time` in milliseconds. When all
+  matching profiles have implausible `expires` values such as the dead-login
+  sentinel `1`, it reports `expired` with zero days and the latest
+  recoverable deadline. When no deadline can be determined, it records
+  `unknown` and one of the fixed reason codes `db_unreadable`,
+  `store_missing`, `store_invalid`,
+  `no_openai_profile`, `token_unreadable` or `login_time_missing`.
+  It replaces `login-openclaw.json` with the same report format as Weeknotes
+  plus `source`, the database path it read; the endpoint shows the report
+  only while `source` is the configured `openclaw_state_db`, so a changed
+  path reads as no report until the next probe.
+
+Both reports use the password sign-in time plus 30 days as the deadline.
+Access token refreshes leave that deadline fixed. `expiring` starts when
+fewer than five days remain, `expired` applies at the deadline, and days
+are rounded down to one decimal place. No credential leaves either probe.
+Both actions record the time the report was received and write it atomically
+as the Nyxmon user under a separate lock in `/run` for each report.
 
 ## The status endpoint
 
@@ -342,7 +401,13 @@ still root, through `systemd-run` as the Nyxmon user.
   "launchd": {"host": "studio", "checked": 22, "count": 0, "loops": [], "age_seconds": 120},
   "timemachine": {"host": "studio", "state": "disabled", "tmutil": "ok", "tmutil_ok": true, "running": false,
                   "auto_backup": false, "stalled_seconds": 0, "cross_check_ok": true, "band_check": "ok",
-                  "band_age_seconds": 7200, "age_seconds": 90, "...": "phase, percent, bytes, files, totals, details"}
+                  "band_age_seconds": 7200, "age_seconds": 90, "...": "phase, percent, bytes, files, totals, details"},
+  "logins": {
+    "weeknotes": {"age_seconds": 120, "status": "expiring", "days_remaining": 4.9,
+                  "expires_at": "2026-11-23T11:00:00Z", "reason": null, "expiring": true, "known": true},
+    "openclaw": {"age_seconds": 300, "status": "unknown", "days_remaining": null,
+                 "expires_at": null, "reason": "store_missing", "expiring": false, "known": false}
+  }
 }
 ```
 
@@ -355,6 +420,14 @@ server failed, and `state` (`no report`, `tmutil <timeout|hung|error|unknown>`,
 (automatic backups off, none running) is a normal state, not a failure.
 Without a report `age_seconds` is `999999999` and the other rules' fields
 are missing.
+
+`logins.weeknotes` and `logins.openclaw` show the last saved reports.
+`age_seconds` measures time since receipt on this host. `status` is `ok`,
+`expiring`, `expired` or `unknown`. `days_remaining` and `expires_at` are
+null when the deadline is unknown, and `reason` is null when it is known
+(or not one of the codes above). For Nyxmon checks, `expiring` is true for `expiring` and `expired`, and
+`known` is true for all three statuses with a deadline. A missing report
+has `age_seconds: 999999999` and `state: "no report"`.
 
 `triage.age_seconds` is the age of the last triage that ran (status `ok`)
 and reached the owner; a day that was `skipped` or `failed` is delivered as
@@ -448,6 +521,7 @@ or `triage.json` showing `delivery: delivered` for a non-empty message.
 
 ```bash
 systemctl start obs-daily-pack.service       # build today's pack (no message)
+systemctl start obs-daily-login-openclaw.service  # refresh the OpenClaw login report when enabled
 journalctl -u obs-daily-pack.service -n 20
 curl -s http://127.0.0.1:9123/.well-known/obs-daily
 ```
