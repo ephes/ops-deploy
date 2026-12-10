@@ -16,9 +16,10 @@ staged runtime or frontend build never reaches the live source tree.
 Staging and live both check the Git revision, `ui_build_configuration` and the
 presence of `browser/index.html`. Changing the configuration at a fixed revision
 rebuilds the staged UI and publishes it through the usual queue-guarded rollout.
-Existing commit-only stamps trigger a one-time rebuild and publication. The live Git checkout,
-UI and frozen runtime converge before the role-compatible environment/unit and
-Traefik route are written. Source, runtime, environment or unit changes trigger
+Existing commit-only stamps trigger a one-time rebuild and publication. The
+live Git checkout, UI and frozen runtime converge before the role-compatible
+environment/unit and Traefik route are written. Source, UI, runtime,
+environment or unit changes trigger
 the systemd rollout. An incomplete rollout retains its pending marker so a retry
 cannot incorrectly skip the restart. The marker is removed after HTTP health
 passes. The route reuses a matching bcrypt hash and Traefik's watched provider.
