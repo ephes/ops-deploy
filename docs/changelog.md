@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- snappymail 3.3.1 (from 3.2.1; signed archive verified with the release
+  key): security fixes for the image proxy's SSRF guard, which checked only A
+  records and let internal AAAA addresses through (GHSA-c7cr-pr8h-mpp5), an
+  SSRF in plain-to-HTML message conversion and an XSS in mail addresses, plus
+  the 3.3.0 features and fixes (mark-as-read button, RFC 8058 one-click
+  unsubscribe, the Quokka theme, folder ACL and plugin hook fixes). A new
+  `_mail_web/releases` manifest built like the earlier ones (the builder
+  reproduces the 3.2.1 manifest byte for byte); 3.2.1 becomes `previous_only`
+  for the in-place update, 3.3.0 gets no manifest. 3.3.1 adds or removes no
+  `application.ini` keys (`RainLoop/Config`, the domain model and `setup.php`
+  are unchanged), keeps the PHP 8.2 minimum and needs no new PHP extension.
+  GHSA-m3v9-gh63-3jc8 (shared settings storage of independent IMAP accounts)
+  names 3.3.2 as its fix, which is not released yet.
+
 - fastdeploy: the production venv is synced with `uv sync --frozen --no-dev`,
   so the dev group (jupyterlab, notebook, nbconvert, ansible-core, pytest,
   mkdocs, ...) no longer lands in it. A `uv sync --check` while planning

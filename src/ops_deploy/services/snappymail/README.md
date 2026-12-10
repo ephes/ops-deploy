@@ -1,6 +1,6 @@
 # SnappyMail ordinary deployment
 
-`deploy_snappymail(config, secrets)` manages selected SnappyMail 3.2.1 code,
+`deploy_snappymail(config, secrets)` manages selected SnappyMail 3.3.1 code,
 PHP-FPM pool, nginx loopback site, Traefik route and explicitly owned persistent
 configuration. Supply `admin_password` through `SecretValues`. Matching passwords
 retain the existing hash; a genuine credential change generates a new hash.
@@ -26,8 +26,8 @@ nonempty data without its marker is refused before seeding.
 
 Full archive-owned code bytes and internal link identity are checked against
 verified manifests. A matching version marker alone does not authorize replacing
-local vendor/trust repairs. Current 3.2.1 is the only selected release; the
-previous 3.2.0, 3.1.4, 3.0.0, 2.38.2 and 2.38.0 manifests admit an explicitly qualified update path.
+local vendor/trust repairs. Current 3.3.1 is the only selected release; the
+previous 3.2.1, 3.2.0, 3.1.4, 3.0.0, 2.38.2 and 2.38.0 manifests admit an explicitly qualified update path.
 Unrelated old code files remain untouched, including older
 `snappymail/v/<version>/` trees; the nginx site serves below `/snappymail/`
 only the selected release's `static/` and `themes/` and refuses everything
@@ -36,23 +36,27 @@ else there (`403`), so an old release's `include.php` cannot run its code.
 Release manifests (`_mail_web/releases/snappymail-<version>.json.gz`) record
 the upstream archive URL and SHA-256 and every regular file (mode, SHA-256)
 and link of the archive except `data/`, which only seeds an empty data root.
-The 3.2.1 manifest was built from `snappymail-3.2.1.tar.gz` (SHA-256
-`3f950278226979fb72cc01844cd98a264e7ec60f72c8c88969533bd60a2c76ee`, equal to the
+The 3.3.1 manifest was built from `snappymail-3.3.1.tar.gz` (SHA-256
+`9ad7bf744aa602791668d01d7305df7871c7d04c59934a3f713b87bb4a3e917b`, equal to the
 GitHub asset digest) after its detached signature verified against the
 SnappyMail release key `1016 E470 7914 5542 F8BA  1335 4820 8BA1 3290 F3EB`
-(the same key in `build/SnappyMail.asc` at tags `v3.2.0` and `v3.2.1`); 3.2.0
-(SHA-256 `c6fd25ca7cab62a69a87537b1fcefb400ce2c47eeee43c7a4518adb2b62958e1`,
+(the same key in `build/SnappyMail.asc` at tags `v3.2.1` and `v3.3.1`); 3.2.1
+(SHA-256 `3f950278226979fb72cc01844cd98a264e7ec60f72c8c88969533bd60a2c76ee`,
 verified the same way) is now `previous_only`, and the same builder reproduces
-its former manifest byte for byte (only `previous_only` changed). 3.1.4 (SHA-256
+its former manifest byte for byte (only `previous_only` changed). 3.3.0 was
+never selected and has no manifest. 3.2.0 (SHA-256
+`c6fd25ca7cab62a69a87537b1fcefb400ce2c47eeee43c7a4518adb2b62958e1`), 3.1.4 (SHA-256
 `8ac2dfa4c79e344b5b043be2cedd5c8e18a3f971395a8c9771fc79b9d2774173`), 3.0.0 (SHA-256
 `ac495fb8eb95a27c3f2bfab74db0d15b12079c35ef1c533dc70504865f21d000`) and the
 2.38 manifests stay `previous_only`. The JSON is `json.dumps(record, sort_keys=True)`,
 gzip with mtime 0 and compression level 6.
 
-SnappyMail 3.2.1 still needs PHP 8.2 or newer (it carries fallbacks for
+SnappyMail 3.3.1 still needs PHP 8.2 or newer (it carries fallbacks for
 functions of PHP 8.3 to 8.5; macmini runs 8.3) and the same PHP extensions;
-every owned `application.ini` key still exists in 3.2.1 (3.2.0 and 3.2.1 add
-and remove no `application.ini` keys against 3.1.4), and 3.1 moves only
+every owned `application.ini` key still exists in 3.3.1 (its
+`RainLoop/Config` classes, the domain model and `setup.php` are unchanged
+from 3.2.1; 3.2.0 and 3.2.1 add and remove no `application.ini` keys against
+3.1.4), and 3.1 moves only
 the unowned `trusted_authserv_ids` into the per-domain IMAP settings. 3.0.0 needed PHP 8.2 or newer too. Its
 owned `application.ini` keys, domain JSON format, admin bcrypt hash and
 `setup.php` (which writes the `INSTALLED` marker on the first request after

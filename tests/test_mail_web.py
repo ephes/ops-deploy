@@ -473,13 +473,13 @@ def test_recovery_attempts_all_owned_files_and_units_after_restore_error(
     assert units == ["php8.3-fpm", "nginx"]
 
 
-def test_snappy_selects_3_2_1_and_admits_older_releases_as_previous() -> None:
+def test_snappy_selects_3_3_1_and_admits_older_releases_as_previous() -> None:
     selected, previous = release_records(snappy())
-    assert selected["version"] == "3.2.1"
-    assert selected["sha256"] == "3f950278226979fb72cc01844cd98a264e7ec60f72c8c88969533bd60a2c76ee"
+    assert selected["version"] == "3.3.1"
+    assert selected["sha256"] == "9ad7bf744aa602791668d01d7305df7871c7d04c59934a3f713b87bb4a3e917b"
     assert selected["files"]["index.php"]["sha256"]
     assert not any(name.startswith("data/") for name in selected["files"])
-    assert {r["version"] for r in previous} == {"2.38.0", "2.38.2", "3.0.0", "3.1.4", "3.2.0"}
+    assert {r["version"] for r in previous} == {"2.38.0", "2.38.2", "3.0.0", "3.1.4", "3.2.0", "3.2.1"}
     assert all(r["previous_only"] for r in previous)
 
 
@@ -510,8 +510,8 @@ def test_snappy_nginx_serves_only_selected_release_assets() -> None:
     files = render(snappy(), values())["files"]
     site = files["/etc/nginx/sites-available/snappymail"]
     assert "location ^~ /snappymail/ {\n        deny all;" in site
-    assert "location ^~ /snappymail/v/3.2.1/static/ {\n            allow all;" in site
-    assert "location ^~ /snappymail/v/3.2.1/themes/ {\n            allow all;" in site
+    assert "location ^~ /snappymail/v/3.3.1/static/ {\n            allow all;" in site
+    assert "location ^~ /snappymail/v/3.3.1/themes/ {\n            allow all;" in site
     assert site.count("allow all;") == 2
     # 3.0.0 trusts only HTTPS for force_https; the site is loopback-only behind TLS.
     assert site.count("fastcgi_param HTTPS on;") == 1
