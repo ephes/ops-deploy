@@ -28,11 +28,24 @@ class Tunnel:
         self.config["health_status"] = int(config["health_status"])
         if not isinstance(config["ignore_ssl_errors"], bool):
             raise ValueError("ignore_ssl_errors must be a JSON boolean")
-        self.domain = f"gui/{os.getuid()}"
+        self.uid = os.getuid()
+        self.domain = f"gui/{self.uid}"
         self.service = f"{self.domain}/{config['label']}"
 
-    def loaded(self) -> bool:
-        return run("/bin/launchctl", "print", self.service, check=False).returncode == 0
+    def loaded(self, *, show_status: bool = False) -> bool:
+        result = run("/bin/launchctl", "print", self.service, check=False)
+        if show_status:
+            print(result.stdout or result.stderr, end="")
+            print(f"SSH log: {self.config['stderr_log']}")
+        if result.returncode == 0:
+            return True
+        absent = f'Could not find service "{self.config["label"]}" in domain for user gui: {self.uid}'
+        if result.returncode == 113 and absent in result.stderr.splitlines():
+            return False
+        raise RuntimeError(
+            f"Cannot determine tunnel state: launchctl print {self.service} "
+            f"returned {result.returncode}. Check the owner's GUI session and retry."
+        )
 
     def stop(self) -> None:
         # Disable before unloading so logout/login cannot undo an explicit stop.
@@ -81,10 +94,7 @@ class Tunnel:
                 time.sleep(0.1)
 
     def status(self) -> None:
-        result = run("/bin/launchctl", "print", self.service, check=False)
-        print(result.stdout or result.stderr, end="")
-        print(f"SSH log: {self.config['stderr_log']}")
-        if result.returncode:
+        if not self.loaded(show_status=True):
             raise RuntimeError("Tunnel is not loaded. Run start first.")
 
     def check(self, transport_only: bool = False) -> None:

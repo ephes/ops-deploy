@@ -7,6 +7,7 @@ import hashlib
 import json
 import plistlib
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -87,14 +88,76 @@ def test_invalid_tunnel_configuration_fails_before_connection(changes: dict[str,
         config(**changes)
 
 
-def test_exact_unchanged_mutation_and_controller_resource_hashes() -> None:
+def test_exact_unchanged_mutation_resource_hash() -> None:
     base = ROOT / "src/ops_deploy/services/macos_ssh_tunnel/files"
     assert hashlib.sha256((base / "forwarding_identity_host.py").read_bytes()).hexdigest() == (
         "6b41198477b0015984af506625694b2c7ebb2dd3180995497a909c7860a4fb3a"
     )
-    assert hashlib.sha256((base / "tunnel_control.py").read_bytes()).hexdigest() == (
-        "9a5783aff94d9d99cd1676da6083dcd65daa3f5feb25a8a2fcfad0a22b7d3d43"
-    )
+
+
+ABSENT = 'Bad request.\nCould not find service "org.example.ssh-tunnel" in domain for user gui: 501\n'
+QUERY_ERROR = (113, "Operation not permitted")
+
+
+@pytest.mark.parametrize(
+    ("action", "probes", "operations", "success"),
+    [
+        ("stop", [(113, ABSENT)], ["disable", "print"], True),
+        ("stop", [(0, ""), (113, ABSENT)], ["disable", "print", "bootout", "print"], True),
+        ("stop", [QUERY_ERROR], ["disable", "print"], False),
+        ("stop", [(0, ""), QUERY_ERROR], ["disable", "print", "bootout", "print"], False),
+        ("stop", [(113, ABSENT.replace("501", "5010"))], ["disable", "print"], False),
+        ("stop", [(1, ABSENT)], ["disable", "print"], False),
+        ("start", [QUERY_ERROR], ["print"], False),
+        ("restart", [QUERY_ERROR], ["disable", "print"], False),
+        ("status", [QUERY_ERROR], ["print"], False),
+        ("check", [QUERY_ERROR], ["print"], False),
+        ("start", [(0, "")], ["print", "enable"], True),
+    ],
+)
+def test_controller_requires_known_job_state(
+    action: str,
+    probes: list[tuple[int, str]],
+    operations: list[str],
+    success: bool,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = config()
+    assert cfg.directory is not None
+    contents = payload(cfg)["contents"]
+    namespace: dict[str, Any] = {"__name__": "controller_test"}
+    exec(contents[str(cfg.directory / "tunnel_control.py")], namespace)
+    config_path = tmp_path / "config.json"
+    config_path.write_text(contents[str(cfg.directory / "config.json")])
+    monkeypatch.setattr(namespace["os"], "getuid", lambda: 501)
+    monkeypatch.setattr(sys, "argv", ["tunnel_control", "--config", str(config_path), action])
+    replies = iter(probes)
+    calls: list[str] = []
+
+    def launchctl(binary: str, op: str, service: str, *, check: bool = True) -> subprocess.CompletedProcess[str]:
+        assert binary == "/bin/launchctl"
+        assert service == f"gui/501/{cfg.label}"
+        calls.append(op)
+        rc, err = (0, "")
+        if op == "print":
+            rc, err = next(replies)
+        elif op == "bootout":
+            rc, err = 3, "Boot-out failed: 3: No such process"
+        result = subprocess.CompletedProcess([binary, op, service], rc, "", err)
+        if check:
+            result.check_returncode()
+        return result
+
+    namespace["run"] = launchctl
+    assert namespace["main"]() == (0 if success else 1)
+    assert calls == operations
+    captured = capsys.readouterr()
+    assert ("Tunnel stopped" in captured.out) == (action == "stop" and success)
+    if not success:
+        assert "Cannot determine tunnel state" in captured.err
+        assert f"launchctl print gui/501/{cfg.label}" in captured.err
 
 
 def test_tunnel_files_are_golden() -> None:

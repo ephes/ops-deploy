@@ -15,6 +15,9 @@
 - MeTube rebuilds and publishes the frontend when `ui_build_configuration` changes
   at the same Git commit. Existing commit-only stamps trigger one rebuild on upgrade.
 
+- The macOS SSH tunnel controller now reports launchctl query failures. A stop
+  confirms that the named job is absent, including after a concurrent unload.
+
 - NFS TLS status now marks the trust check and overall report unhealthy when
   the configured CA file or the bundle visible to tlshd is empty or malformed
   (as GnuTLS reads PEM) or holds a legacy `X509 CERTIFICATE` block; use

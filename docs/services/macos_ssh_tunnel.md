@@ -62,8 +62,12 @@ explicit nondefault port appends a `Port` directive inside the sole managed
 `Host` block; values must be in `1..65535`. This supports an owned high-port
 SSH fixture without altering any machine's existing SSH service. Installation
 remains stopped even when the prior label was enabled and loaded; that is a
-changed first transition, not a no-op. The unchanged `tunnel_control.py` retains
-the explicit start/stop/restart/status/check commands and HTTPS/SNI validation.
+changed first transition, not a no-op. Use `status` to inspect the job and `check` to verify HTTPS through the tunnel.
+After disabling automatic login start, `stop` confirms success only when
+launchd reports the named job missing from the owner's GUI domain. If the
+controller reports “Cannot determine tunnel state”, run the indicated
+`launchctl print` command in the owner's logged-in GUI session and retry
+after resolving the error. Automatic login start may already be disabled.
 
 The PR-path-triggered and manually dispatchable `Native Mac applications integration` workflow builds and installs
 the exact requested Git wheel, requires actual ARM Darwin and the non-root
@@ -101,8 +105,7 @@ status fact never creates or hardens that directory. An absent/untrusted cache
 uses the ordinary direct SSH fallback. Unselected generic profiles retain
 `ControlMaster=no` and `ControlPath=none`.
 
-This affects authorization transport only; all four
-tunnel resources and the explicit start/stop/controller remain byte-identical.
+The multiplex profile affects only delegated relay authorization.
 
 Existing identity and strict initial-connection known-host checks remain mandatory.
 An explicit multiplex profile trusts a same-owner previously authenticated cached
