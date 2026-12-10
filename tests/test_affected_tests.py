@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from types import ModuleType
 from unittest.mock import patch
@@ -203,10 +204,7 @@ def test_selection_recovers_from_cache_damage(tmp_path: Path, damage: str, capsy
     cache = json.loads(pristine)
     files = cache["files"]
     entry = files[str(consumer)]
-    if damage == "nested":
-        depth = 10_000
-        cache_path.write_text("[" * depth + "]" * depth)
-    elif damage == "files-list":
+    if damage in {"files-list", "nested"}:
         cache["files"] = []
     elif damage == "wrong-key":
         files[consumer.name] = files.pop(str(consumer))
@@ -222,9 +220,10 @@ def test_selection_recovers_from_cache_damage(tmp_path: Path, damage: str, capsy
             "string": [name, mtime, size, targets[-1]],
             "mixed": [name, mtime, size, [*targets, None]],
         }[damage]
-    if damage != "nested":
-        cache_path.write_text(json.dumps(cache))
-    recovered, parsed = run()
+    cache_path.write_text(json.dumps(cache))
+    # The decoder's nesting limit varies between Python versions.
+    with patch.object(json, "loads", side_effect=RecursionError) if damage == "nested" else nullcontext():
+        recovered, parsed = run()
     assert recovered == cold
     assert set(parsed) == ({helper, consumer} if damage in {"files-list", "nested"} else {consumer})
     assert cache_path.read_text() == pristine
