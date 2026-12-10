@@ -17,12 +17,16 @@ script = import_module("ops_deploy.infra.files.sanoid_host")
 @pytest.fixture
 def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
     base = tmp_path.resolve()
+    # BSD and setgid directories can assign a different group than the process's.
+    probe = base / "ownership-probe"
+    probe.touch()
+    file_gid = probe.stat().st_gid
     monkeypatch.setattr(script, "STATE", base / "state")
     monkeypatch.setattr(
         script, "pwd", SimpleNamespace(getpwnam={"backup": SimpleNamespace(pw_uid=os.getuid())}.__getitem__)
     )
     monkeypatch.setattr(
-        script, "grp", SimpleNamespace(getgrnam={"backup": SimpleNamespace(gr_gid=os.getgid())}.__getitem__)
+        script, "grp", SimpleNamespace(getgrnam={"backup": SimpleNamespace(gr_gid=file_gid)}.__getitem__)
     )
     monkeypatch.setattr(script.os, "fchown", lambda fd, uid, gid: None)
     monkeypatch.setattr(script, "run", Mock(side_effect=AssertionError("unexpected host command")))
@@ -75,7 +79,7 @@ def test_timer_failure_retains_debt_for_retry(
     def unit_matches(path: Path, content: str, uid: int, gid: int, mode: int) -> bool:
         if path.parent == unit_dir:
             assert (uid, gid) == (0, 0)
-            uid, gid = os.getuid(), os.getgid()
+            uid, gid = os.getuid(), script.grp.getgrnam("backup").gr_gid
         return bool(matches(path, content, uid, gid, mode))
 
     monkeypatch.setattr(script, "matches", unit_matches)
