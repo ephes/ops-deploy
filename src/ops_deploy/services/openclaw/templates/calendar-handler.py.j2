@@ -971,6 +971,13 @@ def _render_events_listing(
     return "\n".join(lines)
 
 
+def _unfold_content_line(raw_line: str) -> str:
+    # raw_line was decoded with surrogateescape: a fold may split a UTF-8 sequence, so join the
+    # bytes before decoding them.
+    unfolded = re.sub(r"\r?\n[ \t]", "", raw_line)
+    return unfolded.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
 def _unescape_ical_text(value: str) -> str:
     return re.sub(r"\\([\\,;nN])", lambda m: "\n" if m[1] in "nN" else m[1], value)
 
@@ -1191,14 +1198,14 @@ def _patch_ical_event(
     title_max_chars: int,
     default_duration_minutes: int,
 ) -> Tuple[str, str, datetime, datetime]:
-    # Keep physical folds and parameters of properties the edit does not replace.
+    # Keep physical folds, parameters and bytes of properties the edit does not replace.
     lines = re.split(r"\r?\n(?![ \t])", ical_text.rstrip("\r\n"))
-    start_idx, end_idx = _find_first_vevent_bounds(lines)
+    start_idx, end_idx = _find_first_vevent_bounds([_unfold_content_line(line) for line in lines])
     block_lines = lines[start_idx + 1 : end_idx]
 
     first_props: Dict[str, Tuple[Dict[str, str], str]] = {}
     for raw_line in block_lines:
-        parsed = _parse_property_line(re.sub(r"\r?\n[ \t]", "", raw_line))
+        parsed = _parse_property_line(_unfold_content_line(raw_line))
         if parsed is None:
             continue
         prop_name, prop_params, prop_value = parsed
@@ -1253,7 +1260,7 @@ def _patch_ical_event(
     kept_lines: List[str] = []
     insert_idx = 0
     for raw_line in block_lines:
-        parsed = _parse_property_line(re.sub(r"\r?\n[ \t]", "", raw_line))
+        parsed = _parse_property_line(_unfold_content_line(raw_line))
         if parsed is None:
             kept_lines.append(raw_line)
             continue
@@ -1324,7 +1331,7 @@ def _edit_event(
         raise CalendarSkillError(f"Calendar edit failed for '{calendar_id}' (HTTP {get_status}).")
 
     patched_payload, resolved_title, resolved_start, resolved_end = _patch_ical_event(
-        ical_text=payload.decode("utf-8", errors="replace"),
+        ical_text=payload.decode("utf-8", errors="surrogateescape"),
         timezone_name=config["timezone"],
         title=title,
         start=start,
@@ -1346,7 +1353,7 @@ def _edit_event(
         timeout_seconds=config["request_timeout_seconds"],
         operation=f"edit write for calendar '{calendar_id}'",
         headers=put_headers,
-        body=patched_payload.encode("utf-8"),
+        body=patched_payload.encode("utf-8", errors="surrogateescape"),
     )
     if put_status not in (200, 201, 204):
         raise CalendarSkillError(f"Calendar edit failed for '{calendar_id}' (HTTP {put_status}).")

@@ -93,6 +93,48 @@ def test_time_edits_preserve_summary(
     assert r"Room, 2; West\Wing" in row
 
 
+def test_time_edit_keeps_bytes_and_folded_boundaries(
+    handler: ModuleType, config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A producer may fold anywhere, also inside BEGIN/END:VEVENT and inside a UTF-8 sequence.
+    split = "Ä".encode()
+    lines = [
+        b"BEGIN:VCALENDAR",
+        b"BEGIN:VEV\r\n ENT",
+        b"UID:series",
+        b"DTSTART:20261210T090000Z",
+        b"SUMMARY:Caf" + split[:1] + b"\r\n " + split[1:] + b" Weekly",
+        b"END:VEV\r\n ENT",
+        b"BEGIN:VEVENT",
+        b"UID:series",
+        b"RECURRENCE-ID:20261217T090000Z",
+        b"DTSTART:20261217T100000Z",
+        b"SUMMARY:Exception",
+        b"END:VEVENT",
+        b"END:VCALENDAR",
+        b"",
+    ]
+    original = b"\r\n".join(lines)
+    body = original
+
+    def request(method: str, url: str, **kwargs: Any) -> tuple[int, bytes, dict[str, str]]:
+        nonlocal body
+        if method == "GET":
+            return 200, body, {}
+        body = kwargs["body"]
+        return 204, b"", {}
+
+    monkeypatch.setattr(handler, "_caldav_request_with_headers", request)
+    event_id = handler._build_event_id("work", "/cal/work/event.ics")
+    result = handler._edit_event(config=config, event_id=event_id, title=None, duration=None, start="2026-12-10T10:00")
+    assert "Title: CafÄ Weekly" in result
+    first, second = body.split(b"RECURRENCE-ID", 1)
+    assert b"DTSTART:20261210T100000Z" in first
+    assert b"SUMMARY:Caf" + split[:1] + b"\r\n " + split[1:] + b" Weekly" in first
+    assert b"DTSTART:20261217T100000Z" in second
+    assert b"SUMMARY:Exception" in second
+
+
 def test_text_round_trip_and_octet_folding(handler: ModuleType) -> None:
     value = "Ä" * 38 + ",;\\n\nend"
     folded = handler._fold_ical_line("SUMMARY:" + handler._escape_ical_text(value))

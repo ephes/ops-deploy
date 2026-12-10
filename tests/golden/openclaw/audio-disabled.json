@@ -115,7 +115,7 @@
       "mode": "0644"
     },
     "/mnt/cryptdata/openclaw/data/skills/calendar-caldav/handler.py": {
-      "sha256": "c6a07a6a52aa0ad24930f157dfb3721de9b0b2915da56aa90b997ad088043ba6",
+      "sha256": "82e04b87b8cd559de08d6d94b28b76e0d06e8f76ae9272f1eb0c9c8152cff72a",
       "owner": "1000",
       "group": "1000",
       "mode": "0750"
