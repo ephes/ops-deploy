@@ -29,7 +29,7 @@ def update(tmp_path: Path) -> Update:
             'set -eu\ntest "$2" = unbound\necho "$1" >> calls\n'
             "cat state/blocklist.conf >> \"seen-$(wc -l < calls | tr -d ' ')\"\n"
             'case "$MODE:$1" in\n'
-            "  ok:*|fallback:restart) exit 0 ;;\n"
+            "  *:reload|ok:restart) exit 0 ;;\n"
             "  recover:restart) cmp -s old state/blocklist.conf ;;\n"
             "  *) exit 1 ;;\nesac"
         ),
@@ -73,28 +73,29 @@ def test_failed_source_keeps_active_file(tmp_path: Path, update: Update, second:
     assert not (tmp_path / "calls").exists()
 
 
-@pytest.mark.parametrize(("mode", "calls"), [("ok", ["reload"]), ("fallback", ["reload", "restart"])])
-def test_complete_candidate(tmp_path: Path, update: Update, mode: str, calls: list[str]) -> None:
-    result = update(DnsConfig(blocklists=URLS, custom_blocked_domains=(*RULES, "local.example")), mode)
+def test_complete_candidate(tmp_path: Path, update: Update) -> None:
+    result = update(DnsConfig(blocklists=URLS, custom_blocked_domains=(*RULES, "local.example")), "ok")
     assert result.returncode == 0, result.stderr
     expected = "".join(
         f'local-zone: "{domain}.example" always_nxdomain\n' for domain in ("custom", "filter", "hosts", "local")
     )
     assert (tmp_path / "state/blocklist.conf").read_text() == (tmp_path / "seen-1").read_text() == expected
-    assert (tmp_path / "calls").read_text().splitlines() == calls
+    assert (tmp_path / "calls").read_text().splitlines() == ["restart"]
     assert (tmp_path / "state/blocklist.conf.backup").read_bytes() == OLD
 
 
 @pytest.mark.parametrize("mode", ["recover", "fail"])
 def test_activation_failure_restores_and_restarts(tmp_path: Path, update: Update, mode: str) -> None:
+    # A signal-only reload would report success even with this invalid DNS label.
+    (tmp_path / "filter").write_text(f"||{'x' * 64}.example^\n")
     result = update(DnsConfig(blocklists=URLS), mode)
     assert result.returncode != 0
     assert "successfully" not in result.stdout
     assert "rolling back" in result.stderr
     assert ("restored blocklist failed" in result.stderr) == (mode == "fail")
-    assert (tmp_path / "calls").read_text().splitlines() == ["reload", "restart", "restart"]
+    assert (tmp_path / "calls").read_text().splitlines() == ["restart", "restart"]
     assert (tmp_path / "seen-1").read_bytes() != OLD
-    assert (tmp_path / "state/blocklist.conf").read_bytes() == (tmp_path / "seen-3").read_bytes() == OLD
+    assert (tmp_path / "state/blocklist.conf").read_bytes() == (tmp_path / "seen-2").read_bytes() == OLD
 
 
 def test_failed_first_activation_discards_candidate(tmp_path: Path, update: Update) -> None:
@@ -104,7 +105,7 @@ def test_failed_first_activation_discards_candidate(tmp_path: Path, update: Upda
     result = update(DnsConfig(blocklists=URLS), "fail")
     assert result.returncode != 0
     assert not active.exists()
-    assert (tmp_path / "calls").read_text().splitlines() == ["reload", "restart"]
+    assert (tmp_path / "calls").read_text().splitlines() == ["restart"]
 
 
 @pytest.mark.parametrize("rules", [RULES, ()])

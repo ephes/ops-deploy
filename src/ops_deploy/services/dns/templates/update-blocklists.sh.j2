@@ -96,7 +96,8 @@ if [ -f "${BLOCKLIST_FILE}" ]; then
 fi
 
 mv "${BLOCKLIST_TEMP}" "${BLOCKLIST_FILE}"
-if systemctl reload unbound || systemctl restart unbound; then
+# The packaged Type=notify unit acknowledges startup; its reload only sends SIGHUP.
+if systemctl restart unbound; then
     echo "Blocklist updated successfully with $(wc -l < "${BLOCKLIST_FILE}") entries"
     exit 0
 fi

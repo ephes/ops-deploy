@@ -82,11 +82,12 @@ in `blocklists` must download successfully and supply at least one supported
 hosts or Adblock entry. Remove an intentionally empty feed from the configured
 URLs. For local-only filtering, set `blocklists=()` and provide at least one
 `custom_blocked_domains` entry. A failed feed or empty combined list fails the
-unit before it changes the installed file or reloads Unbound.
+unit before it changes the installed file or restarts Unbound.
 
 After sorting and deduplicating the complete list, the updater saves the
-previous file as `blocklist.conf.backup` and installs the candidate. It tries
-a reload, then a restart if needed. If both fail, it moves the backup back
+previous file as `blocklist.conf.backup` and installs the candidate. It restarts
+Unbound and waits for the packaged unit to signal readiness. An ordinary
+reload acknowledges only delivery of SIGHUP. If startup fails, it moves the backup back
 into place and tries to restart Unbound with the restored list. On a first
 installation with no previous file it removes the candidate. The unit stays
 failed even after successful recovery. Check
