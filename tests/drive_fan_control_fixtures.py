@@ -130,6 +130,9 @@ elif tool == "smartctl":
     if answer == "garbage":
         print("not json")
         sys.exit(4)
+    if "payload" in answer:
+        print(json.dumps(answer["payload"]))
+        sys.exit(answer.get("rc", 0))
     if isinstance(answer, dict) and "attr194" in answer:
         table = [{"id": 194, "raw": {"value": 0, "string": answer["attr194"]}}]
         print(json.dumps({"ata_smart_attributes": {"table": table}}))

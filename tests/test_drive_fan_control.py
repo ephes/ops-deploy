@@ -294,6 +294,14 @@ def test_fan_lines_and_no_reading() -> None:
         ),
         ({"smartctl": {"messages": [{"string": "Device is in STANDBY mode, exit(2)"}]}}, ("standby", None)),
         ({"smartctl": {"messages": [{"string": "Device is in SLEEP mode, exit(2)"}]}}, ("standby", None)),
+        ({"ata_smart_attributes": None}, ("error", None)),
+        ({"ata_smart_attributes": []}, ("error", None)),
+        ({"temperature": {"current": 42}, "ata_smart_attributes": None}, ("temperature", 42.0)),
+        ({"smartctl": {"messages": [{"string": ["Device is in SLEEP"]}]}}, ("error", None)),
+        (
+            {"ata_smart_attributes": {"table": [{"id": 194, "raw": {"string": "9" * 5000}}]}},
+            ("error", None),
+        ),
         ({"temperature": {"current": 0}}, ("error", None)),
         ({}, ("error", None)),
     ],
@@ -469,6 +477,35 @@ def test_a_failing_disk_read_is_retried_next_cycle_then_fails_safe(host: FakeHos
     assert "failsafe: tank-hdd-1" in second["reasons"]
     assert host.metric("healthy") == "0"
     assert len(host.calls("hdparm")) == 2 + 2 + 2  # the retry polls the next cycle, not after 300 s
+
+
+def test_incomplete_smart_data_fails_only_the_affected_disk_and_recovers(host: FakeHost) -> None:
+    host.update(hdparm={DEV_HDD1: "active/idle", DEV_HDD2: "active/idle"})
+    controller = host.controller(config())
+    controller.step()
+    assert host.status()["hdd"]["tank-hdd-1"]["celsius"] == 41
+
+    host.clock.sleep(300)
+    incomplete = {"payload": {"ata_smart_attributes": None}}
+    for neighbor, failing in [(44, []), (46, ["tank-hdd-1"])]:
+        host.update(smart={DEV_HDD1: incomplete, DEV_HDD2: {"temp": neighbor}})
+        controller.step()
+        status = host.status()
+        assert status["hdd"]["tank-hdd-1"]["celsius"] == 41
+        assert status["hdd"]["tank-hdd-2"]["celsius"] == neighbor
+        assert set(status["errors"]) == {"tank-hdd-1"}
+        assert status["failing"] == failing
+        assert status["failsafe"] == bool(failing)
+        host.clock.sleep(30)
+    assert status["target_pct"] == status["duty_pct"] == 100
+
+    host.update(smart={DEV_HDD1: {"attr194": "43"}, DEV_HDD2: {"temp": 40}})
+    controller.step()
+    recovered = host.status()
+    assert recovered["hdd"]["tank-hdd-1"]["celsius"] == 43
+    assert recovered["failsafe"] == 0
+    assert recovered["errors"] == {}
+    assert recovered["reasons"] == ["tank-hdd-1 43C"]
 
 
 def test_a_missing_cpu_sensor_fails_safe(host: FakeHost) -> None:

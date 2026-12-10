@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Drive fan control continues polling healthy disks when a spinning disk returns
+  incomplete SMART data. Repeated read failures trigger the configured fan fail-safe.
+
 - The RustFS replication endpoint now reports status and marker read errors per
   job. Healthy jobs remain visible when a neighboring job has a file error.
 

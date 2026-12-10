@@ -320,7 +320,10 @@ disjoint, curves rising in temperature and never falling in duty, duties
 - **HDDs are never woken.** Every `hdd_interval_s` it runs `hdparm -C`
   (CHECK POWER MODE) and only for a spinning disk `smartctl -n standby -d
   <type> -A -j`, which itself skips a disk that went to standby in between. A
-  disk in standby asks for nothing; that is not an error. A failed poll is
+  disk in standby asks for nothing; that is not an error. For a spinning disk the controller uses the current
+  SMART temperature, then ATA attribute 194 if needed. If neither supplies a
+  usable reading, the failure counts against that disk and polling continues
+  for the other disks. A failed poll is
   retried the next cycle instead of after `hdd_interval_s`. `drivetemp` is not
   used: its reads are not standby-aware.
 - **Demand**: the highest duty any curve asks for (CPU, every NVMe drive, the

@@ -785,18 +785,19 @@ def parse_smart_temperature(stdout: str) -> tuple[str, float | None]:
     messages = data.get("smartctl", {}).get("messages", []) if isinstance(data.get("smartctl"), dict) else []
     for message in messages if isinstance(messages, list) else []:
         text = message.get("string", "") if isinstance(message, dict) else ""
-        if re.search(r"Device is in (STANDBY|SLEEP)", str(text)):
+        if isinstance(text, str) and re.search(r"Device is in (STANDBY|SLEEP)", text):
             return "standby", None
     current = data.get("temperature", {}).get("current") if isinstance(data.get("temperature"), dict) else None
     if isinstance(current, (int, float)) and not isinstance(current, bool) and 0 < current < 100:
         return "temperature", float(current)
-    table = data.get("ata_smart_attributes", {}).get("table", [])
+    attributes = data.get("ata_smart_attributes")
+    table = attributes.get("table") if isinstance(attributes, dict) else None
     for attribute in table if isinstance(table, list) else []:
         if isinstance(attribute, dict) and attribute.get("id") == 194:
             raw = str(attribute.get("raw", {}).get("string", "")) if isinstance(attribute.get("raw"), dict) else ""
             match = re.match(r"\s*([0-9]+)", raw)
-            if match and 0 < int(match.group(1)) < 100:
-                return "temperature", float(match.group(1))
+            if match and 0 < (value := float(match.group(1))) < 100:
+                return "temperature", value
     return "error", None
 
 
