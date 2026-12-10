@@ -110,9 +110,11 @@ The role's task files, in the role's order:
    the service is started and `healthcheck_enabled`: a read-only operation
    that runs `files/ready_host.py` with `python3 -I`, like the role's
    `uri` (the host needs no curl). The listener must return HTTP 200 directly.
-   A redirect logs the attempt number and HTTP status. The next attempt checks
-   the same listener URL. If all attempts fail, the rollout stops. Configure
-   the listener to serve `/readyz` directly if it currently redirects.
+   On a redirect the probe writes the attempt number and HTTP status to stderr
+   and retries the same listener URL while attempts remain. If all attempts
+   fail, the rollout stops and pyinfra displays the probe output. Use pyinfra
+   `-vvv` to see that output during successful rollouts as well. Configure the
+   listener to serve `/readyz` directly if it currently redirects.
 9. `layout_record.yml`: writes `"<host> <account-domain>\n"` to the marker
    (`root:root 0644`); unchanged content is not rewritten.
 10. `traefik.yml`: the route (`root:root 0644`) in its directory
