@@ -434,7 +434,8 @@ def test_soa_response_in_endpoint_and_summary(
     exec(compile(dns.render_role("dns_metrics_collector.py.j2", cfg, BIND), "collector", "exec"), collector)
     good = (Path(__file__).parent / "fixtures/dns_metrics_endpoint/soa.dig").read_text()
     candidate = good.replace(before, after)
-    candidate = candidate.replace("ANSWER: 1,", f"ANSWER: {candidate.count(' IN SOA ')},")
+    records = [line for line in candidate.splitlines() if line and not line.startswith(";")]
+    candidate = candidate.replace("ANSWER: 1,", f"ANSWER: {len(records)},")
 
     def fake_run(argv: list[str], timeout: int) -> tuple[int, str, str]:
         if argv[-1] != "SOA":
