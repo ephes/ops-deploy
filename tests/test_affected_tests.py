@@ -173,7 +173,8 @@ def test_cli_selects_the_slice_and_local_changes(tmp_path: Path, monkeypatch: py
 
 
 @pytest.mark.parametrize(
-    "damage", ["files-list", "wrong-key", "mapping", "short", "extra", "name", "mtime", "size", "string", "mixed"]
+    "damage",
+    ["nested", "files-list", "wrong-key", "mapping", "short", "extra", "name", "mtime", "size", "string", "mixed"],
 )
 def test_selection_recovers_from_cache_damage(tmp_path: Path, damage: str, capsys: pytest.CaptureFixture[str]) -> None:
     tests = tmp_path / "tests"
@@ -202,7 +203,10 @@ def test_selection_recovers_from_cache_damage(tmp_path: Path, damage: str, capsy
     cache = json.loads(pristine)
     files = cache["files"]
     entry = files[str(consumer)]
-    if damage == "files-list":
+    if damage == "nested":
+        depth = 10_000
+        cache_path.write_text("[" * depth + "]" * depth)
+    elif damage == "files-list":
         cache["files"] = []
     elif damage == "wrong-key":
         files[consumer.name] = files.pop(str(consumer))
@@ -218,9 +222,10 @@ def test_selection_recovers_from_cache_damage(tmp_path: Path, damage: str, capsy
             "string": [name, mtime, size, targets[-1]],
             "mixed": [name, mtime, size, [*targets, None]],
         }[damage]
-    cache_path.write_text(json.dumps(cache))
+    if damage != "nested":
+        cache_path.write_text(json.dumps(cache))
     recovered, parsed = run()
     assert recovered == cold
-    assert set(parsed) == ({helper, consumer} if damage == "files-list" else {consumer})
+    assert set(parsed) == ({helper, consumer} if damage in {"files-list", "nested"} else {consumer})
     assert cache_path.read_text() == pristine
     assert run() == (cold, [])

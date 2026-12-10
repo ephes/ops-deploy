@@ -191,7 +191,7 @@ def _cached_targets() -> dict[str, list[str]]:
 
     try:
         old = json.loads(CACHE.read_text())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         old = {}
     entries = (
         old.get("files") if isinstance(old, dict) and type(old.get("version")) is int and old["version"] == 2 else None
