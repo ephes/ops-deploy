@@ -69,8 +69,12 @@ headers. An unreachable gateway answers `503`.
 | `/usr/local/lib/voice-session-proxy/voice_session_proxy.py` | `root:root 0644` | the proxy, standard library only, run as `/usr/bin/python3 -I` |
 | `/etc/systemd/system/voice-session-proxy.service` | `root:root 0644` | the unit |
 
-The deploy reloads systemd when the unit changed, enables and starts the
-service, and restarts it when the script or the unit changed.
+The deploy goes through the shared `service_rollout`: it reloads systemd
+when the unit changed, enables and starts the service, and restarts it when
+the script or the unit changed (not right after this run started it). Then
+it waits up to 30 s for `127.0.0.1:<listen_port>` to accept connections
+(`wait_port`, a read-only check that also runs on a deploy that changed
+nothing).
 
 ## Unit hardening
 
@@ -96,12 +100,13 @@ through `homeassistant_llama_cpp_base_url`; ops-control's
 `docs/VOICE_ASSIST_CLANKY_BRIDGE.md` describes that wiring, the measurements
 and the rollback.
 
-The deploy does not wait for the port: a script that fails at start still
-gives a successful deploy while systemd restarts the unit every 2 s. After a
-deploy that changed the script or the unit, check
-`systemctl status voice-session-proxy` and the journal for the
-`voice-session-proxy listening on 127.0.0.1:<port>` line.
+A script that fails at start never opens the port while systemd restarts
+the unit every 2 s, so the deploy fails at the port check; the journal
+(`journalctl -u voice-session-proxy`) shows why. The check proves only that
+the port opened once: a script that listens and fails later, or only on a
+request, still gives a successful deploy. It does not contact the gateway.
 
 Tests: `tests/test_voice_session_proxy.py` (the day rollover, the request
 rewrite, a proxied and streamed request against a local upstream, the
-loopback check of `upstream_url` and the first deploy's operations).
+loopback check of `upstream_url`, and the rollout: first deploy, converged
+rerun, restart after a script change and the failed port check).

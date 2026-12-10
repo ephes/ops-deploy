@@ -14,6 +14,8 @@ from ops_deploy.services.voice_session_proxy import VoiceSessionProxyConfig, dep
 from ops_deploy.services.voice_session_proxy.deploy import ROOT, TEMPLATE_PACKAGE
 from ops_deploy.testing import run_deploy_fake
 
+from . import fakehost
+
 SCRIPT = ROOT / "files/voice_session_proxy.py"
 HOST_DATA = {"ssh_hostname": "macmini.example.invalid", "ssh_user": "deploy"}
 HA_SYSTEM = (
@@ -158,6 +160,23 @@ def test_config_rejects_non_loopback_upstream() -> None:
         VoiceSessionProxyConfig(upstream_url="http://example.com:18789")
 
 
+UNIT = "voice-session-proxy.service"
+PORT_PROBE = "/dev/tcp/127.0.0.1/18790"
+WAIT_OP = "Deploy voice session proxy | Wait for voice-session-proxy on 127.0.0.1:18790"
+
+
+def _converged(cfg: VoiceSessionProxyConfig, *, script: str | None = None) -> dict[str, Any]:
+    """The host after a deploy of ``cfg``; ``script`` replaces the installed proxy script."""
+
+    return {
+        **fakehost.directory(str(cfg.site_path)),
+        **fakehost.directory(str(cfg.unit_path.parent)),
+        **fakehost.file(str(cfg.script_path), SCRIPT.read_text() if script is None else script),
+        **fakehost.file(str(cfg.unit_path), render(TEMPLATE_PACKAGE, "voice-session-proxy.service.j2", cfg=cfg)),
+        **fakehost.service(UNIT),
+    }
+
+
 def test_first_deploy_installs_script_and_unit_and_starts_service() -> None:
     cfg = VoiceSessionProxyConfig()
 
@@ -172,5 +191,55 @@ def test_first_deploy_installs_script_and_unit_and_starts_service() -> None:
     assert "DynamicUser=yes" in unit
     commands = run.executed_commands
     assert "systemctl daemon-reload" in commands
-    assert "systemctl enable voice-session-proxy.service" in commands
+    assert f"systemctl enable {UNIT}" in commands
+    assert f"systemctl start {UNIT}" in commands
+    # Started by this run: no restart right after the start.
+    assert f"systemctl restart {UNIT}" not in commands
+    # The port check runs last, after the service was started.
+    assert PORT_PROBE in commands[-1]
     assert Path(cfg.script_path).name == "voice_session_proxy.py"
+
+
+def test_converged_deploy_changes_nothing_and_still_checks_the_port() -> None:
+    cfg = VoiceSessionProxyConfig()
+
+    run = run_deploy_fake(deploy_voice_session_proxy, cfg, responses=_converged(cfg), host_data=HOST_DATA)
+
+    assert run.succeeded, run.error
+    assert run.uploaded_paths == []
+    assert run.mutating_changed_ops == []
+    commands = run.executed_commands
+    assert not any(command.startswith("systemctl") for command in commands)
+    assert len(commands) == 1
+    assert PORT_PROBE in commands[0]
+    assert run.op(WAIT_OP).read_only
+
+
+def test_changed_script_restarts_the_running_service_without_daemon_reload() -> None:
+    cfg = VoiceSessionProxyConfig()
+
+    run = run_deploy_fake(
+        deploy_voice_session_proxy, cfg, responses=_converged(cfg, script="# older proxy\n"), host_data=HOST_DATA
+    )
+
+    assert run.succeeded, run.error
+    assert run.uploaded_paths == [str(cfg.script_path)]
+    commands = run.executed_commands
+    assert "systemctl daemon-reload" not in commands
+    assert commands.index(f"systemctl restart {UNIT}") < next(
+        index for index, command in enumerate(commands) if PORT_PROBE in command
+    )
+
+
+def test_deploy_fails_when_the_port_never_opens() -> None:
+    cfg = VoiceSessionProxyConfig()
+    responses = {
+        "/dev/tcp/127.0.0.1/18790": {"success": False, "stderr": "port 127.0.0.1:18790 did not open"},
+        **_converged(cfg, script="# broken proxy\n"),
+    }
+
+    run = run_deploy_fake(deploy_voice_session_proxy, cfg, responses=responses, host_data=HOST_DATA)
+
+    assert not run.succeeded
+    assert f"systemctl restart {UNIT}" in run.executed_commands
+    assert [op.name for op in run.ops if not op.succeeded] == [WAIT_OP]

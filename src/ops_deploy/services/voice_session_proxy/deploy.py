@@ -9,16 +9,16 @@ header passes through.
 
 from __future__ import annotations
 
-from io import StringIO
 from pathlib import Path, PurePosixPath
 
 from pydantic import Field, field_validator
 from pyinfra.api import deploy
-from pyinfra.operations import files, systemd
-from pyinfra.operations.util import any_changed
+from pyinfra.operations import files
 
 from ops_deploy.core.config import BaseServiceConfig, ServiceName, UnixUser
 from ops_deploy.core.templates import render
+from ops_deploy.helpers.checks import wait_port
+from ops_deploy.helpers.systemd import UNIT_DIR, service_rollout, systemd_unit
 
 TEMPLATE_PACKAGE = "ops_deploy.services.voice_session_proxy"
 ROOT = Path(__file__).parent
@@ -48,7 +48,7 @@ class VoiceSessionProxyConfig(BaseServiceConfig):
 
     @property
     def unit_path(self) -> PurePosixPath:
-        return PurePosixPath("/etc/systemd/system") / f"{self.service_name}.service"
+        return UNIT_DIR / f"{self.service_name}.service"
 
 
 @deploy("Deploy voice session proxy")
@@ -68,24 +68,8 @@ def deploy_voice_session_proxy(cfg: VoiceSessionProxyConfig) -> None:
         group="root",
         mode="0644",
     )
-    unit = files.put(
-        name="Install systemd unit",
-        src=StringIO(render(TEMPLATE_PACKAGE, "voice-session-proxy.service.j2", cfg=cfg)),
-        dest=str(cfg.unit_path),
-        user="root",
-        group="root",
-        mode="0644",
-    )
-    systemd.daemon_reload(name="Reload systemd", _if=any_changed(unit))
-    systemd.service(
-        name="Enable and start service",
-        service=f"{cfg.service_name}.service",
-        running=True,
-        enabled=True,
-    )
-    systemd.service(
-        name="Restart service",
-        service=f"{cfg.service_name}.service",
-        restarted=True,
-        _if=any_changed(script, unit),
-    )
+    unit = systemd_unit(cfg.service_name, render(TEMPLATE_PACKAGE, "voice-session-proxy.service.j2", cfg=cfg))
+    service_rollout(cfg.service_name, units=[unit], restart_when=[script])
+    # A script that fails at start leaves the unit in its Restart=always loop;
+    # the port never opens and the deploy fails here instead of reporting success.
+    wait_port(cfg.listen_port, name=f"Wait for {cfg.service_name} on 127.0.0.1:{cfg.listen_port}")

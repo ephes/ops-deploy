@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- voice_session_proxy: the deploy uses `service_rollout` (daemon-reload
+  only on a unit change, no restart right after a start) and then waits for
+  the proxy's port with `wait_port`. A script that fails at start now fails
+  the deploy instead of reporting success while the unit sits in its
+  `Restart=always` loop (docs/services/voice_session_proxy.md, "Deploy
+  route"). Operation names change; the files written are unchanged.
+
 - fastdeploy: `secret_key` must be at least 32 characters from
   `A-Z a-z 0-9 . _ ~ + / = -` (base64 and URL-safe tokens); anything else is
   refused before any operation, without printing it. The key is unquoted in
