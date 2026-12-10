@@ -33,10 +33,36 @@ deploy_traefik(
 deploy_traefik_remove(TraefikRemoveConfig(confirm=True))
 ```
 
-## Traefik 3.7.19 pin (work item upgrade-traefik-3718)
+## Traefik 3.8.1 pin
 
-The default release is 3.7.19 (published 2026-11-13; default since
-2026-11-17). The work item is named after 3.7.18, which was superseded before
+The default release is 3.8.1 (published 2026-12-07; default since
+2026-12-10), a patch of the 3.8 line the owner approved on 2026-11-24 (3.8.0
+was the default from 2026-11-24). Linux archives were downloaded on
+2026-12-10 and matched the exact filenames in the official
+[checksum manifest](https://github.com/traefik/traefik/releases/download/v3.8.1/traefik_v3.8.1_checksums.txt)
+and the GitHub asset digests:
+
+| Archive | SHA-256 |
+| --- | --- |
+| linux_amd64 | `555c207423f39f74acc204f5e791b64e953959c6b9394c62a144361a259fdc40` |
+| linux_arm64 | `5415b70fb74cccd1c4dbfbcd18645a4f4915b9e7d32faed47ceab54fa7383198` |
+
+No signature or attestation asset is advertised; verification is HTTPS plus
+the published checksum. 3.8.1 fixes GHSA-h422-c34x-hh7w (entrypoint TLS
+options shared across routers), GHSA-mr26-95m4-7g93 (WASM plugin mounts
+follow symlinks) and GHSA-wggr-xpvg-397w (Kubernetes
+`crossProviderNamespaces: []`), all high. Its
+[migration notes](https://doc.traefik.io/traefik/v3.8/migrate/v3/#v381)
+(plugin mounts, unreadable `caFiles`/`rootCAs`, post-quantum
+`curvePreferences` and a warning when a TLS option sets curves without one)
+need no edit of the file-provider/Prometheus templates here, which set none of
+these. The release review against the live hosts is in ops-control's
+`docs/TRAEFIK_UPDATES.md`.
+
+## Traefik 3.7.19 pin (work item upgrade-traefik-3718, historical)
+
+The default release was 3.7.19 (published 2026-11-13; default from
+2026-11-17 until 3.8.0 on 2026-11-24). The work item is named after 3.7.18, which was superseded before
 its rollout and never became the default. Linux archives were downloaded on
 2026-11-16 and matched the exact filenames in the official
 [checksum manifest](https://github.com/traefik/traefik/releases/download/v3.7.19/traefik_v3.7.19_checksums.txt):
