@@ -104,7 +104,8 @@ if [ "$CHECK_DISK" = 1 ]; then
 import sys
 import tarfile
 
-with tarfile.open(sys.argv[1], "r|gz") as archive:
+# Random access, not "r|gz": the stream reader stops after the first gzip member.
+with tarfile.open(sys.argv[1], "r:*") as archive:
     print(sum(member.size for member in archive))
 PY
 )
@@ -146,10 +147,16 @@ if [ "$VALIDATE" = 1 ]; then
     (cd "$snapshot" && grep -vE '  \./manifest\.sha256$' manifest.sha256 | sha256sum --quiet -c -)
 fi
 
+# A present entry must be a real directory: rsync would follow a symlink out
+# of the snapshot. Only optional entries may be missing.
 for spec in "${DIRS[@]}"; do
     IFS=: read -r name _ optional <<<"$spec"
+    if [ -L "$snapshot/$name" ] || { [ -e "$snapshot/$name" ] && [ ! -d "$snapshot/$name" ]; }; then
+        echo "Directory '$name' in the backup snapshot is a symlink or not a directory" >&2
+        exit 1
+    fi
     if [ "$optional" != 1 ] && [ ! -d "$snapshot/$name" ]; then
-        echo "Required directory '$name' is missing from the backup snapshot or is not a directory" >&2
+        echo "Required directory '$name' is missing from the backup snapshot" >&2
         exit 1
     fi
 done

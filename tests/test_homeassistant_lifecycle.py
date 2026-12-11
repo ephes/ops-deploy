@@ -9,6 +9,7 @@ and rsync, as on the Linux targets.
 
 from __future__ import annotations
 
+import gzip
 import os
 import shlex
 import shutil
@@ -395,6 +396,10 @@ def preflight_archive(p: dict[str, Path], *, data: str = "directory") -> str:
         (snapshot / "data").mkdir()
     elif data == "file":
         (snapshot / "data").touch()
+    elif data == "symlink":
+        outside = p["backups"].parent / "outside"
+        outside.mkdir()
+        (snapshot / "data").symlink_to(outside)
     archive = snapshot.with_suffix(".tar.gz")
     with tarfile.open(archive, "w:gz") as tar:
         tar.add(snapshot, arcname=snapshot.name)
@@ -443,7 +448,7 @@ def test_restore_checks_each_filesystem_at_the_point_of_use(tmp_path: Path, low_
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
-@pytest.mark.parametrize("data", ["absent", "file"])
+@pytest.mark.parametrize("data", ["absent", "file", "symlink"])
 @needs_restore_bash
 def test_restore_requires_data_directory_before_service_calls(tmp_path: Path, dry_run: bool, data: str) -> None:
     p = tree(tmp_path)
@@ -452,9 +457,24 @@ def test_restore_requires_data_directory_before_service_calls(tmp_path: Path, dr
         restore_command(p, archive=archive, validate_checksums=False, dry_run=dry_run), "restore.sh", tmp_path
     )
     assert done.returncode == 1
-    assert "Required directory 'data'" in done.stderr
+    assert "irectory 'data'" in done.stderr
+    assert ("is missing" if data == "absent" else "symlink or not a directory") in done.stderr
     assert calls(tmp_path) == []
     assert not list(tmp_path.glob("site.pre-restore-*"))
+
+
+@needs_restore_bash
+def test_restore_sizes_an_archive_of_several_gzip_members(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    archive = p["backups"] / preflight_archive(p)
+    raw = gzip.decompress(archive.read_bytes())
+    # tar and gzip accept concatenated members; the size scan must too.
+    archive.write_bytes(gzip.compress(raw[:1024]) + gzip.compress(raw[1024:]))
+    done = run_script(
+        restore_command(p, archive=archive.name, validate_checksums=False, dry_run=True), "restore.sh", tmp_path
+    )
+    assert done.returncode == 0, done.stderr
+    assert "OK:" in done.stdout
 
 
 @needs_restore_bash
