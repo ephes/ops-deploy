@@ -308,6 +308,12 @@ class Side:
         return "confirmed by read-back"
 
 
+def size_delta(source, destination):
+    difference = abs(destination - source)
+    percent = difference * 100.0 / source if source else 100.0 if destination else 0.0
+    return difference, percent
+
+
 def heartbeat(iam, local_endpoint, replica_endpoint, jobs, run=None):
     run = run or Run(iam)
     local = Side(run, "local", iam.Api(local_endpoint, REGION), credentials("RUSTFS_"))
@@ -319,9 +325,7 @@ def heartbeat(iam, local_endpoint, replica_endpoint, jobs, run=None):
             queued_count, queued_bytes = local.queue(bucket)
             src_objects, src_size = local.usage(bucket)
             dst_objects, dst_size = replica.usage(bucket)
-            size_diff_bytes = abs(dst_size - src_size)
-            # An empty source with a nonempty replica is a full size mismatch.
-            size_diff_percent = size_diff_bytes * 100.0 / src_size if src_size > 0 else 100.0 if dst_size else 0.0
+            size_diff_bytes, size_diff_percent = size_delta(src_size, dst_size)
             object_delta = abs(dst_objects - src_objects)
             size_ok = size_diff_percent <= job["parity_tolerance_percent"]
             if job["parity_size_delta_tolerance_bytes"] > 0:
@@ -336,7 +340,9 @@ def heartbeat(iam, local_endpoint, replica_endpoint, jobs, run=None):
                 "heartbeat_key": job["heartbeat_key"],
                 "queued_count": queued_count,
                 "queued_bytes": queued_bytes,
-                "parity_ok": queued_count == 0 and object_delta <= job["parity_object_delta_tolerance"] and size_ok,
+                "parity_ok": not (queued_count or queued_bytes)
+                and object_delta <= job["parity_object_delta_tolerance"]
+                and size_ok,
                 "source_objects": src_objects,
                 "destination_objects": dst_objects,
                 "object_delta": object_delta,
@@ -382,39 +388,37 @@ def marker_age(path, now):
         return 0
 
 
-def evaluate(job, payload, lag_seconds, breach_seconds=0, complete=True):
-    """Level, critical reasons and warning reasons of one heartbeat.
-
-    Lag levels and the parity checks follow the MinIO replica probe, with one
-    difference: a parity breach is graded by how long it lasts. A backup
-    burst leaves a non-empty replication queue, and because the heartbeat
-    lists the source before the replica, an object that lands in between
-    shows as an object or size delta with an empty queue (2026-11-25/26:
-    1.2 GB, one heartbeat). Such a breach stays ``ok`` (its reasons in the
-    warnings) until parity has been missing for the job's
-    ``queue_warning_minutes``, is a warning from then on and critical once
-    parity has been missing for ``parity_critical_hours``, the age at which
-    the parity marker turns stale. ``breach_seconds`` is the time since the
-    last run that saw parity. ``complete`` is false when the heartbeat lacked
-    a field that proves the deltas; such a breach, and one without a named
-    cause, gets no grace.
-    """
+def evaluate(job, payload, lag_seconds, breach_seconds=0):
+    """Return level, critical and warning reasons, and whether this heartbeat proves parity."""
     warning, critical = int(job["warning_hours"] * 3600), int(job["critical_hours"] * 3600)
     level = "critical" if lag_seconds >= critical else "warning" if lag_seconds >= warning else "ok"
     reasons = ["lag_exceeds_critical_threshold"] if lag_seconds >= critical else []
     warnings = []
-    if not payload["parity_ok"]:
-        parity = []
-        if payload["object_delta"] > payload["object_delta_tolerance"]:
-            parity.append("object_delta_exceeds_tolerance")
-        size_ok = payload["size_diff_percent"] <= payload["parity_tolerance_percent"]
-        if payload["parity_size_delta_tolerance_bytes"] > 0:
-            size_ok = size_ok or payload["size_diff_bytes"] <= payload["parity_size_delta_tolerance_bytes"]
-        if not size_ok:
-            parity.append("size_delta_exceeds_tolerance")
-        causes = (["replication_queue_nonzero"] if payload["queued_count"] != 0 else []) + parity
+    if not isinstance(payload["parity_ok"], bool) or any(payload.get(name) is None for name in NUMBERS):
+        return "critical", [*reasons, "parity_evidence_incomplete"], warnings, False
+
+    causes = []
+    if payload["queued_count"] or payload["queued_bytes"]:
+        causes.append("replication_queue_nonzero")
+    if payload["object_delta"] > payload["object_delta_tolerance"]:
+        causes.append("object_delta_exceeds_tolerance")
+    size_ok = payload["size_diff_percent"] <= payload["parity_tolerance_percent"]
+    if payload["parity_size_delta_tolerance_bytes"] > 0:
+        size_ok = size_ok or payload["size_diff_bytes"] <= payload["parity_size_delta_tolerance_bytes"]
+    if not size_ok:
+        causes.append("size_delta_exceeds_tolerance")
+
+    if payload["parity_ok"]:
+        measured_size = size_delta(payload["source_size_bytes"], payload["destination_size_bytes"])
+        if (
+            causes
+            or payload["object_delta"] != abs(payload["source_objects"] - payload["destination_objects"])
+            or measured_size != (payload["size_diff_bytes"], payload["size_diff_percent"])
+        ):
+            return "critical", [*reasons, "parity_evidence_conflicts", *causes], warnings, False
+    else:
         # The same threshold as the status endpoint's parity_marker_stale.
-        if causes and complete and breach_seconds < job["parity_critical_hours"] * 3600:
+        if causes and breach_seconds < job["parity_critical_hours"] * 3600:
             warnings.extend(causes)
             # A jobs file written before queue_warning_minutes existed: its default.
             if breach_seconds >= int(job.get("queue_warning_minutes", 30) * 60) and level == "ok":
@@ -424,7 +428,7 @@ def evaluate(job, payload, lag_seconds, breach_seconds=0, complete=True):
             reasons.extend(causes)
             if not reasons:
                 reasons.append("parity_not_ok")
-    return level, reasons, warnings
+    return level, reasons, warnings, payload["parity_ok"]
 
 
 NUMBERS = {
@@ -433,11 +437,6 @@ NUMBERS = {
     "destination_size_bytes": whole, "size_diff_percent": finite, "parity_tolerance_percent": finite,
     "parity_size_delta_tolerance_bytes": whole,
 }  # fmt: skip
-# The heartbeat fields that show a queue-only breach; without them no grace.
-PARITY_FIELDS = (
-    "queued_count", "object_delta", "object_delta_tolerance", "size_diff_bytes", "size_diff_percent",
-    "parity_tolerance_percent", "parity_size_delta_tolerance_bytes",
-)  # fmt: skip
 
 
 def critical_exit():
@@ -492,19 +491,19 @@ def probe(iam, local_endpoint, state_root, jobs, run=None):
                 body = iam.parse_json(replica.get(f"/{heartbeat_bucket}/{key}"), "heartbeat object is malformed")
                 if body.get("bucket") != job["bucket"]:
                     raise iam.Refused("heartbeat object describes another bucket")
-                payload = fields(NUMBERS, body, "heartbeat field")
-            # A heartbeat without a boolean parity_ok proves nothing either.
-            complete = all(name in body for name in PARITY_FIELDS) and isinstance(body.get("parity_ok"), bool)
-            payload["parity_ok"] = body.get("parity_ok") is True
+                payload = fields({key: cast for key, cast in NUMBERS.items() if key in body}, body, "heartbeat field")
+            payload["parity_ok"] = body.get("parity_ok")
             heartbeat_epoch = int(modified.timestamp())
             now = int(datetime.now(timezone.utc).timestamp())
             lag_seconds = now - heartbeat_epoch
             # Time since the last run that saw parity; the marker exists from
             # the first run on (below), so a new job starts at zero.
-            breach_seconds = 0 if payload["parity_ok"] else marker_age(parity_marker, now)
-            level, reasons, warnings = evaluate(job, payload, lag_seconds, breach_seconds, complete)
+            breach_seconds = marker_age(parity_marker, now)
+            level, reasons, warnings, confirmed = evaluate(job, payload, lag_seconds, breach_seconds)
+            payload["parity_ok"] = confirmed
             touch(lag_marker, heartbeat_epoch)
-            if payload["parity_ok"]:
+            if confirmed:
+                breach_seconds = 0
                 touch(parity_marker, now)
             status.update(payload, lag_seconds=lag_seconds, parity_breach_seconds=breach_seconds,
                           critical_reasons=reasons, warning_reasons=warnings, level=level)  # fmt: skip

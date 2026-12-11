@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The RustFS replica probe reports incomplete or contradictory positive heartbeats
+  as critical and preserves the last confirmed parity marker until recovery.
+
 - Echoport runners using the external work mount now protect active backup,
   restore and UniFi credential directories from retention cleanup with a
   process-held lock. Re-register these runners after updating the pin.

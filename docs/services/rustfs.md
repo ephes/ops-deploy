@@ -238,6 +238,12 @@ as its library in `/usr/local/lib/rustfs-replication-monitor`), the jobs file
   tolerance, gone with the next heartbeat 15 min later); a real gap persists
   and turns critical after the hour. A breach without a named cause, or from
   a heartbeat that lacks a parity field, is critical at once.
+  A positive heartbeat must report zero queued objects and bytes. Its object
+  and size deltas must agree with the reported totals and meet the writer’s
+  tolerances. Missing measurements or a missing boolean flag yield
+  `parity_evidence_incomplete`. A conflicting positive claim yields
+  `parity_evidence_conflicts`. Both leave an existing parity marker untouched.
+  The next confirmed heartbeat refreshes it.
   `status.json` lists the deciding reasons in `critical_reasons`, the
   tolerated causes (`replication_queue_nonzero`,
   `object_delta_exceeds_tolerance`, `size_delta_exceeds_tolerance`) in
