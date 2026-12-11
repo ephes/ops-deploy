@@ -17,6 +17,9 @@
 - OS APT maintenance now treats a partial index download as a failed update.
   This stops the weekly run before the upgrade and makes the daily refresh unit report failure.
 
+- OS apt maintenance drains stdout and stderr with bounded memory. Invalid UTF-8
+  preserves the command exit code, and timed-out steps retain their diagnostics.
+
 - chesslab, fastdeploy and work_app default to CPython 3.15.3 (from 3.14).
   `python_version` takes a release (`3.15.3`) or a minor series. The new
   `helpers.python_runtime.ensure_python` installs a missing release for the

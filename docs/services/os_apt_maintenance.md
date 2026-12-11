@@ -51,6 +51,11 @@ requests no managed file change, daemon reload or restart. Disabling refresh
 stops/disables its timer and removes its units. Setting `enabled=false` skips
 host resource management while retaining the playbook's endpoint URL pre-task.
 
+Each attempted weekly step records the last 4,000 characters of stdout and stderr
+in `stdout_tail` and `stderr_tail`. Invalid UTF-8 bytes appear as replacement
+characters. A timeout records exit code 124, the elapsed time and the output
+captured up to the deadline.
+
 ## Reboot status
 
 The weekly runner compares the running release with installed kernel images
