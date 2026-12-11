@@ -85,15 +85,22 @@ def record_state(
     if not device_only:
         # Old summaries may already contain another drive's measurement.
         # A named drive's own entry is the authoritative capacity history.
-        if device_name or state.get("usage_device_path") != device_path or (
-            pool_guid and state.get("pool_guid") and state["pool_guid"] != pool_guid
-        ):
+        previous_path = state.get("usage_device_path")
+        previous_guid = state.get("usage_pool_guid")
+        all_absent = result == "skipped_absent" and not device_name
+        same_drive = previous_path == device_path or (
+            all_absent and previous_path in device_path.split(",")
+        )
+        if device_name or not same_drive or (pool_guid and previous_guid and pool_guid != previous_guid):
             for field in list(state):
                 if field.startswith("last_known_"):
                     del state[field]
+            previous_guid = None
         if device_name:
             state.update({key: value for key, value in entry.items() if key.startswith("last_known_")})
+            previous_guid = entry.get("pool_guid")
         state.pop("usage_device_path", None)
+        state.pop("usage_pool_guid", None)
         # The summary describes whichever drive made the latest attempt, so a
         # previous drive's identity must not linger next to a new result.
         if device_name:
@@ -114,7 +121,8 @@ def record_state(
             free_bytes=free_bytes,
         )
         if "last_known_size_bytes" in state:
-            state["usage_device_path"] = device_path
+            state["usage_device_path"] = previous_path if all_absent else device_path
+            state["usage_pool_guid"] = pool_guid or previous_guid
 
     _write_atomically(path, state)
     return state

@@ -50,26 +50,33 @@ def select_usb_usage(
     live_observed: bool,
 ) -> dict[str, Any]:
     """Prefer a live sample, otherwise the newest cached/durable observation."""
+    if live_observed:
+        return {field: current.get(field) for field in (*USB_USAGE_FIELDS, "usage_pool_guid")}
+
     path = durable.get("device_path")
     name = durable.get("device_name")
     devices = durable.get("devices")
     entry = devices.get(name) if isinstance(name, str) and isinstance(devices, dict) else None
     if isinstance(entry, dict) and path and entry.get("device_path") == path:
         durable = entry
-    elif not path or durable.get("usage_device_path") != path:
-        durable = {}
+        guid = entry.get("pool_guid")
+    else:
+        path = durable.get("usage_device_path")
+        if not path:
+            durable = {}
+        guid = durable.get("usage_pool_guid") or durable.get("pool_guid")
 
     present = current.get("present_device_paths")
     if present and path not in present:
         durable = {}
+        guid = None
 
-    guid = durable.get("pool_guid")
     cached_matches = bool(guid and current.get("usage_pool_guid") == guid)
     source = durable
     if cached_matches and isinstance(current.get("last_known_used_ratio"), (int, float)):
         current_epoch = current.get("last_known_observed_epoch")
         durable_epoch = durable.get("last_known_observed_epoch")
-        if live_observed or not isinstance(durable.get("last_known_used_ratio"), (int, float)) or (
+        if not isinstance(durable.get("last_known_used_ratio"), (int, float)) or (
             isinstance(current_epoch, (int, float))
             and (not isinstance(durable_epoch, (int, float)) or current_epoch > durable_epoch)
         ):
@@ -157,6 +164,7 @@ def build_usb_replication_health(
         "last_success_age_hours": last_success_age_hours,
         "protection_max_age_hours": protection_max_age_hours,
         "protection_fresh": protection_fresh,
+        "usage_pool_guid": selected_usage.get("usage_pool_guid"),
         "last_known_used_ratio": ratio,
         "last_known_size_bytes": selected_usage.get("last_known_size_bytes"),
         "last_known_alloc_bytes": selected_usage.get("last_known_alloc_bytes"),

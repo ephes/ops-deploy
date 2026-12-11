@@ -411,3 +411,59 @@ def test_old_summary_without_sample_identity_keeps_only_success(tmp_path: Path) 
     state = state_module.record_state(path, result="skipped_absent", exit_code=0, device_path="/dev/b", pool="vault")
     assert "last_known_used_ratio" not in state
     assert state["last_success_at"] == "yesterday"
+
+
+def test_all_drives_absent_preserves_attributed_capacity_and_health(tmp_path: Path) -> None:
+    path = tmp_path / "status.json"
+    state_module.record_state(
+        path,
+        result="success",
+        exit_code=0,
+        device_name="a",
+        device_path="/dev/a",
+        pool="vault",
+        pool_guid="111",
+        size_bytes=1000,
+        alloc_bytes=700,
+        free_bytes=300,
+    )
+    for _ in range(2):
+        for name in ("a", "b"):
+            state_module.record_state(
+                path,
+                result="skipped_absent",
+                exit_code=0,
+                device_name=name,
+                device_path=f"/dev/{name}",
+                pool="vault",
+                device_only=True,
+            )
+        state = state_module.record_state(
+            path, result="skipped_absent", exit_code=0, device_path="/dev/a,/dev/b", pool="vault"
+        )
+        assert state["device_path"] == "/dev/a,/dev/b"
+        assert state["usage_device_path"] == "/dev/a"
+        usage = health_module.select_usb_usage({}, state, live_observed=False)
+        health = health_module.build_usb_replication_health(
+            enabled=True,
+            device_present=False,
+            unit_ok=True,
+            state=state,
+            state_error=None,
+            selected_usage=usage,
+            warning_ratio=0.9,
+            critical_ratio=0.95,
+            protection_max_age_hours=0,
+            now_epoch=0,
+        )
+        assert health["ok"] is True
+        assert health["last_known_used_ratio"] == 0.7
+        assert health["usage_pool_guid"] == "111"
+
+
+@pytest.mark.parametrize("old_state", [{}, {"device_name": "a", "pool_guid": "111"}])
+def test_live_capacity_identifies_imported_pool_before_writer_finishes(old_state: dict[str, str]) -> None:
+    current = {"usage_pool_guid": "222", "last_known_used_ratio": 0.6}
+    selected = health_module.select_usb_usage(current, old_state, live_observed=True)
+    assert selected["last_known_used_ratio"] == 0.6
+    assert selected["usage_pool_guid"] == "222"

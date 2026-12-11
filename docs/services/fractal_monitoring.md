@@ -128,7 +128,9 @@ recorded success, `null` when USB is disabled, no names are set or the max age
 is `0`. It never changes `usb_replication.ok`, its `issues` or
 `summary.overall_ok`; a consumer adds its own rule (ops-control: a warning).
 
-The replication summary uses the drive's own recorded capacity. The exporter
+The replication summary records the attempt's drive. A live capacity measurement
+identifies its imported pool separately in `usb_replication.usage_pool_guid`.
+When all drives are away, the last identified capacity remains available. The exporter
 can reuse a live observation after export when its measured pool GUID matches
 the drive's recorded GUID. With legacy state or an unlabelled cache, capacity
 may remain unknown until the next measurement. An absent attempt preserves the
