@@ -556,8 +556,43 @@ def test_rollback_leaves_the_state_of_a_unit_that_refused_to_stop(tmp_path: Path
     safety = tmp_path / f"site.pre-restore-{LATER}"
     assert (safety / "config" / "configuration.yaml").read_text() == "name: original\n"
     assert (tmp_path / f"{safety.name}.extra").is_dir()
-    # The independent steps still ran.
-    assert "systemctl start homeassistant" in calls(tmp_path)
+    # The independent steps still ran: the starts follow the rollback's refused stop.
+    log = calls(tmp_path)
+    rollback = len(log) - 1 - log[::-1].index("systemctl stop homeassistant")
+    starts = [line for line in log[rollback:] if line.startswith("systemctl start ")]
+    assert starts == ["systemctl start otbr-agent", "systemctl start matter-server", "systemctl start homeassistant"]
+
+
+@pytest.mark.parametrize("held", ["otbr-agent", "matter-server"])
+def test_rollback_skips_the_site_while_an_auxiliary_unit_runs(tmp_path: Path, held: str) -> None:
+    p = tree(tmp_path)
+    snapshot = tmp_path / "snapshot"
+    make_site(snapshot, "archived-from-backup")
+    (snapshot / "metadata.yml").write_text("timestamp: backup\nhost: macmini\nconfig_path: config\ndata_path: data\n")
+    p["backups"].mkdir()
+    with tarfile.open(p["backups"] / "snapshot.tar.gz", "w:gz") as archive:
+        archive.add(snapshot, arcname="snapshot")
+
+    done = run_script(
+        restore_command(
+            p,
+            archive="snapshot.tar.gz",
+            validate_checksums=False,
+            verify_http=True,
+            health_forwarded_for="",
+            health_retries=0,
+        ),
+        "restore.sh",
+        tmp_path,
+        LOAD_STATE="loaded",
+        HTTP_STATUS="503",
+        FAIL_ROLLBACK_STOP=held,
+    )
+
+    assert done.returncode == 1
+    assert f"Rollback incomplete: stop {held}" in done.stderr
+    assert f"Rollback incomplete: restore {p['site']} skipped" in done.stderr
+    assert (p["site"] / "config" / "configuration.yaml").read_text() == "name: archived-from-backup\n"
 
 
 @needs_gnu

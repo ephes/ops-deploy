@@ -226,8 +226,9 @@ rollback() {
     fi
     # --checksum: a file the restore or a writer changed can keep its size and
     # mtime, which rsync's quick check would take for unchanged.
-    if [ "$service_held" = 1 ] || [ "$matter_held" = 1 ]; then
-        # The Matter server's storage defaults to a directory inside the site.
+    if [ "$service_held" = 1 ] || [ "$matter_held" = 1 ] || [ "$otbr_held" = 1 ]; then
+        # The Matter storage defaults to a directory inside the site, and the
+        # Thread state may lie below it too: no site-wide copy while any runs.
         rollback_failed "restore $SITE skipped while a service using it may still run"
     elif [ -d "$safety" ]; then
         ensure_dir "$OWNER" "$GROUP" 0750 "$SITE" && rsync -a --checksum --delete "$safety/" "$SITE/" || rollback_failed "restore $SITE"
