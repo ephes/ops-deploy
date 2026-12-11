@@ -161,7 +161,7 @@ validate() {
             echo "Checksum manifest manifest.sha256 missing from snapshot." >&2
             return 1
         fi
-        (cd "$snapshot" && grep -vE '^[0-9a-f]{64}  \./manifest\.sha256$' manifest.sha256 | sha256sum --quiet -c -)
+        (cd "$snapshot" && grep -avE '^[0-9a-f]{64}  \./manifest\.sha256$' manifest.sha256 | sha256sum --quiet -c -)
     fi
     plan=()
     external=0

@@ -297,6 +297,8 @@ def run_script(command: str, body: str, tmp_path: Path, **env: str) -> subproces
         ["bash", "-c", head + STUBS + sep + tail],
         capture_output=True,
         text=True,
+        # A test file name may be invalid UTF-8 and appear in an error message.
+        errors="surrogateescape",
         env={"PATH": os.environ["PATH"], "LOG": str(tmp_path / "calls.log"), "ACTIVE": "active", **env},
     )
 
@@ -926,20 +928,23 @@ def test_restore_dry_run_validates_and_changes_nothing(tmp_path: Path) -> None:
     assert list(p["staging"].iterdir()) == []
 
 
+# "odd  .": its manifest line ends in "  ./manifest.sha256" like the root entry the
+# restore skips. "bad\xff": invalid UTF-8, which GNU grep treats as binary in a UTF-8 locale.
 @needs_gnu
-def test_restore_checks_a_nested_manifest_whose_path_ends_like_the_root_entry(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["odd  .", os.fsdecode(b"bad\xff")])
+def test_restore_checks_every_nested_manifest_entry(tmp_path: Path, name: str) -> None:
     p = tree(tmp_path)
-    # Its manifest line ends in "  ./manifest.sha256" like the root entry the restore skips.
-    nested = p["site"] / "data" / "odd  ." / "manifest.sha256"
+    nested = p["site"] / "data" / name / "manifest.sha256"
     nested.parent.mkdir()
     nested.write_text("original\n")
     directory = take_backup(p, tmp_path)
-    assert "  ./data/odd  ./manifest.sha256\n" in (directory / "manifest.sha256").read_text()
+    record = b"  ./data/" + os.fsencode(name) + b"/manifest.sha256\n"
+    assert record in (directory / "manifest.sha256").read_bytes()
 
-    (directory / "data" / "odd  ." / "manifest.sha256").write_text("tampered\n")
+    (directory / "data" / name / "manifest.sha256").write_text("tampered\n")
     (p["backups"] / f"manual-{STAMP}.tar.gz").unlink()
     subprocess.run(["tar", "-C", str(p["backups"]), "-czf", f"{directory}.tar.gz", directory.name], check=True)
-    done = run_script(restore_command(p), "restore.sh", tmp_path)
+    done = run_script(restore_command(p), "restore.sh", tmp_path, LC_ALL="C.UTF-8")
     assert done.returncode == 1
     assert calls(tmp_path) == []
 

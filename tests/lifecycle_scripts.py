@@ -103,6 +103,8 @@ def run_script(
         ["bash", "-c", head + STUBS + stubs + sep + tail],
         capture_output=True,
         text=True,
+        # A test file name may be invalid UTF-8 and appear in an error message.
+        errors="surrogateescape",
         input=stdin,
         # COPYFILE_DISABLE: macOS tar would add AppleDouble ``._`` entries.
         env={"PATH": os.environ["PATH"], "LOG": str(tmp_path / "calls.log"), "COPYFILE_DISABLE": "1", **env},

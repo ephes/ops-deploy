@@ -144,7 +144,7 @@ if [ "$VALIDATE" = 1 ]; then
         echo "manifest.sha256 is missing from $snapshot" >&2
         exit 1
     fi
-    (cd "$snapshot" && grep -vE '^[0-9a-f]{64}  \./manifest\.sha256$' manifest.sha256 | sha256sum --quiet -c -)
+    (cd "$snapshot" && grep -avE '^[0-9a-f]{64}  \./manifest\.sha256$' manifest.sha256 | sha256sum --quiet -c -)
 fi
 
 # A present entry must be a real directory: rsync would follow a symlink out
