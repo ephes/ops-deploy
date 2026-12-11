@@ -96,6 +96,7 @@ def stubs(
         "systemctl": 'echo "$*" >> "${0%/*}/../systemctl.log"\n',
         "chown": "exit 0\n",
         "stat": "echo stub\n",
+        "runuser": '[ "$1 $2 $3" = "-u stub --" ] || exit 1; shift 3; TMPDIR="${0%/*}/.." exec "$@"\n',
     }
     if integrity_output is not None or failing_backups or failing_from:
         counter = tmp_path / "backup-calls"

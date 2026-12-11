@@ -123,7 +123,7 @@ class HomelabBackupConfig(_Site, SnapshotRetention):
     include_traefik: StrictBool = True
     rsync_use_delete: StrictBool = True
     git_check_enabled: StrictBool = True
-    # True: stop homelab and copy the file; otherwise ``sqlite3 .backup``
+    # True: stop homelab before the SQLite snapshot; otherwise ``sqlite3 .backup``
     # (falling back to the offline copy when every attempt fails).
     force_stop: StrictBool = False
     sqlite_retries: int = Field(default=3, ge=0)

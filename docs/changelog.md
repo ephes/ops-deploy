@@ -18,6 +18,11 @@
   Each run claims its snapshot directory atomically, so a second run with the
   same timestamp stops before writing into it.
 
+- Nyxmon and Homelab SQLite backups include committed WAL data and verify the
+  snapshot in both online and offline mode. A failed Homelab restart aborts
+  the backup before archiving. The Homelab backup needs `sqlite3` and
+  `runuser` on the host and checks for them before it stops the service.
+
 - qBittorrent preferences retain their configured scalar types, including
   integer 0 and 1. Probe and apply now flag unexpected types. Only
   `save_path` and `temp_path` tolerate trailing slashes.

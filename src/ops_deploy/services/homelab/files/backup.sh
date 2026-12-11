@@ -9,11 +9,20 @@ restrict_archives "$ROOT" 0600
 # timestamp stops here instead of writing into this run's snapshot.
 mkdir -m 0700 "$DIR"
 ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$DIR"
-for sub in database static media cache configs env; do ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$DIR/$sub"; done
+# The database directory stays root's own until the snapshot is written and verified.
+mkdir -m 0700 "$DIR/database"
+for sub in static media cache configs env; do ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$DIR/$sub"; done
 
 target="$DIR/database/$(basename "$DB")"
 mode=missing
 if [ -e "$DB" ]; then
+    # Both snapshot modes need these; fail before homelab is stopped.
+    for tool in sqlite3 runuser; do
+        if ! command -v "$tool" >/dev/null; then
+            echo "homelab_backup: $tool is required on the target for the SQLite snapshot" >&2
+            exit 1
+        fi
+    done
     mode=hot
     if [ "$FORCE_STOP" = 1 ]; then
         mode=offline
@@ -21,7 +30,7 @@ if [ -e "$DB" ]; then
         # The role's retried `sqlite3 .backup`; when every attempt fails, the offline copy.
         hot=0
         for ((attempt = 1; attempt <= SQLITE_ATTEMPTS; attempt++)); do
-            if sqlite3 "$DB" ".timeout 30000" ".backup '$target'"; then
+            if verified_sqlite_backup "$DB" "$target" 30000; then
                 hot=1
                 break
             fi
@@ -34,13 +43,17 @@ if [ -e "$DB" ]; then
     fi
     if [ "$mode" = offline ]; then
         # The role's block/always: homelab is started again whatever the copy did.
-        trap 'systemctl start "$SERVICE" || true' EXIT
+        restart_service() {
+            systemctl start "$SERVICE" || { echo "homelab_backup: failed to restart $SERVICE" >&2; return 1; }
+        }
+        trap restart_service EXIT
         systemctl stop "$SERVICE"
-        cp "$DB" "$target"
-        systemctl start "$SERVICE" || true
+        verified_sqlite_backup "$DB" "$target" 30000
         trap - EXIT
+        restart_service
     fi
 fi
+ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$DIR/database"
 
 delete=()
 [ "$DELETE" = 1 ] && delete=(--delete)

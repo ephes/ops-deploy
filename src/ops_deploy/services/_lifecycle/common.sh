@@ -134,3 +134,37 @@ pgpass_line() {
     escaped=${escaped//:/"$bs":}
     printf '*:*:*:*:%s\n' "$escaped"
 }
+
+# One attempt in a database directory reserved by this snapshot. Discard all
+# SQLite output from a failed attempt before retrying or going offline.
+verified_sqlite_backup() {
+    local source=$1 target=$2 timeout=$3 check=""
+    # The reader can create WAL sidecars. Keep it under the database owner's
+    # identity and stream the completed copy into the protected backup tree.
+    local owner
+    owner=$(stat -Lc %U -- "$source") || return 1
+    if (umask 077; TMPDIR=/var/tmp runuser -u "$owner" -- bash -c '
+            set -eu
+            work=$(mktemp -d "${TMPDIR:-/var/tmp}/sqlite-backup.XXXXXXXX")
+            cleanup() { rm -rf -- "$work"; }
+            trap cleanup EXIT
+            # mode=rw never creates a missing source. Keep the path byte for byte,
+            # with one leading slash (two would start a URI authority), and
+            # escape the URI delimiters.
+            src=$1
+            while [[ $src == //* ]]; do src=${src#/}; done
+            src=${src//%/%25}
+            src=${src//\?/%3f}
+            src=${src//#/%23}
+            cd "$work"
+            sqlite3 -init /dev/null "file:$src?mode=rw" ".timeout $2" ".dbconfig no_ckpt_on_close on" \
+                "PRAGMA query_only=ON;" ".backup snapshot" >&2
+            cat snapshot
+        ' bash "$source" "$timeout" >"$target") &&
+        [ -s "$target" ] && check=$(sqlite3 "$target" 'PRAGMA integrity_check;') && [ "$check" = ok ]; then
+        return 0
+    fi
+    echo "SQLite snapshot of $source failed${check:+ (integrity check: ${check:0:200})}" >&2
+    rm -f -- "$target" "$target-wal" "$target-shm" "$target-journal" || exit 1
+    return 1
+}

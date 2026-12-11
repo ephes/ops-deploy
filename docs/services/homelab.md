@@ -254,9 +254,16 @@ site's git commit (`unknown` without a repository), then one host script
 creates `/opt/backups/homelab/<prefix>-<timestamp>/` with `database`,
 `static`, `media`, `cache`, `configs` and `env` (`root:root 0700`),
 restricts older archives in the root to `0600`, and copies the database with
-`sqlite3 .backup` (4 attempts, 2 s apart). When every attempt fails, or with
-`force_stop`, it stops `homelab`, copies the file and starts `homelab` again
-whatever the copy did. It then copies static and media (cache only with
+`sqlite3 .backup` (4 attempts, 2 s apart). `sqlite3` and `runuser` must be
+installed; without them the backup fails before homelab is stopped. The
+`database` directory stays `root:root 0700` until the snapshot is verified.
+When every attempt fails, or with
+`force_stop`, it stops `homelab`, takes a fresh SQLite snapshot and attempts to restart
+`homelab` even if the copy failed. The database owner creates a private snapshot in `/var/tmp` (allow space
+for one database copy) before it is copied into the backup tree.
+Both modes include committed WAL data and
+require `PRAGMA integrity_check` on the copy to return exactly `ok`. A failed
+restart fails the backup before archiving. It then copies static and media (cache only with
 `include_cache`) with `rsync -a --delete`, `.env`, the unit and the Traefik
 route (`0600`), writes the role's `metadata.yml` (`sqlite_mode` `hot`,
 `offline` or `missing`) and `manifest.sha256`, packs `<dir>.tar.gz`

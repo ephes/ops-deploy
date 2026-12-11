@@ -53,7 +53,7 @@ Url = Annotated[str, Field(pattern=r"^https?://[A-Za-z0-9.:/_-]+$")]
 UNITS = ("/etc/systemd/system/nyxmon.service", "/etc/systemd/system/nyxmon-monitor.service")
 STOP_ORDER = ("nyxmon-monitor.service", "nyxmon.service")
 START_ORDER = ("nyxmon.service", "nyxmon-monitor.service")
-# ``use_sqlite_backup``: ``sqlite3 .timeout`` per attempt, attempts, seconds between them (``files/backup.sh``).
+# Busy timeout for every snapshot, plus attempt count and delay when retries are enabled.
 SQLITE_BACKUP_SETTINGS = {"SQLITE_TIMEOUT_MS": "30000", "SQLITE_ATTEMPTS": "3", "SQLITE_RETRY_DELAY": "5"}
 
 
@@ -65,8 +65,7 @@ class NyxmonBackupConfig(SnapshotRetention):
     site_path: AbsolutePath = "/home/nyxmon/site"
     logs_path: AbsolutePath = "/home/nyxmon/logs"
     stop_services: bool = True
-    # Off: the database file is copied (the role's default); on: ``sqlite3 .backup``
-    # (waits for a writer's lock, three attempts, the copy must pass its integrity check).
+    # Enable retries for the verified SQLite snapshot (one attempt by default).
     use_sqlite_backup: bool = False
     include_logs: bool = True
     include_cache: bool = False

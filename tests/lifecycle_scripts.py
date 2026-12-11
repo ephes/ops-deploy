@@ -11,8 +11,11 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import tarfile
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -26,6 +29,9 @@ def _gnu() -> bool:
 
 
 needs_gnu = pytest.mark.skipif(not _gnu(), reason="needs GNU find, rsync and sqlite3, as on the Linux targets")
+
+needs_sqlite = pytest.mark.skipif(shutil.which("sqlite3") is None, reason="needs the sqlite3 CLI")
+needs_rsync = pytest.mark.skipif(shutil.which("rsync") is None, reason="needs rsync")
 
 # Root-only helpers and service commands, recorded in $LOG.
 STUBS = r"""
@@ -51,6 +57,20 @@ curl() {
 }
 runuser() { printf 'runuser %s\n' "$*" >>"$LOG"; shift 3; [ -z "${RUNUSER_FAILS:-}" ] || return 1; }
 ROUTE_GUARD=(true)
+"""
+
+
+# Run the SQLite reader as this test user and record the requested identity.
+SQLITE_READER = r"""
+stat() { if [[ "$1 $2" == '-Lc %U' ]]; then echo dbowner; else command stat "$@"; fi; }
+runuser() {
+    [[ "$1 $2 $3" == '-u dbowner --' ]] || return 1
+    printf '%s\n' "$2" >>"${LOG}.sqlite-user"
+    shift 3
+    export TMPDIR="${LOG%/*}"
+    if declare -F sqlite3 >/dev/null; then export -f sqlite3; fi
+    "$@"
+}
 """
 
 
@@ -132,6 +152,29 @@ tar() {
     assert collision.returncode != 0
     assert archive.read_bytes() == original
     assert set(root.iterdir()) == {old, directory, archive}
+
+
+@contextmanager
+def committed_wal(db: Path) -> Iterator[None]:
+    """Keep the last commit in the WAL until the backup finishes."""
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        conn.execute("CREATE TABLE backup_probe(value TEXT)")
+        conn.commit()
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        conn.execute("INSERT INTO backup_probe VALUES ('last commit')")
+        conn.commit()
+        yield
+
+
+def assert_archived_commit(directory: Path, tmp_path: Path) -> None:
+    with tarfile.open(directory.with_suffix(".tar.gz")) as archive:
+        member = archive.extractfile(f"{directory.name}/database/db.sqlite3")
+        assert member is not None
+        db = tmp_path / "archived.sqlite3"
+        db.write_bytes(member.read())
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT value FROM backup_probe").fetchall() == [("last commit",)]
 
 
 def repack(directory: Path) -> Path:

@@ -21,7 +21,19 @@ from ops_deploy.services.homelab import (
 )
 from ops_deploy.services.homelab.backup_restore import FILES, backup_metadata
 from ops_deploy.testing import FakeRun, run_deploy_fake
-from tests.lifecycle_scripts import assignments, calls, check_archive_publication, needs_gnu, repack, run_script
+from tests.lifecycle_scripts import (
+    SQLITE_READER,
+    assert_archived_commit,
+    assignments,
+    calls,
+    check_archive_publication,
+    committed_wal,
+    needs_gnu,
+    needs_rsync,
+    needs_sqlite,
+    repack,
+    run_script,
+)
 
 STAMP = "20261104T120000"
 LATER = "20261104T130000"
@@ -207,7 +219,7 @@ def take_backup(p: dict[str, Path], tmp_path: Path, *, stubs: str = "", stamp: s
         responses={"date +%Y%m%dT%H%M%S": [stamp], f"test -e {cfg.site_path} &&": ["yes"]},
     )
     assert result.succeeded, result.error
-    done = run_script(result.executed_commands[0], FILES / "backup.sh", tmp_path, stubs=stubs)
+    done = run_script(result.executed_commands[0], FILES / "backup.sh", tmp_path, stubs=SQLITE_READER + stubs)
     assert done.returncode == 0, done.stderr
     if cfg.create_archive:
         subprocess.run(
@@ -406,16 +418,23 @@ def test_restore_script_reloads_after_a_changed_unit_and_route_and_deletes_the_c
     assert not list(tmp_path.glob("site.pre-restore-*"))
 
 
-@needs_gnu
+@needs_sqlite
+@needs_rsync
 def test_backup_script_falls_back_to_the_offline_copy_when_every_hot_attempt_fails(tmp_path: Path) -> None:
     p = tree(tmp_path)
     failing = r"""
-sqlite3() { case "$*" in *.backup*) printf 'sqlite3 backup\n' >>"$LOG"; return 1 ;; esac; command sqlite3 "$@"; }
+sqlite3() {
+    if [[ "$*" == *.backup* ]] && ! [[ -e "$LOG" && "$(tail -1 "$LOG")" == 'systemctl stop homelab' ]]; then
+        printf 'sqlite3 backup\n' >>"$LOG"
+        return 1
+    fi
+    command sqlite3 "$@"
+}
 sleep() { :; }
 """
-
-    directory = take_backup(p, tmp_path, stubs=failing)
-
+    with committed_wal(p["site"] / "db.sqlite3"):
+        directory = take_backup(p, tmp_path, stubs=failing, manifest_enabled=False)
+    assert_archived_commit(directory, tmp_path)
     assert yaml.safe_load((directory / "metadata.yml").read_text())["sqlite_mode"] == "offline"
     log = calls(tmp_path)
     assert log == ["sqlite3 backup"] * 4 + ["systemctl stop homelab", "systemctl start homelab"]
@@ -498,19 +517,30 @@ def test_restore_script_a_failed_stop_changes_nothing(tmp_path: Path) -> None:
     assert not list(tmp_path.glob("site.pre-restore-*"))
 
 
-@needs_gnu
-def test_backup_script_a_failed_offline_copy_still_starts_homelab(tmp_path: Path) -> None:
+@needs_sqlite
+@pytest.mark.parametrize("failure", ["integrity", "restart"])
+def test_failed_offline_backup_attempts_restart_and_stops_before_archiving(tmp_path: Path, failure: str) -> None:
     p = tree(tmp_path)
     cfg = HomelabBackupConfig(
         host_name="macmini", root=str(p["backups"]), fetch_local=False, force_stop=True, **site_settings(p)
     )
     result = backup(cfg)
     assert result.succeeded, result.error
-
-    done = run_script(result.executed_commands[0], FILES / "backup.sh", tmp_path, stubs="cp() { return 1; }\n")
+    stub = (
+        'sqlite3() { if [[ "$*" == *integrity_check* ]]; then echo corrupt; else command sqlite3 "$@"; fi; }'
+        if failure == "integrity"
+        else 'systemctl() { echo "systemctl $*" >>"$LOG"; [ "$1" != start ]; }'
+    )
+    done = run_script(result.executed_commands[0], FILES / "backup.sh", tmp_path, stubs=SQLITE_READER + stub + "\n")
 
     assert done.returncode != 0
     assert calls(tmp_path) == ["systemctl stop homelab", "systemctl start homelab"]
+    assert not list(p["backups"].glob("*.tar.gz"))
+    if failure == "integrity":
+        assert "integrity check: corrupt" in done.stderr
+        assert not list(p["backups"].glob("*/database/*"))
+    else:
+        assert "failed to restart homelab" in done.stderr
 
 
 @pytest.mark.parametrize(

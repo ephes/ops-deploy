@@ -209,12 +209,13 @@ database, `staticfiles` (when `include_static` is set) or the logs (when
 `include_logs` is set) are missing. It installs `sqlite3`, then stops
 `nyxmon-monitor` and `nyxmon` and copies the database and the media, static,
 cache and log directories, the config files, units and Traefik route into
-`/opt/backups/nyxmon/<prefix>-<timestamp>/`. With `use_sqlite_backup` the
-database is copied with `sqlite3 .backup` as ops-library's SQLite runners
-(2.53.0) do it: `.timeout 30000` first (a committing writer is waited for
-instead of failing with "database is locked"), up to 3 attempts 5 s apart,
-and the copy counts only when `PRAGMA integrity_check` prints exactly `ok`;
-otherwise the copy is removed and the backup fails. Everything there is
+`/opt/backups/nyxmon/<prefix>-<timestamp>/`. SQLite enables `query_only` on the source and uses
+`.backup` whether services stop or keep running, including committed WAL data.
+The database owner creates a private snapshot in `/var/tmp` (allow space
+for one database copy) before it is copied into the backup tree.
+Each attempt waits up to 30 seconds for a lock and requires `PRAGMA integrity_check`
+on the copy to return exactly `ok`. With `use_sqlite_backup` enabled, a failed
+attempt is retried up to twice, 5 seconds apart. Everything there is
 `root:root 0700/0600`, as are the parent directories it creates. Whatever the
 copy does, the services are started again (the role's `always`). Then the
 backup writes the role's `metadata.yml` (`to_nice_yaml`) and

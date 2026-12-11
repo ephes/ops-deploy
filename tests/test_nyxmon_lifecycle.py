@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import os
 import shlex
+import sqlite3
 import stat
 import subprocess
 import tarfile
+from contextlib import closing, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -22,8 +24,16 @@ from ops_deploy.services.nyxmon import (
     deploy_nyxmon_remove,
     deploy_nyxmon_restore,
 )
+from ops_deploy.services.nyxmon.lifecycle import FILES
 from ops_deploy.testing import FakeRun, run_deploy_fake
-from tests.lifecycle_scripts import check_archive_publication
+from tests.lifecycle_scripts import (
+    SQLITE_READER,
+    assert_archived_commit,
+    check_archive_publication,
+    committed_wal,
+    needs_sqlite,
+    run_script,
+)
 
 STAMP = "20261014T120000"
 SITE = "/home/nyxmon/site"
@@ -92,6 +102,128 @@ def test_backup_copies_state_writes_metadata_and_fetches(tmp_path: Path) -> None
     }
     assert "nyxmon backup | Fetch the backup archive" in result.changed_ops
     assert local.stat().st_mode & 0o777 == 0o700
+
+
+@needs_sqlite
+@pytest.mark.parametrize(
+    ("stop", "close_writer", "spelling"),
+    [(False, False, ""), (True, False, ""), (True, True, ""), (False, False, "/")],
+)
+def test_backup_archives_the_last_committed_wal_value(
+    tmp_path: Path, stop: bool, close_writer: bool, spelling: str
+) -> None:
+    site = tmp_path / "site"
+    site.mkdir()
+    # "//path" is a valid Linux path; SQLite must not read it as a URI authority.
+    spelled = spelling + str(site)
+    cfg = NyxmonBackupConfig(
+        host_name="m",
+        site_path=spelled,
+        root=str(tmp_path / "backups"),
+        stop_services=stop,
+        fetch_local=False,
+        include_static=False,
+        include_logs=False,
+        generate_checksums=False,
+    )
+    responses = {f"test -e {spelled}{suffix} &&": ["yes"] for suffix in ("", "/.env", "/db.sqlite3")}
+    result = backup(cfg, deployed(**responses))
+    assert result.succeeded, result.error
+    command = next(c for c in result.executed_commands if "STOP_ORDER=" in c)
+    pack = next(c for c in result.executed_commands if "tar -czf" in c)
+    db = site / "db.sqlite3"
+    writer = committed_wal(db)
+    if close_writer:
+        with writer:
+            pass
+        assert not Path(f"{db}-wal").exists()
+        assert not Path(f"{db}-shm").exists()
+    with nullcontext() if close_writer else writer:
+        original = db.read_bytes()
+        done = run_script(command, FILES / "backup.sh", tmp_path, stubs=SQLITE_READER)
+        assert done.returncode == 0, done.stderr
+        assert (tmp_path / "calls.log.sqlite-user").read_text().splitlines() == ["dbowner"]
+        assert db.read_bytes() == original
+        subprocess.run(["bash", "-c", pack], check=True)
+    if close_writer:
+        with closing(sqlite3.connect(db)) as restarted:
+            restarted.execute("INSERT INTO backup_probe VALUES ('after restart')")
+            restarted.commit()
+    assert_archived_commit(Path(cfg.root) / f"manual-{STAMP}", tmp_path)
+
+
+@needs_sqlite
+def test_backup_never_recreates_a_source_that_vanished(tmp_path: Path) -> None:
+    site = tmp_path / "site"
+    site.mkdir()
+    cfg = NyxmonBackupConfig(
+        host_name="m",
+        site_path=str(site),
+        root=str(tmp_path / "backups"),
+        stop_services=False,
+        fetch_local=False,
+        include_static=False,
+        include_logs=False,
+        generate_checksums=False,
+    )
+    responses = {f"test -e {site}{suffix} &&": ["yes"] for suffix in ("", "/.env", "/db.sqlite3")}
+    result = backup(cfg, deployed(**responses))
+    assert result.succeeded, result.error
+    command = next(c for c in result.executed_commands if "STOP_ORDER=" in c)
+    db = site / "db.sqlite3"
+    with committed_wal(db):
+        pass
+    # The source goes away after the existence checks, right before SQLite opens it.
+    vanish = r"""
+sqlite3() {
+    if [[ "$*" == *".backup snapshot"* ]]; then
+        local path=${3#file:}
+        path=${path%%\?mode=rw}
+        path=${path//%3f/?}; path=${path//%23/#}; path=${path//%25/%}
+        rm -f -- "$path"
+    fi
+    command sqlite3 "$@"
+}
+"""
+    done = run_script(command, FILES / "backup.sh", tmp_path, stubs=SQLITE_READER + vanish)
+    assert done.returncode != 0
+    assert not db.exists()
+    assert not list((Path(cfg.root) / f"manual-{STAMP}" / "database").iterdir())
+
+
+@needs_sqlite
+def test_backup_opens_the_source_name_byte_for_byte(tmp_path: Path) -> None:
+    site = tmp_path / "site"
+    site.mkdir()
+    cfg = NyxmonBackupConfig(
+        host_name="m",
+        site_path=str(site),
+        root=str(tmp_path / "backups"),
+        stop_services=False,
+        fetch_local=False,
+        include_static=False,
+        include_logs=False,
+        generate_checksums=False,
+    )
+    responses = {f"test -e {site}{suffix} &&": ["yes"] for suffix in ("", "/.env", "/db.sqlite3")}
+    result = backup(cfg, deployed(**responses))
+    assert result.succeeded, result.error
+    command = next(c for c in result.executed_commands if "STOP_ORDER=" in c)
+    pack = next(c for c in result.executed_commands if "tar -czf" in c)
+    # The database is a link to a name ending in a newline; a decoy has the trimmed name.
+    real = site / "real\n"
+    with committed_wal(real):
+        pass
+    with closing(sqlite3.connect(site / "real")) as decoy:
+        decoy.execute("CREATE TABLE decoy (v TEXT)")
+        decoy.commit()
+    (site / "db.sqlite3").symlink_to(real.name)
+
+    done = run_script(command, FILES / "backup.sh", tmp_path, stubs=SQLITE_READER)
+
+    assert done.returncode == 0, done.stderr
+    subprocess.run(["bash", "-c", pack], check=True)
+    assert_archived_commit(Path(cfg.root) / f"manual-{STAMP}", tmp_path)
 
 
 def test_backup_metadata_is_the_role_yaml() -> None:
