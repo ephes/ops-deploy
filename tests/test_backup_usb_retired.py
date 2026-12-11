@@ -112,11 +112,32 @@ def test_retired_targets_are_destroyed_after_the_import_and_before_any_sync() ->
 BASH = shutil.which("bash")
 
 ZPOOL = """#!/bin/sh
-# The pool is already imported from the drive under test.
+echo "zpool $*" >> "$FAKE_LOG"
 case "$*" in
-  "list -H -o name") echo vault ;;
-  "list -v -H -P vault") printf 'vault\\t%s\\n' "$FAKE_DEVICE" ;;
-  "get -H -o value guid vault") echo 42 ;;
+  "list -H -o name")
+    if [ -e "$FAKE_DEVICE.synced" ]; then
+      case "$FAKE_FINISH" in
+        absent) exit 0 ;;
+        list-error) echo vault; exit 7 ;;
+      esac
+    elif [ -n "$FAKE_NEEDS_IMPORT" ]; then
+      exit 0
+    fi
+    echo vault ;;
+  "list -v -H -P vault")
+    device=$FAKE_DEVICE
+    if [ -e "$FAKE_DEVICE.synced" ]; then
+      case "$FAKE_FINISH" in
+        vdev-error) printf 'vault\\t%s\\n' "$device"; exit 7 ;;
+        empty-vdevs) exit 0 ;;
+        partition) device="$FAKE_DEVICE.part"; touch "$device" ;;
+        foreign) device="$FAKE_DEVICE.other"; touch "$device" ;;
+      esac
+    fi
+    printf 'vault\\t%s\\n' "$device" ;;
+  "get -H -o value guid vault")
+    if [ -e "$FAKE_DEVICE.synced" ] && [ "$FAKE_FINISH" = guid-change ]; then echo 99; else echo 42; fi ;;
+  "export vault") exit "${FAKE_EXPORT_RC:-0}" ;;
   "list -Hp -o size,alloc,free vault") printf '100\\t10\\t90\\n' ;;
   *) ;;
 esac
@@ -139,7 +160,9 @@ esac
 exit 0
 """
 SYNCOID = """#!/bin/sh
+touch "$FAKE_DEVICE.synced"
 echo "syncoid $*" >> "$FAKE_LOG"
+exit "${FAKE_SYNC_RC:-0}"
 """
 LOGGER = """#!/bin/sh
 shift 2
@@ -150,17 +173,19 @@ echo "state $*" >> "$FAKE_LOG"
 """
 
 
-def run_script(tmp_path: Path, existing: str, **env: str) -> tuple[int, list[str]]:
+def run_script(tmp_path: Path, existing: str, *, force_export: bool = False, **env: str) -> tuple[int, list[str]]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name, content in (("zpool", ZPOOL), ("zfs", ZFS), ("syncoid", SYNCOID), ("logger", LOGGER)):
         stubs.install(bin_dir / name, content)
+    stubs.install(bin_dir / "lsblk", '#!/bin/sh\nif [ "$3" = "$FAKE_DEVICE.part" ]; then echo "$FAKE_DEVICE"; fi\n')
     writer = tmp_path / "writer"
     stubs.install(writer, WRITER)
     device = tmp_path / "usb-owned"
     device.write_text("")
     cfg = config(
         device=str(device),
+        force_export=force_export,
         syncoid_path=str(bin_dir / "syncoid"),
         state_writer_path=str(writer),
         exportfs_lock_dir=str(tmp_path / "exports.d"),
@@ -240,3 +265,55 @@ def test_an_unreadable_dataset_state_fails_without_destroying(tmp_path: Path) ->
     assert rc != 0
     assert not any(line.startswith("zfs destroy") for line in log)
     assert any("Cannot check dataset" in line for line in log)
+
+
+@needs_bash4
+@pytest.mark.parametrize(
+    ("finish", "state"),
+    [
+        ("vdev-error", "unknown"),
+        ("list-error", "unknown"),
+        ("empty-vdevs", "unknown"),
+        ("foreign", "foreign"),
+        ("guid-change", "foreign"),
+    ],
+)
+def test_unconfirmed_finish_after_import_fails_without_export(tmp_path: Path, finish: str, state: str) -> None:
+    rc, log = run_script(tmp_path, "", FAKE_NEEDS_IMPORT="1", FAKE_FINISH=finish)
+
+    assert rc != 0
+    assert any(line.startswith("syncoid ") for line in log)
+    assert any(f"(state: {state})" in line for line in log)
+    assert "zpool export vault" not in log
+    assert "zfs unmount -r vault" not in log
+    assert any("--result failed --exit-code 1" in line for line in log)
+    assert not any("--result success" in line for line in log)
+
+
+@needs_bash4
+@pytest.mark.parametrize(
+    ("import_needed", "force_export", "finish", "exports"),
+    [
+        ("1", False, "partition", 1),
+        ("1", False, "", 1),
+        ("", True, "", 1),
+        ("", False, "", 0),
+        ("1", False, "absent", 0),
+    ],
+)
+def test_confirmed_finish_respects_import_and_export_policy(
+    tmp_path: Path, import_needed: str, force_export: bool, finish: str, exports: int
+) -> None:
+    rc, log = run_script(tmp_path, "", force_export=force_export, FAKE_NEEDS_IMPORT=import_needed, FAKE_FINISH=finish)
+
+    assert rc == 0, log
+    assert log.count("zpool export vault") == exports
+    assert any("--result success" in line for line in log)
+
+
+@needs_bash4
+def test_finish_failure_preserves_the_syncoid_error(tmp_path: Path) -> None:
+    rc, log = run_script(tmp_path, "", FAKE_SYNC_RC="23", FAKE_FINISH="vdev-error")
+
+    assert rc == 23
+    assert any("--result failed --exit-code 23" in line for line in log)

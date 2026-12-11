@@ -712,6 +712,13 @@ outside letters, digits and `_.: -`, systemd stops before replication. Check the
 resolve the reported ZFS error and retry. Earlier deletions can already have
 completed.
 
+USB replication checks the imported pool name, backing drive and any known pool
+GUID again at completion. A confirmed absent pool needs no export. A pool that
+was already imported stays imported when `force_export` is false. If the pool
+belongs to another drive or its identity cannot be checked, the service skips
+unmount and export, records a drive failure and preserves any earlier error.
+Check the pool and its backing device before disconnecting a drive after a failure.
+
 `UsbReplicationConfig.retired_targets` (default empty, which leaves the USB
 script unchanged) names datasets on the rotating drives whose source is gone,
 for example `vault/replica/fast/minio` after a service was retired. Each must

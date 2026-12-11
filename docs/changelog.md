@@ -11,6 +11,9 @@
   before deleting anything in a dataset pair. An inventory or deletion error
   stops the replication pre-start step.
 
+- USB replication records a drive failure when the final pool or device lookup
+  fails or identifies another drive. Only a verified pool is unmounted and exported.
+
 - Nyxmon restore stops writers before taking its site snapshot and keeps the
   copy on failure, including when Django or HTTP verification fails. Restores
   of one host are serialized by a root-only lock in `/run`, each run unpacks
