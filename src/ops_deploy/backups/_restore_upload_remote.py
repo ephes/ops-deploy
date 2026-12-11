@@ -17,7 +17,12 @@ def has_archive(root: Path) -> bool:
             raise
         return False
     # Read every candidate so an unreadable entry always fails the inventory.
-    kinds = [entry.lstat().st_mode for entry in entries if entry.name.endswith((".tar.gz", ".tar.zst"))]
+    # Hidden names do not count: restore selectors skip dotfiles too.
+    kinds = [
+        entry.lstat().st_mode
+        for entry in entries
+        if not entry.name.startswith(".") and entry.name.endswith((".tar.gz", ".tar.zst"))
+    ]
     return any(stat.S_ISREG(mode) for mode in kinds)
 
 
@@ -54,8 +59,7 @@ def publish(staging: Path, root: Path) -> None:
             prepared = os.fstat(candidate.fileno())
             published = final.lstat()
             if (published.st_dev, published.st_ino) != (prepared.st_dev, prepared.st_ino):
-                # The name is ours from link(); withdraw the wrong entry.
-                final.unlink()
+                # Someone else holds the name now; leave it for inspection.
                 raise FileExistsError("published entry is not the prepared archive")
             os.fchown(candidate.fileno(), owner.st_uid, owner.st_gid)
     for entry in entries:

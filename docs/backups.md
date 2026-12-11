@@ -183,8 +183,8 @@ inventory-resolved `SshTarget` for both upload and the subsequent restore.
 
 The target needs `python3` in the SSH user's PATH for the inventory check and
 publication. An immediate local `.tar.gz` or `.tar.zst` entry triggers a remote check. Any
-regular file with either suffix directly in the backup root satisfies the
-check, including hidden files. A missing root allows upload. An inventory
+regular, non-hidden file with either suffix directly in the backup root
+satisfies the check. A missing root allows upload. An inventory
 error stops the restore. If upload is needed, rsync transfers all non-hidden
 local `*.tar.*` entries to a private `/tmp/_backup_upload.XXXXXXXXXX` directory.
 Only regular archives can be published.

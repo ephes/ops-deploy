@@ -79,7 +79,7 @@ def test_remote_present_skips_transfer_even_for_other_requested_archive(tmp_path
         (["a.tar.xz", "z.tar.gz"], "present"),
         (["a.tar.gz.extra"], "upload"),
         (["__NO_BACKUPS__.tar.gz"], "present"),
-        ([".hidden.tar.zst"], "present"),
+        ([".hidden.tar.zst"], "upload"),
     ],
 )
 def test_remote_archive_inventory(tmp_path: Path, names: list[str], expected: str) -> None:
@@ -188,7 +188,7 @@ def test_publish_rejects_substituted_working_entry(tmp_path: Path, monkeypatch: 
         _restore_upload_remote.publish(staging, root)
     assert outside.stat().st_mtime == 1
     assert outside.stat().st_nlink == 1
-    assert not (root / "a.tar.gz").exists(follow_symlinks=False)
+    assert (root / "a.tar.gz").is_symlink()
     assert (staging / "a.tar.gz").read_bytes() == b"uploaded"
 
 
