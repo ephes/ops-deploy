@@ -108,12 +108,11 @@ pool_state() {
     if [[ "${vdev_real}" != "${device_real}" ]]; then
       parent=$(lsblk -pdnro PKNAME "${vdev_real}") || { echo unknown; return; }
       if [[ "${parent}" != "${device_real}" ]]; then
-        state=foreign
-        continue
+        echo foreign
+        return
       fi
     fi
-    echo owned
-    return
+    state=owned
   done < <(awk -F'\t' '{print $2}' <<< "${vdevs}")
   echo "${state}"
 }
@@ -125,7 +124,7 @@ replicate_device() {
   device="${device_paths[$index]}"
   expected_guid="${device_pool_guids[$index]}"
   label="$(device_label "${index}")"
-  pool_acquired=false
+  check_pool_at_exit=false
   pool_preexisting=false
   observed_guid=""
   signal_exit_code=0
@@ -143,7 +142,7 @@ replicate_device() {
     local finish_failed=false
     local state=absent
     trap - EXIT
-    if [[ "${pool_acquired}" == true ]]; then
+    if [[ "${check_pool_at_exit}" == true ]]; then
       state=$(pool_state "${device}")
       local guid="${expected_guid:-${observed_guid}}" current_guid
       if [[ "${state}" == owned && -n "${guid}" ]]; then
@@ -206,9 +205,12 @@ replicate_device() {
   state=$(pool_state "${device}")
   if [[ "${state}" == owned ]]; then
     pool_preexisting=true
+    check_pool_at_exit=true
   elif [[ "${state}" == absent ]]; then
     local -a search_args=()
     mapfile -t search_args < <(import_search_args "${device}")
+    # An interrupted or failed import can already have made the pool visible.
+    check_pool_at_exit=true
     if [[ -n "${expected_guid}" ]]; then
       logger -t "${log_tag}" "Importing pool ${pool} (guid ${expected_guid}) from ${label}"
       zpool import "${search_args[@]}" -o cachefile=none "${expected_guid}"
@@ -220,7 +222,6 @@ replicate_device() {
     logger -t "${log_tag}" "Cannot establish ownership of pool ${pool} on ${label} (state: ${state})"
     exit 1
   fi
-  pool_acquired=true
 
   observed_guid=$(zpool get -H -o value guid "${pool}" 2>/dev/null || echo "")
   if [[ -n "${expected_guid}" && "${observed_guid}" != "${expected_guid}" ]]; then

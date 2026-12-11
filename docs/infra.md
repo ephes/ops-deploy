@@ -713,7 +713,8 @@ resolve the reported ZFS error and retry. Earlier deletions can already have
 completed.
 
 USB replication checks the imported pool name, backing drive and any known pool
-GUID again at completion. A confirmed absent pool needs no export. A pool that
+GUID again at completion, including after an unsuccessful import. Every listed
+device path must belong to the drive. A confirmed absent pool needs no export. A pool that
 was already imported stays imported when `force_export` is false. If the pool
 belongs to another drive or its identity cannot be checked, the service skips
 unmount and export, records a drive failure and preserves any earlier error.

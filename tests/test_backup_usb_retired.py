@@ -120,10 +120,11 @@ case "$*" in
         absent) exit 0 ;;
         list-error) echo vault; exit 7 ;;
       esac
-    elif [ -n "$FAKE_NEEDS_IMPORT" ]; then
+    elif [ -n "$FAKE_NEEDS_IMPORT" ] && [ ! -e "$FAKE_DEVICE.imported" ]; then
       exit 0
     fi
     echo vault ;;
+  "import "*) touch "$FAKE_DEVICE.imported"; exit "${FAKE_IMPORT_RC:-0}" ;;
   "list -v -H -P vault")
     device=$FAKE_DEVICE
     if [ -e "$FAKE_DEVICE.synced" ]; then
@@ -131,6 +132,7 @@ case "$*" in
         vdev-error) printf 'vault\\t%s\\n' "$device"; exit 7 ;;
         empty-vdevs) exit 0 ;;
         partition) device="$FAKE_DEVICE.part"; touch "$device" ;;
+        mixed) printf 'vault\\t%s\\n' "$device"; device="$FAKE_DEVICE.other"; touch "$device" ;;
         foreign) device="$FAKE_DEVICE.other"; touch "$device" ;;
       esac
     fi
@@ -275,6 +277,7 @@ def test_an_unreadable_dataset_state_fails_without_destroying(tmp_path: Path) ->
         ("list-error", "unknown"),
         ("empty-vdevs", "unknown"),
         ("foreign", "foreign"),
+        ("mixed", "foreign"),
         ("guid-change", "foreign"),
     ],
 )
@@ -317,3 +320,13 @@ def test_finish_failure_preserves_the_syncoid_error(tmp_path: Path) -> None:
 
     assert rc == 23
     assert any("--result failed --exit-code 23" in line for line in log)
+
+
+@needs_bash4
+def test_failed_import_that_made_the_pool_visible_still_exports(tmp_path: Path) -> None:
+    rc, log = run_script(tmp_path, "", FAKE_NEEDS_IMPORT="1", FAKE_IMPORT_RC="17")
+
+    assert rc == 17
+    assert "zpool export vault" in log
+    assert not any(line.startswith("syncoid ") for line in log)
+    assert any("--result failed --exit-code 17" in line for line in log)
