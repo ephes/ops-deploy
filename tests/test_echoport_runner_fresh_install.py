@@ -513,7 +513,11 @@ def test_minecraft_a_world_that_is_not_a_directory_fails_before_any_change(minec
     assert minecraft.steps("rollback") == []
 
 
-def test_minecraft_a_failing_snapshot_of_a_present_world_fails_before_any_change(minecraft: Minecraft) -> None:
+@pytest.mark.parametrize("active", [True, False])
+def test_minecraft_a_failing_snapshot_of_a_present_world_fails_before_any_change(
+    minecraft: Minecraft, active: bool
+) -> None:
+    minecraft.runner.service_is_active = lambda: active
     minecraft.target.mkdir()
     (minecraft.target / "level.dat").write_text("live")
 
@@ -524,6 +528,65 @@ def test_minecraft_a_failing_snapshot_of_a_present_world_fails_before_any_change
 
     assert minecraft.run() == 1
     assert (minecraft.target / "level.dat").read_text() == "live"
-    assert not any(cmd[:2] == ["systemctl", "stop"] for cmd in minecraft.commands)
+    assert [cmd[1] for cmd in minecraft.commands] == (["stop", "start"] if active else [])
+    assert list((minecraft.server.parent / "work").iterdir()) == []
     assert minecraft.steps("rollback") == []
     assert minecraft.steps("safety_snapshot") == [("running", "Creating pre-restore safety snapshot")]
+
+
+def test_minecraft_copies_the_last_save_after_stop_before_replacing_the_world(minecraft: Minecraft) -> None:
+    runner = minecraft.runner
+    minecraft.target.mkdir()
+    level = minecraft.target / "level.dat"
+    level.write_text("before stop")
+    events: list[str] = []
+    runner.service_is_active = lambda: True
+    run_cmd = runner.run_cmd
+    rsync_dir = runner.rsync_dir
+
+    def command(args: list[str], check: bool = True) -> Any:
+        if args[:2] == ["systemctl", "stop"] and "stop" not in events:
+            assert minecraft.steps("extract")[-1][0] == "success"
+            level.write_text("final save")
+            events.append("stop")
+        return run_cmd(args, check)
+
+    def sync(src: Path, dst: Path, delete: bool = True) -> None:
+        if src == minecraft.target:
+            events.append("snapshot")
+        if dst == minecraft.target:
+            events.append("write")
+        rsync_dir(src, dst, delete)
+
+    runner.run_cmd = command
+    runner.rsync_dir = sync
+    minecraft.fail_start()
+    assert minecraft.run() == 1
+    assert events == ["stop", "snapshot", "write", "write"]
+    assert level.read_text() == "final save"
+    assert list((minecraft.server.parent / "work").iterdir()) == []
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_minecraft_failed_rollback_retains_only_the_private_originals(minecraft: Minecraft, existing: bool) -> None:
+    if existing:
+        minecraft.target.mkdir()
+        (minecraft.target / "level.dat").write_text("original")
+    minecraft.runner.service_is_active = lambda: True
+    minecraft.fail_start()
+    minecraft.runner.restore_from_safety_snapshot = _fail("disk full")
+
+    assert minecraft.run() == 1
+    work = minecraft.server.parent / "work"
+    (snapshot,) = work.iterdir()
+    assert not snapshot.name.startswith(minecraft.runner.RUN_DIR_PREFIXES)
+    assert snapshot.stat().st_mode & 0o777 == 0o700
+    assert (snapshot / "config/server.properties").read_text() == "level-name=world\n"
+    assert (snapshot / "world/mods/live.jar").read_text() == "live"
+    if existing:
+        assert (snapshot / "world" / WORLD / "level.dat").read_text() == "original"
+    else:
+        assert not (snapshot / "world" / WORLD).exists()
+    assert minecraft.commands[-1][:2] == ["systemctl", "stop"]
+    assert "port 25565 not reachable; rollback failed: disk full" in minecraft.error()
+    assert str(snapshot) in minecraft.error()

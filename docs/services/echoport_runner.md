@@ -331,6 +331,21 @@ Minecraft world directory does not exist. Now:
   world target that exists but is no directory still fails before any
   change.
 
+Minecraft Java validates and extracts the archive before stopping an active
+server. Downtime includes the time to copy the world, runtime directories
+and configuration. If the copy fails, the runner restarts a previously active
+server before returning the error. Reserve space on the encrypted work mount
+for the download, extracted archive and the complete local safety copy, plus
+any copies retained from earlier runs.
+
+If rollback fails, the failure result names a private `minecraft_recovery_*`
+directory under the configured work directory. Download and extraction files
+are cleaned separately. As root, stop the service before manual recovery, use
+`world/`, `config/`, `system/` and `absent.json` to restore the prior state,
+then start and verify the server. Remove the retained directory after verifying
+recovery. Stale-run pruning leaves these directories alone, including any
+partial copy left by an interrupted process.
+
 ### Class B: the playbook's own target, credential and Nyxmon steps
 
 The same-host root runners of class B (mail-db-backup, postfixadmin-backup,
