@@ -295,6 +295,7 @@ def test_fan_lines_and_no_reading() -> None:
         ({"smartctl": {"messages": [{"string": "Device is in STANDBY mode, exit(2)"}]}}, ("standby", None)),
         ({"smartctl": {"messages": [{"string": "Device is in SLEEP mode, exit(2)"}]}}, ("standby", None)),
         ({"ata_smart_attributes": None}, ("error", None)),
+        ({"ata_smart_attributes": {"table": [{"id": 194, "raw": {"string": 1e-20}}]}}, ("error", None)),
         ({"ata_smart_attributes": []}, ("error", None)),
         ({"temperature": {"current": 42}, "ata_smart_attributes": None}, ("temperature", 42.0)),
         ({"smartctl": {"messages": [{"string": ["Device is in SLEEP"]}]}}, ("error", None)),

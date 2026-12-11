@@ -794,7 +794,9 @@ def parse_smart_temperature(stdout: str) -> tuple[str, float | None]:
     table = attributes.get("table") if isinstance(attributes, dict) else None
     for attribute in table if isinstance(table, list) else []:
         if isinstance(attribute, dict) and attribute.get("id") == 194:
-            raw = str(attribute.get("raw", {}).get("string", "")) if isinstance(attribute.get("raw"), dict) else ""
+            raw = attribute.get("raw", {}).get("string", "") if isinstance(attribute.get("raw"), dict) else ""
+            if not isinstance(raw, str):  # smartctl writes a string; a number like 1e-20 is no reading
+                continue
             match = re.match(r"\s*([0-9]+)", raw)
             if match and 0 < (value := float(match.group(1))) < 100:
                 return "temperature", value
