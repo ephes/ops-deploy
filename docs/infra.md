@@ -704,7 +704,9 @@ job can run independently of deployment.
 For Syncoid jobs with conflict pruning enabled, the pre-start helper lists the
 target and then the source snapshots and their GUIDs for each dataset pair.
 It relies on the unit's own Syncoid run being the only writer to the target,
-which starts only after the pre-start step. It removes
+which starts only after the pre-start step. Schedule jobs that write snapshots
+to that target, for example USB replication with `sync_snapshot` anchors from
+a replica dataset, so that they never overlap the Syncoid unit. It removes
 same-name conflicts. Optional target-only pruning starts after the newest
 same-name, same-GUID snapshot, preserving older offsite anchors. A confirmed
 missing target skips pruning on the first run. A recursive job also skips a
