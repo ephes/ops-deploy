@@ -8,6 +8,7 @@ two-server round trip is ``tests/test_rustfs_replication_local.py``.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import types
 from datetime import UTC, datetime, timedelta
@@ -832,7 +833,7 @@ def test_a_real_parity_gap_stays_visible_through_retries(monitor: types.ModuleTy
     status = json.loads((tmp_path / "backups/status.json").read_text())
     assert status["parity_ok"] is False
     assert status["warning_reasons"] == ["size_delta_exceeds_tolerance"]
-    assert monitor.evaluate(rows()[0], payload, 0, 3600) == ("critical", ["size_delta_exceeds_tolerance"], [])
+    assert monitor.evaluate(rows()[0], payload, 0, 3600)[:3] == ("critical", ["size_delta_exceeds_tolerance"], [])
 
 
 @pytest.mark.parametrize(
@@ -955,7 +956,8 @@ def test_a_failed_read_back_leaves_the_heartbeat_unconfirmed(
 def heartbeat_object(bucket: str, **values: Any) -> bytes:
     payload = {"bucket": bucket, "parity_ok": True, "queued_count": 0, "object_delta": 0, "object_delta_tolerance": 200,
                "size_diff_percent": 0.0, "parity_tolerance_percent": 0.1, "size_diff_bytes": 0,
-               "parity_size_delta_tolerance_bytes": 0, **values}  # fmt: skip
+               "source_objects": 0, "destination_objects": 0, "source_size_bytes": 0, "destination_size_bytes": 0,
+               "queued_bytes": 0, "parity_size_delta_tolerance_bytes": 0, **values}  # fmt: skip
     return json.dumps(payload).encode()
 
 
@@ -965,8 +967,6 @@ def test_probe_keeps_minio_status_contract_and_markers(monitor: types.ModuleType
     aged.parent.mkdir(parents=True)
     aged.touch()
     two_hours_ago = datetime.now(UTC).timestamp() - 2 * 3600
-    import os
-
     os.utime(aged, (two_hours_ago, two_hours_ago))
     FakeApi.objects = {
         ("backups", "_replication-health/heartbeat.json"): (heartbeat_object("backups"), stamp(timedelta(minutes=3))),
@@ -992,6 +992,49 @@ def test_probe_keeps_minio_status_contract_and_markers(monitor: types.ModuleType
     # The parity marker follows parity_ok: obsidian's stays old, backups' is fresh.
     assert abs(aged.stat().st_mtime - two_hours_ago) < 2
     assert set(backups) == set(obsidian)
+
+
+@pytest.mark.parametrize(
+    ("missing", "changes", "reason"),
+    [
+        ("object_delta", {}, "parity_evidence_incomplete"),
+        ("destination_size_bytes", {}, "parity_evidence_incomplete"),
+        (None, {"queued_count": 1}, "replication_queue_nonzero"),
+        (None, {"queued_bytes": 1}, "replication_queue_nonzero"),
+        (None, {"object_delta": 201, "source_objects": 201}, "object_delta_exceeds_tolerance"),
+        (
+            None,
+            {"destination_size_bytes": 10, "size_diff_bytes": 10, "size_diff_percent": 100},
+            "size_delta_exceeds_tolerance",
+        ),
+        (None, {"destination_objects": 20}, "parity_evidence_conflicts"),
+        (None, {"destination_size_bytes": 10}, "parity_evidence_conflicts"),
+    ],
+)
+def test_probe_requires_evidence_to_refresh_parity(
+    monitor: types.ModuleType, tmp_path: Path, missing: str | None, changes: dict[str, int], reason: str
+) -> None:
+    marker = tmp_path / "backups/parity.marker"
+    marker.parent.mkdir()
+    marker.touch()
+    os.utime(marker, (100, 100))
+    body = json.loads(heartbeat_object("backups", **changes))
+    if missing:
+        del body[missing]
+    key = ("backups", "_replication-health/heartbeat.json")
+    FakeApi.objects = {key: (json.dumps(body).encode(), stamp(timedelta()))}
+    args = (monitor.library(), "http://100.64.0.10:9020", str(tmp_path), rows()[:1])
+    assert monitor.probe(*args) == 2
+    status_file = marker.with_name("status.json")
+    status = json.loads(status_file.read_text())
+    assert status["level"] == "critical" and status["parity_ok"] is False
+    assert reason in status["critical_reasons"]
+    assert marker.stat().st_mtime == 100
+    FakeApi.objects[key] = (heartbeat_object("backups"), stamp(timedelta()))
+    assert monitor.probe(*args) == 0
+    status = json.loads(status_file.read_text())
+    assert status["level"] == "ok" and status["parity_ok"] is True
+    assert status["parity_breach_seconds"] == 0 and marker.stat().st_mtime > 100
 
 
 def test_probe_tolerates_a_short_replication_queue(
@@ -1037,7 +1080,7 @@ def test_queue_only_breach_escalates_with_its_duration(
 ) -> None:
     payload = {**json.loads(heartbeat_object("backups")), "parity_ok": False, "queued_count": 195}
     result = monitor.evaluate(rows()[0], payload, int(lag_hours * 3600), breach_minutes * 60)
-    assert result == (level, reasons, warnings)
+    assert result == (level, reasons, warnings, False)
 
 
 def test_a_queue_gets_no_grace_without_its_parity_fields(monitor: types.ModuleType, tmp_path: Path) -> None:
@@ -1049,7 +1092,7 @@ def test_a_queue_gets_no_grace_without_its_parity_fields(monitor: types.ModuleTy
     assert monitor.probe(monitor.library(), "http://100.64.0.10:9020", str(tmp_path), rows()) == 2
     backups = json.loads((tmp_path / "backups/status.json").read_text())
     assert backups["level"] == "critical"
-    assert backups["critical_reasons"] == ["replication_queue_nonzero"]
+    assert backups["critical_reasons"] == ["parity_evidence_incomplete"]
 
 
 @pytest.mark.parametrize("parity_ok", [None, "false", 0])
@@ -1068,7 +1111,7 @@ def test_a_delta_gets_no_grace_without_a_boolean_parity_ok(
     assert monitor.probe(monitor.library(), "http://100.64.0.10:9020", str(tmp_path), rows()) == 2
     backups = json.loads((tmp_path / "backups/status.json").read_text())
     assert backups["level"] == "critical"
-    assert backups["critical_reasons"] == ["size_delta_exceeds_tolerance"]
+    assert backups["critical_reasons"] == ["parity_evidence_incomplete"]
 
 
 def test_queue_grace_ends_exactly_at_a_fractional_parity_threshold(monitor: types.ModuleType) -> None:
@@ -1081,8 +1124,8 @@ def test_queue_grace_ends_exactly_at_a_fractional_parity_threshold(monitor: type
 def test_a_queue_with_missing_objects_lists_every_cause(monitor: types.ModuleType) -> None:
     payload = {**json.loads(heartbeat_object("backups")), "parity_ok": False, "queued_count": 3, "object_delta": 300}
     causes = ["replication_queue_nonzero", "object_delta_exceeds_tolerance"]
-    assert monitor.evaluate(rows()[0], payload, 0, 0) == ("ok", [], causes)
-    assert monitor.evaluate(rows()[0], payload, 0, 3600) == ("critical", causes, [])
+    assert monitor.evaluate(rows()[0], payload, 0, 0)[:3] == ("ok", [], causes)
+    assert monitor.evaluate(rows()[0], payload, 0, 3600)[:3] == ("critical", causes, [])
 
 
 @pytest.mark.parametrize(
@@ -1100,7 +1143,7 @@ def test_a_delta_during_a_backup_burst_escalates_with_its_duration(
     payload = {**json.loads(heartbeat_object("backups")), "parity_ok": False, "object_delta": 9,
                "size_diff_bytes": 1204861190, "size_diff_percent": 0.4926,
                "parity_size_delta_tolerance_bytes": 1073741824}  # fmt: skip
-    assert monitor.evaluate(rows()[0], payload, 852, breach_minutes * 60) == (level, reasons, warnings)
+    assert monitor.evaluate(rows()[0], payload, 852, breach_minutes * 60)[:3] == (level, reasons, warnings)
 
 
 def test_probe_records_a_missing_or_foreign_heartbeat(monitor: types.ModuleType, tmp_path: Path) -> None:
@@ -1133,7 +1176,7 @@ def test_evaluation_matches_the_minio_probe(
 ) -> None:
     payload = {**json.loads(heartbeat_object("backups")), **values}
     # Past the parity grace (parity_critical_hours) the levels are the MinIO probe's.
-    assert monitor.evaluate(rows()[0], payload, int(lag_hours * 3600), 3600) == (level, reasons, [])
+    assert monitor.evaluate(rows()[0], payload, int(lag_hours * 3600), 3600)[:3] == (level, reasons, [])
 
 
 # -- the replica's status endpoint and the retired role's units ---------------------------------------------------
