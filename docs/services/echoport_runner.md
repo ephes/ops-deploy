@@ -323,7 +323,9 @@ empty database, confirm the target and drop the partial database to recover
 the empty state. There is no dump in that case. After reconciling the files,
 reload systemd if the unit changed, start UniFi and verify controller health.
 Remove the retained recovery directory after verification to reclaim its disk
-space. Automatic cleanup skips it.
+space. Automatic cleanup skips it. If moving the dump fails, the result gives
+the original scratch path and its retention period. Copy that dump to a private
+directory on the encrypted mount immediately, before the next stale-run cleanup.
 
 ### Restores onto a fresh install (unifi, minecraft-java)
 

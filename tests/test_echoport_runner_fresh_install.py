@@ -207,9 +207,7 @@ def test_unifi_a_database_with_collections_is_snapshotted_and_rolled_back(unifi:
     unifi.runner.run_health_check = _fail("unhealthy")
 
     assert unifi.run() == 1
-    assert unifi.mongo[:4] == ["dump", "drop", ("restore", "database"), "drop"]
-    assert unifi.mongo[4][0] == "restore"
-    assert unifi.mongo[4][1].startswith("unifi-recovery-")
+    assert unifi.mongo == ["dump", "drop", ("restore", "database"), "drop", ("restore", "safety_db")]
     assert list((tmp_path / "work").iterdir()) == []
     assert unifi.steps("safety_snapshot")[-1] == ("success", "MongoDB safety snapshot created")
     assert unifi.steps("rollback")[-1] == ("success", "MongoDB rollback completed from safety snapshot")
@@ -254,6 +252,37 @@ def test_unifi_partial_data_sync_reports_recovery(unifi: Unifi, tmp_path: Path, 
     else:
         assert "MongoDB rollback completed from safety snapshot" in message
         assert list(work.iterdir()) == []
+
+
+def test_unifi_interrupted_dump_uses_prunable_scratch(unifi: Unifi) -> None:
+    unifi.count = 1
+
+    def interrupt(creds: dict[str, Any], out: Path) -> None:
+        assert out.parent.name.startswith(unifi.runner.RUN_DIR_PREFIXES)
+        assert out.name == "safety_db"
+        raise KeyboardInterrupt
+
+    unifi.runner.mongo_dump = interrupt
+    with pytest.raises(KeyboardInterrupt):
+        unifi.run()
+
+
+def test_unifi_failed_dump_move_preserves_original(
+    unifi: Unifi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unifi.count = 1
+    unifi.runner.mongo_restore = _fail("restore refused")
+
+    def refuse_move(src: Path, dst: Path) -> None:
+        raise OSError("move refused")
+
+    monkeypatch.setattr(Path, "rename", refuse_move)
+    assert unifi.run() == 1
+    (scratch,) = (tmp_path / "work").iterdir()
+    (saved,) = scratch.iterdir()
+    assert (saved / "unifi/devices.bson").read_bytes() == b"before restore"
+    assert f"safety dump at {saved / 'unifi'}" in unifi.error()
+    assert "copy it before stale-run cleanup" in unifi.error()
 
 
 def test_unifi_a_failing_snapshot_of_a_present_database_fails_before_any_change(unifi: Unifi) -> None:

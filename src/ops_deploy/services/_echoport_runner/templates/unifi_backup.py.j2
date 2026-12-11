@@ -746,7 +746,7 @@ def restore_flow(cenv: Dict) -> int:
     data_started = False
     config_started = False
     safety_snapshot_dir = None
-    keep_snapshot = False
+    keep_work_dir = False
 
     try:
         tarball_path = work_dir / "backup.tar.gz"
@@ -789,8 +789,8 @@ def restore_flow(cenv: Dict) -> int:
                 f"Database {creds['database']} has no collections: nothing to snapshot (fresh install)",
             )
         else:
-            # A failed rollback must survive both scratch cleanup and stale-run pruning.
-            safety_snapshot_dir = Path(tempfile.mkdtemp(prefix="unifi-recovery-", dir=work_dir.parent))
+            safety_snapshot_dir = work_dir / "safety_db"
+            safety_snapshot_dir.mkdir(mode=0o700)
             mongo_dump(creds, safety_snapshot_dir)
             emit_step("safety_snapshot", "success", "MongoDB safety snapshot created")
 
@@ -799,7 +799,6 @@ def restore_flow(cenv: Dict) -> int:
         if not dump_dir.exists():
             raise RuntimeError(f"Archive missing MongoDB dump directory: {dump_dir}")
         destructive_started = True
-        keep_snapshot = safety_snapshot_dir is not None
         mongo_drop_database(creds)
         mongo_restore(creds, dump_dir)
         emit_step("restore_db", "success", "MongoDB restored")
@@ -848,7 +847,6 @@ def restore_flow(cenv: Dict) -> int:
             file_count=file_count,
         )
         finish_stdout("success", "Restore completed")
-        keep_snapshot = False
         return 0
     except Exception as exc:
         msg = safe_error(exc)
@@ -875,10 +873,18 @@ def restore_flow(cenv: Dict) -> int:
                 elif not snapshot_dump_dir.is_dir():
                     db_status += f"; recover MongoDB from another pre-restore backup (dump missing at {snapshot_dump_dir})"
                 else:
+                    recovery_dir = work_dir.with_name(f"unifi-recovery-{work_dir.name}")
+                    try:
+                        safety_snapshot_dir.rename(recovery_dir)
+                    except OSError as move_exc:
+                        keep_work_dir = True
+                        db_status += f"; could not move dump out of scratch: {safe_error(move_exc)}"
+                        db_status += f"; copy it before stale-run cleanup ({WORK_RETENTION_HOURS}h)"
+                    else:
+                        snapshot_dump_dir = recovery_dir / creds["database"]
                     db_status += f"; recover MongoDB manually from the safety dump at {snapshot_dump_dir}"
                 emit_step("rollback", "failure", db_status)
             else:
-                keep_snapshot = False
                 emit_step("rollback", "success", db_status)
             msg += f"; {db_status}"
             if data_started:
@@ -901,9 +907,11 @@ def restore_flow(cenv: Dict) -> int:
         finish_stdout("failure", f"Restore failed: {msg}")
         return 1
     finally:
-        if safety_snapshot_dir is not None and not keep_snapshot:
-            shutil.rmtree(safety_snapshot_dir, ignore_errors=True)
-        shutil.rmtree(work_dir, ignore_errors=True)
+        if keep_work_dir:
+            tarball_path.unlink(missing_ok=True)
+            shutil.rmtree(extract_dir, ignore_errors=True)
+        else:
+            shutil.rmtree(work_dir, ignore_errors=True)
 
 
 def main() -> int:
