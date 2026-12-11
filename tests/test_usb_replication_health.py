@@ -536,3 +536,34 @@ def test_all_absent_summary_validates_the_cache_with_the_drive_guid(tmp_path: Pa
     usage = health_module.select_usb_usage(cache, state, live_observed=False)
     assert usage["last_known_used_ratio"] == 0.97
     assert usage["usage_pool_guid"] == "111"
+
+
+@pytest.mark.parametrize(
+    ("timestamp", "age", "fresh"),
+    [
+        ("1970-01-01T01:00:00+01:00", 1.0, True),
+        ("1969-12-31T23:59:59Z", 3601 / 3600, False),
+        ("1970-01-01T01:01:00Z", 0.0, True),
+        ("1970-01-01T01:01:00.001Z", None, False),
+        ("1970-01-01T01:00:00", None, False),
+        ("invalid", None, False),
+    ],
+)
+def test_summary_success_age_uses_the_check_clock(timestamp: str, age: float | None, fresh: bool) -> None:
+    health = health_module.build_usb_replication_health(
+        enabled=True,
+        device_present=True,
+        unit_ok=True,
+        state={"last_present_attempt_result": "success", "last_success_at": timestamp},
+        state_error=None,
+        selected_usage={"last_known_used_ratio": 0.5},
+        warning_ratio=0.9,
+        critical_ratio=0.95,
+        protection_max_age_hours=1,
+        now_epoch=3600,
+    )
+    assert health["last_success_at"] == timestamp
+    assert health["last_success_age_hours"] == age
+    assert health["protection_fresh"] is fresh
+    assert health["ok"] is fresh
+    assert health["issues"] == ([] if fresh else ["protection_stale_or_unknown"])
