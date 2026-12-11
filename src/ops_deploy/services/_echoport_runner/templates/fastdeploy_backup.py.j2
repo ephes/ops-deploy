@@ -611,6 +611,10 @@ def stop_writers(states: dict[str, str]) -> None:
     # A later unit's stop job can affect a previously stopped unit.
     for service in WRITER_SERVICES:
         states[service] = writer_state(service)
+        if states[service] == "failed":
+            # A stopped, crashed unit can retain its failure latch.
+            run_cmd(["systemctl", "reset-failed", service])
+            states[service] = writer_state(service)
         if states[service] != "inactive":
             raise RuntimeError(f"{service}: expected inactive, got {states[service]!r}")
 

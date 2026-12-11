@@ -165,7 +165,9 @@ incomplete, the result gives the private `fd-recovery-*` directory on the
 encrypted work mount. Check each unit, finish restoring the files and database
 from that directory, then restart the writers and verify application health.
 Remove the retained directory after verification. Normal stale-run cleanup
-does not prune it.
+does not prune it. With `cleanup_safety_snapshot` disabled, successful restores
+and successful rollbacks also leave a snapshot. Its path is in the
+`safety_snapshot` step. Remove these snapshots manually to reclaim disk space.
 
 ## Object-store access (`access.minio_access`)
 

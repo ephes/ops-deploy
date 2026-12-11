@@ -66,6 +66,8 @@ class Restore:
 
     def health(self) -> None:
         self.rollback = True
+        if self.fault == "crashed writer":
+            self.state["worker"] = "failed"
         if self.fault == "missing rollback dump":
             (self.snapshot / "database/fastdeploy.dump").unlink()
         raise RuntimeError("health check failed")
@@ -86,8 +88,13 @@ class Restore:
             elif action == "stop":
                 if service == "worker" and self.fault == ("rollback stop" if self.rollback else "initial stop"):
                     raise RuntimeError("worker stop failed")
+                if self.state[service] == "failed":
+                    return subprocess.CompletedProcess(args, 0, "", "")
                 if not (self.rollback and service == "worker" and self.fault == "still active"):
                     self.state[service] = "inactive"
+            elif action == "reset-failed":
+                assert self.state[service] == "failed"
+                self.state[service] = "inactive"
             else:
                 assert action == "start"
                 self.state[service] = "active"
@@ -129,14 +136,14 @@ def test_failed_rollback_retains_snapshot_and_reports_progress(tmp_path: Path, f
             assert "'web': 'stop completed'" in error
 
 
-@pytest.mark.parametrize("fault", ["initial stop", "missing initial dump", "successful rollback"])
+@pytest.mark.parametrize("fault", ["initial stop", "missing initial dump", "successful rollback", "crashed writer"])
 def test_original_state_recovered(tmp_path: Path, fault: str) -> None:
     restore = Restore(tmp_path, fault)
     error = restore.run()
     assert restore.live.read_text() == restore.db == "original"
     assert restore.state == {"web": "active", "worker": "active", "idle": "inactive"}
     assert not list(tmp_path.glob("fd-recovery-*"))
-    if fault == "successful rollback":
+    if fault in ("successful rollback", "crashed writer"):
         assert "rollback completed: files=restored; database=restored" in error
     else:
         assert "files=untouched; database=untouched" in error
