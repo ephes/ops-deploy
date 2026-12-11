@@ -140,6 +140,12 @@ identifies its imported pool separately in `usb_replication.usage_pool_guid`.
 A stored sample keeps the GUID of the pool it was read from
 (`last_known_pool_guid`); a sample taken while the GUID was unreadable stays
 unidentified and never adopts a GUID observed later.
+During quiet hours the backup collector reuses each successful local snapshot
+with its dataset-qualified name and creation time, recalculating its age. It
+runs a live ZFS probe for each dataset missing that evidence. An unreadable or
+malformed report is rebuilt on the next collection. Damage confined to one
+dataset or to the USB fields leaves other usable observations available.
+
 When all drives are away, the last identified capacity remains available. The exporter
 can reuse a live observation after export when its measured pool GUID matches
 the drive's recorded GUID. With legacy state or an unlabelled cache, capacity

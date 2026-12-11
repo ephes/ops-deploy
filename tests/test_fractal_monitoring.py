@@ -135,6 +135,77 @@ def test_http_scripts_and_collectors_compile_without_hardware_calls() -> None:
             compile(render(cfg, name), name, "exec")
 
 
+@pytest.mark.parametrize(
+    ("initial", "expected_probes"),
+    [
+        (b"[]", ["tank/a", "tank/b"]),
+        (b"\xff", ["tank/a", "tank/b"]),
+        (b'{"snapshots":[],"usb":[]}', ["tank/a", "tank/b"]),
+        (b'{"snapshots":{"local":{}}}', ["tank/a", "tank/b"]),
+        (
+            {
+                "snapshots": {
+                    "local": [
+                        {"dataset": "tank/a", "snapshot": "tank/a@old", "creation_epoch": "100"},
+                        {"dataset": "tank/b", "ok": True},
+                    ]
+                },
+                "usb": {"usage_pool_guid": "123", "last_known_used_ratio": 0.25, "last_known_size_bytes": True},
+            },
+            ["tank/b"],
+        ),
+    ],
+)
+def test_backup_collector_recovers_and_reuses_report(
+    initial: bytes | dict[str, Any],
+    expected_probes: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cache = tmp_path / "backup.json"
+    cache.write_bytes(initial if isinstance(initial, bytes) else json.dumps(initial).encode())
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({"usage_device_path": "/dev/test", "pool_guid": "123"}))
+    cfg = BackupEndpointConfig(
+        local_datasets=("tank/a", "tank/b"),
+        cache_json_path=str(cache),
+        usb_replication_status_path=str(state),
+        quiet_hours_enabled=True,
+    )
+    collector = ModuleType("backup_collector")
+    monkeypatch.syspath_prepend(str(FILES))
+    exec(render(cfg, "backup_metrics_exporter.py"), collector.__dict__)
+    probes: list[str] = []
+
+    def run(argv: list[str], timeout: int) -> tuple[int, str, str]:
+        if argv[:2] == ["systemctl", "show"]:
+            return 0, "LoadState=loaded\nActiveState=active", ""
+        assert argv[:2] == ["zfs", "list"]
+        dataset = argv[-1]
+        probes.append(dataset)
+        return 0, f"{dataset}@new\t200", ""
+
+    monkeypatch.setattr(collector, "_run", run)
+    monkeypatch.setattr(collector, "_in_quiet_hours", lambda: True)
+    for expected in (expected_probes, []):
+        probes.clear()
+        assert collector.main() == 0
+        output = capsys.readouterr().out
+        report = json.loads(output)
+        assert probes == expected
+        assert report["summary"]["local_snapshots_ok"] is True
+        for item in report["snapshots"]["local"]:
+            assert (item.get("source") == "cache") == (item["dataset"] not in expected)
+            old = isinstance(initial, dict) and item["dataset"] == "tank/a"
+            assert item["snapshot"] == item["dataset"] + ("@old" if old else "@new")
+            assert item["creation_epoch"] == (100 if old else 200)
+        if isinstance(initial, dict):
+            assert report["usb"]["last_known_used_ratio"] == 0.25
+            assert report["usb"]["last_known_size_bytes"] is None
+        cache.write_text(output)
+
+
 def test_fresh_compatible_error_payload_does_not_force_recollection(tmp_path: Path) -> None:
     helper = script("endpoint_host.py")
     cache = tmp_path / "cached.json"
