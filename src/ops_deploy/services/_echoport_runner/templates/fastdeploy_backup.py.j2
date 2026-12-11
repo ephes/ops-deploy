@@ -1073,7 +1073,6 @@ def restore(cenv: Dict) -> int:
         emit_step("health_check", "success", "Health check passed")
 
         emit_step("rollback", "success", "Rollback not required")
-        keep_snapshot = safety_snapshot_dir is not None and not CLEANUP_SAFETY_SNAPSHOT
 
         files_restored = sum(1 for path in extract_dir.rglob("*") if path.is_file())
         emit_result(
@@ -1085,6 +1084,7 @@ def restore(cenv: Dict) -> int:
             file_count=files_restored,
         )
         finish_stdout("success", "Restore completed successfully")
+        keep_snapshot = safety_snapshot_dir is not None and not CLEANUP_SAFETY_SNAPSHOT
         return 0
 
     except Exception as exc:
@@ -1094,6 +1094,7 @@ def restore(cenv: Dict) -> int:
         emit_step("error", "failure", message)
 
         if destructive_phase_started:
+            keep_snapshot = safety_snapshot_dir is not None
             try:
                 if not ROLLBACK_ON_FAILURE or safety_snapshot_dir is None:
                     raise RuntimeError(

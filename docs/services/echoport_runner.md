@@ -170,7 +170,8 @@ rollback disabled: how far the restore of files and database got). If recovery i
 incomplete, the result gives the private `fd-recovery-*` directory on the
 encrypted work mount (created with the work directory's mount and owner
 checks, kept from the first data change until a restore or rollback is
-confirmed, also when the run is interrupted); with `fastdeploy_echoport_backup_create_safety_snapshot` disabled
+confirmed, also when the run is interrupted; an interrupted run emits no
+result, so take the path from its earlier `safety_snapshot` step); with `fastdeploy_echoport_backup_create_safety_snapshot` disabled
 there is none. Check each unit, finish restoring the files and database
 from that directory, then restart the writers and verify application health.
 Remove the retained directory after verification. Normal stale-run cleanup
