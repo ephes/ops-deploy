@@ -46,6 +46,26 @@ def test_the_source_of_a_retired_target_is_its_place_below_the_recursive_job() -
     )
 
 
+@pytest.mark.parametrize("outer_first", [True, False])
+def test_conflicting_recursive_jobs_refuse_the_inventory_in_either_order(outer_first: bool) -> None:
+    outer = SyncoidJob(source="tank/archive", target="vault/replica", recursive=True)
+    inner = JOBS[1]
+    with pytest.raises(ValidationError, match="conflicting recursive jobs") as exc:
+        config(jobs=(outer, inner) if outer_first else (inner, outer))
+    message = str(exc.value)
+    assert RETIRED in message
+    for job in (outer, inner):
+        assert f"{job.source} -> {job.target}" in message
+
+
+@pytest.mark.parametrize("outer_first", [True, False])
+def test_agreeing_recursive_jobs_render_the_same_source_guard(outer_first: bool) -> None:
+    outer = SyncoidJob(source="tank/replica", target="vault/replica", recursive=True)
+    inner = JOBS[1]
+    cfg = config(jobs=(outer, inner) if outer_first else (inner, outer))
+    assert 'if dataset_exists "tank/replica/fast/minio"; then' in render(cfg, "zfs-usb-replication.sh")
+
+
 @pytest.mark.parametrize(
     ("retired", "message"),
     [

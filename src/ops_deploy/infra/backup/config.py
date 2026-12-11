@@ -162,20 +162,26 @@ class UsbReplicationConfig(BackupConfig):
     spindown_enabled: bool = False
     spindown_script_path: AbsolutePath = "/usr/local/bin/zfs-usb-spindown.sh"
 
-    def retired_source(self, target: str) -> str:
-        """The dataset ``target`` was replicated from: its place below a recursive job's source."""
+    def _recursive_ancestors(self, target: str) -> list[SyncoidJob]:
+        return [job for job in self.jobs if job.recursive and target.startswith(job.target + "/")]
 
-        for job in self.jobs:
-            if job.recursive and target.startswith(job.target + "/"):
-                return job.source + target.removeprefix(job.target)
-        raise ValueError(f"{target} is not below a recursive job's target")
+    def retired_source(self, target: str) -> str:
+        """Resolve the source to check before destroying a retired USB target."""
+        jobs = self._recursive_ancestors(target)
+        sources = {job.source + target.removeprefix(job.target) for job in jobs}
+        if not sources:
+            raise ValueError(f"retired USB target {target} is not below a recursive job's target")
+        if len(sources) > 1:
+            paths = ", ".join(sorted(f"{job.source} -> {job.target}" for job in jobs))
+            raise ValueError(f"retired USB target {target} has conflicting recursive jobs: {paths}")
+        return sources.pop()
 
     @model_validator(mode="after")
     def _retired(self) -> UsbReplicationConfig:
         """A retired target is a dataset of the USB pool that no job or retention rule still writes.
 
         It must lie strictly below the pool and below the target of a
-        recursive job (whose source the run checks is gone), and must not be,
+        recursive job. All such jobs must agree on its source. It must not be,
         contain or lie inside any other job target or retention target.
         """
 
@@ -192,9 +198,8 @@ class UsbReplicationConfig(BackupConfig):
         for target in self.retired_targets:
             if not target.startswith(self.pool + "/"):
                 raise ValueError(f"retired USB target {target} is not a dataset of the pool {self.pool}")
-            recursive = [job for job in self.jobs if job.recursive and target.startswith(job.target + "/")]
-            if not recursive:
-                raise ValueError(f"retired USB target {target} is not below a recursive job's target")
+            self.retired_source(target)
+            recursive = self._recursive_ancestors(target)
             live = [job.target for job in self.jobs if job not in recursive]
             live += [rule.target for rule in self.snapshot_retention]
             live += [other for other in self.retired_targets if other != target]

@@ -727,10 +727,13 @@ Check the pool and its backing device before disconnecting a drive after a failu
 `UsbReplicationConfig.retired_targets` (default empty, which leaves the USB
 script unchanged) names datasets on the rotating drives whose source is gone,
 for example `vault/replica/fast/minio` after a service was retired. Each must
-lie strictly below the pool and below the target of a recursive job, and must
-not be, contain or lie inside another job target, a retention target or
-another retired target; names are plain dataset names (no wildcards or
-whitespace). On every drive, after the import and key load and before any
+lie strictly below the pool and below at least one recursive job target.
+For each such job, append the relative path below its target to its source.
+All resulting source paths must agree, regardless of inventory order. A conflict
+fails inventory validation before rendering and lists the matching jobs.
+The retired dataset must be disjoint from all other job targets, retention
+targets and other retired targets. Use plain dataset names without wildcards or
+whitespace. On every drive, after the import and key load and before any
 mount, retention or sync, the script checks each one: absent is no error; if
 it exists while its source (its place below the recursive job's source, here
 `tank/replica/fast/minio`) still exists, or either state cannot be read, the
