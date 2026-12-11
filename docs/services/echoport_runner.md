@@ -149,6 +149,24 @@ macmini. Keep FastDeploy's existing live restore permissions. Verify a new
 backup with the scratch restore or the read-only production restore check.
 A live production drill requires separate authorization.
 
+### FastDeploy restore recovery
+
+The FastDeploy runner stops the configured writers and checks each unit's
+`ActiveState` before taking the safety snapshot. The snapshot must contain
+the services and runner directories, environment file and a nonempty PostgreSQL
+dump. A stop or snapshot failure before data changes brings previously active
+writers back. Rollback checks the stop and snapshot again before copying files.
+It restarts previously active writers only after files, ownership and database
+have been restored.
+
+On failure, the Echoport result includes the original error, rollback progress
+for files and database, and the last known state of each writer. If recovery is
+incomplete, the result gives the private `fd-recovery-*` directory on the
+encrypted work mount. Check each unit, finish restoring the files and database
+from that directory, then restart the writers and verify application health.
+Remove the retained directory after verification. Normal stale-run cleanup
+does not prune it.
+
 ## Object-store access (`access.minio_access`)
 
 The port of `common/backup_minio_account.yml`. ops-control resolves the

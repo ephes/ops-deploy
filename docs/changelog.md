@@ -28,6 +28,10 @@
 - Manual Nyxmon backups now share the restore lock and restart only services
   they stopped. Services already down for maintenance stay down.
 
+- FastDeploy Echoport restores verify writer shutdown and the safety snapshot
+  before rollback. Failed recovery reports file, database and writer status and
+  keeps the private snapshot on the encrypted work mount for manual recovery.
+
 - Restore uploads check the whole backup directory for supported, non-hidden
   archives. A name collision stops publication and preserves the existing file.
   Failed publication keeps staging for inspection before retry.
