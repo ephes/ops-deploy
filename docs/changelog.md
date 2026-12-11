@@ -16,6 +16,9 @@
   additional paths before stopping the service or removing SQLite sidecars.
   Backup and restore refuse an additional path that holds the database.
 
+- The generic Echoport runner fails the backup before upload when a registered
+  additional path is missing or cannot be copied.
+
 - The RustFS replication monitor stops a bucket listing on a repeated continuation
   token. It reports the side and page, skips that heartbeat and continues with
   the next job.
