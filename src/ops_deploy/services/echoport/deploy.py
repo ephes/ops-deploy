@@ -55,6 +55,7 @@ from ops_deploy.helpers import (
 )
 from ops_deploy.helpers.probes import migrations_state, probe, verify_probe, when_present
 from ops_deploy.helpers.python import _as_user
+from ops_deploy.helpers.python_runtime import PYTHON_PIN_PATTERN, ensure_python, pin_matches
 from ops_deploy.helpers.python_security import require_lock_floors, verify_trust
 from ops_deploy.helpers.traefik import _MIDDLEWARE, Hostname
 from ops_deploy.ops import secret_file, secret_stdin, sync_tree
@@ -208,7 +209,7 @@ class EchoportConfig(BaseServiceConfig):
     rsync_additional_paths: tuple[Annotated[str, Field(pattern=r"^src(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)+/?$")], ...] = (
         "src/backups/",
     )
-    python_version: Annotated[str, Field(pattern=r"^3\.[0-9]{1,2}$")] = "3.13"
+    python_version: Annotated[str, Field(pattern=PYTHON_PIN_PATTERN)] = "3.15.3"
 
     app_host: Annotated[str, Field(pattern=r"^127\.0\.0\.1$")] = "127.0.0.1"
     app_port: int = Field(default=10018, ge=1024, le=65535)
@@ -535,8 +536,7 @@ def _venv_stale(cfg: EchoportConfig) -> OperationMeta:
     version = _as_user(cfg.user, cfg.home, {}, [str(cfg.venv_bin / "python"), "--version"])
     venv = shlex.quote(str(cfg.venv_path))
     current = _probe(f'if [ -e {venv} ]; then v=$({version} 2>/dev/null) && echo "$v" || echo broken; fi').strip()
-    matched = re.match(r"^Python (\d+\.\d+)", current)
-    stale = bool(current) and (matched is None or matched.group(1) != cfg.python_version)
+    stale = bool(current) and not pin_matches(cfg.python_version, current)
     return server.shell(
         name=f"Remove {cfg.venv_path} unless it runs Python {cfg.python_version}",
         commands=[f"rm -rf {venv}"],
@@ -1144,13 +1144,21 @@ def deploy_echoport(cfg: EchoportConfig, secrets: SecretValues, rsync: RsyncRunn
         )
     _ownership(cfg)
 
+    # The interpreter first: a failed download leaves the running venv in place.
+    installed = ensure_python(
+        user=cfg.user,
+        home=cfg.home,
+        version=cfg.python_version,
+        cwd=cfg.site_path,
+        name=f"Install Python {cfg.python_version} for echoport",
+    )
     stale = _venv_stale(cfg)
     deps = uv_sync(
         cfg.site_path,
         user=cfg.user,
         home=cfg.home,
         python=cfg.python_version,
-        when_changed=[*synced, stale],
+        when_changed=[*synced, stale, *([installed] if installed else [])],
     )
     verify_trust(cfg.venv_path / "bin/python", user=cfg.user, home=cfg.home, name="echoport")
     files.link(

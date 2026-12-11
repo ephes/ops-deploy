@@ -16,6 +16,10 @@ from tests import fakehost
 from tests.archive_fixtures import make_source
 from tests.hsts import hsts_headers
 
+# ensure_python's lookup: uv finds the pinned release in the service user's store.
+# The venv interpreter's own report (archive's Python change marker).
+VENV_VERSION = "site/.venv/bin/python --version"
+PYTHON_FIND = "uv python find --managed-python --system --no-python-downloads --no-cache 3.15.3"
 SITE = "/home/archive/site"
 SECRET_VALUES = {
     "django_secret_key": "archive-fixture-django-key-0123456789",
@@ -44,7 +48,7 @@ UNITS = {
 ROUTE = "/etc/traefik/dynamic/archive.yml"
 UV_SYNC = (
     f"cd {SITE} && runuser -u archive -- env HOME=/home/archive UV_PROJECT_ENVIRONMENT={SITE}/.venv "
-    "/usr/local/bin/uv sync --no-dev --python 3.12"
+    "/usr/local/bin/uv sync --no-dev --python 3.15.3"
 )
 ITEMIZED_CHANGE = [">f.st...... src/django/manage.py"]
 ADMIN_PROBE = "One line per staff"
@@ -136,6 +140,7 @@ def converged(cfg: ArchiveConfig, secrets: SecretValues, **drift: str) -> dict[s
     responses[MEDIA_PROBE] = ["archive_media_already_migrated"]
     responses["echo installed"] = ["installed"]
     responses[ECHOPORT_PROBE] = ["unchanged"]
+    responses[PYTHON_FIND] = ["present"]
     return responses
 
 
@@ -403,13 +408,22 @@ def test_media_inside_the_site_survives_delete(tmp_path: Path) -> None:
     assert all("--exclude=/uploads/" in argv for argv in rsync.calls)
 
 
-def test_python_version_change_resyncs_dependencies(cfg: ArchiveConfig) -> None:
+@pytest.mark.parametrize("version", ["3.11.9", "3.15.2"])
+def test_python_version_change_resyncs_dependencies(cfg: ArchiveConfig, version: str) -> None:
     secrets = values(cfg)
-    responses = {**converged(cfg, secrets), "sys.version_info": ["3.11"]}
+    responses = {**converged(cfg, secrets), VENV_VERSION: [f"Python {version}"]}
     run = deploy(cfg, secrets, responses)
 
     assert "uv sync /home/archive/site" in changed_names(run)
     assert "Restart archive.service" in changed_names(run)
+
+
+def test_the_pinned_patch_release_resyncs_nothing(cfg: ArchiveConfig) -> None:
+    secrets = values(cfg)
+    responses = {**converged(cfg, secrets), VENV_VERSION: [f"Python {cfg.python_version}"]}
+    run = deploy(cfg, secrets, responses)
+
+    assert "uv sync /home/archive/site" not in changed_names(run)
 
 
 def test_mc_never_gets_credentials_as_arguments() -> None:
@@ -436,7 +450,7 @@ def test_media_location_must_be_a_literal_path(tmp_path: Path) -> None:
 
 def test_venv_version_is_probed_as_the_service_user(cfg: ArchiveConfig) -> None:
     run = deploy(cfg, values(cfg))
-    probe = next(c for c in run.fact_commands if "sys.version_info" in c)
+    probe = next(c for c in run.fact_commands if VENV_VERSION in c)
     assert f"; then cd {SITE} && runuser -u archive -- " in probe
 
 
@@ -451,3 +465,15 @@ def test_stale_lock_fails_before_any_operation(cfg: ArchiveConfig) -> None:
     (cfg.source_path / "uv.lock").write_text('[[package]]\nname = "certifi"\nversion = "2026.7.22"\n')
     with pytest.raises(ValueError, match="security floor"):
         deploy(cfg, values(cfg), rsync=RecordingRsyncRunner(responses={"--dry-run": ITEMIZED_CHANGE}))
+
+
+def test_a_missing_interpreter_is_installed_before_the_sync(cfg: ArchiveConfig) -> None:
+    """uv's built-in catalog lacks the pinned release: ensure_python installs it, then the venv syncs on it."""
+
+    secrets = values(cfg)
+    run = deploy(cfg, secrets, {**converged(cfg, secrets), PYTHON_FIND: []})
+
+    commands = run.executed_commands
+    install = next(i for i, c in enumerate(commands) if "uv python install --no-bin 3.15.3" in c)
+    sync = next(i for i, c in enumerate(commands) if "uv sync" in c and "--python 3.15.3" in c)
+    assert install < sync

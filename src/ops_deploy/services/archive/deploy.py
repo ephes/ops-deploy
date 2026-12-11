@@ -49,6 +49,7 @@ from ops_deploy.helpers import (
 )
 from ops_deploy.helpers.probes import last_line, probe, verify_probe, when_present
 from ops_deploy.helpers.python import _as_user
+from ops_deploy.helpers.python_runtime import PYTHON_PIN_PATTERN, ensure_python, pin_matches
 from ops_deploy.helpers.python_security import require_lock_floors, verify_trust
 from ops_deploy.helpers.traefik import _MIDDLEWARE, Hostname
 from ops_deploy.ops import secret_file, secret_stdin, sync_tree
@@ -132,7 +133,7 @@ class ArchiveConfig(BaseServiceConfig):
         "staticfiles/",
         "src/django/gunicorn.ctl",
     )
-    python_version: Annotated[str, Field(pattern=r"^3\.[0-9]{1,2}$")] = "3.12"
+    python_version: Annotated[str, Field(pattern=PYTHON_PIN_PATTERN)] = "3.15.3"
     app_host: Annotated[str, Field(pattern=r"^[0-9.]+$")] = "127.0.0.1"
     app_port: int = Field(default=10041, ge=1024, le=65535)
     workers: int = Field(default=2, ge=1, le=64)
@@ -353,11 +354,11 @@ def _python_changed(cfg: ArchiveConfig) -> OperationMeta:
 
     # As the service user: the venv belongs to it, root never runs its interpreter.
     python = shlex.quote(str(cfg.venv_path / "bin/python"))
-    script = f"exec {python} -c 'import sys; print(\"%d.%d\" % sys.version_info[:2])'"
+    script = f"exec {python} --version"
     # No venv yet: nothing to replace. A venv whose Python fails is replaced too.
     check = when_present([cfg.venv_path / "bin/python"], _as(cfg.user, cfg.home, cfg.site_path, script), otherwise="")
     current = probe(check, name="archive venv Python")
-    stale = current is None or (bool(current.strip()) and current.strip() != cfg.python_version)
+    stale = current is None or (bool(current.strip()) and not pin_matches(cfg.python_version, current))
     return server.shell(
         name=f"Python {cfg.python_version} wanted in the venv",
         commands=["true"],
@@ -545,13 +546,21 @@ def deploy_archive(cfg: ArchiveConfig, secrets: SecretValues, rsync: RsyncRunner
         user=cfg.user,
         group=cfg.user,
     )
+    # The interpreter first: a failed download leaves the running venv in place.
+    installed = ensure_python(
+        user=cfg.user,
+        home=cfg.home,
+        version=cfg.python_version,
+        cwd=cfg.site_path,
+        name=f"Install Python {cfg.python_version} for archive",
+    )
     deps = uv_sync(
         cfg.site_path,
         user=cfg.user,
         home=cfg.home,
         python=cfg.python_version,
         args=("--no-dev",),
-        when_changed=[code, _python_changed(cfg)],
+        when_changed=[code, _python_changed(cfg), *([installed] if installed else [])],
     )
     verify_trust(cfg.venv_path / "bin/python", user=cfg.user, home=cfg.home, name="archive")
     changed = [code, deps, env, shell_env_op]

@@ -66,16 +66,18 @@ def venv_python_differs(venv: PurePosixPath, pin: str, *, user: str, home: PureP
     return reported.startswith("Python ") and not pin_matches(pin, reported)
 
 
-def python_present(*, user: str, home: PurePosixPath, version: str, cwd: PurePosixPath) -> bool:
+def python_present(
+    *, user: str, home: PurePosixPath, version: str, cwd: PurePosixPath, uv: PurePosixPath = DEFAULT_UV
+) -> bool:
     """Read-only: whether uv finds release ``version`` in ``user``'s managed store (as the sync would)."""
 
-    find = [str(DEFAULT_UV), "python", "find", "--managed-python", "--system", "--no-python-downloads", "--no-cache"]
+    find = [str(uv), "python", "find", "--managed-python", "--system", "--no-python-downloads", "--no-cache"]
     lookup = f"{{ {_in_dir(user, home, {}, cwd, [*find, version])}; }} >/dev/null 2>&1 && echo present || true"
     return host.get_fact(Command, command=lookup) == "present"
 
 
 def ensure_python(
-    *, user: str, home: PurePosixPath, version: str, cwd: PurePosixPath, name: str
+    *, user: str, home: PurePosixPath, version: str, cwd: PurePosixPath, name: str, uv: PurePosixPath = DEFAULT_UV
 ) -> OperationMeta | None:
     """Install CPython ``version`` for ``user`` with ``uv python install`` unless uv finds it.
 
@@ -85,12 +87,13 @@ def ensure_python(
     allows downloads (``UV_PYTHON_DOWNLOADS=manual`` over a configured
     ``never``) and reads the pinned catalog; uv checks each archive against the
     SHA-256 the catalog lists. ``--no-bin`` leaves ``~/.local/bin`` alone.
+    ``uv`` is the binary the service's sync runs (homelab's ``uv_path``).
     """
 
-    if _RELEASE.fullmatch(version) is None or python_present(user=user, home=home, version=version, cwd=cwd):
+    if _RELEASE.fullmatch(version) is None or python_present(user=user, home=home, version=version, cwd=cwd, uv=uv):
         return None
     env = {"UV_PYTHON_DOWNLOADS": "manual", **PYTHON_CATALOG_ENV}
-    install = [str(DEFAULT_UV), "python", "install", "--no-bin", version]
+    install = [str(uv), "python", "install", "--no-bin", version]
     return server.shell(name=name, commands=[_in_dir(user, home, env, cwd, install)])
 
 

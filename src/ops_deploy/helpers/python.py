@@ -61,6 +61,7 @@ def uv_sync(
     args: Sequence[str] = DEFAULT_UV_SYNC_ARGS,
     uv: PurePosixPath = DEFAULT_UV,
     when_changed: Sequence[OperationMeta] | None = None,
+    force: bool = False,
 ) -> OperationMeta:
     """Run ``uv sync`` in ``project_dir`` as ``user``.
 
@@ -68,7 +69,9 @@ def uv_sync(
     With ``when_changed`` the sync runs only if one of those operations
     changed, or if ``<venv>/bin/python`` is not executable (first deploy, a
     venv removed by hand, or a dangling interpreter symlink). Without it, the
-    sync runs on every deploy.
+    sync runs on every deploy. ``force=True`` runs it regardless (a venv on
+    another Python than ``python``: ``python_runtime.venv_python_differs``;
+    ``uv sync --python`` then replaces the venv).
     """
 
     environment = venv or project_dir / ".venv"
@@ -83,7 +86,7 @@ def uv_sync(
     return server.shell(
         name=f"uv sync {project_dir}",
         commands=[command],
-        _if=_gate(when_changed, force=venv_missing),
+        _if=_gate(when_changed, force=force or venv_missing),
     )
 
 

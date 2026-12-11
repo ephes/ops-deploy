@@ -21,7 +21,7 @@ deploy_toyweb(cfg, store.load(cfg.secrets))
 | `source_path` | `None` | local directory synced to `<site_path>/app/` with `sync_tree` (`.env` excluded) |
 | `persistent_excludes` | `/db.sqlite3`, `/db.sqlite3-*`, `/media/` | host-side state in `app/` that the sync never deletes |
 | `app_port` | `10098` | |
-| `python_version` | `3.12` | passed to `uv sync --python` |
+| `python_version` | `3.15.3` | passed to `uv sync --python`; a minor series (`3.15`) or one patch release (`3.15.3`) |
 | `dependencies` | `django>=5.2`, `granian>=2.0` | rendered into `pyproject.toml` |
 | `traefik_host` | `toyweb.example.invalid` | |
 | `basic_auth_user` | `admin` | |
@@ -37,7 +37,9 @@ deploy_toyweb(cfg, store.load(cfg.secrets))
    single-quoted so the file works both as systemd `EnvironmentFile` and when
    sourced by `django_manage`. A key with spaces, quotes or backslashes is
    rejected before anything runs.
-5. `uv sync --no-dev` if `pyproject.toml` changed or the venv is missing.
+5. `uv sync --no-dev` if `pyproject.toml` changed, the venv is missing or runs
+   another Python than `python_version`, or the interpreter was just installed:
+   the release `python_version` names is installed first for the service user when uv does not find it (`ensure_python`, from the pinned uv catalog; a failed download leaves the running venv in place).
 6. `migrate` and `collectstatic` if the sync ran or the source changed.
 7. Installs the unit, then writes the Traefik route with basic auth, and
    restarts Traefik if the route changed.

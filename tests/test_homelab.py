@@ -3,7 +3,7 @@
 import base64
 import logging
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pytest
@@ -25,6 +25,8 @@ from ops_deploy.testing import FakeRun, RecordingRsyncRunner, run_deploy_fake
 from tests import fakehost
 from tests.homelab_fixtures import SOURCE_FILES, make_source
 
+# ensure_python's lookup: uv finds the pinned release in the service user's store.
+PYTHON_FIND = "uv python find --managed-python --system --no-python-downloads --no-cache 3.15.3"
 HOME = "/home/homelab"
 SITE = f"{HOME}/site"
 DB = f"{SITE}/db.sqlite3"
@@ -33,8 +35,8 @@ ROUTE = "/etc/traefik/dynamic/homelab.yml"
 SECRET_KEY = "homelab-fixture-django-secret-key-0123456789"
 SECRET_VALUES = {"django_secret_key": SECRET_KEY, "basic_auth_password": "homelab-fixture-basic-pw"}
 AS_HOMELAB = f"cd {SITE} && runuser -u homelab -- env HOME={HOME}"
-UV_VENV = f"{AS_HOMELAB} /usr/local/bin/uv venv --python 3.14 {SITE}/.venv"
-UV_SYNC = f"{AS_HOMELAB} VIRTUAL_ENV={SITE}/.venv /usr/local/bin/uv sync --frozen"
+UV_VENV = f"{AS_HOMELAB} /usr/local/bin/uv venv --python 3.15.3 {SITE}/.venv"
+UV_SYNC = f"{AS_HOMELAB} VIRTUAL_ENV={SITE}/.venv /usr/local/bin/uv sync --frozen --python 3.15.3"
 ITEMIZED_CHANGE = [">f.st...... src/config/urls.py"]
 _HASH = hash_password(SECRET_VALUES["basic_auth_password"])
 P = "Deploy homelab | "
@@ -44,7 +46,7 @@ VENV_VERSION = f"{SITE}/.venv/bin/python --version"
 VENV_LINK = f"[ -e {SITE}/venv ]"
 VENV_PRESENT = f"[ -e {SITE}/.venv ]"
 OWNERSHIP = f"find {SITE} \\( ! -user homelab"
-DEPS = "uv sync --frozen --check"
+DEPS = "uv sync --frozen --python 3.15.3 --check"
 MIGRATIONS = "migrate --check --plan"
 DB_MODE = f"stat -c '%U:%G %a' {DB}"
 STATIC = "collectstatic --noinput --dry-run"
@@ -84,7 +86,7 @@ def converged(cfg: HomelabConfig, secrets: SecretValues, **drift: Any) -> dict[s
     responses: dict[str, Any] = {
         **fakehost.LINUX,
         **fakehost.system_account("homelab", HOME),
-        VENV_VERSION: ["Python 3.14.2"],
+        VENV_VERSION: ["Python 3.15.3"],
         VENV_LINK: ["present"],
         DEPS: ["current"],
         MIGRATIONS: ["current"],
@@ -105,6 +107,7 @@ def converged(cfg: HomelabConfig, secrets: SecretValues, **drift: Any) -> dict[s
         responses.update(fakehost.file(f"{SITE}/{name}", SOURCE_FILES[name], user="homelab", mode=mode))
     responses.update(fakehost.service("homelab.service"))
     responses.update(drift)
+    responses[PYTHON_FIND] = ["present"]
     return responses
 
 
@@ -167,11 +170,13 @@ def test_planning_probes_run_python_without_writing_bytecode(cfg: HomelabConfig,
     # carry it, and the next run's ownership probe would plan a chown.
     run = deploy(cfg, secrets, converged(cfg, secrets))
 
-    python = [c for c in run.fact_commands if AS_SERVICE_USER in c]
+    python = [c for c in run.fact_commands if AS_SERVICE_USER in c and PYTHON_FIND not in c]
     for probe_key in (VENV_VERSION, DEPS, MIGRATIONS, STATIC, SERVICES):
         assert [c for c in python if probe_key in c], probe_key
     assert len(python) == 5
     assert all(NO_BYTECODE in c for c in python)
+    # ensure_python's lookup runs uv from the site directory, no project code.
+    assert [c for c in run.fact_commands if PYTHON_FIND in c]
     # A converged host plans no mutating operation.
     assert run.mutating_changed_ops == []
 
@@ -180,7 +185,8 @@ def test_steps_that_change_the_host_keep_the_roles_environment(cfg: HomelabConfi
     run = deploy(cfg, secrets, rsync=RecordingRsyncRunner(responses={"--dry-run": ITEMIZED_CHANGE}))
 
     steps = [c for c in run.executed_commands if AS_SERVICE_USER in c]
-    assert len(steps) == 5  # uv venv, uv sync, migrate, collectstatic, add_default_services
+    # uv python install, uv venv, uv sync, migrate, collectstatic, add_default_services
+    assert len(steps) == 6
     assert not any(NO_BYTECODE in c for c in steps)
     assert "PYTHONDONTWRITEBYTECODE" not in render_unit(cfg)
     assert "PYTHONDONTWRITEBYTECODE" not in render_env(cfg, secrets).reveal().decode()
@@ -313,7 +319,7 @@ def test_basic_auth_user_comes_from_the_secret(cfg: HomelabConfig, secrets: Secr
     assert f'          - "ops:{_HASH}"' in route.splitlines()
 
 
-@pytest.mark.parametrize("version", ["Python 3.12.3", ""])
+@pytest.mark.parametrize("version", ["Python 3.12.3", "Python 3.15.2", ""])
 def test_outdated_or_broken_venv_is_removed_and_rebuilt(
     cfg: HomelabConfig, secrets: SecretValues, version: str
 ) -> None:
@@ -552,3 +558,31 @@ def test_source_must_be_a_homelab_checkout(tmp_path: Path, missing: str) -> None
 def test_config_validation(tmp_path: Path, overrides: dict[str, Any]) -> None:
     with pytest.raises(ConfigValidationError):
         HomelabConfig(source_path=make_source(tmp_path), secrets=SecretRef("x.yml"), **overrides)
+
+
+def test_a_missing_interpreter_is_installed_before_the_venv_is_replaced(
+    cfg: HomelabConfig, secrets: SecretValues
+) -> None:
+    """The old venv is removed only after the pinned release is installed (a failed download keeps it)."""
+
+    responses = {**converged(cfg, secrets), PYTHON_FIND: [], VENV_VERSION: ["Python 3.14.0"], VENV_PRESENT: ["present"]}
+    run = deploy(cfg, secrets, responses)
+
+    commands = run.executed_commands
+    install = next(i for i, c in enumerate(commands) if "uv python install --no-bin 3.15.3" in c)
+    assert install < commands.index(f"rm -rf -- {SITE}/.venv") < commands.index(UV_VENV)
+    # A venv created this run is synced without the planning check.
+    assert not any(DEPS in c for c in run.fact_commands)
+
+
+def test_the_interpreter_is_installed_with_the_configured_uv(cfg: HomelabConfig, secrets: SecretValues) -> None:
+    """ensure_python runs the same uv as the venv and the sync (``uv_path``)."""
+
+    cfg = cfg.model_copy(update={"uv_path": PurePosixPath("/opt/uv/bin/uv")})
+    run = deploy(cfg, secrets, {**converged(cfg, secrets), PYTHON_FIND: []})
+
+    lookups = [c for c in run.fact_commands if "python find" in c]
+    installs = [c for c in run.executed_commands if "python install" in c]
+    assert lookups
+    assert installs
+    assert all("/opt/uv/bin/uv python" in c and "/usr/local/bin/uv" not in c for c in lookups + installs)

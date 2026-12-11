@@ -53,6 +53,7 @@ from ops_deploy.helpers import (
 )
 from ops_deploy.helpers.probes import last_line, migrations_state, probe, uv_sync_state, verify_probe, when_present
 from ops_deploy.helpers.python import DEFAULT_UV, _as_user
+from ops_deploy.helpers.python_runtime import PYTHON_PIN_PATTERN, ensure_python, pin_matches
 from ops_deploy.helpers.traefik import DEFAULT_INTERNAL_IP_RANGES, Hostname
 from ops_deploy.ops import secret_file, sync_tree
 from ops_deploy.services._gunicorn import require_gunicorn_forwarder_headers
@@ -114,7 +115,7 @@ class HomelabConfig(BaseServiceConfig):
     django_admin_url: EnvValue = "admin/"
     django_debug: bool = False
     uv_path: PurePosixPath = DEFAULT_UV
-    python_version: Annotated[str, Field(pattern=r"^3\.[0-9]{1,2}$")] = "3.14"
+    python_version: Annotated[str, Field(pattern=PYTHON_PIN_PATTERN)] = "3.15.3"
     # The role's ``uv_install`` (pins its uv and replaces any other version);
     # None: not run, uv must already be at ``uv_path``.
     uv: UvInstallConfig | None = None
@@ -395,8 +396,7 @@ def _venv(cfg: HomelabConfig) -> OperationMeta | None:
     """
 
     version = _quiet_probe(_as_user(cfg.user, cfg.home, PROBE_ENV, [str(cfg.venv_bin / "python"), "--version"]))
-    match = re.match(r"^Python (\d+\.\d+)", version)
-    if match is not None and match.group(1) == cfg.python_version:
+    if pin_matches(cfg.python_version, version):
         return None
     venv = shlex.quote(str(cfg.venv_path))
     if _quiet_probe(f"{{ [ -e {venv} ] || [ -L {venv} ]; }} && echo present") == "present":
@@ -416,10 +416,18 @@ def _venv_link(cfg: HomelabConfig) -> None:
 
 
 def _uv_sync(cfg: HomelabConfig, venv: OperationMeta | None, triggers: Sequence[OperationMeta | None]) -> OperationMeta:
-    """python.yml's ``uv sync --frozen`` when a read-only ``--check`` finds work or a trigger changed."""
+    """python.yml's ``uv sync --frozen`` when a read-only ``--check`` finds work or a trigger changed.
+
+    Both pass ``--python``: without it uv would follow a ``.python-version``
+    in the site and replace the venv ``_venv`` just created. A venv created
+    this run is synced without the check (its interpreter may only be
+    installed during the run, after the planning probes).
+    """
 
     env = {"VIRTUAL_ENV": str(cfg.venv_path)}
-    sync = [str(cfg.uv_path), "sync", "--frozen"]
+    sync = [str(cfg.uv_path), "sync", "--frozen", "--python", cfg.python_version]
+    if venv is not None:
+        return server.shell(name="Install dependencies with uv sync", commands=[_in_site(cfg, sync, env)])
     check = when_present(
         [cfg.venv_bin / "python", cfg.site_path / "uv.lock"],
         uv_sync_state(_in_site(cfg, [*sync, "--check"], {**env, **PROBE_ENV})),
@@ -561,6 +569,15 @@ def deploy_homelab(cfg: HomelabConfig, secrets: SecretValues, rsync: RsyncRunner
     if cfg.uv is not None:
         deploy_uv_install(cfg=cfg.uv)
     _uv_present(cfg)
+    # The interpreter first: a failed download leaves the running venv in place.
+    ensure_python(
+        user=cfg.user,
+        home=cfg.home,
+        version=cfg.python_version,
+        cwd=cfg.site_path,
+        name=f"Install Python {cfg.python_version} for homelab",
+        uv=cfg.uv_path,
+    )
     venv = _venv(cfg)
     _venv_link(cfg)
     deps = _uv_sync(cfg, venv, [code, *copies])

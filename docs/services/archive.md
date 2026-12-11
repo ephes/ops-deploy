@@ -58,7 +58,7 @@ Defaults follow the role's `defaults/main.yml`.
 | `service_name`, `worker_service_name` | `archive`, `archive-metadata-worker` | |
 | `user` / `site_path` | `archive` / `/home/archive/site` | home is `/home/<user>` |
 | `source_excludes` | the role's rsync excludes | VCS/caches, `.env`, `/.env.shell`, `db.sqlite3*`, `archive-media/`, `staticfiles/`, `src/django/gunicorn.ctl` |
-| `python_version` | `3.12` | `uv sync --python` |
+| `python_version` | `3.15.3` | `uv sync --python`; a minor series (`3.15`) or one patch release (`3.15.3`) |
 | `app_host`, `app_port`, `workers` | `127.0.0.1`, `10041`, `2` | gunicorn |
 | `metadata_worker_*`, `*_request_timeout` | `10`, `10`, `15`, `60`, `300` | worker arguments |
 | `django_settings_module`, `django_debug` | `config.settings.production`, `false` | |
@@ -84,8 +84,8 @@ Defaults follow the role's `defaults/main.yml`.
    the marker. It uses the `mc` the Echoport deploy installs.
 5. `sync_tree` of the checkout to `site/` (with `--delete`, owned by the
    service user).
-6. `uv sync --no-dev --python 3.12` if the source changed, the venv is missing
-   or runs another Python version.
+6. `uv sync --no-dev --python 3.15.3` if the source changed, the venv is missing
+   or runs another Python version, or the interpreter was just installed: the release `python_version` names is installed first for the service user when uv does not find it (`ensure_python`, from the pinned uv catalog; a failed download leaves the running venv in place).
    Before any operation, a `uv.lock` in the source that locks certifi or pip
    below the [security floors](../concepts/helpers.md#certifipip-security-floors-ops_deployhelperspython_security)
    fails the deploy; after this step `verify_trust` checks the venv read-only

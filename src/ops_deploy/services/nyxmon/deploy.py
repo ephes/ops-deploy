@@ -40,6 +40,7 @@ from ops_deploy.helpers import (
     wait_port,
 )
 from ops_deploy.helpers.probes import probe, when_present
+from ops_deploy.helpers.python_runtime import PYTHON_PIN_PATTERN, ensure_python, venv_python_differs
 from ops_deploy.helpers.python_security import require_lock_floors, verify_trust
 from ops_deploy.helpers.traefik import _MIDDLEWARE, DEFAULT_INTERNAL_IP_RANGES, Hostname
 from ops_deploy.ops import secret_file, sync_tree
@@ -113,7 +114,7 @@ class NyxmonConfig(BaseServiceConfig):
         "/.env.shell",
         *(f"/{name}" for name in SOURCE_FILES),
     )
-    python_version: Annotated[str, Field(pattern=r"^3\.[0-9]{1,2}$")] = "3.13"
+    python_version: Annotated[str, Field(pattern=PYTHON_PIN_PATTERN)] = "3.15.3"
     app_host: Annotated[str, Field(pattern=r"^[0-9.]+$")] = "127.0.0.1"
     app_port: int = Field(default=10017, ge=1024, le=65535)
     workers: int = Field(default=4, ge=1, le=64)
@@ -435,8 +436,23 @@ def deploy_nyxmon(cfg: NyxmonConfig, secrets: SecretValues, rsync: RsyncRunner =
         group=cfg.user,
     )
 
+    # The interpreter first: a failed download leaves the running venv in place.
+    installed = ensure_python(
+        user=cfg.user,
+        home=cfg.home,
+        version=cfg.python_version,
+        cwd=cfg.site_path,
+        name=f"Install Python {cfg.python_version} for nyxmon",
+    )
     deps = uv_sync(
-        cfg.site_path, user=cfg.user, home=cfg.home, venv=cfg.venv_path, python=cfg.python_version, when_changed=code
+        cfg.site_path,
+        user=cfg.user,
+        home=cfg.home,
+        venv=cfg.venv_path,
+        python=cfg.python_version,
+        when_changed=[*code, *([installed] if installed else [])],
+        # uv sync --python replaces a venv on another Python.
+        force=venv_python_differs(cfg.venv_path, cfg.python_version, user=cfg.user, home=cfg.home),
     )
     verify_trust(cfg.venv_path / "bin/python", user=cfg.user, home=cfg.home, name="nyxmon")
     files.link(

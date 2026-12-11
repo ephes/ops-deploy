@@ -57,7 +57,7 @@ Defaults follow the role's `defaults/main.yml`.
 | `service_name` | `echoport` | |
 | `user`, `group`, `home`, `site_path` | `echoport`, `echoport`, `/home/echoport`, `/home/echoport/site` | the site is below the home |
 | `rsync_additional_paths` | `("src/backups/",)` | synced below the site (the package the venv installs from); each must be `src/<name>...` without `.` or `..` components, so it can never reach the site root or its state |
-| `python_version` | `3.13` | `uv sync --python`; a venv on another Python is removed first |
+| `python_version` | `3.15.3` | `uv sync --python`; a release missing from uv's store is installed first (`ensure_python`), then a venv on another Python is removed; a minor series (`3.15`) or one patch release (`3.15.3`) |
 | `app_host`, `app_port`, `workers` | `127.0.0.1`, `10018`, `2` | the host must stay on loopback (Echoport answers unauthenticated monitoring requests) |
 | `allowed_path_prefixes` | `/home/ /opt/ /var/lib/ /mnt/cryptdata/` | `ECHOPORT_ALLOWED_PATH_PREFIXES` |
 | `stale_run_grace_seconds`, `late_result_window_seconds`, `health_overdue_grace_minutes` | none | left out of `.env` unless set |
@@ -130,9 +130,13 @@ for another single-file release.
    site is not owned by the service user, the role's recursive `chown` runs
    (the owner only: processes started by `runuser` or cron have the user's
    primary group, so group drift would reappear after every run).
-5. A venv whose Python does not run, or is not `python_version`, is removed.
+5. The release `python_version` names is installed first for the service user
+   when uv does not find it (`ensure_python`, from the pinned uv catalog; a
+   failed download leaves the running venv in place). A venv whose Python does
+   not run, or is not `python_version`, is removed.
    `uv sync --frozen --no-dev --no-default-groups --python <version>` runs if
-   a source file changed or the venv is missing; `site/venv` links to `.venv`.
+   a source file changed, the venv is missing or the interpreter was just
+   installed; `site/venv` links to `.venv`.
    Before any operation, a `uv.lock` in the source that locks certifi or pip
    below the [security floors](../concepts/helpers.md#certifipip-security-floors-ops_deployhelperspython_security)
    fails the deploy; after this step `verify_trust` checks the venv read-only

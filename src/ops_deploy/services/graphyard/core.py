@@ -46,6 +46,7 @@ from ops_deploy.helpers.container_ca import require_container_ca_stores
 from ops_deploy.helpers.probes import migrations_state, verify_probe, when_present
 from ops_deploy.helpers.probes import probe as strict_probe
 from ops_deploy.helpers.python import DEFAULT_UV
+from ops_deploy.helpers.python_runtime import PYTHON_PIN_PATTERN, ensure_python
 from ops_deploy.infra import DockerInstallConfig, docker_steps
 from ops_deploy.ops import secret_file, secret_stdin, sync_tree
 from ops_deploy.services.graphyard._common import (
@@ -486,7 +487,7 @@ class GraphyardConfig(BaseServiceConfig):
     source_excludes: tuple[str, ...] = SOURCE_EXCLUDES
     # Below the site, relative: left to another deploy (owner and content).
     foreign_paths: tuple[Annotated[str, Field(pattern=r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")], ...] = LOGYARD_PATHS
-    python_version: Annotated[str, Field(pattern=r"^3\.[0-9]{1,2}$")] = "3.12"
+    python_version: Annotated[str, Field(pattern=PYTHON_PIN_PATTERN)] = "3.15.3"
     uv_sync_args: tuple[Annotated[str, Field(pattern=r"^--[a-z-]+$")], ...] = ("--no-default-groups", "--no-dev")
     # The role runs uv_install (its pinned uv, also replacing a newer one); like
     # the other ports, the default is not to: uv must be at /usr/local/bin/uv.
@@ -1124,6 +1125,17 @@ def _python(
 ) -> tuple[OperationMeta | None, OperationMeta | None]:
     """The venv (created once, like the role's ``creates``) and ``uv sync`` when something changed.
 
+    ``uv sync`` and its dry run get ``--python``: without it uv would rebuild
+    the venv for the source's ``.python-version`` instead of the pin. A venv
+    of another Python makes the dry run report work. ``uv sync --python``
+    replaces the venv before it resolves the lock, so the sync step runs the
+    dry run first, against the source the source sync just wrote: a lock that
+    does not resolve for the pin fails the step with the old venv in place.
+    The planning dry run only decides whether the sync is due; it is skipped
+    when the sync is due anyway: for a release pin uv does not find yet
+    (installed first, ``ensure_python``) and when the source sync or the owner
+    fix is planned.
+
     ``uv sync`` runs when its dry run finds work, and after ``synced`` changed
     the site: uv decides whether to reinstall the project from file metadata
     that the source sync and the ownership step both touch, so a dry run
@@ -1143,6 +1155,14 @@ def _python(
                 ],
             )
         )
+    # The interpreter first: a failed download leaves the running venv in place.
+    installed = ensure_python(
+        user=cfg.user,
+        home=cfg.home,
+        version=cfg.python_version,
+        cwd=cfg.site_path,
+        name=f"Install Python {cfg.python_version} for graphyard",
+    )
     interpreter = shlex.quote(str(cfg.venv_bin / "python"))
     venv_missing = probe(f"test -e {interpreter} && echo present").strip() != "present"
     venv = None
@@ -1150,17 +1170,28 @@ def _python(
         create = runuser(cfg.user, [uv, "venv", "--python", cfg.python_version, str(cfg.venv_path)], env=_home_env(cfg))
         venv = server.shell(name="Create virtual environment", commands=[_in(cfg.site_path, create)])
     env = {**_home_env(cfg), "UV_PROJECT_ENVIRONMENT": str(cfg.venv_path)}
-    sync = runuser(cfg.user, [uv, "sync", *cfg.uv_sync_args], env=env)
-    dry_run = runuser(cfg.user, [uv, "sync", *cfg.uv_sync_args, "--dry-run"], env=env)
+    python = ("--python", cfg.python_version)
+    sync = runuser(cfg.user, [uv, "sync", *cfg.uv_sync_args, *python], env=env)
+    dry_run = runuser(cfg.user, [uv, "sync", *cfg.uv_sync_args, *python, "--dry-run"], env=env)
     check = (
         f"out=$( {_in(cfg.site_path, dry_run)} 2>&1 ) || {{ printf '%s\\n' \"$out\" >&2; exit 1; }}; "
-        "if printf '%s\\n' \"$out\" | grep -qx 'Would make no changes'; then echo current; else echo pending; fi"
+        "if printf '%s\\n' \"$out\" | grep -qx 'Would make no changes' "
+        "&& ! printf '%s\\n' \"$out\" | grep -q '^Would replace project environment'; "
+        "then echo current; else echo pending; fi"
     )
     check = when_present([cfg.site_path / "uv.lock", cfg.venv_bin / "python"], check, otherwise="pending")
-    deps_state = strict_probe(check, name="graphyard dependencies")
+    # An interpreter installed only during this run cannot be dry-run against
+    # while planning: the venv gets replaced, so the sync is due anyway. A
+    # planned source change is not dry-run against the old checkout either
+    # (it might reject the pin the new one accepts); the sync is due then.
+    planned = installed is not None or any(op is not None and op.will_change for op in synced)
+    deps_state = "pending" if planned else strict_probe(check, name="graphyard dependencies")
+    # The planning dry run saw the old source; the one in the step sees what
+    # the sync will install, before uv replaces the venv.
+    steps = [_in(cfg.site_path, dry_run), _in(cfg.site_path, sync)]
     deps = None
     if (kwargs := gate(deps_state != "current", synced)) is not None:
-        deps = server.shell(name="Sync runtime dependencies with uv", commands=[_in(cfg.site_path, sync)], **kwargs)
+        deps = server.shell(name="Sync runtime dependencies with uv", commands=steps, **kwargs)
     if deps_state is None:
         verify_probe(check, name="graphyard dependencies", expect="current")
     return venv, deps

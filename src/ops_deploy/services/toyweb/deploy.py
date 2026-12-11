@@ -36,6 +36,7 @@ from ops_deploy.helpers import (
     uv_sync,
     wait_port,
 )
+from ops_deploy.helpers.python_runtime import PYTHON_PIN_PATTERN, ensure_python, venv_python_differs
 from ops_deploy.helpers.traefik import Hostname
 from ops_deploy.ops import secret_file, sync_tree
 
@@ -54,7 +55,7 @@ class ToywebConfig(BaseServiceConfig):
     # Host-side state inside app/ that --delete must never remove.
     persistent_excludes: tuple[str, ...] = ("/db.sqlite3", "/db.sqlite3-*", "/media/")
     app_port: int = Field(default=10098, ge=1024, le=65535)
-    python_version: Annotated[str, Field(pattern=r"^3\.[0-9]{1,2}$")] = "3.12"
+    python_version: Annotated[str, Field(pattern=PYTHON_PIN_PATTERN)] = "3.15.3"
     dependencies: tuple[Annotated[str, Field(pattern=r"^[A-Za-z0-9._\[\]<>=!~, -]+$")], ...] = (
         "django>=5.2",
         "granian>=2.0",
@@ -146,6 +147,14 @@ def deploy_toyweb(cfg: ToywebConfig, secrets: SecretValues, rsync: RsyncRunner =
         mode="0600",
     )
 
+    # The interpreter first: a failed download leaves the running venv in place.
+    installed = ensure_python(
+        user=cfg.user,
+        home=cfg.home,
+        version=cfg.python_version,
+        cwd=cfg.site_path,
+        name=f"Install Python {cfg.python_version} for toyweb",
+    )
     deps = uv_sync(
         cfg.site_path,
         user=cfg.user,
@@ -153,7 +162,9 @@ def deploy_toyweb(cfg: ToywebConfig, secrets: SecretValues, rsync: RsyncRunner =
         venv=cfg.venv_path,
         python=cfg.python_version,
         args=("--no-dev",),
-        when_changed=[pyproject],
+        when_changed=[pyproject, *([installed] if installed else [])],
+        # uv sync --python replaces a venv on another Python.
+        force=venv_python_differs(cfg.venv_path, cfg.python_version, user=cfg.user, home=cfg.home),
     )
     for command in (("migrate", "--noinput"), ("collectstatic", "--noinput")):
         django_manage(

@@ -53,6 +53,7 @@ from ops_deploy.helpers import (
 )
 from ops_deploy.helpers.probes import last_line, migrations_state, probe, verify_probe, when_present
 from ops_deploy.helpers.python import _as_user
+from ops_deploy.helpers.python_runtime import PYTHON_PIN_PATTERN, ensure_python, venv_python_differs
 from ops_deploy.helpers.python_security import require_lock_floors, verify_trust
 from ops_deploy.helpers.traefik import _MIDDLEWARE, Hostname
 from ops_deploy.ops import secret_file, secret_stdin, sync_tree
@@ -120,7 +121,7 @@ class WeeknotesHomeConfig(BaseServiceConfig):
     site_path: PurePosixPath = PurePosixPath("/home/weeknotes-home/site")
     # A daybook checkout; synced as the site root.
     source_path: Path
-    python_version: Annotated[str, Field(pattern=r"^3\.[0-9]{1,2}$")] = "3.14"
+    python_version: Annotated[str, Field(pattern=PYTHON_PIN_PATTERN)] = "3.15.3"
     app_host: Annotated[str, Field(pattern=r"^[0-9.]+$")] = "127.0.0.1"
     app_port: int = Field(default=10062, ge=1024, le=65535)
     workers: int = Field(default=2, ge=1, le=64)
@@ -699,6 +700,14 @@ def deploy_weeknotes_home(
     )
     for path in (cfg.cache_dir, cfg.static_root):
         files.directory(name=f"Ensure directory {path}", path=str(path), user=cfg.user, group=cfg.group, mode="0755")
+    # The interpreter first: a failed download leaves the running venv in place.
+    installed = ensure_python(
+        user=cfg.user,
+        home=cfg.home,
+        version=cfg.python_version,
+        cwd=cfg.site_path,
+        name=f"Install Python {cfg.python_version} for weeknotes_home",
+    )
     deps = uv_sync(
         cfg.site_path,
         user=cfg.user,
@@ -706,7 +715,9 @@ def deploy_weeknotes_home(
         venv=cfg.venv_path,
         python=cfg.python_version,
         args=("--frozen", "--group", "weeknotes-home"),
-        when_changed=[code],
+        when_changed=[code, *([installed] if installed else [])],
+        # uv sync --python replaces a venv on another Python.
+        force=venv_python_differs(cfg.venv_path, cfg.python_version, user=cfg.user, home=cfg.home),
     )
     verify_trust(cfg.venv_path / "bin/python", user=cfg.user, home=cfg.home, name="weeknotes_home")
     env = secret_file(

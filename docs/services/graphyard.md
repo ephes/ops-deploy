@@ -84,7 +84,7 @@ source sync still excludes `src/django/.env`, so a local one is never shipped.
 | `source_commit` | `None` | the git source's commit, recorded in `<site>/.ops-deploy-source` |
 | `user`, `group`, `home`, `site_path`, `env_dir` | `graphyard`, `/opt/apps/graphyard`, `<home>/site`, `/etc/graphyard` | |
 | `source_excludes` | the role's | plus `.inventory-releases.lock`, as the role adds; `agent-rs/target/` (the Rust agent's Cargo output) is one of the role's |
-| `python_version`, `uv_sync_args`, `uv` | `3.12`, `--no-default-groups --no-dev`, `None` | `uv=UvInstallConfig()` runs `uv_install` as the former role did; by default uv must be at `/usr/local/bin/uv` |
+| `python_version`, `uv_sync_args`, `uv` | `3.15.3`, `--no-default-groups --no-dev`, `None` | `uv=UvInstallConfig()` runs `uv_install` as the former role did; by default uv must be at `/usr/local/bin/uv` |
 | `django` | `Django()` | settings module, allowed hosts, CSRF origins, admin/login URLs, cookie age |
 | `influx` | `Influx()` | image `influxdb:2.7`, container, ports, data and config dirs with their numeric owners, org, bucket, measurement, `retention_apply`/`bucket_retention` |
 | `grafana` | `Grafana()` | image `grafana/grafana-oss:12.4.0@sha256:b0ae311af06228bcfd4a620504b653db80f5b91e94dc3dc2a5b7dab202bcde20`, container, ports, data dir (`472:472`), provisioning and dashboards paths, admin user, InfluxDB login name, `base_url` |
@@ -156,9 +156,17 @@ each deploy.
    API (no proxy, no redirects). Compose hands the file to Grafana as an
    optional `env_file` (`GRAPHYARD_INFLUX_FLUX_TOKEN` for the Flux
    datasource); the token never leaves the host.
-5. `uv_install` when configured, the venv (created once), `uv sync` when its dry run finds
-   work or the source sync or owner fix touched the site (uv decides whether
-   to reinstall the project from file metadata both change).
+5. `uv_install` when configured; the release `python_version` names is installed first for the service user when uv does not find it (`ensure_python`, from the pinned uv catalog; a failed download leaves the running venv in place; the sync is then due, and its dry
+   run while planning is skipped, as it is when the source sync is planned); the venv (created once with `uv venv --python <python_version>`),
+   `uv sync --python <python_version>` (so the source's `.python-version`
+   cannot pick another interpreter; it replaces a venv of another Python
+   itself) when its dry run finds work (a planned environment replacement
+   counts, even with an empty package plan) or the source sync or owner fix
+   touched the site (uv decides whether
+   to reinstall the project from file metadata both change). The sync step
+   runs the same dry run first against the newly synced source: `uv sync
+   --python` replaces the venv before it resolves the lock, so a lock that
+   does not resolve fails the step with the old venv in place.
 6. The env file (`root:graphyard 0640`); migrate when one is pending or code,
    dependencies or the env file changed; collectstatic when its dry run
    (`--dry-run`, read-only) would copy something or code, dependencies or the

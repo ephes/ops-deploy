@@ -42,7 +42,7 @@ Defaults follow the role's `defaults/main.yml`.
 | `user` / `site_path` | `nyxmon` / `/home/nyxmon/site` | home is `/home/<user>` |
 | `persistent_excludes` | see below | host-side state the syncs never delete |
 | `source_excludes` | `.vault_password`, `*.pyc`, caches, `node_modules` | never shipped |
-| `python_version` | `3.13` | `uv sync --python` |
+| `python_version` | `3.15.3` | `uv sync --python`; a minor series (`3.15`) or one patch release (`3.15.3`) |
 | `app_host`, `app_port`, `workers` | `127.0.0.1`, `10017`, `4` | granian |
 | `django_settings_module` | `config.settings.production` | |
 | `django_allowed_hosts`, `django_admin_url`, `django_debug` | `127.0.0.1`, `admin/`, `false` | |
@@ -83,8 +83,10 @@ root-anchored excludes, so the database survives `--delete`.
    `uv.lock`, `README.md` (`0644`).
 4. `.env` (systemd format) and `.env.shell` (double-quoted for `sh`) through
    `secret_file`, `0600`.
-5. `uv sync --frozen --no-dev --no-default-groups --python 3.13` if the source
-   changed or the venv is missing; `site/venv` symlink to `.venv`.
+5. `uv sync --frozen --no-dev --no-default-groups --python 3.15.3` if the source
+   changed, the venv is missing or runs another Python than `python_version`,
+   or the interpreter was just installed; `site/venv` symlink to `.venv`. Before it,
+   the release `python_version` names is installed first for the service user when uv does not find it (`ensure_python`, from the pinned uv catalog; a failed download leaves the running venv in place).
    Before any operation, a `uv.lock` in the source that locks certifi or pip
    below the [security floors](../concepts/helpers.md#certifipip-security-floors-ops_deployhelperspython_security)
    fails the deploy; after this step `verify_trust` checks the venv read-only

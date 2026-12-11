@@ -24,6 +24,8 @@ from tests import fakehost
 from tests.hsts import hsts_headers
 from tests.nyxmon_fixtures import SOURCE_FILES, make_source
 
+# ensure_python's lookup: uv finds the pinned release in the service user's store.
+PYTHON_FIND = "uv python find --managed-python --system --no-python-downloads --no-cache 3.15.3"
 SITE = "/home/nyxmon/site"
 SECRET_VALUES = {
     "django_secret_key": "nyxmon-fixture-django-key",
@@ -40,7 +42,7 @@ ROUTE = "/etc/traefik/dynamic/nyxmon.yml"
 SQLITE_PROBE = f"test -f {SITE}/db.sqlite3 || echo missing"
 UV_SYNC = (
     f"cd {SITE} && runuser -u nyxmon -- env HOME=/home/nyxmon UV_PROJECT_ENVIRONMENT={SITE}/.venv "
-    "/usr/local/bin/uv sync --frozen --no-dev --no-default-groups --python 3.13"
+    "/usr/local/bin/uv sync --frozen --no-dev --no-default-groups --python 3.15.3"
 )
 OPSGATE = "http://studio.example:8711"
 # The pinned Rust agent every deploy needs (the Python agent fallback is retired).
@@ -102,6 +104,7 @@ def site_converged(cfg: NyxmonConfig, secrets: SecretValues, **drift: str) -> di
     responses.update(fakehost.venv(f"{SITE}/.venv"))
     for unit in ("nyxmon.service", "nyxmon-monitor.service", "traefik.service"):
         responses.update(fakehost.service(unit))
+    responses[PYTHON_FIND] = ["present"]
     return responses
 
 
@@ -570,3 +573,25 @@ def test_stale_lock_fails_before_any_operation(cfg: NyxmonConfig, secrets: Secre
     (cfg.source_path / "uv.lock").write_text('[[package]]\nname = "certifi"\nversion = "2026.7.22"\n')
     with pytest.raises(ValueError, match="security floor"):
         deploy(cfg, secrets, rsync=RecordingRsyncRunner(responses={"--dry-run": ITEMIZED_CHANGE}))
+
+
+def test_a_missing_interpreter_is_installed_before_the_sync(cfg: NyxmonConfig, secrets: SecretValues) -> None:
+    """uv's built-in catalog lacks the pinned release: ensure_python installs it, then the venv syncs on it."""
+
+    run = deploy(cfg, secrets, {**converged(cfg, secrets), PYTHON_FIND: []})
+
+    commands = run.executed_commands
+    install = next(i for i, c in enumerate(commands) if "uv python install --no-bin 3.15.3" in c)
+    sync = next(i for i, c in enumerate(commands) if "uv sync" in c and "--python 3.15.3" in c)
+    assert install < sync
+
+
+def test_a_venv_on_another_python_is_synced_without_a_code_change(cfg: NyxmonConfig, secrets: SecretValues) -> None:
+    """Unchanged source, 3.15.3 already installed, the venv still on 3.15.2: the venv is re-synced on the pin."""
+
+    responses = {**converged(cfg, secrets), "/home/nyxmon/site/.venv/bin/python --version": ["Python 3.15.2"]}
+    run = deploy(cfg, secrets, responses)
+
+    assert not any("uv python install" in c for c in run.executed_commands)
+    assert any("uv sync" in c and c.endswith("--python 3.15.3") for c in run.executed_commands)
+    assert "Deploy nyxmon | Restart nyxmon.service" in run.mutating_changed_ops

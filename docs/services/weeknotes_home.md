@@ -44,7 +44,7 @@ Defaults follow the role's `defaults/main.yml`.
 | `source_path` | required | daybook checkout (`pyproject.toml`, `uv.lock`, `services/weeknotes_home/manage.py`, `src/daybook/cli.py`); synced as the site root |
 | `service_name`, `user`, `group` | `weeknotes-home` | login shell `/bin/bash`, as the role |
 | `home`, `site_path` | `/home/weeknotes-home`, `.../site` | the service lives in `site/services/weeknotes_home`, the venv in `site/.venv-weeknotes-home`, the env file is `site/.env.weeknotes-home`, cache and static in `site/cache/weeknotes-home` and `site/static/weeknotes-home` |
-| `python_version` | `3.14` | `uv sync --python` |
+| `python_version` | `3.15.3` | `uv sync --python`; a minor series (`3.15`) or one patch release (`3.15.3`) |
 | `app_host`, `app_port`, `workers`, `timeout` | `127.0.0.1`, `10062`, `2`, `120` | gunicorn, `wsgi_module` `weeknotes_home.wsgi:application` |
 | `django_settings_module`, `django_debug`, `db_conn_max_age`, `cast_base_url` | role defaults | env file |
 | `django_allowed_hosts`, `django_csrf_trusted_origins` | `127.0.0.1, localhost` / none | |
@@ -71,8 +71,9 @@ Defaults follow the role's `defaults/main.yml`.
    the venv, caches), owned by the service user, plus
    `/src/daybook.egg-info` (see below).
 6. Cache and static directories.
-7. `uv sync --frozen --group weeknotes-home --python 3.14` if the source
-   changed or the venv is missing.
+7. `uv sync --frozen --group weeknotes-home --python 3.15.3` if the source
+   changed, the venv is missing or runs another Python than `python_version`,
+   or the interpreter was just installed: the release `python_version` names is installed first for the service user when uv does not find it (`ensure_python`, from the pinned uv catalog; a failed download leaves the running venv in place).
    Before any operation, a `uv.lock` in the source that locks certifi or pip
    below the [security floors](../concepts/helpers.md#certifipip-security-floors-ops_deployhelperspython_security)
    fails the deploy; after this step `verify_trust` checks the venv read-only

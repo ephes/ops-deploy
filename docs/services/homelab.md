@@ -52,7 +52,7 @@ Defaults follow the retired role's `homelab_shared/defaults/main.yml`.
 | `app_host`, `app_port`, `workers` | `127.0.0.1`, `10010`, `4` | gunicorn |
 | `django_settings_module`, `django_admin_url`, `django_debug` | `config.settings.production`, `admin/`, `false` | `.env` |
 | `django_allowed_hosts` | `127.0.0.1` | one comma-separated string, as the role's variable |
-| `uv_path`, `python_version` | `/usr/local/bin/uv`, `3.14` | the venv's interpreter version |
+| `uv_path`, `python_version` | `/usr/local/bin/uv`, `3.15.3` | the venv's interpreter version: a minor series (`3.15`) or one patch release (`3.15.3`) |
 | `uv` | `None` | a [`UvInstallConfig`](../base.md#uv_install): run the role's `uv_install` first; its `install_dir` must be `uv_path`'s directory |
 | `traefik_host`, `traefik_cert_resolver`, `basic_auth_user` | role defaults | |
 | `internal_ip_ranges` | the role's list | clients that skip basic auth |
@@ -79,13 +79,19 @@ another `homelab_traefik_config_path` (always
    a path not owned by the service user (or a directory was created this run).
 5. `uv_install` when `uv` is set; then a read-only check that `uv_path` is an
    executable (fails before anything Python-related otherwise).
-6. The venv: if `.venv/bin/python --version` fails or reports another
-   `python_version`, `.venv` is removed; a missing venv is created with
+6. The interpreter: the release `python_version` names is installed first for the service user when uv does not find it (`ensure_python` with `uv_path`, from the pinned uv catalog; a failed download leaves the running venv in place). Then the venv: if `.venv/bin/python --version` fails or reports another
+   Python than `python_version` (a patch pin must match exactly), `.venv` is
+   removed; a missing venv is created with
    `uv venv --python <version> .venv`. The `venv -> .venv` link is created
    when nothing is at `venv` (an existing one is left alone).
-7. `uv sync --frozen` (with `VIRTUAL_ENV=.venv`, as the role) if the venv was
-   created, the source or the copied files changed, or a read-only
-   `uv sync --frozen --check` finds the venv out of step with `uv.lock`.
+7. `uv sync --frozen --python <python_version>` (with `VIRTUAL_ENV=.venv`, as
+   the role) if the venv was created (then without the check: its interpreter
+   may only be installed during the run), the source or the copied files
+   changed, or a read-only `uv sync --frozen --python <python_version> --check`
+   finds the venv out of step with `uv.lock`. `--python` keeps the source's
+   `.python-version` from selecting another interpreter. The sync installs the
+   project's default groups (homelab's include `dev`); the CPython 3.15.3
+   rollout checked them with a wheel-only (`--no-build`) Linux dry run.
 8. `.env` through `secret_file`, `0600`, owned by the service user.
 9. `manage.py migrate --noinput` (the role's `. .env` in bash) if the code,
    copied files, venv, dependencies or `.env` changed, or a read-only

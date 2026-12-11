@@ -13,6 +13,8 @@ from ops_deploy.services.toyweb.deploy import TEMPLATE_PACKAGE, render_env, trae
 from ops_deploy.testing import FakeRun, RecordingRsyncRunner, run_deploy_fake
 from tests import fakehost
 
+# ensure_python's lookup: uv finds the pinned release in the service user's store.
+PYTHON_FIND = "uv python find --managed-python --system --no-python-downloads --no-cache 3.15.3"
 PASSWORD = "toyweb-fixture-password"
 SECRET_KEY = "toyweb-fixture-django-key"
 ENV = "/home/toyweb/site/.env"
@@ -21,7 +23,7 @@ ROUTE = "/etc/traefik/dynamic/toyweb.yml"
 UNIT = "/etc/systemd/system/toyweb.service"
 UV_SYNC = (
     "cd /home/toyweb/site && runuser -u toyweb -- env HOME=/home/toyweb "
-    "UV_PROJECT_ENVIRONMENT=/home/toyweb/site/.venv /usr/local/bin/uv sync --no-dev --python 3.12"
+    "UV_PROJECT_ENVIRONMENT=/home/toyweb/site/.venv /usr/local/bin/uv sync --no-dev --python 3.15.3"
 )
 
 
@@ -62,6 +64,7 @@ def converged(cfg: ToywebConfig, secrets: SecretValues, **drift: str) -> dict[st
     responses.update(fakehost.venv("/home/toyweb/site/.venv"))
     responses.update(fakehost.service("toyweb.service"))
     responses.update(fakehost.service("traefik.service"))
+    responses[PYTHON_FIND] = ["present"]
     return responses
 
 
@@ -240,3 +243,25 @@ def test_unsafe_secret_key_is_rejected(cfg: ToywebConfig, key: str) -> None:
     with pytest.raises(ValueError, match="django_secret_key must be") as excinfo:
         run_deploy_fake(deploy_toyweb, cfg, values, responses=dict(fakehost.LINUX))
     assert key not in str(excinfo.value)
+
+
+def test_a_missing_interpreter_is_installed_before_the_sync(cfg: ToywebConfig, secrets: SecretValues) -> None:
+    """uv's built-in catalog lacks the pinned release: ensure_python installs it, then the venv syncs on it."""
+
+    run = deploy(cfg, secrets, {**converged(cfg, secrets), PYTHON_FIND: []})
+
+    commands = run.executed_commands
+    install = next(i for i, c in enumerate(commands) if "uv python install --no-bin 3.15.3" in c)
+    sync = next(i for i, c in enumerate(commands) if "uv sync" in c and "--python 3.15.3" in c)
+    assert install < sync
+
+
+def test_a_venv_on_another_python_is_synced_without_a_code_change(cfg: ToywebConfig, secrets: SecretValues) -> None:
+    """Unchanged source, 3.15.3 already installed, the venv still on 3.15.2: the venv is re-synced on the pin."""
+
+    responses = {**converged(cfg, secrets), "/home/toyweb/site/.venv/bin/python --version": ["Python 3.15.2"]}
+    run = deploy(cfg, secrets, responses)
+
+    assert not any("uv python install" in c for c in run.executed_commands)
+    assert any("uv sync" in c and c.endswith("--python 3.15.3") for c in run.executed_commands)
+    assert "Deploy toyweb service | Restart toyweb.service" in run.mutating_changed_ops

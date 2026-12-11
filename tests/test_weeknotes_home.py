@@ -26,6 +26,8 @@ from ops_deploy.testing import FakeRun, RecordingRsyncRunner, run_deploy_fake
 from tests import fakehost
 from tests.weeknotes_home_fixtures import make_source
 
+# ensure_python's lookup: uv finds the pinned release in the service user's store.
+PYTHON_FIND = "uv python find --managed-python --system --no-python-downloads --no-cache 3.15.3"
 HOME = "/home/weeknotes-home"
 SITE = f"{HOME}/site"
 SERVICE_DIR = f"{SITE}/services/weeknotes_home"
@@ -125,6 +127,7 @@ def converged(cfg: WeeknotesHomeConfig, secrets: SecretValues, **drift: str) -> 
     responses.update(fakehost.venv(f"{SITE}/.venv-weeknotes-home"))
     for unit in ("weeknotes-home.service", "traefik.service", "postgresql.service"):
         responses.update(fakehost.service(unit))
+    responses[PYTHON_FIND] = ["present"]
     return responses
 
 
@@ -157,7 +160,7 @@ def test_first_run_installs_everything(cfg: WeeknotesHomeConfig, secrets: Secret
     sync = next(c for c in commands if "uv sync" in c)
     migrate = next(c for c in commands if "migrate --noinput" in c)
     collect = next(c for c in commands if "collectstatic --noinput" in c)
-    assert "--frozen --group weeknotes-home --python 3.14" in sync
+    assert "--frozen --group weeknotes-home --python 3.15.3" in sync
     assert f"UV_PROJECT_ENVIRONMENT={SITE}/.venv-weeknotes-home" in sync
     assert commands.index(sync) < commands.index(migrate) < commands.index(collect)
     assert commands.index(collect) < commands.index("systemctl start weeknotes-home.service")
@@ -551,3 +554,30 @@ def test_stale_lock_fails_before_any_operation(cfg: WeeknotesHomeConfig, secrets
     (cfg.source_path / "uv.lock").write_text('[[package]]\nname = "certifi"\nversion = "2026.7.22"\n')
     with pytest.raises(ValueError, match="security floor"):
         deploy(cfg, secrets, rsync=RecordingRsyncRunner(responses={"--dry-run": ITEMIZED_CHANGE}))
+
+
+def test_a_missing_interpreter_is_installed_before_the_sync(cfg: WeeknotesHomeConfig, secrets: SecretValues) -> None:
+    """uv's built-in catalog lacks the pinned release: ensure_python installs it, then the venv syncs on it."""
+
+    run = deploy(cfg, secrets, {**converged(cfg, secrets), PYTHON_FIND: []})
+
+    commands = run.executed_commands
+    install = next(i for i, c in enumerate(commands) if "uv python install --no-bin 3.15.3" in c)
+    sync = next(i for i, c in enumerate(commands) if "uv sync" in c and "--python 3.15.3" in c)
+    assert install < sync
+
+
+def test_a_venv_on_another_python_is_synced_without_a_code_change(
+    cfg: WeeknotesHomeConfig, secrets: SecretValues
+) -> None:
+    """Unchanged source, 3.15.3 already installed, the venv still on 3.15.2: the venv is re-synced on the pin."""
+
+    responses = {
+        **converged(cfg, secrets),
+        "/home/weeknotes-home/site/.venv-weeknotes-home/bin/python --version": ["Python 3.15.2"],
+    }
+    run = deploy(cfg, secrets, responses)
+
+    assert not any("uv python install" in c for c in run.executed_commands)
+    assert any("uv sync" in c and c.endswith("--python 3.15.3") for c in run.executed_commands)
+    assert "Deploy weeknotes-home | Restart weeknotes-home.service" in run.mutating_changed_ops

@@ -113,7 +113,7 @@ Returns a `Rollout` with the operation metas:
 On a first run the former Ansible roles enabled and started the service,
 then restarted it through a handler. Pyinfra starts it once.
 
-## `uv_sync(project_dir, *, user, home, venv=None, python=None, args=..., uv=/usr/local/bin/uv, when_changed=None)`
+## `uv_sync(project_dir, *, user, home, venv=None, python=None, args=..., uv=/usr/local/bin/uv, when_changed=None, force=False)`
 
 Runs, as root dropping to the service user:
 
@@ -125,9 +125,20 @@ cd <project_dir> && runuser -u <user> -- env HOME=<home> UV_PROJECT_ENVIRONMENT=
   run against a synced lockfile). Pass `("--no-dev",)` for a rendered
   `pyproject.toml` without a lockfile.
 - `venv` defaults to `<project_dir>/.venv`.
-- With `when_changed`, the sync only runs if one of those operations changed,
+- With `when_changed`, the sync only runs if one of those operations changed
   or if `<venv>/bin/python` is not executable (first deploy, a venv removed by
-  hand, or a dangling interpreter symlink). Without `when_changed` it runs every time.
+  hand, or a dangling interpreter symlink). Without `when_changed` it runs
+  every time. `force=True` runs it regardless: services pass
+  `python_runtime.venv_python_differs(...)` so that a venv on another Python
+  than the pin is replaced by `uv sync --python` without a source change.
+- The version probe only proves which interpreter the venv runs, not that its
+  packages are complete. A gated `uv sync --python` that replaced the venv and
+  then failed (a missing wheel, a network error) fails the deploy; the next
+  deploy sees the pinned interpreter and syncs again only if one of the
+  `when_changed` operations changes (what that covers is per service: toyweb,
+  for example, gates on its rendered `pyproject.toml`, not on code). Repair it
+  by changing such a trigger or by recreating the incomplete venv (a missing
+  interpreter forces the sync).
 - When it runs, pyinfra reports it as changed. The roles look for
   `Installed`/`Uninstalled`/`Updated` in uv's output instead. Here the
   `when_changed` gate is what keeps a no-op deploy quiet.
@@ -181,11 +192,12 @@ Ansible deploys.
 ## Exact CPython releases: `ops_deploy.helpers.python_runtime`
 
 For services that build their venv with `uv sync --python <pin>` (chesslab,
-fastdeploy, work_app). `PYTHON_PIN_PATTERN` accepts a minor series (`3.15`)
+fastdeploy, work_app, homelab, weeknotes_home, echoport, nyxmon, archive,
+graphyard, toyweb). `PYTHON_PIN_PATTERN` accepts a minor series (`3.15`)
 or a release (`3.15.3`), without leading zeros; `is_release(pin)` tells them
 apart.
 
-- `ensure_python(*, user, home, version, cwd, name)`: for a release pin, a
+- `ensure_python(*, user, home, version, cwd, name, uv=/usr/local/bin/uv)`: for a release pin, a
   plan-time `uv python find --managed-python --system --no-python-downloads
   --no-cache <version>` as `user` in `cwd` (the site, so the lookup reads the
   same uv configuration and store as the sync; root never enters it). When uv
@@ -197,7 +209,7 @@ apart.
   archive against the SHA-256 in that catalog. Returns the operation (callers
   gate their sync on it) or `None` (release present, or a minor pin, which uv
   still downloads during the sync as before).
-- `python_present(*, user, home, version, cwd)`: the read-only lookup alone
+- `python_present(*, user, home, version, cwd, uv=/usr/local/bin/uv)`: the read-only lookup alone
   (chesslab's `verify_only` reports a missing release as pending).
 - `venv_python_differs(venv, pin, *, user, home)`: whether `<venv>/bin/python
   --version`, run as `user`, reports another Python than `pin` (a release pin

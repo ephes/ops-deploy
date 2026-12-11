@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- CPython 3.15.3 for homelab, weeknotes_home (from 3.14), echoport, nyxmon
+  (from 3.13), archive, graphyard and toyweb (from 3.12): their
+  `python_version` defaults are now `"3.15.3"` (field pattern
+  `python_runtime.PYTHON_PIN_PATTERN`), with the explicit install step the
+  chesslab/fastdeploy/work_app change introduced: `ensure_python` installs the
+  release for the service user from the pinned uv catalog before the venv is
+  replaced or synced, and the sync is gated on it. `ensure_python` and
+  `python_present` take the uv binary (`uv=`, default `/usr/local/bin/uv`;
+  homelab passes its `uv_path`). nyxmon, weeknotes_home and
+  toyweb re-sync a venv on another Python without a source change
+  (`uv_sync(..., force=venv_python_differs(...))`; `uv_sync` gained `force`
+  like `uv_sync_as_user`); homelab, echoport and archive compare the whole
+  release in their own venv checks (`pin_matches`). homelab and graphyard
+  pass `--python` to `uv sync` and its check, so a `.python-version` in the
+  synced source no longer decides the interpreter; homelab syncs a venv it
+  just created without the planning check; graphyard runs its dependency dry
+  run right before every sync, against the new source (`uv sync --python`
+  replaces the venv before it resolves the lock), skips the planning dry run
+  when the interpreter is installed during the run or a source change is
+  planned (the old checkout might reject the pin), and counts a planned
+  environment replacement as work even when uv also prints `Would make
+  no changes`. Paperless stays on 3.14: paperless-ngx 3.5.1 pins
+  `tantivy~=0.26.0`, which has no CPython 3.15 wheels. mailgun_relay stays on
+  3.14: its Python relay is the preserved rollback runtime, and PyYAML 6.0.4,
+  the first with cp315 wheels, merges keys before the relay's duplicate-key
+  check.
+
 - Weekly APT maintenance now reports `stale_kernel` for Debian 13
   `+deb13` kernel images, including cloud kernels, even when the reboot
   marker is absent. Each status snapshot uses one reboot observation.

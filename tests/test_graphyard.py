@@ -24,6 +24,8 @@ from tests.graphyard_fixtures import (
 )
 from tests.test_infra_docker_vector import DOCKER_PACKAGES, docker_converged
 
+# ensure_python's lookup: uv finds the pinned release in the service user's store.
+PYTHON_FIND = "uv python find --managed-python --system --no-python-downloads --no-cache 3.15.3"
 PREFIX = "Deploy graphyard core | "
 SITE = "/opt/apps/graphyard/site"
 DB = f"{SITE}/src/django/db.sqlite3"
@@ -140,6 +142,7 @@ def converged(cfg: GraphyardConfig, secrets: SecretValues | None = None, /, **dr
     responses.update(fakehost.service("graphyard-inventory-releases.timer"))
     for path, (text, group, mode) in files.items():
         responses.update(as_file(path, drift.get(path, text), group=group, mode=mode or "-rw-r--r--"))
+    responses[PYTHON_FIND] = ["present"]
     return responses
 
 
@@ -222,7 +225,7 @@ def test_first_run_installs_everything(cfg: GraphyardConfig) -> None:
     # Started by this run: no restart (and no container recreation) on top.
     assert "systemctl restart graphyard-runtime.service" not in commands
     assert "Create Grafana InfluxDB v1 auth when missing" in ops
-    assert any("uv venv --python 3.12 /opt/apps/graphyard/site/.venv" in c for c in commands)
+    assert any("uv venv --python 3.15.3 /opt/apps/graphyard/site/.venv" in c for c in commands)
     assert any("uv sync --no-default-groups --no-dev" in c for c in commands)
     assert any("manage.py migrate --noinput" in c for c in commands)
     assert any("manage.py collectstatic --noinput" in c for c in commands)
@@ -304,6 +307,25 @@ def test_source_change_syncs_installs_migrates_and_restarts_the_app(cfg: Graphya
         "Restart graphyard-agent.service",
     ]
     assert "systemctl restart graphyard-runtime.service" not in run.executed_commands
+
+
+def test_dependencies_are_checked_and_synced_for_the_pinned_python(cfg: GraphyardConfig) -> None:
+    """A venv of another Python makes the dry run report work; ``uv sync --python`` replaces it."""
+
+    responses = converged(cfg)
+    responses["--dry-run 2>&1"] = ["pending"]
+    run = deploy(cfg, responses)
+
+    assert mutating(run) == AFTER_SITE_CHANGE
+    (check,) = [command for command in run.fact_commands if "uv sync" in command and "--dry-run" in command]
+    assert f"--no-default-groups --no-dev --python {cfg.python_version} --dry-run" in check
+    # uv prints "Would make no changes" also when it would only replace the venv.
+    assert "! printf '%s\\n' \"$out\" | grep -q '^Would replace project environment'" in check
+    # The step dry-runs the source it is about to install before uv replaces the venv.
+    (guard, sync) = [command for command in run.executed_commands if " sync " in command]
+    assert guard.endswith(f"uv sync --no-default-groups --no-dev --python {cfg.python_version} --dry-run")
+    assert sync.endswith(f"uv sync --no-default-groups --no-dev --python {cfg.python_version}")
+    assert not any("uv venv" in command for command in run.executed_commands)
 
 
 def test_wrong_owners_are_fixed_but_logyards_files_are_left_alone(cfg: GraphyardConfig) -> None:
@@ -764,3 +786,34 @@ def test_missing_prepared_runtime_ca_store_aborts_before_service_changes(source:
     assert not run.op(PREFIX + "Require prepared CA store /var/lib/managed-container-ca/graphyard-influxdb").succeeded
     assert not run.mutating_changed_ops
     assert all("--dry-run" in call for call in runner.calls)
+
+
+def test_a_missing_interpreter_is_installed_and_dry_run_before_the_sync(cfg: GraphyardConfig) -> None:
+    """A release uv does not find yet cannot be dry-run while planning: install it, dry-run, then sync."""
+
+    run = deploy(cfg, {**converged(cfg), PYTHON_FIND: []})
+
+    assert not any("--dry-run" in c and "uv sync" in c for c in run.fact_commands)
+    commands = run.executed_commands
+    install = next(i for i, c in enumerate(commands) if "uv python install --no-bin 3.15.3" in c)
+    sync = next(
+        i
+        for i, c in enumerate(commands)
+        if c.endswith(f"uv sync --no-default-groups --no-dev --python {cfg.python_version}")
+    )
+    # uv sync --python replaces the venv before it resolves: a lock that does
+    # not resolve for the pin must fail in the dry run, with the old venv kept.
+    dry_run = next(i for i, c in enumerate(commands) if c.endswith(f"--python {cfg.python_version} --dry-run"))
+    assert install < dry_run == sync - 1
+
+
+def test_a_planned_source_change_is_not_dry_run_against_the_old_checkout(cfg: GraphyardConfig) -> None:
+    """The old checkout may reject the pin the new one accepts: the step's own dry run checks the new one."""
+
+    rsync = RecordingRsyncRunner(responses={"--dry-run": [">f.st...... uv.lock"]})
+    run = deploy(cfg, converged(cfg), rsync=rsync)
+
+    assert not any("uv sync" in c and "--dry-run" in c for c in run.fact_commands)
+    (guard, sync) = [c for c in run.executed_commands if " sync " in c]
+    assert guard.endswith("--dry-run")
+    assert sync.endswith(f"--python {cfg.python_version}")

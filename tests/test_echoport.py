@@ -33,6 +33,8 @@ from tests import fakehost
 from tests.echoport_fixtures import make_source
 from tests.hsts import hsts_headers
 
+# ensure_python's lookup: uv finds the pinned release in the service user's store.
+PYTHON_FIND = "uv python find --managed-python --system --no-python-downloads --no-cache 3.15.3"
 HOME = "/home/echoport"
 SITE = f"{HOME}/site"
 UNIT = "/etc/systemd/system/echoport.service"
@@ -60,7 +62,7 @@ ACCOUNT_LOGIN = "/usr/local/bin/mc ls minio/backups >/dev/null && echo ok"
 ROOT_STYLE = {**SECRET_VALUES, "minio_access_key": "echoport-fixture-minio-user"}
 UV_SYNC = (
     f"cd {SITE} && runuser -u echoport -- env HOME={HOME} UV_PROJECT_ENVIRONMENT={SITE}/.venv "
-    "/usr/local/bin/uv sync --frozen --no-dev --no-default-groups --python 3.13"
+    "/usr/local/bin/uv sync --frozen --no-dev --no-default-groups --python 3.15.3"
 )
 ITEMIZED_CHANGE = [">f.st...... config/settings/production.py"]
 VENV_PROBE = "echo broken"
@@ -168,7 +170,7 @@ def converged(cfg: EchoportConfig, secrets: SecretValues, **drift: str) -> dict[
     responses.update(fakehost.venv(f"{SITE}/.venv"))
     for unit in ("echoport.service", "traefik.service"):
         responses.update(fakehost.service(unit))
-    responses[VENV_PROBE] = ["Python 3.13.5"]
+    responses[VENV_PROBE] = ["Python 3.15.3"]
     responses[MIGRATE_PROBE] = ["current"]
     responses[STATIC_PROBE] = ["present"]
     responses[ADMIN_PROBE] = [
@@ -183,6 +185,7 @@ def converged(cfg: EchoportConfig, secrets: SecretValues, **drift: str) -> dict[
     responses[ACCOUNT_LOGIN] = ["ok"]
     responses[NYXMON_DB_PROBE] = ["present"]
     responses[NYXMON_CHECK_PROBE] = ["changed=false"]
+    responses[PYTHON_FIND] = ["present"]
     return responses
 
 
@@ -543,13 +546,13 @@ def test_missing_static_manifest_runs_collectstatic_only(cfg: EchoportConfig) ->
     assert changed_names(run) == {"manage.py collectstatic --noinput"}
 
 
-@pytest.mark.parametrize("version", ["Python 3.12.3", "broken"])
+@pytest.mark.parametrize("version", ["Python 3.12.3", "Python 3.15.2", "broken"])
 def test_a_venv_on_the_wrong_python_is_rebuilt(cfg: EchoportConfig, version: str) -> None:
     secrets = values(cfg)
     run = deploy(cfg, secrets, {**converged(cfg, secrets), VENV_PROBE: [version]})
 
     assert changed_names(run) == {
-        f"Remove {SITE}/.venv unless it runs Python 3.13",
+        f"Remove {SITE}/.venv unless it runs Python 3.15.3",
         f"uv sync {SITE}",
         "manage.py migrate --noinput",
         "manage.py collectstatic --noinput",
@@ -1113,3 +1116,15 @@ def test_logrotate_default_survives_json_validation(tmp_path: Path) -> None:
     again = EchoportConfig.model_validate_json(json.dumps(data))
 
     assert (again.logrotate_enabled, again.logrotate_keep, again.logrotate_max_size) == (True, 12, "50M")
+
+
+def test_a_missing_interpreter_is_installed_before_the_sync(cfg: EchoportConfig) -> None:
+    """uv's built-in catalog lacks the pinned release: ensure_python installs it, then the venv syncs on it."""
+
+    secrets = values(cfg)
+    run = deploy(cfg, secrets, {**converged(cfg, secrets), PYTHON_FIND: []})
+
+    commands = run.executed_commands
+    install = next(i for i, c in enumerate(commands) if "uv python install --no-bin 3.15.3" in c)
+    sync = next(i for i, c in enumerate(commands) if "uv sync" in c and "--python 3.15.3" in c)
+    assert install < sync
