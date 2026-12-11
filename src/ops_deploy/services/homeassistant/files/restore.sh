@@ -80,6 +80,36 @@ fi
 ensure_dir root root "$STAGING_MODE" "$STAGING_BASE"
 mkdir -m 0700 -- "$STAGING_BASE/$(basename "$archive")-$STAMP"
 staging="$STAGING_BASE/$(basename "$archive")-$STAMP"
+# Probe the site again after extraction, when staging on a shared filesystem
+# has already reduced the space available for the restore.
+check_space() {
+    python3 - "$1" "$2" "$3" <<'PY'
+import os
+import sys
+
+target, size, multiplier = sys.argv[1:]
+candidate = target
+while not os.path.exists(candidate):
+    candidate = os.path.dirname(candidate)
+stat = os.statvfs(candidate)
+free, required = stat.f_bavail * stat.f_frsize, int(int(size) * float(multiplier))
+if free < required:
+    raise SystemExit(f"INSUFFICIENT_DISK:{required}:{free} at {target}")
+print(f"OK:{required}:{free} at {target}")
+PY
+}
+
+if [ "$CHECK_DISK" = 1 ]; then
+    archive_bytes=$(python3 - "$archive" <<'PY'
+import sys
+import tarfile
+
+with tarfile.open(sys.argv[1], "r|gz") as archive:
+    print(sum(member.size for member in archive))
+PY
+)
+    check_space "$staging" "$archive_bytes" 1
+fi
 tar -xzf "$archive" -C "$staging"
 mapfile -t candidates < <(find "$staging" -mindepth 1 -maxdepth 1 -type d)
 if [ "${#candidates[@]}" != 1 ]; then
@@ -116,29 +146,17 @@ if [ "$VALIDATE" = 1 ]; then
     (cd "$snapshot" && grep -vE '  \./manifest\.sha256$' manifest.sha256 | sha256sum --quiet -c -)
 fi
 
+for spec in "${DIRS[@]}"; do
+    IFS=: read -r name _ optional <<<"$spec"
+    if [ "$optional" != 1 ] && [ ! -d "$snapshot/$name" ]; then
+        echo "Required directory '$name' is missing from the backup snapshot or is not a directory" >&2
+        exit 1
+    fi
+done
+
 # -- prepare ----------------------------------------------------------------
 if [ "$CHECK_DISK" = 1 ]; then
-    python3 - "$archive" "$SITE" "$MULTIPLIER" <<'PY'
-import os
-import sys
-import tarfile
-
-archive, target, multiplier = sys.argv[1], sys.argv[2], float(sys.argv[3])
-with tarfile.open(archive, "r:*") as tar:
-    total = sum(member.size for member in tar.getmembers())
-candidate = target
-while not os.path.exists(candidate):
-    parent = os.path.dirname(candidate)
-    if not parent or parent == candidate:
-        candidate = "/"
-        break
-    candidate = parent
-stat = os.statvfs(candidate)
-free, required = stat.f_bavail * stat.f_frsize, int(total * multiplier)
-if free < required:
-    raise SystemExit(f"INSUFFICIENT_DISK:{required}:{free}")
-print(f"OK:{required}:{free}")
-PY
+    check_space "$SITE" "$archive_bytes" "$MULTIPLIER"
 fi
 if [ "$DRY_RUN" = 1 ]; then
     echo "Dry run enabled - skipping account, safety snapshot, service stop and file sync."
@@ -295,13 +313,6 @@ restore_files() {
     for spec in "${EXTRAS[@]}"; do
         IFS=: read -r name dest owner group mode <<<"$spec"
         ensure_dir "$owner" "$group" "$mode" "$dest"
-    done
-    for spec in "${DIRS[@]}"; do
-        IFS=: read -r name dest optional <<<"$spec"
-        if [ ! -e "$snapshot/$name" ] && [ "$optional" != 1 ]; then
-            echo "Required directory '$name' is missing from the backup snapshot" >&2
-            return 1
-        fi
     done
     for spec in "${DIRS[@]}"; do
         IFS=: read -r name dest optional <<<"$spec"

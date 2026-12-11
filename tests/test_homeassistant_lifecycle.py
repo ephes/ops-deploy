@@ -380,6 +380,83 @@ def test_backup_script_snapshots_state_and_excludes_the_live_database(tmp_path: 
     assert calls(tmp_path) == []
 
 
+def preflight_archive(p: dict[str, Path], *, data: str = "directory") -> str:
+    snapshot = p["backups"] / "snapshot"
+    (snapshot / "config").mkdir(parents=True)
+    (snapshot / "config" / "payload").write_bytes(bytes(16384))
+    (snapshot / "metadata.yml").write_text("host: macmini\ntimestamp: now\nconfig_path: config\ndata_path: data\n")
+    if data == "directory":
+        (snapshot / "data").mkdir()
+    elif data == "file":
+        (snapshot / "data").touch()
+    archive = snapshot.with_suffix(".tar.gz")
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(snapshot, arcname=snapshot.name)
+    return archive.name
+
+
+@pytest.mark.parametrize("low_space", ["staging", "site"])
+def test_restore_checks_each_filesystem_at_the_point_of_use(tmp_path: Path, low_space: str) -> None:
+    p = tree(tmp_path)
+    archive = preflight_archive(p)
+    # Free space covers the compressed file but not its unpacked payload.
+    free = (p["backups"] / archive).stat().st_size
+    assert free < 16384
+    (tmp_path / "sitecustomize.py").write_text(
+        "import os\nfrom pathlib import Path\nfrom types import SimpleNamespace\n"
+        "def probe(path):\n"
+        "    target = Path(path)\n"
+        "    location = 'site' if target == Path(os.environ['SITE_PATH']) else 'staging'\n"
+        "    with open(os.environ['LOG'], 'a') as log:\n"
+        "        print(location, file=log)\n"
+        "    free = int(os.environ['LOW_BYTES']) if location == os.environ['LOW_SPACE'] else 2**30\n"
+        "    return SimpleNamespace(f_bavail=free, f_frsize=1)\n"
+        "os.statvfs = probe\n"
+    )
+    tar = tmp_path / "tar"
+    tar.write_text('#!/bin/sh\necho extract >> "$LOG"\nexec /usr/bin/tar "$@"\n')
+    tar.chmod(0o755)
+    done = run_script(
+        restore_command(p, archive=archive, dry_run=True, validate_checksums=False),
+        "restore.sh",
+        tmp_path,
+        PATH=f"{tmp_path}:{os.environ['PATH']}",
+        PYTHONPATH=str(tmp_path),
+        SITE_PATH=str(p["site"]),
+        LOW_SPACE=low_space,
+        LOW_BYTES=str(free),
+    )
+    assert done.returncode == 1
+    assert "INSUFFICIENT_DISK" in done.stderr
+    assert str(p[low_space]) in done.stderr
+    assert calls(tmp_path) == (["staging"] if low_space == "staging" else ["staging", "extract", "site"])
+    assert list(p["staging"].iterdir()) == []
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("data", ["absent", "file"])
+def test_restore_requires_data_directory_before_service_calls(tmp_path: Path, dry_run: bool, data: str) -> None:
+    p = tree(tmp_path)
+    archive = preflight_archive(p, data=data)
+    done = run_script(
+        restore_command(p, archive=archive, validate_checksums=False, dry_run=dry_run), "restore.sh", tmp_path
+    )
+    assert done.returncode == 1
+    assert "Required directory 'data'" in done.stderr
+    assert calls(tmp_path) == []
+    assert not list(tmp_path.glob("site.pre-restore-*"))
+
+
+def test_restore_dry_run_allows_missing_optional_directories(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    archive = preflight_archive(p)
+    done = run_script(
+        restore_command(p, archive=archive, validate_checksums=False, dry_run=True), "restore.sh", tmp_path
+    )
+    assert done.returncode == 0, done.stderr
+    assert calls(tmp_path) == []
+
+
 @needs_gnu
 def test_restore_script_puts_the_snapshot_back_and_starts_the_services(tmp_path: Path) -> None:
     p = tree(tmp_path)
@@ -710,19 +787,23 @@ def test_restore_script_rolls_back_everything_it_overwrote(tmp_path: Path) -> No
 @needs_gnu
 def test_rollback_recovers_files_when_the_unit_is_absent(tmp_path: Path) -> None:
     p = tree(tmp_path)
-    directory = take_backup(p, tmp_path)
-    # A snapshot without its required data directory fails after config was copied.
-    shutil.rmtree(directory / "data")
-    (p["backups"] / f"manual-{STAMP}.tar.gz").unlink()
-    subprocess.run(["tar", "-C", str(p["backups"]), "-czf", f"{directory}.tar.gz", directory.name], check=True)
+    take_backup(p, tmp_path)
+    # Fail the data copy after config was restored. Safety and rollback copies
+    # use different source paths and still run the real rsync.
+    rsync = tmp_path / "rsync"
+    rsync.write_text(
+        '#!/bin/sh\ncase "$*" in *"/staging/"*"/data/ "*) echo "data copy failed" >&2; exit 1 ;; esac\n'
+        f'exec {shlex.quote(str(shutil.which("rsync")))} "$@"\n'
+    )
+    rsync.chmod(0o755)
     make_site(p["site"], "current")
     (p["etc"] / "homeassistant.service").unlink()
 
-    stubs = {"SYSTEMCTL_STOP_FAILS": "1"}
+    stubs = {"SYSTEMCTL_STOP_FAILS": "1", "PATH": f"{tmp_path}:{os.environ['PATH']}"}
     done = run_script(restore_command(p, validate_checksums=False), "restore.sh", tmp_path, **stubs)
 
     assert done.returncode == 1
-    assert "Required directory 'data' is missing" in done.stderr
+    assert "data copy failed" in done.stderr
     assert "Rollback completed" in done.stdout
     assert (p["site"] / "config" / "configuration.yaml").read_text() == "name: current\n"
     assert "systemctl start homeassistant" not in calls(tmp_path)

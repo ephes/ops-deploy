@@ -1181,11 +1181,14 @@ to `0600`. Home Assistant keeps running, as with the role. `required_mount`,
 ([local backups](../concepts/local-backups.md)).
 
 A restore picks `latest` (the newest `*.tar.gz` in the search root) or a named
-archive, extracts it into `<staging_dir>/<archive>-<timestamp>`, requires exactly
-one snapshot directory, the fields `timestamp`, `host`, `config_path` and
-`data_path`, the backup host to match (`enforce_host_match`) and a valid checksum
-manifest, and checks the free space (twice the archive's content by default).
-A dry run stops there. The staging directory must be a plain directory (never a
+archive. With `check_disk_space` enabled (default), it checks that staging has
+room for the uncompressed archive contents before extracting into
+`<staging_dir>/<archive>-<timestamp>`. It requires exactly one snapshot
+directory with `config/` and `data/` (logs are optional), the metadata fields
+`timestamp`, `host`, `config_path` and `data_path`, a matching backup host
+(`enforce_host_match`) and a valid checksum manifest. After extraction the
+site filesystem must still have `disk_space_multiplier` times the archive
+content size free (default 2). A dry run stops there. The staging directory must be a plain directory (never a
 link) and each run extracts into a new subdirectory. Otherwise it takes the safety
 snapshot `<site>.pre-restore-<timestamp>` and, next to it, `<...>.extra` with the
 included Thread/Matter directories and (with `restore_system_files`) the unit and

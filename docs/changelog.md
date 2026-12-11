@@ -46,6 +46,10 @@
 - Local snapshot retention now reports a backup failure and preserves every
   snapshot if listing or sorting the retention records fails.
 
+- Home Assistant restore checks staging space before unpacking and the remaining
+  site space afterward. Missing `config` or `data` directories fail validation
+  in both dry runs and live restores before services stop.
+
 - qBittorrent preferences retain their configured scalar types, including
   integer 0 and 1. Probe and apply now flag unexpected types. Only
   `save_path` and `temp_path` tolerate trailing slashes.
