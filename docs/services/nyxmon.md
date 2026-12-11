@@ -247,10 +247,12 @@ symlinks or descending into snapshot directories.
 A copy, start or verification failure stops the writers again before syncing
 the complete safety snapshot back. After the site is recovered, previously
 active services and timer are restarted. If the rollback copy fails or the
-snapshot was disabled, writers stay stopped for manual recovery. A failed
-snapshot is never applied. The failure output reports the retained snapshot
+snapshot was disabled, writers stay stopped for manual recovery. An incomplete
+snapshot is removed before writers restart. If removal fails, writers stay
+stopped. A digest timer restart failure also triggers rollback. The failure output reports the retained snapshot
 path and current unit states. External systemd files and external logs are
 outside the snapshot and may need manual repair. Staging is cleaned on exit.
+Each snapshot uses a fresh directory, so `safety_rsync_delete` has no effect.
 Only a verified restore removes its snapshot when `cleanup_safety_backup` is enabled.
 
 Like the role, the restore does not put the Traefik route back. The role's
@@ -298,8 +300,9 @@ second run changes nothing.
   outside its files.
 - `tests/test_nyxmon_lifecycle.py` (fake connector): backup settings,
   metadata, archive and fetch, refusals before any change; the restore
-  script's settings; removal order, a second removal without change, the
-  confirmation.
+  script's settings, removal order and confirmation. Temporary site and archive
+  files exercise a verified restore, an HTTP failure, a failed rollback and
+  cleanup after a partial snapshot.
 - `tests/smoke/test_nyxmon_lifecycle_smoke.py`: backup with a marker account
   and media file, a dry-run restore (nothing restored), the restore (both
   back, no staging or safety copy left), removal twice (the second without

@@ -211,7 +211,9 @@ systemctl() {
             if [ "$3" = LoadState ]; then echo loaded; else cat "$SEARCH_ROOT/$5"; fi ;;
         is-active) cat "$SEARCH_ROOT/$2" ;;
         stop) echo inactive > "$SEARCH_ROOT/$2" ;;
-        start) echo active > "$SEARCH_ROOT/$2" ;;
+        start)
+            if [ "$FAILURE" = snapshot ] && [ -e "$SITE.$SAFETY_PREFIX-$STAMP/partial" ]; then return 1; fi
+            echo active > "$SEARCH_ROOT/$2" ;;
         enable|daemon-reload) true ;;
         *) return 1 ;;
     esac
@@ -221,7 +223,11 @@ rsync() {
     for unit in nyxmon.service nyxmon-monitor.service nyxmon-warning-digest.{timer,service}; do
         [ "$(cat "$SEARCH_ROOT/$unit")" = inactive ] || return 1
     done
-    if [ "$FAILURE" = snapshot ] || { [ "$FAILURE" = rollback ] && [ "${!#}" = "$SITE/" ]; }; then
+    if [ "$FAILURE" = snapshot ]; then
+        echo partial > "${!#}/partial"
+        return 1
+    fi
+    if [ "$FAILURE" = rollback ] && [ "${!#}" = "$SITE/" ]; then
         return 1
     fi
     command rsync "$@"
@@ -250,6 +256,7 @@ curl() {
         assert "external units and logs" in result.stderr
         if failure == "snapshot":
             assert "Snapshot incomplete" in result.stderr
+            assert not snapshot.exists()
         else:
             assert (snapshot / db.name).read_text() == "before"
         for unit in units:

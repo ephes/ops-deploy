@@ -39,7 +39,11 @@ recover() {
         fi
         echo "Previous site restored." >&2
     elif [ -n "$safety" ]; then
-        echo "Snapshot incomplete; original site untouched." >&2
+        echo "Snapshot incomplete; removing $safety before restarting writers." >&2
+        if ! rm -rf "$safety"; then
+            echo "Could not remove incomplete snapshot at $safety; leaving writers stopped." >&2
+            return 1
+        fi
     fi
     start_services "${resume_units[@]}" || echo "Service restart failed." >&2
 }
@@ -48,7 +52,7 @@ cleanup() {
     local status=$? unit state
     if [ "$status" != 0 ] && [[ "$phase" = snapshot || "$phase" = restore ]]; then
         recover || true
-        if [ -n "$safety" ]; then echo "Retained safety snapshot: $safety" >&2; fi
+        if [ "$phase" = restore ] && [ -n "$safety" ]; then echo "Retained safety snapshot: $safety" >&2; fi
         for unit in "${stop_units[@]}"; do
             state=$(systemctl is-active "$unit") || true
             echo "$unit: ${state:-unknown}" >&2
