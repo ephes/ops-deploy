@@ -4,6 +4,12 @@
 if [ -n "$REQUIRED_MOUNT" ]; then require_mount "$REQUIRED_MOUNT" "$STAGING_BASE"; fi
 staging="$STAGING_BASE/$STAMP"
 safety=""
+# A trailing slash would put the sibling snapshot inside the site it protects.
+while [[ "$SITE" == */ && "$SITE" != / ]]; do SITE=${SITE%/}; done
+if [ "$SITE" = / ]; then
+    echo "Refusing to restore Nyxmon into the filesystem root." >&2
+    exit 1
+fi
 
 # Only a fully copied snapshot may ever be used as a rollback source.
 phase=prepare
@@ -12,9 +18,12 @@ digest_service=nyxmon-warning-digest.service
 stop_units=()
 resume_units=()
 
+# Arrays expand as ${a[@]+"${a[@]}"}: empty arrays are unbound under set -u in bash < 4.4.
 stop_writers() {
-    local unit
-    for unit in "${stop_units[@]}"; do systemctl stop "$unit" || return 1; done
+    # Try every unit, so one failed stop does not leave later writers running.
+    local unit failed=0
+    for unit in ${stop_units[@]+"${stop_units[@]}"}; do systemctl stop "$unit" || failed=1; done
+    return "$failed"
 }
 
 start_services() {
@@ -45,7 +54,7 @@ recover() {
             return 1
         fi
     fi
-    start_services "${resume_units[@]}" || echo "Service restart failed." >&2
+    start_services ${resume_units[@]+"${resume_units[@]}"} || echo "Service restart failed." >&2
 }
 
 cleanup() {
@@ -53,7 +62,7 @@ cleanup() {
     if [ "$status" != 0 ] && [[ "$phase" = snapshot || "$phase" = restore ]]; then
         recover || true
         if [ "$phase" = restore ] && [ -n "$safety" ]; then echo "Retained safety snapshot: $safety" >&2; fi
-        for unit in "${stop_units[@]}"; do
+        for unit in ${stop_units[@]+"${stop_units[@]}"}; do
             state=$(systemctl is-active "$unit") || true
             echo "$unit: ${state:-unknown}" >&2
         done
@@ -110,7 +119,7 @@ for unit in "$digest_timer" "$digest_service" "${STOP_ORDER[@]}"; do
     stop_units+=("$unit")
     case "$state" in
         active|activating|reloading)
-            if [ "$unit" != "$digest_service" ]; then resume_units=("$unit" "${resume_units[@]}"); fi
+            if [ "$unit" != "$digest_service" ]; then resume_units=("$unit" ${resume_units[@]+"${resume_units[@]}"}); fi
             if [ "$unit" = "$digest_timer" ]; then timer_active=1; fi ;;
     esac
 done

@@ -172,8 +172,11 @@ def test_restore_archive_must_be_a_name_below_the_root() -> None:
         NyxmonRestoreConfig(host_name="m", archive="/etc/shadow.tar.gz")
 
 
-@pytest.mark.parametrize("failure", ["none", "http", "rollback", "snapshot"])
+@pytest.mark.parametrize("failure", ["none", "http", "http/", "rollback", "snapshot"])
 def test_restore_snapshot_survives_failure(tmp_path: Path, failure: str) -> None:
+    # "http/": a configured site path with a trailing slash keeps the snapshot beside the site.
+    trailing_slash = failure.endswith("/")
+    failure = failure.rstrip("/")
     site = tmp_path / "site"
     site.mkdir()
     db = site / "db.sqlite3"
@@ -189,7 +192,7 @@ def test_restore_snapshot_survives_failure(tmp_path: Path, failure: str) -> None
         host_name="test",
         archive="backup.tar.gz",
         search_root=str(tmp_path),
-        site_path=str(site),
+        site_path=f"{site}/" if trailing_slash else str(site),
         staging_dir=str(tmp_path / "stage"),
         logs_path=str(tmp_path / "logs"),
         validate_checksums=False,
