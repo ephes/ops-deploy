@@ -45,6 +45,17 @@ def delve(tmp_path: Path) -> Restore:
         Path(path).write_text("original")
     r.validate_config_paths = lambda action: None
     r.run_health_check = lambda: None
+    # Only Delve itself is installed: no discovery collector or timer.
+    states = {r.SERVICE_NAME: "active"}
+    record = r.run_cmd
+
+    def run_cmd(args: list[str], check: bool = True) -> object:
+        if args[:2] in (["systemctl", "start"], ["systemctl", "stop"]):
+            states[args[-1]] = "active" if args[1] == "start" else "inactive"
+        return record(args, check)
+
+    r.run_cmd = run_cmd
+    r.unit_state = lambda unit: states.get(unit, "absent")
 
     def extract(archive: Path, dest: Path) -> None:
         (dest / "data").mkdir()
@@ -109,11 +120,12 @@ def test_failed_copy_or_stop_never_starts_unverified_data(
             delve.run()
     else:
         assert delve.run() == 1
-    assert "start" not in service_calls(delve)
     work = tmp_path / "work"
+    if failure != "snapshot":
+        assert "start" not in service_calls(delve)
     if failure == "snapshot":
         assert list(work.iterdir()) == []
-        assert service_calls(delve) == []
+        assert service_calls(delve) == ["stop", "start"]  # quiesced, then resumed on the untouched data
         assert read_db(Path(r.DB_PATH)) == "original"
         return
     if failure == "rollback-stop":
@@ -202,7 +214,7 @@ def test_failed_publish_keeps_an_existing_recovery_directory(delve: Restore, tmp
 
     r.create_run_dir = create_run_dir
     assert delve.run() == 1
-    assert service_calls(delve) == []
+    assert service_calls(delve) == ["stop", "start"]  # nothing replaced: Delve resumed
     assert (earlier / "data/delve.sqlite").read_text() == "earlier run"
     assert read_db(Path(r.DB_PATH)) == "original"
     assert sorted(work.iterdir()) == [earlier]

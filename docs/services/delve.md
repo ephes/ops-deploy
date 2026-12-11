@@ -160,6 +160,23 @@ keeps them so. The deploy never touches the database.
   Go. Four runs on the smoke VM: first, converged, a rebuilt binary (no-op),
   and a changed binary over the running one (install + restart).
 
+## Echoport restore
+
+The runner downloads, extracts and verifies the archive, including a SQLite
+integrity check of its database, while Delve is still available. It then stops
+the discovery timer, its oneshot collector (when installed) and Delve, confirms
+each stop, and only then takes the optional safety snapshot, so the snapshot
+holds the last committed transaction. Allow for the SQLite copy time in the
+maintenance window. If stopping or snapshotting fails, the live database stays
+in place and the runner resumes the units that were active before.
+
+After a restore or a verified rollback, the runner starts and health-checks
+Delve only if it was active before maintenance, then resumes a previously
+active timer. A unit that was failed before stays stopped, and the runner never
+starts the oneshot collector itself. A timer that does not resume after a
+successful restore fails the run (`Data restored; resuming ... failed`)
+without rolling the data back.
+
 ## Recovering an interrupted Echoport restore
 
 Before replacing an existing database, the runner publishes its completed
@@ -167,8 +184,8 @@ safety snapshot in a private `delve-recovery-*` directory under the configured
 work root on the encrypted disk. The safety snapshot step records the exact
 path. Stale-run cleanup leaves these directories in place.
 
-After a failed or interrupted replacement, check the restore result and runner
-stderr. Confirm that Delve is stopped before copying any files. Use the retained
+After a failed or interrupted replacement, check the restore result (a run
+ended by a signal may leave none) and runner stderr. Confirm that Delve is stopped before copying any files. Use the retained
 database and configuration, or a verified backup if the run had no snapshot.
 Check SQLite integrity and ownership, reload systemd after restoring a unit,
 then start Delve and verify its HTTP health endpoint and the recovered data.
