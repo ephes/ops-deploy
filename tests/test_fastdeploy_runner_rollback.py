@@ -25,6 +25,7 @@ class Restore:
         self.runner = r = load_runner("fastdeploy-backup")
         r.WRITER_SERVICES = list(self.state)
         r.create_run_dir = lambda prefix: Path(tempfile.mkdtemp(prefix=prefix, dir=base))
+        r.create_recovery_dir = lambda: Path(tempfile.mkdtemp(prefix="fd-recovery-", dir=base))
         for setting in ("SERVICES_PATH", "RUNNER_ROOT", "ENV_FILE", "TRAEFIK_CONFIG_PATH", "SYSTEMD_UNIT_PATH"):
             setattr(r, setting, str(base / setting))
         r.INCLUDE_WORKSPACE = False
@@ -59,8 +60,12 @@ class Restore:
             path.write_text(self.db)
         if self.fault == "reactivated writer":
             self.state["web"] = "active"  # started by systemd or an operator meanwhile
+        if self.fault == "writer crashed during snapshot":
+            self.state["worker"] = "failed"  # it ran (and wrote) during the copy
 
     def import_db(self, path: Path) -> None:
+        if self.fault == "interrupted import":
+            raise KeyboardInterrupt
         if self.rollback and self.fault == "db import":
             self.db = "partial import"
             raise RuntimeError("import interrupted")
@@ -139,7 +144,15 @@ def test_failed_rollback_retains_snapshot_and_reports_progress(tmp_path: Path, f
 
 
 @pytest.mark.parametrize(
-    "fault", ["initial stop", "missing initial dump", "reactivated writer", "successful rollback", "crashed writer"]
+    "fault",
+    [
+        "initial stop",
+        "missing initial dump",
+        "reactivated writer",
+        "writer crashed during snapshot",
+        "successful rollback",
+        "crashed writer",
+    ],
 )
 def test_original_state_recovered(tmp_path: Path, fault: str) -> None:
     restore = Restore(tmp_path, fault)
@@ -158,5 +171,13 @@ def test_disabled_rollback_reports_writer_state(tmp_path: Path) -> None:
     restore.runner.ROLLBACK_ON_FAILURE = False
     error = restore.run()
     assert "rollback failed: automatic rollback disabled" in error
-    assert "files=partly restored; database=unknown; writers=" in error
+    assert "files=restored; database=restored; writers=" in error
     assert str(restore.snapshot) in error
+
+
+def test_interrupted_restore_keeps_the_snapshot(tmp_path: Path) -> None:
+    restore = Restore(tmp_path, "interrupted import")
+    with pytest.raises(KeyboardInterrupt):
+        restore.runner.restore(dict(RESTORE_ENV))
+    assert (restore.snapshot / "database/fastdeploy.dump").read_text() == "original"
+    assert (restore.snapshot / "services/value").read_text() == "original"

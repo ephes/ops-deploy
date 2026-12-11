@@ -156,7 +156,8 @@ A live production drill requires separate authorization.
 `fastdeploy_backup.py.j2` serves `fastdeploy-backup` and
 `weeknotes-home-backup`. The runner stops the configured writers and checks
 each unit's `ActiveState` before taking the safety snapshot, and again after
-it: a writer started meanwhile stops the restore before any data changes. The snapshot must contain
+it: a writer that left `inactive` meanwhile (started, or failed after running)
+stops the restore before any data changes. The snapshot must contain
 the services and runner directories, environment file and a nonempty PostgreSQL
 dump. A stop or snapshot failure before data changes brings previously active
 writers back. Rollback checks the stop and snapshot again before copying files.
@@ -165,10 +166,11 @@ have been restored.
 
 On failure, the Echoport result includes the original error, rollback progress
 for files and database, and the last known state of each writer (with automatic
-rollback disabled: files partly restored, database unknown). If recovery is
+rollback disabled: how far the restore of files and database got). If recovery is
 incomplete, the result gives the private `fd-recovery-*` directory on the
 encrypted work mount (created with the work directory's mount and owner
-checks); with `fastdeploy_echoport_backup_create_safety_snapshot` disabled
+checks, kept from the first data change until a restore or rollback is
+confirmed, also when the run is interrupted); with `fastdeploy_echoport_backup_create_safety_snapshot` disabled
 there is none. Check each unit, finish restoring the files and database
 from that directory, then restart the writers and verify application health.
 Remove the retained directory after verification. Normal stale-run cleanup

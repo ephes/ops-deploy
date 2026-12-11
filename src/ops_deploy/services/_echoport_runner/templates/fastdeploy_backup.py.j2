@@ -746,6 +746,27 @@ def validate_safety_snapshot(snapshot_dir: Path) -> None:
             raise ValueError(f"Missing or incomplete safety snapshot file: {name}")
 
 
+def create_recovery_dir() -> Path:
+    """A private dir next to the run dirs, with create_run_dir's checks but no
+    stale-run pruning (that could remove this restore's own run dir)."""
+    device = prepare_work_dir()
+    recovery = Path(tempfile.mkdtemp(prefix="fd-recovery-", dir=WORK_DIR))
+    info = os.lstat(recovery)
+    if info.st_dev != device or info.st_uid != WORK_OWNER_UID or os.path.realpath(recovery) != str(recovery):
+        shutil.rmtree(recovery, ignore_errors=True)
+        raise RuntimeError(f"Recovery directory is not a {WORK_OWNER_LABEL}-owned directory on {WORK_MOUNT}: {recovery}")
+    return recovery
+
+
+def require_writers_still_stopped(states: dict[str, str]) -> None:
+    """After the snapshot: any state but inactive (also a new failure) means a
+    writer ran during the copy, so the snapshot may be mixed."""
+    for service in WRITER_SERVICES:
+        states[service] = writer_state(service)
+        if states[service] != "inactive":
+            raise RuntimeError(f"{service} left inactive during the safety snapshot: {states[service]!r}")
+
+
 def run_rollback(snapshot_dir: Path, states: dict[str, str], restart: list[str]) -> str:
     files = database = "untouched"
     try:
@@ -944,6 +965,7 @@ def restore(cenv: Dict) -> int:
 
     safety_snapshot_dir = None
     keep_snapshot = False
+    files_state = database_state = "untouched"
     states: dict[str, str] = {}
     restart = []
     destructive_phase_started = False
@@ -1013,25 +1035,29 @@ def restore(cenv: Dict) -> int:
 
         emit_step("safety_snapshot", "running", "Creating pre-restore safety snapshot")
         if CREATE_SAFETY_SNAPSHOT:
-            # Same mount and owner checks as the work dir; the prefix is not
-            # a run dir prefix, so stale-run pruning never removes it.
-            safety_snapshot_dir = create_run_dir("fd-recovery-")
+            # The prefix is not a run dir prefix: stale-run pruning never removes it.
+            safety_snapshot_dir = create_recovery_dir()
             create_safety_snapshot(safety_snapshot_dir)
             validate_safety_snapshot(safety_snapshot_dir)
-            keep_snapshot = not CLEANUP_SAFETY_SNAPSHOT
             emit_step("safety_snapshot", "success", f"Safety snapshot created at {safety_snapshot_dir}")
         else:
             emit_step("safety_snapshot", "success", "Safety snapshot skipped")
 
         # systemd or an operator may have started a writer during the snapshot.
-        confirm_writers_stopped(states)
+        require_writers_still_stopped(states)
         destructive_phase_started = True
+        # Kept until a restore or rollback is confirmed (also on KeyboardInterrupt).
+        keep_snapshot = safety_snapshot_dir is not None
         emit_step("restore_files", "running", "Restoring filesystem data")
+        files_state = "incomplete"
         restore_files_from_stage(extract_dir)
+        files_state = "restored"
         emit_step("restore_files", "success", "Filesystem data restored")
 
         emit_step("restore_database", "running", "Restoring PostgreSQL database")
+        database_state = "incomplete"
         restore_database_from_dump(extract_dir / "database" / "fastdeploy.dump")
+        database_state = "restored"
         emit_step("restore_database", "success", "Database restored")
 
         emit_step("set_permissions", "running", "Applying ownership and permissions")
@@ -1047,6 +1073,7 @@ def restore(cenv: Dict) -> int:
         emit_step("health_check", "success", "Health check passed")
 
         emit_step("rollback", "success", "Rollback not required")
+        keep_snapshot = safety_snapshot_dir is not None and not CLEANUP_SAFETY_SNAPSHOT
 
         files_restored = sum(1 for path in extract_dir.rglob("*") if path.is_file())
         emit_result(
@@ -1067,13 +1094,11 @@ def restore(cenv: Dict) -> int:
         emit_step("error", "failure", message)
 
         if destructive_phase_started:
-            if safety_snapshot_dir is not None:
-                keep_snapshot = True
             try:
                 if not ROLLBACK_ON_FAILURE or safety_snapshot_dir is None:
                     raise RuntimeError(
                         "automatic rollback disabled or safety snapshot unavailable; "
-                        f"files=partly restored; database=unknown; writers={states}"
+                        f"files={files_state}; database={database_state}; writers={states}"
                     )
                 emit_step("rollback", "running", "Attempting rollback from safety snapshot")
                 outcome = run_rollback(safety_snapshot_dir, states, restart)
