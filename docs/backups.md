@@ -181,26 +181,29 @@ ordinary restore wrapper's upload prelude. This is managed controller work befor
 restore, not a pyinfra dry operation. The private wrapper supplies a single
 inventory-resolved `SshTarget` for both upload and the subsequent restore.
 
-An immediate local `.tar.gz` or `.tar.zst` entry triggers a remote check. The
-original first-name rule is preserved: inspect the first `*.tar.*` entry, and
-upload if its name does not contain `.tar.gz` or `.tar.zst`. An unexpected first
-suffix therefore still requests upload even if another remote archive exists.
-The transfer includes **all** non-hidden local `*.tar.*` entries, not only the
-requested archive or latest backup. Archive bodies are never interpreted.
+An immediate local `.tar.gz` or `.tar.zst` entry triggers a remote check. Any
+regular file with either suffix directly in the backup root satisfies the
+check, including hidden files. A missing root allows upload. An inventory
+error stops the restore. If upload is needed, rsync transfers all non-hidden
+local `*.tar.*` entries to a private `/tmp/_backup_upload.XXXXXXXXXX` directory.
+Only regular archives can be published.
 
-A missing remote root is created root-owned with mode 0700; an existing root
-retains its owner and mode. A unique private `/tmp/_backup_upload.XXXXXXXXXX`
-directory receives the real rsync transfer. Files are then moved into the root,
-all root archive matches receive its owner/group and mode 0600, and the empty
-staging directory is removed. The requested archive is selected by the existing
-restore implementation afterwards. No checksum or acknowledgement gate is added.
+A missing backup root is created root-owned with mode 0700. Existing entries
+keep their contents, owner and mode. Before publishing, the helper checks every
+staged name for collisions. It copies each archive into a private file on the
+target filesystem, assigns the root's owner/group and mode 0600, then creates
+the final name with a hard link. A concurrent writer that claims the name first
+keeps it. Allow space for the staged batch in `/tmp` and the new archives in
+the backup root. The target filesystem must support hard links.
 
-The helper uses the existing bounded process-group runner and a bounded remote
-rsync server. Check, prepare, transfer and finish failures stop before restore.
-An error can follow real root creation, transfer or a partial move; it never
-means zero mutation. Failure retains the unique staging identity when known.
-An uncertain remote result must be investigated before any cleanup or retry;
-killing the controller's SSH process is not evidence of remote quiescence.
+Check, prepare, transfer and finish failures stop the current restore. After a
+publication failure the staging directory remains for diagnosis. Earlier
+archives in the same batch can already be visible as complete files. A lost
+SSH result leaves the remote outcome uncertain. Confirm the remote writer has
+stopped, inspect staging and compare the target files with the intended batch
+before retrying or cleaning up. A retry skips upload if even one supported
+archive is now present. After success the helper removes staging and the
+restore wrapper selects the requested archive as usual.
 
 The [owned primitive fixture](https://github.com/ephes/ops-deploy/tree/main/tests/integration/restore_upload)
 uses synthetic archives in a networkless, unprivileged Linux container, with

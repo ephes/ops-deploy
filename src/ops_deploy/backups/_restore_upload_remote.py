@@ -1,0 +1,55 @@
+"""Standalone Python sent to the restore target over SSH."""
+
+import os
+import shutil
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+
+def has_archive(root: Path) -> bool:
+    try:
+        entries = list(root.iterdir())
+    except FileNotFoundError:
+        # A dangling backup-root symlink is a configuration error.
+        if root.is_symlink():
+            raise
+        return False
+    return any(stat.S_ISREG(entry.lstat().st_mode) for entry in entries if entry.name.endswith((".tar.gz", ".tar.zst")))
+
+
+def publish(staging: Path, root: Path) -> None:
+    entries = sorted(staging.iterdir())
+    if not entries:
+        raise ValueError("empty upload")
+    for entry in entries:
+        if not stat.S_ISREG(entry.lstat().st_mode) or not entry.match("*.tar.*"):
+            raise ValueError("expected a regular archive")
+        try:
+            (root / entry.name).lstat()
+        except FileNotFoundError:
+            continue
+        raise FileExistsError("archive name already in use")
+
+    owner = root.stat()
+    for entry in entries:
+        # Prepare a complete private file on the destination filesystem. link()
+        # creates exactly the final name or fails, including on dangling links.
+        with tempfile.NamedTemporaryFile(dir=root, prefix=".restore-upload-") as candidate:
+            with entry.open("rb") as source:
+                shutil.copyfileobj(source, candidate)
+            candidate.flush()
+            os.fchown(candidate.fileno(), owner.st_uid, owner.st_gid)
+            os.fchmod(candidate.fileno(), 0o600)
+            os.link(candidate.name, root / entry.name)
+    for entry in entries:
+        entry.unlink()
+    staging.rmdir()
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "check":
+        print("present" if has_archive(Path(sys.argv[2])) else "upload")
+    else:
+        publish(Path(sys.argv[2]), Path(sys.argv[3]))

@@ -1,8 +1,8 @@
 """The ordinary restore wrapper's optional local-archive upload prelude.
 
 This is controller-side managed work, before the restore operation. It does not
-read archive contents or select the requested restore archive. The original
-wrapper's first-remote-name classifier and all-local-archive transfer are kept.
+read archive contents or select the requested restore archive. It skips upload
+when the remote root already contains a regular gz/zst archive.
 Both upload and later restore must use the same inventory-resolved SSH target.
 """
 
@@ -25,29 +25,15 @@ from ops_deploy.backups.remote import (
     ssh_runner,
 )
 
-# Deliberately keep ls/head and the non-anchored gz/zst classifier: the original
-# wrapper uploads if the first *.tar.* name is another format, even if a later
-# entry is usable. Only the fixed category crosses the SSH boundary here.
-REMOTE_PRESENT = r"""set -e
-first=$(ls "$1"/*.tar.* 2>/dev/null | head -1)
-if [ -n "$first" ] && ! printf '%s\n' "$first" | grep -q '__NO_BACKUPS__' &&
-   printf '%s\n' "$first" | grep -qE '\.tar\.(gz|zst)'; then
-    printf 'present\n'
-else
-    printf 'upload\n'
-fi
-"""
+# The target already runs Python 3 for pyinfra. Send the standalone helper on
+# stdin so the controller and target use the same publication protocol.
+_REMOTE_SOURCE = Path(__file__).with_name("_restore_upload_remote.py").read_text(encoding="utf-8")
+REMOTE_PRESENT = f"python3 - check \"$@\" <<'PYTHON'\n{_REMOTE_SOURCE}\nPYTHON\n"
+FINISH = f"python3 - publish \"$@\" <<'PYTHON'\n{_REMOTE_SOURCE}\nPYTHON\n"
 
 PREPARE = """set -e
 [ -d "$1" ] || install -d -m 0700 -o root -g root "$1"
 mktemp -d /tmp/_backup_upload.XXXXXXXXXX
-"""
-
-FINISH = """set -e
-mv "$1"/*.tar.* "$2/"
-rmdir "$1"
-chown --reference="$2" "$2"/*.tar.*
-chmod 600 "$2"/*.tar.*
 """
 
 
@@ -81,12 +67,12 @@ def upload_restore_archives(
     remote: Runner | None = None,
     transfer: Runner | None = None,
 ) -> RestoreUploadResult:
-    """Upload all local ``*.tar.*`` entries only when the original rule asks.
+    """Upload all local ``*.tar.*`` entries when the remote root lacks a supported archive.
 
     A local immediate gz/zst entry triggers the remote check, just as ``find``
     did (including directories and dotfiles). Transfer follows Bash's ordinary
     non-dot glob, and includes other ``tar.*`` formats. Existing backup-root
-    ownership/mode survive; all resulting root archives receive mode 0600 and
+    ownership/mode survive; newly published archives receive mode 0600 and
     that root's owner. There is no archive-content inspection or new checksum
     barrier. Errors stop before restore and never claim a zero-mutation refusal.
     """

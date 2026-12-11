@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from ops_deploy.backups import _restore_upload_remote
 from ops_deploy.backups.remote import CommandResult, RemoteCommandError, SshTarget, SubprocessRunner
 from ops_deploy.backups.restore_upload import (
     FINISH,
@@ -70,23 +71,96 @@ def test_remote_present_skips_transfer_even_for_other_requested_archive(tmp_path
 
 
 @pytest.mark.parametrize(
-    ("first", "expected"),
+    ("names", "expected"),
     [
-        (None, "upload"),
-        ("one.tar.gz", "present"),
-        ("one.tar.zst", "present"),
-        ("a.tar.xz", "upload"),
-        ("a.tar.gz.extra", "present"),
-        ("__NO_BACKUPS__.tar.gz", "upload"),
+        ([], "upload"),
+        (["one.tar.gz"], "present"),
+        (["one.tar.zst"], "present"),
+        (["a.tar.xz", "z.tar.gz"], "present"),
+        (["a.tar.gz.extra"], "upload"),
+        (["__NO_BACKUPS__.tar.gz"], "present"),
+        ([".hidden.tar.zst"], "present"),
     ],
 )
-def test_real_shell_first_name_matches_original_classifier(tmp_path: Path, first: str | None, expected: str) -> None:
-    if first:
-        (tmp_path / first).touch()
-        (tmp_path / "z.tar.gz").touch()
+def test_remote_archive_inventory(tmp_path: Path, names: list[str], expected: str) -> None:
+    for name in names:
+        (tmp_path / name).touch()
+    (tmp_path / "directory.tar.gz").mkdir()
+    (tmp_path / "directory.tar.gz" / "nested.tar.gz").touch()
+    (tmp_path / "link.tar.gz").symlink_to(__file__)
     result = SubprocessRunner()(REMOTE_PRESENT, (str(tmp_path),), 10)
-    assert result.returncode == 0
+    assert result.ok
     assert result.stdout == expected + "\n"
+
+
+def test_invalid_remote_root_fails_check(tmp_path: Path) -> None:
+    root = tmp_path / "one.tar.gz"
+    root.touch()
+    with pytest.raises(RestoreUploadError, match="remote-check"):
+        upload_restore_archives(TARGET, tmp_path, str(root), remote=SubprocessRunner())
+
+
+@pytest.mark.parametrize("collision", ["none", "preflight", "late"])
+def test_publish_and_retry(tmp_path: Path, collision: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    local = tmp_path / "local"
+    root = tmp_path / "root"
+    local.mkdir()
+    root.mkdir()
+    for name in ("a.tar.gz", "z.tar.zst"):
+        (local / name).write_bytes(b"uploaded")
+    runner = SubprocessRunner()
+    temporary = tmp_path / "staging"
+
+    def remote(script: str, args: object, timeout: float) -> CommandResult:
+        assert isinstance(args, tuple)
+        if script == PREPARE:
+            temporary.mkdir()
+            return CommandResult(0, TEMPORARY, "")
+        if script == FINISH:
+            if collision == "late":
+                # A second process wins the second name at the actual link call.
+                link = os.link
+
+                def racing_link(source: str, destination: Path) -> None:
+                    if destination.name == "z.tar.zst":
+                        subprocess.run(["sh", "-c", 'printf winner > "$1"', "sh", str(destination)], check=True)
+                    link(source, destination)
+
+                monkeypatch.setattr(os, "link", racing_link)
+                try:
+                    _restore_upload_remote.publish(temporary, root)
+                except FileExistsError:
+                    return CommandResult(1, "", "")
+                return CommandResult(0, "", "")
+            args = (str(temporary), str(root))
+        return runner(script, args, timeout)
+
+    def transfer(script: str, args: object, timeout: float) -> CommandResult:
+        for path in local.iterdir():
+            shutil.copyfile(path, temporary / path.name)
+        if collision == "preflight":
+            (root / "z.tar.zst").write_bytes(b"winner")
+        return CommandResult(0, "", "")
+
+    def upload() -> str:
+        return upload_restore_archives(TARGET, local, str(root), remote=remote, transfer=transfer).outcome
+
+    if collision == "none":
+        assert upload() == "uploaded"
+        assert not temporary.exists()
+        assert (root / "z.tar.zst").read_bytes() == b"uploaded"
+    else:
+        with pytest.raises(RestoreUploadError, match="finish"):
+            upload()
+        assert (root / "z.tar.zst").read_bytes() == b"winner"
+        assert sorted(path.name for path in temporary.iterdir()) == ["a.tar.gz", "z.tar.zst"]
+    if collision == "preflight":
+        assert not (root / "a.tar.gz").exists()
+    else:
+        assert (root / "a.tar.gz").read_bytes() == b"uploaded"
+        assert (root / "a.tar.gz").stat().st_mode & 0o777 == 0o600
+    assert upload() == "remote-present"
+    assert not list(root.glob(".restore-upload-*"))
 
 
 def test_all_archives_and_one_inventory_transport(tmp_path: Path) -> None:
@@ -192,6 +266,10 @@ def test_owned_linux_real_copy_modes_and_root_identity(tmp_path: Path, existing:
         assert (root.stat().st_uid, root.stat().st_gid) == ((1234, 1234) if existing else (0, 0))
         for path in root.iterdir():
             assert path.read_bytes() == b"owned synthetic archive"
+            if path.name == "z-old.tar.xz":
+                assert path.stat().st_mode & 0o777 == 0o644
+                assert path.stat().st_uid == 0
+                continue
             assert path.stat().st_mode & 0o777 == 0o600
             assert (path.stat().st_uid, path.stat().st_gid) == (root.stat().st_uid, root.stat().st_gid)
         assert all(not Path(path).exists() for path in temporary)
@@ -210,7 +288,7 @@ def test_owned_linux_real_copy_modes_and_root_identity(tmp_path: Path, existing:
     sys.platform != "linux" or os.geteuid() != 0 or not shutil.which("rsync"),
     reason="owned Linux root/rsync fixture; never an inventory host",
 )
-@pytest.mark.parametrize("fault", ["transfer", "partial-move"])
+@pytest.mark.parametrize("fault", ["transfer", "collision"])
 def test_owned_linux_actual_partial_failures_are_retained(tmp_path: Path, fault: str) -> None:
     local = tmp_path / "local"
     local.mkdir()
@@ -231,9 +309,8 @@ def test_owned_linux_actual_partial_failures_are_retained(tmp_path: Path, fault:
         assert isinstance(args, (tuple, list))
         sources = list(args[args.index("--") + 1 : -1])
         result = runner(script, ["rsync", "-avz", "--chmod=F600", "--", *sources, temporary[-1] + "/"], timeout)
-        if fault == "partial-move":
-            # An owned conflict after admission forces real mv to fail after
-            # the first archive moved; no static failure mock can prove this.
+        if fault == "collision":
+            # A directory also reserves its name during preflight.
             (root / "z.tar.gz").mkdir()
         return result
 
@@ -244,8 +321,8 @@ def test_owned_linux_actual_partial_failures_are_retained(tmp_path: Path, fault:
         assert caught.value.stage == ("transfer" if fault == "transfer" else "finish")
         assert caught.value.temporary_directory == temporary[0]
         assert Path(temporary[0]).is_dir()
-        if fault == "partial-move":
-            assert (root / "a.tar.gz").read_bytes() == b"owned"
+        if fault == "collision":
+            assert not (root / "a.tar.gz").exists()
             assert (Path(temporary[0]) / "z.tar.gz").read_bytes() == b"owned"
             assert (root / "z.tar.gz").is_dir()
     finally:
