@@ -419,6 +419,7 @@ def _load_cached_usb_metrics(path: str) -> dict[str, Any]:
     }
     string_fields = {
         "last_known_observed_iso",
+        "usage_pool_guid",
     }
 
     for field in numeric_fields:
@@ -571,7 +572,7 @@ def _pool_imported(pool: str) -> bool:
 
 def _pool_usage(pool: str) -> dict[str, Any]:
     rc, stdout, stderr = _run(
-        ["zpool", "list", "-H", "-p", "-o", "name,size,alloc,free,health", pool],
+        ["zpool", "list", "-H", "-p", "-o", "name,size,alloc,free,health,guid", pool],
         ZFS_TIMEOUT,
     )
     if rc != 0:
@@ -582,13 +583,13 @@ def _pool_usage(pool: str) -> dict[str, Any]:
 
     line = next((item for item in stdout.splitlines() if item.strip()), "")
     parts = line.split()
-    if len(parts) != 5:
+    if len(parts) != 6:
         return {
             "ok": False,
             "error": "unexpected zpool list output",
         }
 
-    _, size_raw, alloc_raw, free_raw, health = parts
+    _, size_raw, alloc_raw, free_raw, health, guid = parts
     try:
         size_bytes = int(size_raw)
         alloc_bytes = int(alloc_raw)
@@ -608,6 +609,7 @@ def _pool_usage(pool: str) -> dict[str, Any]:
     return {
         "ok": True,
         "health": health,
+        "guid": guid,
         "size_bytes": size_bytes,
         "alloc_bytes": alloc_bytes,
         "free_bytes": free_bytes,
@@ -745,6 +747,7 @@ def main() -> int:
             usage = _pool_usage(USB_POOL)
             if usage.get("ok"):
                 usb_live_usage_observed = True
+                payload["usb"]["usage_pool_guid"] = usage["guid"]
                 payload["usb"]["last_known_used_ratio"] = usage["used_ratio"]
                 payload["usb"]["last_known_size_bytes"] = usage["size_bytes"]
                 payload["usb"]["last_known_alloc_bytes"] = usage["alloc_bytes"]
@@ -802,13 +805,10 @@ def main() -> int:
     usb_replication_state, usb_replication_state_error = load_replication_state(
         USB_REPLICATION_STATUS_PATH
     )
-    payload["usb"].update(
-        select_usb_usage(
-            payload["usb"],
-            usb_replication_state,
-            live_observed=usb_live_usage_observed,
-        )
-    )
+    usb = payload["usb"]
+    selected_usage = select_usb_usage(usb, usb_replication_state, live_observed=usb_live_usage_observed)
+    if not usb_live_usage_observed:
+        usb.update(selected_usage)
     syncoid_usb_unit = payload["units"].get("syncoid_usb", {})
     syncoid_usb_ok = syncoid_usb_unit.get("ok")
     payload["usb_replication"] = build_usb_replication_health(
@@ -817,7 +817,7 @@ def main() -> int:
         unit_ok=syncoid_usb_ok if isinstance(syncoid_usb_ok, bool) else None,
         state=usb_replication_state,
         state_error=usb_replication_state_error,
-        selected_usage=payload["usb"],
+        selected_usage=selected_usage,
         warning_ratio=USB_CAPACITY_WARNING_RATIO,
         critical_ratio=USB_CAPACITY_CRITICAL_RATIO,
         protection_max_age_hours=USB_PROTECTION_MAX_AGE_HOURS,

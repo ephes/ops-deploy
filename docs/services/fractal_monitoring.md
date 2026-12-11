@@ -128,6 +128,14 @@ recorded success, `null` when USB is disabled, no names are set or the max age
 is `0`. It never changes `usb_replication.ok`, its `issues` or
 `summary.overall_ok`; a consumer adds its own rule (ops-control: a warning).
 
+The replication summary uses the drive's own recorded capacity. The exporter
+can reuse a live observation after export when its measured pool GUID matches
+the drive's recorded GUID. With legacy state or an unlabelled cache, capacity
+may remain unknown until the next measurement. An absent attempt preserves the
+last successful replication. A missing status file starts a new history. If an
+existing file cannot be read or decoded, the writer reports its path and leaves
+it intact. Preserve the file for diagnosis and restore a valid copy before retrying.
+
 `retired_mc_absent` (default `False`) removes the MinIO client that the
 replication lag monitor installed at `/usr/local/bin/mc` until its removal
 (RELEASE.2025-08-13T08-35-41Z, sha256 `01f866e9…`; nothing has installed it on

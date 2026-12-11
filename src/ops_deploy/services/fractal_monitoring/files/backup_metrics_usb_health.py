@@ -14,10 +14,13 @@ def load_replication_state(path: str) -> tuple[dict[str, Any], str | None]:
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}, "state_file_missing"
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         return {}, f"state_file_invalid: {exc}"
     if not isinstance(payload, dict):
         return {}, "state_file_invalid: root is not an object"
+    devices = payload.get("devices", {})
+    if not isinstance(devices, dict) or not all(isinstance(entry, dict) for entry in devices.values()):
+        return {}, "state_file_invalid: invalid devices history"
     return payload, None
 
 
@@ -47,23 +50,32 @@ def select_usb_usage(
     live_observed: bool,
 ) -> dict[str, Any]:
     """Prefer a live sample, otherwise the newest cached/durable observation."""
-    if live_observed:
-        return {field: current.get(field) for field in USB_USAGE_FIELDS}
+    path = durable.get("device_path")
+    name = durable.get("device_name")
+    devices = durable.get("devices")
+    entry = devices.get(name) if isinstance(name, str) and isinstance(devices, dict) else None
+    if isinstance(entry, dict) and path and entry.get("device_path") == path:
+        durable = entry
+    elif not path or durable.get("usage_device_path") != path:
+        durable = {}
 
-    current_ratio = current.get("last_known_used_ratio")
-    durable_ratio = durable.get("last_known_used_ratio")
-    if not isinstance(durable_ratio, (int, float)):
-        return {field: current.get(field) for field in USB_USAGE_FIELDS}
-    if not isinstance(current_ratio, (int, float)):
-        return {field: durable.get(field) for field in USB_USAGE_FIELDS}
+    present = current.get("present_device_paths")
+    if present and path not in present:
+        durable = {}
 
-    current_epoch = current.get("last_known_observed_epoch")
-    durable_epoch = durable.get("last_known_observed_epoch")
-    if isinstance(durable_epoch, (int, float)) and (
-        not isinstance(current_epoch, (int, float)) or durable_epoch >= current_epoch
-    ):
-        return {field: durable.get(field) for field in USB_USAGE_FIELDS}
-    return {field: current.get(field) for field in USB_USAGE_FIELDS}
+    guid = durable.get("pool_guid")
+    cached_matches = bool(guid and current.get("usage_pool_guid") == guid)
+    source = durable
+    if cached_matches and isinstance(current.get("last_known_used_ratio"), (int, float)):
+        current_epoch = current.get("last_known_observed_epoch")
+        durable_epoch = durable.get("last_known_observed_epoch")
+        if live_observed or not isinstance(durable.get("last_known_used_ratio"), (int, float)) or (
+            isinstance(current_epoch, (int, float))
+            and (not isinstance(durable_epoch, (int, float)) or current_epoch > durable_epoch)
+        ):
+            source = current
+
+    return {**{field: source.get(field) for field in USB_USAGE_FIELDS}, "usage_pool_guid": guid}
 
 
 def build_usb_replication_health(

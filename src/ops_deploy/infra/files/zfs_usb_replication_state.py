@@ -19,9 +19,16 @@ ALL_RESULTS = PRESENT_RESULTS | {"skipped_absent"}
 def _load_state(path: Path) -> dict[str, Any]:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except FileNotFoundError:
         return {}
-    return payload if isinstance(payload, dict) else {}
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"cannot read USB replication state {path}: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError(f"invalid USB replication state {path}: expected an object")
+    devices = payload.get("devices", {})
+    if not isinstance(devices, dict) or not all(isinstance(entry, dict) for entry in devices.values()):
+        raise ValueError(f"invalid USB replication state {path}: invalid devices history")
+    return payload
 
 
 def record_state(
@@ -56,14 +63,13 @@ def record_state(
     state = _load_state(path)
     state["version"] = 1
     if device_name:
-        devices = state.get("devices")
-        if not isinstance(devices, dict):
-            devices = {}
-            state["devices"] = devices
-        entry = devices.get(device_name)
-        if not isinstance(entry, dict):
-            entry = {}
-            devices[device_name] = entry
+        entry = state.setdefault("devices", {}).setdefault(device_name, {})
+        if entry.get("device_path") != device_path or (
+            pool_guid and entry.get("pool_guid") and entry["pool_guid"] != pool_guid
+        ):
+            for field in list(entry):
+                if field.startswith("last_known_") or field == "pool_guid":
+                    del entry[field]
         _apply_attempt(
             entry,
             result=result,
@@ -77,6 +83,17 @@ def record_state(
             free_bytes=free_bytes,
         )
     if not device_only:
+        # Old summaries may already contain another drive's measurement.
+        # A named drive's own entry is the authoritative capacity history.
+        if device_name or state.get("usage_device_path") != device_path or (
+            pool_guid and state.get("pool_guid") and state["pool_guid"] != pool_guid
+        ):
+            for field in list(state):
+                if field.startswith("last_known_"):
+                    del state[field]
+        if device_name:
+            state.update({key: value for key, value in entry.items() if key.startswith("last_known_")})
+        state.pop("usage_device_path", None)
         # The summary describes whichever drive made the latest attempt, so a
         # previous drive's identity must not linger next to a new result.
         if device_name:
@@ -96,6 +113,8 @@ def record_state(
             alloc_bytes=alloc_bytes,
             free_bytes=free_bytes,
         )
+        if "last_known_size_bytes" in state:
+            state["usage_device_path"] = device_path
 
     _write_atomically(path, state)
     return state

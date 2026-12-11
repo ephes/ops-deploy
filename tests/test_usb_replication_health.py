@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from ops_deploy.infra.files import zfs_usb_replication_state as state_module
 from ops_deploy.services.fractal_monitoring.files import backup_metrics_usb_health as health_module
 
@@ -161,8 +163,14 @@ def test_durable_capacity_sample_wins_after_pool_export() -> None:
 
 
 def test_live_capacity_sample_wins_even_over_newer_durable_state() -> None:
-    live = {"last_known_used_ratio": 0.97, "last_known_observed_epoch": 100}
-    durable = {"last_known_used_ratio": 0.80, "last_known_observed_epoch": 200}
+    live = {"usage_pool_guid": "111", "last_known_used_ratio": 0.97, "last_known_observed_epoch": 100}
+    durable = {
+        "device_path": "/dev/a",
+        "usage_device_path": "/dev/a",
+        "pool_guid": "111",
+        "last_known_used_ratio": 0.80,
+        "last_known_observed_epoch": 200,
+    }
 
     assert health_module.select_usb_usage(live, durable, live_observed=True)["last_known_used_ratio"] == 0.97
     assert health_module.select_usb_usage(live, durable, live_observed=False)["last_known_used_ratio"] == 0.80
@@ -171,6 +179,7 @@ def test_live_capacity_sample_wins_even_over_newer_durable_state() -> None:
 def test_live_capacity_sample_wins_over_older_durable_state() -> None:
     selected = health_module.select_usb_usage(
         {
+            "usage_pool_guid": "111",
             "last_known_used_ratio": 0.97,
             "last_known_size_bytes": 1000,
             "last_known_alloc_bytes": 970,
@@ -179,6 +188,9 @@ def test_live_capacity_sample_wins_over_older_durable_state() -> None:
             "last_known_observed_iso": "live",
         },
         {
+            "device_path": "/dev/a",
+            "usage_device_path": "/dev/a",
+            "pool_guid": "111",
             "last_known_used_ratio": 0.80,
             "last_known_size_bytes": 1000,
             "last_known_alloc_bytes": 800,
@@ -214,6 +226,7 @@ def test_live_capacity_sample_wins_over_older_durable_state() -> None:
 def test_newer_durable_capacity_wins_over_exporter_cache() -> None:
     selected = health_module.select_usb_usage(
         {
+            "usage_pool_guid": "111",
             "last_known_used_ratio": 0.70,
             "last_known_size_bytes": 1000,
             "last_known_alloc_bytes": 700,
@@ -222,6 +235,9 @@ def test_newer_durable_capacity_wins_over_exporter_cache() -> None:
             "last_known_observed_iso": "cache",
         },
         {
+            "device_path": "/dev/a",
+            "usage_device_path": "/dev/a",
+            "pool_guid": "111",
             "last_known_used_ratio": 0.97,
             "last_known_size_bytes": 1000,
             "last_known_alloc_bytes": 970,
@@ -309,6 +325,7 @@ def test_rotation_state_keeps_per_drive_history_and_a_summary(tmp_path: Path) ->
         occurred_at="2026-09-29T04:00:01+00:00",
     )
 
+    assert all(field not in state for field in health_module.USB_USAGE_FIELDS)
     assert state["device_name"] == "b"
     assert state["device_path"] == "/dev/b"
     assert "pool_guid" not in state
@@ -321,10 +338,16 @@ def test_rotation_state_keeps_per_drive_history_and_a_summary(tmp_path: Path) ->
     assert state["devices"]["b"]["last_present_attempt_exit_code"] == 2
     assert "last_success_at" not in state["devices"]["b"]
 
+    cache = {"last_known_used_ratio": 0.9, "usage_pool_guid": "111", "last_known_observed_epoch": 2_000_000_000}
+    assert health_module.select_usb_usage(cache, state, live_observed=False)["last_known_used_ratio"] is None
+    state = state_module.record_state(
+        path, result="failed", exit_code=1, device_name="a", device_path="/dev/a", pool="vault"
+    )
+    assert state["last_known_used_ratio"] == 0.8
+    assert health_module.select_usb_usage(cache, state, live_observed=False)["last_known_used_ratio"] == 0.9
+
 
 def test_device_only_record_requires_a_drive_name(tmp_path: Path) -> None:
-    import pytest
-
     with pytest.raises(ValueError, match="device_only requires device_name"):
         state_module.record_state(
             tmp_path / "status.json",
@@ -359,3 +382,32 @@ def test_health_passes_through_per_drive_state() -> None:
     assert health["ok"] is True
     assert health["device_name"] == "a"
     assert health["devices"] == devices
+
+
+@pytest.mark.parametrize("data", [b"{", b"[]", b"\xff", b'{"devices":{"a":42}}'])
+def test_damaged_state_survives_absence(tmp_path: Path, data: bytes) -> None:
+    path = tmp_path / "status.json"
+    path.write_bytes(data)
+    with pytest.raises(ValueError, match=r"status\.json"):
+        state_module.record_state(path, result="skipped_absent", exit_code=0, device_path="/dev/b", pool="vault")
+    assert path.read_bytes() == data
+    state, error = health_module.load_replication_state(str(path))
+    assert error is not None
+    assert error.startswith("state_file_invalid")
+    assert (
+        health_module.select_usb_usage({"last_known_used_ratio": 0.9}, state, live_observed=False)[
+            "last_known_used_ratio"
+        ]
+        is None
+    )
+
+
+def test_old_summary_without_sample_identity_keeps_only_success(tmp_path: Path) -> None:
+    path = tmp_path / "status.json"
+    path.write_text('{"last_success_at":"yesterday","last_known_used_ratio":0.95,"device_path":"/dev/b"}')
+    state, error = health_module.load_replication_state(str(path))
+    assert error is None
+    assert health_module.select_usb_usage(state, state, live_observed=False)["last_known_used_ratio"] is None
+    state = state_module.record_state(path, result="skipped_absent", exit_code=0, device_path="/dev/b", pool="vault")
+    assert "last_known_used_ratio" not in state
+    assert state["last_success_at"] == "yesterday"

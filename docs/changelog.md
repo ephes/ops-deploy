@@ -26,6 +26,10 @@
   pre-restore dump on the encrypted work mount and reports its path. Once MongoDB
   was replaced, UniFi starts again only on a rolled-back database.
 
+- USB rotation keeps capacity with the drive that supplied the measurement.
+  The replication writer preserves damaged status files for diagnosis and
+  Fractal monitoring ignores cached measurements with unknown ownership.
+
 - Nyxmon restore stops writers before taking its site snapshot and keeps the
   copy on failure, including when Django or HTTP verification fails. Restores
   of one host are serialized by a root-only lock in `/run`, each run unpacks
