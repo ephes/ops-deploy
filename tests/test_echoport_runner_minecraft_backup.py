@@ -117,3 +117,22 @@ def test_failed_world_copy_still_resumes(backup: Backup) -> None:
     with pytest.raises(OSError, match="copy failed"):
         runner.backup_flow({})
     assert events == ["save-off", "save-all flush", "world", "save-on"]
+
+
+def test_late_reply_before_the_resume_confirmation_counts(backup: Backup) -> None:
+    runner, events, replies = backup
+    replies["save-on"] = "Saved the gameAutomatic saving is now enabled"
+    assert runner.backup_flow({}) == 0
+    assert "result True" in events
+
+
+def test_resume_failure_keeps_the_copy_failure_in_its_message(backup: Backup) -> None:
+    runner, _events, replies = backup
+    replies["save-on"] = 124
+
+    def fail_copy(src: Path, dst: Path, delete: bool) -> None:
+        raise OSError("copy failed")
+
+    runner.rsync_dir = fail_copy
+    with pytest.raises(RuntimeError, match=r"Auto-save unconfirmed.*already failed: copy failed"):
+        runner.backup_flow({})

@@ -352,7 +352,9 @@ already on. If RCON is unavailable, restart the Minecraft service. Retry the
 backup after saving has resumed.
 
 The runner expects the modern vanilla English RCON replies, including “Saved
-the game” for a completed flush. Older or modified servers with different
+the game” for a completed flush. A `save-off` or `save-on` reply counts when it
+ends with the confirmation (a late reply to an earlier command may precede it).
+When the resume fails after an earlier failure, the job message names both. Older or modified servers with different
 feedback fail this check. The flush timeout is 30 seconds, matching the
 manual lifecycle default. A world that takes longer to flush will fail the
 backup even if the server finishes writing afterward.

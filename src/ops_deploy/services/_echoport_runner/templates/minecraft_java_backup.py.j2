@@ -650,9 +650,11 @@ def quiesce_world(service_active: bool, rcon_enabled: bool, port: int):
     password = read_rcon_password()
     emit_step("quiesce", "running", "Running save-off/save-all flush via RCON")
     # The server may apply save-off even if its reply never arrives.
+    # Some servers share one RCON reply buffer across connections, so a late
+    # reply to an earlier command can precede the confirmation: match its end.
     try:
         disabled = rcon_cmd(port, password, "save-off", timeout_seconds=15)
-        if disabled.lower() not in ("automatic saving is now disabled", "saving is already turned off"):
+        if not disabled.lower().endswith(("automatic saving is now disabled", "saving is already turned off")):
             raise RuntimeError("save-off did not confirm automatic saving is disabled")
         saved = rcon_cmd(port, password, "save-all flush", timeout_seconds=30)
         if "saved the game" not in saved.lower():
@@ -661,14 +663,17 @@ def quiesce_world(service_active: bool, rcon_enabled: bool, port: int):
         emit_step("quiesce", "success", "World flushed to disk")
         yield
     finally:
+        pending = sys.exc_info()[1]
         try:
             enabled = rcon_cmd(port, password, "save-on", timeout_seconds=15)
-            if enabled.lower() not in ("automatic saving is now enabled", "saving is already turned on"):
-                raise RuntimeError("Unconfirmed save-on response")
+            if not enabled.lower().endswith(("automatic saving is now enabled", "saving is already turned on")):
+                raise RuntimeError("unconfirmed save-on response")
         except Exception as exc:
-            raise RuntimeError(
-                f"Auto-save unconfirmed: run save-on over RCON or restart {SERVICE_NAME} now"
-            ) from exc
+            # The job log shows only the message: keep the earlier failure in it.
+            message = f"Auto-save unconfirmed ({exc}): run save-on over RCON or restart {SERVICE_NAME} now"
+            if pending is not None:
+                message += f"; the backup had already failed: {pending}"
+            raise RuntimeError(message) from exc
 
 
 def backup_flow(cenv: Dict) -> int:
