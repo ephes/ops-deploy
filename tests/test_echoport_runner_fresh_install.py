@@ -884,3 +884,41 @@ def test_unifi_a_failed_health_check_stops_unifi_before_the_rollback(unifi: Unif
     else:
         assert order == ["stop", "drop", "start", "stop", "drop", "start"]
         assert "MongoDB rollback completed from safety snapshot" in unifi.error()
+
+
+@pytest.mark.parametrize("rollback_fails", [False, True])
+def test_unifi_starts_again_only_on_a_rolled_back_database(unifi: Unifi, rollback_fails: bool) -> None:
+    unifi.count = 1
+    unifi.runner.service_is_active = lambda: True
+    unifi.runner.rsync_dir = _fail("rsync failed")
+    if rollback_fails:
+
+        def restore(creds: dict[str, Any], path: Path) -> None:
+            if path.parent.name != "database":
+                raise RuntimeError("rollback interrupted")
+
+        unifi.runner.mongo_restore = restore
+
+    assert unifi.run() == 1
+    starts = [cmd for cmd in unifi.commands if cmd[:2] == ["systemctl", "start"]]
+    assert starts == ([] if rollback_fails else [["systemctl", "start", unifi.runner.SERVICE_NAME]])
+
+
+def test_unifi_an_unreadable_dump_path_is_still_preserved(
+    unifi: Unifi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unifi.count = 1
+    unifi.runner.rsync_dir = _fail("rsync failed")
+    is_dir = Path.is_dir
+
+    def flaky_is_dir(self: Path) -> bool:
+        if self.name == "unifi" and self.parent.name == "safety_db":
+            raise OSError(5, "Input/output error")
+        return is_dir(self)
+
+    monkeypatch.setattr(Path, "is_dir", flaky_is_dir)
+    assert unifi.run() == 1
+    (saved,) = (tmp_path / "work").iterdir()
+    assert saved.name.startswith("unifi-recovery-")
+    assert (saved / "unifi/devices.bson").read_bytes() == b"before restore"
+    assert f"safety dump at {saved / 'unifi'}" in unifi.error()
