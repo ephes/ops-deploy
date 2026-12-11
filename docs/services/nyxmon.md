@@ -253,9 +253,15 @@ symlinks or descending into snapshot directories.
    staged database and again after copying it.
 2. Check disk space (twice the archive size) and report the directory plan.
    Media is unconditional. Static, cache and logs require exactly one true
-   `include_*` flag and a real archive directory. An included empty directory
-   clears its destination. Missing directories and false, missing, duplicate
-   or unrecognized flags skip the optional tree and its ownership repair; a
+   `include_*` flag (one plain top-level line, `true`, `True` or `TRUE`) and a
+   real archive directory. An included empty directory clears its
+   destination. Missing directories and false, missing, duplicate or
+   unrecognized flags skip the optional tree and its ownership repair.
+   `metadata.yml` is read only in the one-line form the backup writes
+   (printable ASCII, plain keys, every value closed on its line, `- ` items
+   in column 0 only below a key without a value); any other line (a multi-line, escaped
+   or commented value, a quoted, explicit, aliased or tagged key, a document
+   marker, a tab, CR or another line break) skips every optional tree. A
    skipped destination that does not exist is created empty for the units'
    `ReadWritePaths`, an existing one is left as it is. A planned destination
    that overlaps a skipped one (also through symlinks) or a dangling symlink

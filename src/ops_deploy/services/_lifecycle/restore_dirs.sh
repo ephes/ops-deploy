@@ -13,16 +13,57 @@ plan_dirs() {
             decision="skipped (no archived directory)"
         elif [ "$name" = "$unconditional" ]; then
             decision=restore
+        elif ! cmp -s "$root/metadata.yml" <(tr -d '\000' <"$root/metadata.yml"); then
+            # Some awks end a record at a NUL byte, so they never see the rest.
+            decision="skipped (ambiguous metadata)"
         else
-            # Any spelling of the key (quoted, or "include_NAME :") counts
-            # towards a duplicate; only the exact plain form decides.
-            decision=$(awk -v name="include_$name" -v quote="[\"']?" '
-                $0 ~ ("^" quote name quote "[ \t]*:") {
-                    count++; value = tolower($2); fields = ($1 == name ":" ? NF : 0)
+            # metadata.yml is read only in the one-line form both backup writers
+            # produce: printable ASCII without a backslash, every top-level
+            # line a plain key whose value ends on that line (double-quoted
+            # without escapes, single-quoted, or a plain scalar as PyYAML
+            # writes one: no leading indicator, no ": " or " #", no ":" or
+            # space at the end), "- " items in column 0 only below a key
+            # without a value, blank lines and "#" comments. A line in any
+            # other form (multi-line or escaped value, quoted, explicit,
+            # aliased or tagged key, flow collection, document marker, tab,
+            # CR or another line break, an indented item) could hide or repeat
+            # a key or is no YAML the writers produce, so it makes every
+            # optional directory ambiguous, as does a flag that is not one
+            # plain include_NAME line valued true/True/TRUE or false/False/FALSE.
+            # (No backslash pair below: a fish login shell would halve it.)
+            decision=$(LC_ALL=C awk -v name="include_$name" '
+                function scalar(v) {
+                    if (v ~ /^"[^"]*"$/ || v ~ /^\047[^\047]*\047$/) return 1
+                    if (v == "") return 0
+                    # "-", "?" and ":" start a plain scalar unless a space or the end follows.
+                    if (index("-?:", substr(v, 1, 1))) {
+                        if (v !~ /^.[^ ]/) return 0
+                        v = "x" substr(v, 2)
+                    }
+                    if (index(",[]{}#&*!|>\047\"%@` ", substr(v, 1, 1))) return 0
+                    return !(index(v, ": ") || index(v, " #") || v ~ /[: ]$/)
                 }
+                BEGIN { backslash = sprintf("%c", 92) }
+                /[^ -~]/ || index($0, backslash) { bad = 1; next }
+                /^ *$/ || /^#/ { next }
+                /^[A-Za-z_][A-Za-z0-9_]*:( |$)/ {
+                    key = $0; sub(/:.*/, "", key)
+                    value = substr($0, length(key) + 2); sub(/^ */, "", value)
+                    items = (value == "")
+                    if (!items && !scalar(value)) { bad = 1; next }
+                    if (key == name) { count++; flag = value }
+                    next
+                }
+                items && /^- / {
+                    value = substr($0, 3); sub(/^ */, "", value)
+                    if (!scalar(value)) bad = 1
+                    next
+                }
+                { bad = 1 }
                 END {
-                    if (count == 1 && fields == 2 && value == "true") print "restore"
-                    else if (count == 1 && fields == 2 && value == "false") print "skipped (excluded)"
+                    if (bad || count != 1) print "skipped (ambiguous metadata)"
+                    else if (flag ~ /^(true|True|TRUE)$/) print "restore"
+                    else if (flag ~ /^(false|False|FALSE)$/) print "skipped (excluded)"
                     else print "skipped (ambiguous metadata)"
                 }
             ' "$root/metadata.yml")

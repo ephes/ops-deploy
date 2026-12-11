@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Homelab and Nyxmon restores accept an optional directory's `include_*` flag
+  only as `true`, `True` or `TRUE` (or the matching false spellings), and read
+  `metadata.yml` only in the one-line form the backups write. A spelling such
+  as `TrUe`, or any line that could hide or repeat the flag (multi-line or
+  escaped values, quoted, explicit, aliased or tagged keys, CR or other line
+  breaks), now skips the directory instead of restoring it with
+  `rsync --delete`.
+
 - DDNS compares A and AAAA records by address at the provider, on read-back
   and at each authoritative nameserver. Equivalent IPv6 spellings no longer
   trigger updates or public mismatch alerts.

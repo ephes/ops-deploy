@@ -838,6 +838,13 @@ def test_remove_directory_after_its_only_owned_dropin() -> None:
         "true\ninclude_cache: false",
         "true\ninclude_cache : false",
         "true\n'include_cache': false",
+        # Not a YAML boolean; YAML reads it as a string.
+        "TrUe",
+        # The same key spelled with an escape or as an explicit key.
+        'true\n"include_\\x63ache": false',
+        "true\n? include_cache\n: false",
+        # An indented line continues the value: YAML reads the string "true more".
+        "true\n  more",
     ],
 )
 def test_restore_optional_cache(tmp_path: Path, flag_value: str) -> None:
