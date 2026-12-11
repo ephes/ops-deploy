@@ -143,19 +143,31 @@ def marker_age(path, now, critical_hours):
     return age, name + "_stale" if age >= critical_hours * 3600 else None
 
 
+def reject_constant(name):
+    raise ValueError(f"non-finite number {name}")
+
+
 def read_status(path, now):
     try:
-        with path.open("rb") as handle:
-            age = max(0, int(now - os.fstat(handle.fileno()).st_mtime))
-            raw = handle.read(MAX_STATUS_BYTES + 1)
+        # O_NONBLOCK: a FIFO in place of the file must not hang the request
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     except FileNotFoundError:
         return None, None, "status_missing"
+    except OSError:
+        return None, None, "status_unreadable"
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                return None, None, "status_unreadable"
+            age = max(0, int(now - info.st_mtime))
+            raw = handle.read(MAX_STATUS_BYTES + 1)
     except OSError:
         return None, None, "status_unreadable"
     if len(raw) > MAX_STATUS_BYTES:
         return None, age, "status_unreadable"
     try:
-        value = json.loads(raw)
+        value = json.loads(raw, parse_constant=reject_constant)
     except ValueError:
         return None, age, "status_unreadable"
     return (value, age, None) if isinstance(value, dict) else (None, age, "status_unreadable")
@@ -192,6 +204,8 @@ def job_summary(job, state_root, stale_seconds, now):
 def summary(state_root, jobs_path, stale_seconds, now=None):
     now = time.time() if now is None else now
     jobs = json.loads(Path(jobs_path).read_text(encoding="utf-8"))
+    if not isinstance(jobs, list) or not jobs:
+        raise ValueError("the jobs manifest must be a nonempty list")  # the deploy never writes one without jobs
     rows = {job["name"]: job_summary(job, state_root, stale_seconds, now) for job in jobs}
     critical = sorted(name for name, row in rows.items() if row["critical"] and row["required"])
     return {

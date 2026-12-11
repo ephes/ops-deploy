@@ -392,3 +392,34 @@ def test_status_isolates_file_errors_and_recovers(tmp_path: Path, filename: str,
         path.unlink()
     saved.rename(path)
     assert summary(tmp_path, manifest, 960, now) == healthy
+
+
+@pytest.mark.parametrize("broken", ["fifo", "nan"])
+def test_status_rejects_fifo_and_non_finite_numbers(tmp_path: Path, broken: str) -> None:
+    summary = runpy.run_path(str(FILES / "replication_status.py"))["summary"]
+    now = int(time.time())
+    jobs = [dict(name="backups", required=True, critical_hours=2, parity_critical_hours=2, warning_hours=1)]
+    manifest = tmp_path / "jobs.json"
+    manifest.write_text(json.dumps(jobs))
+    state = tmp_path / "backups"
+    state.mkdir()
+    for name in ("lag.marker", "parity.marker"):
+        (state / name).touch()
+    if broken == "fifo":
+        os.mkfifo(state / "status.json")  # no writer: a blocking open would hang the request
+    else:
+        (state / "status.json").write_text('{"level": "ok", "lag_seconds": NaN}')
+    result = summary(tmp_path, manifest, 960, now)
+    assert result["critical_jobs"] == ["backups"]
+    assert result["jobs"]["backups"]["reasons"] == ["status_unreadable"]
+    assert result["jobs"]["backups"]["lag_seconds"] is None
+    json.loads(json.dumps(result), parse_constant=lambda name: pytest.fail(f"non-finite {name}"))
+
+
+@pytest.mark.parametrize("content", ["[]", "{}", '"jobs"'])
+def test_status_refuses_a_manifest_without_jobs(tmp_path: Path, content: str) -> None:
+    summary = runpy.run_path(str(FILES / "replication_status.py"))["summary"]
+    manifest = tmp_path / "jobs.json"
+    manifest.write_text(content)
+    with pytest.raises(ValueError, match="nonempty list"):
+        summary(tmp_path, manifest, 960, int(time.time()))
