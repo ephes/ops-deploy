@@ -36,6 +36,13 @@
   non-regular file at the database path or one of those companion names
   stops the restore before anything is replaced.
 
+- Homelab restores unpack each archive in its own staging directory. A second
+  writing restore on the host exits before stopping Homelab (one root-only
+  lock per host). Dry runs can overlap. A restore reserves its pre-restore
+  copy before stopping Homelab and refuses an existing one with the same
+  timestamp, a staging base whose path other users could replace, and a
+  group- or other-writable `staging_mode`.
+
 - qBittorrent preferences retain their configured scalar types, including
   integer 0 and 1. Probe and apply now flag unexpected types. Only
   `save_path` and `temp_path` tolerate trailing slashes.

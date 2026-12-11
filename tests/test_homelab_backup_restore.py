@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 import os
+import shlex
+import shutil
 import sqlite3
 import subprocess
+import sys
 import tarfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -237,7 +243,144 @@ def restore_command(p: dict[str, Path], **extra: Any) -> str:
     result = restore(cfg)
     assert result.succeeded, result.error
     (command,) = result.executed_commands
-    return command
+    # Redirect the host's /run lock into the fixture's private directory.
+    return command.replace("RESTORE_LOCK=/run/", f"RESTORE_LOCK={shlex.quote(str(p['site'].parent))}/")
+
+
+def minimal_archive(p: dict[str, Path]) -> Path:
+    payload = p["backups"] / "manual"
+    payload.mkdir(parents=True)
+    (payload / "metadata.yml").write_text('slug: "homelab"\ntimestamp: now\nhost: m\nops_library_version: "2.60.0"\n')
+    return repack(payload)
+
+
+def lock_stub() -> str:
+    """macOS has the same advisory lock syscall, without the util-linux CLI."""
+    if shutil.which("flock") is not None:
+        return ""
+    return (
+        f"flock() {{ {shlex.quote(sys.executable)} -c 'import fcntl, sys; "
+        'fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)\' "$2"; }\n'
+    )
+
+
+def run_restore(command: str, tmp_path: Path, *, stubs: str = "", **env: str) -> subprocess.CompletedProcess[str]:
+    """The planned restore with the lock fallback, so writing restores run without util-linux too."""
+    return run_script(command, FILES / "restore.sh", tmp_path, stubs=lock_stub() + stubs, **env)
+
+
+def test_restore_refuses_an_existing_pre_restore_copy_before_any_service_call(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    archive = minimal_archive(p)
+    command = restore_command(p, archive=archive.name)
+    earlier = tmp_path / f"site.pre-restore-{assignments(command)['STAMP']}"
+    earlier.mkdir()
+    (earlier / ".env").write_text("MARKER=earlier\n")
+
+    done = run_restore(command, tmp_path)
+
+    assert done.returncode == 1
+    assert "refusing to overwrite a pre-restore copy" in done.stderr
+    assert calls(tmp_path) == []
+    assert (earlier / ".env").read_text() == "MARKER=earlier\n"
+    assert (p["site"] / ".env").read_text() == "MARKER=original\n"
+
+
+def test_restore_refuses_a_staging_base_below_a_parent_others_can_write(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    archive = minimal_archive(p)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    p["staging"] = shared / "staging"
+
+    done = run_restore(restore_command(p, archive=archive.name), tmp_path)
+
+    assert done.returncode == 1
+    assert f"(at {shared})" in done.stderr
+    assert not p["staging"].exists()
+    assert calls(tmp_path) == []
+
+
+def test_restore_refuses_a_symlinked_staging_parent_and_accepts_a_concurrent_base(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    archive = minimal_archive(p)
+    (tmp_path / "real").mkdir(mode=0o700)
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    p["staging"] = tmp_path / "link" / "staging"
+
+    done = run_restore(restore_command(p, archive=archive.name, dry_run=True), tmp_path)
+
+    assert done.returncode == 1
+    assert f"(at {tmp_path / 'link'})" in done.stderr
+    assert not (tmp_path / "real" / "staging").exists()
+    # A base another restore created between the existence test and mkdir is judged, not fatal.
+    p["staging"] = tmp_path / "real" / "staging"
+    racing = f'mkdir() {{ command mkdir "$@" && [ "${{@: -1}}" != {shlex.quote(str(p["staging"]))} ] || return 1; }}\n'
+    done = run_restore(
+        restore_command(p, archive=archive.name, dry_run=True),
+        tmp_path,
+        stubs=racing,
+    )
+    assert done.returncode == 0, done.stderr
+    assert list(p["staging"].iterdir()) == []
+
+
+def test_restore_staging_mode_must_not_let_others_write() -> None:
+    for mode in ("0770", "0777", "0702"):
+        with pytest.raises(ValidationError, match="staging_mode"):
+            HomelabRestoreConfig(host_name="m", staging_mode=mode)
+    assert HomelabRestoreConfig(host_name="m", staging_mode="0750").staging_mode == "0750"
+
+
+def test_overlapping_restores_isolate_staging_and_exclude_another_writer(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    archive = minimal_archive(p)
+    writer = restore_command(p, archive=archive.name)
+    dry = restore_command(p, archive=archive.name, dry_run=True)
+    barrier = """
+systemctl() {
+    echo "systemctl $*" >>"$LOG"
+    echo "$STAGING" >"$LOG.ready.tmp"
+    mv "$LOG.ready.tmp" "$LOG.ready"
+    for ((i=0; i<200; i++)); do
+        [ ! -f "$LOG.release" ] || return 1
+        sleep 0.05
+    done
+    return 1
+}
+"""
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(run_restore, writer, tmp_path, stubs=barrier)
+        try:
+            ready = tmp_path / "calls.log.ready"
+            deadline = time.monotonic() + 10
+            while not ready.exists() and not first.done() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert ready.exists()
+            active = Path(ready.read_text().strip())
+            marker = active / "first-writer"
+            marker.touch()
+            checked = run_restore(dry, tmp_path)
+            assert checked.returncode == 0, checked.stderr
+            # The dry run removed its own work directory, not the writer's.
+            assert marker.is_file()
+            assert set(p["staging"].iterdir()) == {active}
+            # Another service name with the same targets meets the same host-wide lock.
+            other = restore_command(p, archive=archive.name, service_name="homelab-other")
+            second = run_restore(other, tmp_path)
+            assert second.returncode != 0
+            assert "Cannot lock" in second.stderr
+            assert calls(tmp_path) == ["systemctl stop homelab"]
+            assert marker.is_file()
+        finally:
+            (tmp_path / "calls.log.release").touch()
+        assert first.result().returncode != 0
+    assert list(p["staging"].iterdir()) == []
+    # The first stop failed. A retry can acquire the same lock immediately.
+    retry = run_restore(writer, tmp_path, SYSTEMCTL_STOP_FAILS="1")
+    assert retry.returncode != 0
+    assert calls(tmp_path) == ["systemctl stop homelab"] * 2
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
@@ -265,7 +408,7 @@ def test_restore_staged_database(tmp_path: Path, dry_run: bool, database: str) -
     archive = make_archive(p["backups"], database)
     command = restore_command(p, archive=archive.name, dry_run=dry_run, create_safe_snapshot=False)
     stubs = {"error_rows": ERROR_ROWS, "missing_tool": NO_SQLITE, "absent": NO_SQLITE}.get(database, "")
-    done = run_script(command, FILES / "restore.sh", tmp_path, stubs=stubs)
+    done = run_restore(command, tmp_path, stubs=stubs)
     valid = database in ("valid", "wal", "absent")
     assert (done.returncode == 0) == valid, done.stderr
     if not valid or dry_run:
@@ -274,6 +417,32 @@ def test_restore_staged_database(tmp_path: Path, dry_run: bool, database: str) -
         assert live.read_bytes() == before
     else:
         assert live.read_bytes() == (p["backups"] / "snapshot/database/db.sqlite3").read_bytes()
+
+
+def test_restore_staged_database_must_stay_inside_its_own_run(tmp_path: Path) -> None:
+    """A database in the shared staging base, beside this run's directory, is refused."""
+    p = tree(tmp_path)
+    shared = p["staging"] / "shared"
+    shared.mkdir(parents=True, mode=0o700)
+    p["staging"].chmod(0o700)
+    with closing(sqlite3.connect(shared / "db.sqlite3")) as conn:
+        conn.execute("CREATE TABLE elsewhere (v TEXT)")
+    payload = p["backups"] / "snapshot"
+    payload.mkdir(parents=True)
+    # Extracted at <base>/run.*/snapshot/database, this resolves to <base>/shared.
+    (payload / "database").symlink_to("../../shared")
+    (payload / "metadata.yml").write_text('slug: "homelab"\ntimestamp: now\nhost: m\nops_library_version: "2.60.0"\n')
+    live = p["site"] / "db.sqlite3"
+    before = live.read_bytes()
+
+    done = run_restore(restore_command(p, archive=repack(payload).name), tmp_path)
+
+    assert done.returncode != 0
+    assert "resolves outside" in done.stderr
+    assert calls(tmp_path) == []
+    assert live.read_bytes() == before
+    assert not (p["site"].parent / "ops-deploy-homelab-restore.lock").exists()
+    assert not list(tmp_path.glob("site.pre-restore-*"))
 
 
 @needs_gnu
@@ -325,9 +494,12 @@ def test_restore_script_puts_the_backup_back_and_keeps_a_pre_restore_copy(tmp_pa
     (p["site"] / "db.sqlite3-wal").write_text("stale\n")
     (tmp_path / "calls.log").unlink(missing_ok=True)
 
-    done = run_script(restore_command(p), FILES / "restore.sh", tmp_path)
+    # Django never receives the restore lock's descriptor.
+    fd_probe = 'runuser() { [ ! -e /dev/fd/9 ] || echo "fd 9 inherited" >>"$LOG"; echo "runuser $*" >>"$LOG"; }\n'
+    done = run_restore(restore_command(p), tmp_path, stubs=fd_probe)
 
     assert done.returncode == 0, done.stderr + done.stdout
+    assert "fd 9 inherited" not in calls(tmp_path)
     db = sqlite3.connect(p["site"] / "db.sqlite3")
     assert db.execute("SELECT v FROM t").fetchall() == [("original",)]
     db.close()
@@ -346,7 +518,7 @@ def test_restore_script_puts_the_backup_back_and_keeps_a_pre_restore_copy(tmp_pa
     # Unchanged unit and route: no reloads.
     assert "systemctl daemon-reload" not in log
     assert not any(line.startswith("systemctl reload") for line in log)
-    assert not p["staging"].exists()
+    assert list(p["staging"].iterdir()) == []
     (snapshot,) = tmp_path.glob("site.pre-restore-*")
     assert (snapshot / ".env").read_text() == "MARKER=changed\n"
     assert "kept at" in done.stderr
@@ -359,7 +531,7 @@ def test_restore_script_dry_run_changes_nothing(tmp_path: Path) -> None:
     make_site(p["site"], "changed")
     (tmp_path / "calls.log").unlink(missing_ok=True)
 
-    done = run_script(restore_command(p, dry_run=True), FILES / "restore.sh", tmp_path)
+    done = run_restore(restore_command(p, dry_run=True), tmp_path)
 
     assert done.returncode == 0, done.stderr
     assert "Dry-run: True" in done.stdout
@@ -385,12 +557,12 @@ def test_restore_script_refuses_a_foreign_or_mismatched_archive(tmp_path: Path, 
     repack(directory)
     (tmp_path / "calls.log").unlink(missing_ok=True)
 
-    done = run_script(restore_command(p, validate_checksums=False), FILES / "restore.sh", tmp_path)
+    done = run_restore(restore_command(p, validate_checksums=False), tmp_path)
 
     assert done.returncode == 1
     assert message in done.stderr
     assert calls(tmp_path) == []
-    assert not p["staging"].exists()
+    assert list(p["staging"].iterdir()) == []
 
 
 @needs_gnu
@@ -399,7 +571,7 @@ def test_restore_script_version_mismatch_can_be_allowed(tmp_path: Path) -> None:
     take_backup(p, tmp_path)
 
     command = restore_command(p, ops_library_version="2.61.0", allow_version_mismatch=True, dry_run=True)
-    done = run_script(command, FILES / "restore.sh", tmp_path)
+    done = run_restore(command, tmp_path)
 
     assert done.returncode == 0, done.stderr
     assert "Version mismatch detected" in done.stderr
@@ -413,7 +585,7 @@ def test_restore_script_stops_on_a_bad_checksum_before_any_change(tmp_path: Path
     repack(directory)
     (tmp_path / "calls.log").unlink(missing_ok=True)
 
-    done = run_script(restore_command(p), FILES / "restore.sh", tmp_path)
+    done = run_restore(restore_command(p), tmp_path)
 
     assert done.returncode != 0
     assert calls(tmp_path) == []
@@ -425,9 +597,8 @@ def test_restore_script_reports_a_failed_health_check_and_keeps_the_copy(tmp_pat
     p = tree(tmp_path)
     take_backup(p, tmp_path)
 
-    done = run_script(
+    done = run_restore(
         restore_command(p, healthcheck_retries=1, safe_snapshot_delete=True),
-        FILES / "restore.sh",
         tmp_path,
         CURL_CODE="502",
     )
@@ -445,7 +616,7 @@ def test_restore_script_reloads_after_a_changed_unit_and_route_and_deletes_the_c
     (p["etc"] / "homelab.service").write_text("[Service]\nchanged\n")
     (p["etc"] / "homelab.yml").write_text("changed: 1\n")
 
-    done = run_script(restore_command(p, safe_snapshot_delete=True), FILES / "restore.sh", tmp_path)
+    done = run_restore(restore_command(p, safe_snapshot_delete=True), tmp_path)
 
     assert done.returncode == 0, done.stderr
     assert (p["etc"] / "homelab.service").read_text() == "[Service]\n"
@@ -488,7 +659,7 @@ def test_restore_script_latest_is_the_newest_archive(tmp_path: Path) -> None:
     make_site(p["site"], "newer")
     take_backup(p, tmp_path, stamp=LATER)
 
-    done = run_script(restore_command(p, dry_run=True), FILES / "restore.sh", tmp_path)
+    done = run_restore(restore_command(p, dry_run=True), tmp_path)
 
     assert done.returncode == 0, done.stderr
     assert f"Archive: manual-{LATER}.tar.gz" in done.stdout
@@ -498,7 +669,7 @@ def test_restore_script_latest_is_the_newest_archive(tmp_path: Path) -> None:
 def test_restore_script_without_the_search_root_names_it(tmp_path: Path) -> None:
     p = tree(tmp_path)
 
-    done = run_script(restore_command(p), FILES / "restore.sh", tmp_path)
+    done = run_restore(restore_command(p), tmp_path)
 
     assert done.returncode == 1
     assert f"No homelab backup archives found under {p['backups']}" in done.stderr
@@ -512,7 +683,7 @@ def test_restore_script_a_held_route_lock_changes_nothing(tmp_path: Path) -> Non
     make_site(p["site"], "changed")
     (tmp_path / "calls.log").unlink(missing_ok=True)
 
-    done = run_script(restore_command(p), FILES / "restore.sh", tmp_path, stubs="ROUTE_GUARD=(false)\n")
+    done = run_restore(restore_command(p), tmp_path, stubs="ROUTE_GUARD=(false)\n")
 
     assert done.returncode == 1
     assert "holds its lock" in done.stderr
@@ -529,7 +700,7 @@ def test_restore_script_a_route_lock_taken_later_restores_the_rest_and_fails(tmp
     make_site(p["site"], "changed")
     later = 'guard() { [ -e "$LOG.guard" ] && return 1; : >"$LOG.guard"; }\nROUTE_GUARD=(guard)\n'
 
-    done = run_script(restore_command(p), FILES / "restore.sh", tmp_path, stubs=later)
+    done = run_restore(restore_command(p), tmp_path, stubs=later)
 
     assert done.returncode == 1
     assert "was not restored" in done.stderr
@@ -547,7 +718,7 @@ def test_restore_script_a_failed_stop_changes_nothing(tmp_path: Path) -> None:
     take_backup(p, tmp_path)
     make_site(p["site"], "changed")
 
-    done = run_script(restore_command(p), FILES / "restore.sh", tmp_path, SYSTEMCTL_STOP_FAILS="1")
+    done = run_restore(restore_command(p), tmp_path, SYSTEMCTL_STOP_FAILS="1")
 
     assert done.returncode == 1
     assert (p["site"] / ".env").read_text() == "MARKER=changed\n"

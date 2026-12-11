@@ -271,7 +271,7 @@ route (`0600`), writes the role's `metadata.yml` (`sqlite_mode` `hot`,
 
 **Restore.** One host script, in the role's order:
 
-1. Reset the staging directory, pick `latest` (the newest `*.tar.gz` by
+1. Create a unique work directory under `staging_dir`, pick `latest` (the newest `*.tar.gz` by
    mtime directly in the search root) or a name below it, unpack it, check
    `slug: homelab`, the required fields (`slug`, `timestamp`, `host`), the
    ops-library version and `manifest.sha256`, and print the plan.
@@ -281,7 +281,14 @@ route (`0600`), writes the role's `metadata.yml` (`sqlite_mode` `hot`,
    target's `sqlite3` must report `ok` for its integrity check in staging. An archive without a database
    leaves the live database in place.
 2. With `dry_run`, stop here.
-3. When the archived route differs from the live one and a Traefik
+3. Acquire the host's Homelab restore lock
+   (`/run/ops-deploy-homelab-restore.lock`, `0600`). A competing writer exits
+   before any service call. The lock is released automatically when the restore
+   exits. Then it reserves `<site>.pre-restore-<timestamp>` (with
+   `create_safe_snapshot`); an existing entry of that name stops the restore
+   here, so an earlier copy is never overwritten. A reserved copy that stays
+   empty is removed again on exit. The `manage.py` runs as `homelab` do not
+   receive the lock's descriptor; the restore keeps holding it while they run. When the archived route differs from the live one and a Traefik
    transaction holds its lock, stop here too (nothing changed yet). A lock
    taken later, during the copy, leaves the route as it is; the restore
    finishes, starts `homelab` and then fails, keeping the pre-restore copy.
@@ -293,8 +300,21 @@ route (`0600`), writes the role's `metadata.yml` (`sqlite_mode` `hot`,
    `showmigrations` as `homelab`, check the database's integrity, restart
    `homelab` and probe the health URL (6 tries, 3 s apart).
 
-The staging directory always goes; it must not contain the search root, the
-site or any restored path, nor lie inside the site or a restored path. As in
+Cleanup removes only the current work directory. With `cleanup=False`, the
+script keeps it and prints its path. Each retained copy can include the database
+and `.env`. Remove that directory by hand after inspection. Payloads left by
+older restores directly under the base also need manual removal.
+The staging base stays in place. It must
+be a real directory (not a symlink) owned by the restore user that denies group
+and other write access, and `staging_mode` must not grant group or other write
+either. The restore checks every path component from `/` down: each must be
+a real directory (a symlinked component is refused; give the resolved path)
+owned by root or the restore user and be writable by others only when sticky
+(as `/tmp`); a missing part is created with mode `0700`. Otherwise the restore
+refuses before it unpacks anything. The same refusal follows when another user created the base
+first (for example the default `/tmp/homelab-restore`); remove it or set
+`staging_dir` to a root-controlled path. Keep it
+outside the site and restored paths. It must not contain those paths or the search root. As in
 the role, an archived directory that is empty (the cache by default, static or
 media when not included) empties the live one (`rsync --delete`); the
 pre-restore copy still has it. As with the role, a failed restore does not roll

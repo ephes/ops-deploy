@@ -10,7 +10,7 @@ restores the other's archives.
 The host scripts in ``files/`` copy and restore the snapshot. A separate
 pack step publishes the archive. As in the role, an offline
 SQLite copy starts homelab again whatever the copy did, and the restore's
-staging directory always goes. As with the role, a failed restore leaves the
+per-run staging directory is removed by default. As with the role, a failed restore leaves the
 pre-restore copy of the site (``<site>.pre-restore-<timestamp>``) in place and
 does not roll back by itself.
 
@@ -181,10 +181,11 @@ class HomelabRestoreConfig(_Site):
 
     @model_validator(mode="after")
     def _staging_apart(self) -> Self:
-        # The restore starts with ``rm -rf <staging_dir>``: never the archives
-        # or the site (a work directory below the search root is fine, the
-        # archive search does not descend), and never inside the site.
+        # Keep staging apart from live data. The archive search is nonrecursive,
+        # so a staging directory below the search root is fine.
         # Paths are compared as spelled; symlinks are not resolved.
+        if int(self.staging_mode, 8) & 0o022:
+            raise ValueError(f"staging_mode ({self.staging_mode}) must not let group or others write")
         staging = PurePosixPath(self.staging_dir)
         live = {
             "site_path": self.site_path,
@@ -335,6 +336,7 @@ def deploy_homelab_restore(cfg: HomelabRestoreConfig) -> None:
                     "SEARCH_ROOT": cfg.search_root,
                     "STAGING": cfg.staging_dir,
                     "STAGING_MODE": cfg.staging_mode,
+                    "RESTORE_LOCK": "/run/ops-deploy-homelab-restore.lock",
                     "REQUIRED_FIELDS": cfg.required_fields,
                     "VALIDATE": flag(cfg.validate_checksums),
                     "DRY_RUN": flag(cfg.dry_run),

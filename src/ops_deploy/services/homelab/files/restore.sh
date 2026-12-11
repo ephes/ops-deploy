@@ -1,15 +1,50 @@
 # homelab_restore on the host: locate, extract and validate the archive, then
 # (unless a dry run) stop homelab, keep a pre-restore copy of the site, copy
-# the payload back, verify and start homelab. The staging directory always
-# goes; the pre-restore copy stays unless SAFETY_DELETE and the restore
-# succeeded. The caller prepends the settings (see backup_restore.py).
-# The mount check comes before the cleanup trap: a rejected path is never removed.
+# the payload back, verify and start homelab. The caller prepends the settings.
 if [ -n "$REQUIRED_MOUNT" ]; then require_mount "$REQUIRED_MOUNT" "$STAGING"; fi
+# The default base is under /tmp. Walk the base from / downward and create
+# missing parts privately: no other user may be able to swap any of them.
+# Each part is a real directory (a symlink is refused) owned by root or the
+# restore user and writable by others only when sticky; a failed lookup
+# counts as unsafe.
+uid=$(id -u)
+safe_dir() {
+    local found
+    found=$(find "$1" -prune -type d \( -user 0 -o -user "$uid" \) \
+        \( \( ! -perm -0020 ! -perm -0002 \) -o -perm -1000 \) -print) || return 1
+    [ -n "$found" ]
+}
+staging_part=""
+if ! safe_dir /; then
+    echo "Unsafe homelab restore staging base: $STAGING (at /)" >&2
+    exit 1
+fi
+IFS=/ read -r -a staging_parts <<<"${STAGING#/}"
+for part in "${staging_parts[@]}"; do
+    staging_part="$staging_part/$part"
+    if [ ! -e "$staging_part" ] && [ ! -L "$staging_part" ]; then
+        # A concurrent restore may create it first; the check below judges it.
+        (umask 077; mkdir -- "$staging_part" 2>/dev/null) || true
+    fi
+    if ! safe_dir "$staging_part"; then
+        echo "Unsafe homelab restore staging base: $STAGING (at $staging_part)" >&2
+        exit 1
+    fi
+done
+# The base itself: a real directory of the restore user that no one else can write.
+writable_base=$(find "$STAGING" -prune \( -perm -0020 -o -perm -0002 \) -print)
+if [ -L "$STAGING" ] || [ ! -O "$STAGING" ] || [ -n "$writable_base" ]; then
+    echo "Unsafe homelab restore staging base: $STAGING" >&2
+    exit 1
+fi
+STAGING=$(mktemp -d "$STAGING/run.XXXXXXXX")
 safety=""
 success=0
 
 cleanup() {
-    if [ "$CLEANUP" = 1 ]; then rm -rf "$STAGING"; fi
+    # A reserved pre-restore copy that never received the site goes again.
+    if [ -n "$safety" ]; then rmdir -- "$safety" 2>/dev/null || true; fi
+    if [ "$CLEANUP" = 1 ]; then rm -rf "$STAGING"; else echo "Restore staging kept at $STAGING" >&2; fi
     if [ "$SAFETY" = 1 ] && [ "$SAFETY_DELETE" = 1 ] && [ -n "$safety" ] && [ "$success" = 1 ]; then rm -rf "$safety"; fi
     if [ -n "$safety" ] && [ -e "$safety" ]; then
         echo "Pre-restore copy of $SITE (database and .env included) kept at $safety." \
@@ -26,14 +61,20 @@ meta_value() {
     printf '%s' "${value#\"}"
 }
 
+# The subshell keeps the restore lock (descriptor 9) while it waits for
+# Django; Django itself never receives the descriptor. `exit "$?"` after
+# runuser keeps bash from replacing the subshell with it.
 in_site() {
-    (cd "$SITE" && runuser -u "$USER_NAME" -- env DJANGO_SETTINGS_MODULE="$SETTINGS" \
-        bash -c 'set -a; . "$1"; set +a; shift; exec "$@"' homelab "$ENV_FILE" "$VENV_BIN/python" manage.py "$@")
+    (
+        cd "$SITE" || exit 1
+        runuser -u "$USER_NAME" -- env DJANGO_SETTINGS_MODULE="$SETTINGS" \
+            bash -c 'set -a; . "$1"; set +a; shift; exec "$@"' homelab "$ENV_FILE" "$VENV_BIN/python" manage.py "$@" 9>&-
+        exit "$?"
+    )
 }
 
 # -- locate and validate --------------------------------------------------------
-rm -rf "$STAGING"
-ensure_dir root root "$STAGING_MODE" "$STAGING"
+chmod "$STAGING_MODE" "$STAGING"
 if [ "$ARCHIVE" = latest ]; then
     # The role's find: non-hidden regular *.tar.gz directly in the root, newest by mtime.
     if [ ! -d "$SEARCH_ROOT" ]; then
@@ -105,6 +146,28 @@ if [ "$DRY_RUN" = 1 ]; then
 fi
 
 # -- restore --------------------------------------------------------------------
+# Keep the descriptor open through verification and EXIT cleanup. The kernel
+# releases the lock on exit, including an interrupted restore.
+# One lock per host: every Homelab restore writes the same kind of targets.
+# Root-only, so no other user can hold it.
+umask_before=$(umask)
+umask 077
+exec 9>>"$RESTORE_LOCK"
+umask "$umask_before"
+chmod 0600 "$RESTORE_LOCK"
+if ! flock -n 9; then
+    echo "Cannot lock $RESTORE_LOCK for the $SERVICE restore; retry when the running restore finishes." >&2
+    exit 1
+fi
+# Reserve this run's pre-restore copy before any service call; never reuse an
+# earlier copy with the same timestamp.
+if [ "$SAFETY" = 1 ]; then
+    if ! mkdir -m 0700 -- "$SITE.$SAFETY_PREFIX-$STAMP" 2>/dev/null; then
+        echo "$SITE.$SAFETY_PREFIX-$STAMP already exists or cannot be created; refusing to overwrite a pre-restore copy" >&2
+        exit 1
+    fi
+    safety="$SITE.$SAFETY_PREFIX-$STAMP"
+fi
 # A changed route is written only while no Traefik transaction holds its lock;
 # check that before anything changes, so a held lock never stops homelab.
 traefik_changed=0
@@ -118,7 +181,6 @@ fi
 # Stop first (and fail if that fails): neither the safety snapshot nor the
 # database replacement may run against a live SQLite database.
 systemctl stop "$SERVICE"
-safety="$SITE.$SAFETY_PREFIX-$STAMP"
 if [ "$SAFETY" = 1 ]; then
     ensure_dir "$USER_NAME" "$GROUP_NAME" "$MEDIA_MODE" "$safety"
     rsync -a "$SITE/" "$safety/"
