@@ -48,8 +48,9 @@
 
 - Home Assistant restore checks staging space before unpacking and the remaining
   site space afterward. Missing `config` or `data` directories, and snapshot
-  directories (including Thread/Matter) that are symlinks or files, fail validation in both dry runs and
-  live restores before services stop.
+  directories (including Thread/Matter directories selected for restore) that
+  are symlinks or files, fail validation in both dry runs and live restores
+  before services stop.
 
 - qBittorrent preferences retain their configured scalar types, including
   integer 0 and 1. Probe and apply now flag unexpected types. Only
