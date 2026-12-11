@@ -291,11 +291,7 @@ replicate_device() {
     zpool wait -t free "${pool}"
   fi
 
-  if [[ -x "/usr/local/bin/zfs-syncoid-abort-partial-receive.sh" ]]; then
-    "/usr/local/bin/zfs-syncoid-abort-partial-receive.sh" "tank/owned" "true"
-  else
-    logger -t "${log_tag}" "WARNING: abort-partial-receive script not found at /usr/local/bin/zfs-syncoid-abort-partial-receive.sh"
-  fi
+  "/usr/local/bin/zfs-syncoid-abort-partial-receive.sh" "tank/owned" "true"
   logger -t "${log_tag}" "Running syncoid: fast/owned -> tank/owned"
   "${syncoid_bin}" --recursive --recvoptions="o readonly=on" --force-delete --no-sync-snap --no-sync-snap fast/owned tank/owned
   logger -t "${log_tag}" "Running syncoid: fast/second -> tank/second"
