@@ -206,8 +206,9 @@ bound the snapshots kept ([Local backups](../concepts/local-backups.md)).
 
 **Backup.** It refuses to start when the site directory, `.env`, the
 database, `staticfiles` (when `include_static` is set) or the logs (when
-`include_logs` is set) are missing. It installs `sqlite3`, then stops
-`nyxmon-monitor` and `nyxmon` and copies the database and the media, static,
+`include_logs` is set) are missing. It installs `sqlite3`, then, with
+`stop_services` (the default), stops `nyxmon-monitor` and `nyxmon`, and
+copies the database and the media, static,
 cache and log directories, the config files, units and Traefik route into
 `/opt/backups/nyxmon/<prefix>-<timestamp>/`. SQLite enables `query_only` on the source and uses
 `.backup` whether services stop or keep running, including committed WAL data.
@@ -216,8 +217,10 @@ for one database copy) before it is copied into the backup tree.
 Each attempt waits up to 30 seconds for a lock and requires `PRAGMA integrity_check`
 on the copy to return exactly `ok`. With `use_sqlite_backup` enabled, a failed
 attempt is retried up to twice, 5 seconds apart. Everything there is
-`root:root 0700/0600`, as are the parent directories it creates. Whatever the
-copy does, the services are started again (the role's `always`). Then the
+`root:root 0700/0600`, as are the parent directories it creates. When
+`stop_services` stopped them, the services are started again whatever the
+copy does (the role's `always`); without it they keep running throughout.
+`use_sqlite_backup` now only controls the retries. Then the
 backup writes the role's `metadata.yml` (`to_nice_yaml`) and
 `manifest.sha256`, packs `<dir>.tar.gz` and fetches the archive into
 `~/backups/nyxmon` (`0700`). With `required_mount`, the copy script first
