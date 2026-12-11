@@ -527,7 +527,11 @@ def test_all_absent_summary_validates_the_cache_with_the_drive_guid(tmp_path: Pa
     # A renamed drive leaves an older entry at the same path without a GUID.
     devices = state["devices"]
     assert isinstance(devices, dict)
-    state["devices"] = {"old": {"device_path": "/dev/a"}, **devices}
+    state["devices"] = {
+        "old": {"device_path": "/dev/a"},
+        "odd": {"device_path": "/dev/a", "pool_guid": ["not", "a", "guid"]},
+        **devices,
+    }
     cache = {"usage_pool_guid": "111", "last_known_used_ratio": 0.97, "last_known_observed_epoch": 10**12}
     usage = health_module.select_usb_usage(cache, state, live_observed=False)
     assert usage["last_known_used_ratio"] == 0.97

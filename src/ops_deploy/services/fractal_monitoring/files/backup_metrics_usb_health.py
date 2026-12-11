@@ -71,7 +71,8 @@ def select_usb_usage(
             guids = {
                 e.get("pool_guid")
                 for e in devices.values()
-                if isinstance(e, dict) and e.get("device_path") == path and e.get("pool_guid")
+                if isinstance(e, dict) and e.get("device_path") == path and isinstance(e.get("pool_guid"), str)
+                and e.get("pool_guid")
             }
             guid = guids.pop() if len(guids) == 1 else None
 
