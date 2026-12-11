@@ -29,9 +29,10 @@ fail() {
 zfs_err=$(mktemp)
 trap 'rm -f "${zfs_err}"' EXIT
 _zfs_read() {
-  local output
-  output=$(zfs "$@" 2>"${zfs_err}") && [[ ! -s "${zfs_err}" ]] || return 1
+  local output status=0
+  output=$(zfs "$@" 2>"${zfs_err}") || status=$?
   printf '%s' "${output}"
+  [[ ${status} -eq 0 && ! -s "${zfs_err}" ]]
 }
 # One literal snapshot name: no ranges, lists or other destroy syntax.
 snap_re='^[A-Za-z0-9_.: -]+$'
@@ -39,14 +40,15 @@ snap_re='^[A-Za-z0-9_.: -]+$'
 # Only an exact missing-dataset diagnostic permits skipping a pair.
 _dataset_exists() {
   local ds="$1" probe
-  if ! probe=$(LC_ALL=C zfs list -H -o name "${ds}" 2>&1); then
-    if [[ "${probe}" == "cannot open '${ds}': dataset does not exist" ]]; then
-      logger -t "${log_tag}" "Dataset ${ds} not found; skipping."
-      return 1
-    fi
-    fail "Cannot check dataset ${ds}: ${probe}"
+  if probe=$(LC_ALL=C _zfs_read list -H -o name "${ds}"); then
+    [[ "${probe}" == "${ds}" ]] || fail "Unexpected dataset inventory for ${ds}"
+    return 0
   fi
-  [[ "${probe}" == "${ds}" ]] || fail "Unexpected dataset inventory for ${ds}"
+  if [[ -z "${probe}" && "$(<"${zfs_err}")" == "cannot open '${ds}': dataset does not exist" ]]; then
+    logger -t "${log_tag}" "Dataset ${ds} not found; skipping."
+    return 1
+  fi
+  fail "Cannot check dataset ${ds}: $(<"${zfs_err}")"
 }
 
 _process_dataset() {

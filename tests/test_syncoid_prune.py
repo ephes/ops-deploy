@@ -20,6 +20,7 @@ case "$*" in
     case "$SCENARIO" in
       missing) echo "cannot open 'tank/data': dataset does not exist" >&2; exit 1 ;;
       unreadable) echo "permission denied" >&2; exit 1 ;;
+      noisy-probe) echo "I/O error probing" >&2 ;;
     esac
     echo tank/data ;;
   'list -H -o name fast/data/child')
@@ -70,6 +71,7 @@ esac
         ("no-anchor", True, True, ["fork"], "No common snapshot"),
         ("missing", True, True, [], "not found"),
         ("unreadable", True, False, [], "permission denied"),
+        ("noisy-probe", True, False, [], "Cannot check dataset tank/data: I/O error probing"),
         ("retired", True, True, [], "Dataset fast/data/child not found"),
         ("partial-tree", True, False, [], "Cannot enumerate"),
         ("partial-source", True, False, [], "I/O error reading snapshots"),
