@@ -6,9 +6,10 @@
   and stopped again during the safety snapshot (its last start time changed,
   not only its state). An interrupt after the writers were started again on
   restored data now stops them, as an interrupt after any data change does,
-  also during rollback. Graphyard Echoport restores apply the interrupt
-  handling during rollback too: units go down while a component still holds
-  restored data. Both keep the safety snapshot after an interrupted rollback.
+  also while the failure is reported and during rollback. Graphyard Echoport
+  restores apply the interrupt handling in these phases too: units go down
+  while a component still holds restored data. Both keep the safety snapshot
+  after an interrupt that follows a data change.
 
 - The RustFS replication status endpoint closes each status file exactly once.
   A close that reported an error was retried and could close a descriptor
