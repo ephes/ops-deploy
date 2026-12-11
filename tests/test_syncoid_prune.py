@@ -1,0 +1,85 @@
+"""Exercise the Syncoid pre-start helper with recorded ZFS inventories and failures."""
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from ops_deploy.infra.backup.render import ENV
+
+ZFS = r"""#!/usr/bin/env bash
+set -eu
+case "$*" in
+  'list -H -o name tank/data')
+    case "$SCENARIO" in
+      missing) echo "cannot open 'tank/data': dataset does not exist" >&2; exit 1 ;;
+      unreadable) echo "permission denied" >&2; exit 1 ;;
+    esac
+    echo tank/data ;;
+  'list -r -H -t filesystem,volume -o name tank/data')
+    echo tank/data
+    [[ "$SCENARIO" != partial-tree ]] || exit 1
+    echo tank/data/child ;;
+  'list -H -p -d 1 -t snapshot -o name,guid -s creation '*)
+    ds=${!#}
+    case "$ds" in
+      fast/data|tank/data) exit 0 ;;
+      fast/data/child)
+        printf '%s\n' "$ds@common"$'\t42' "$ds@fork"$'\t123'
+        [[ "$SCENARIO" != partial-source ]] || exit 1
+        [[ "$SCENARIO" != bad-source ]] || printf '%s\n' "$ds@extra"$'\t-' ;;
+      tank/data/child)
+        printf '%s\n' "$ds@offsite"$'\t99' "$ds@fork"$'\t321'
+        [[ "$SCENARIO" == no-anchor ]] || printf '%s\n' "$ds@common"$'\t42'
+        printf '%s\n' "$ds@new"$'\t100'
+        [[ "$SCENARIO" != partial-target ]] || exit 1
+        [[ "$SCENARIO" != bad-target ]] || printf '%s\n' "$ds@extra"$'\t' ;;
+      *) exit 88 ;;
+    esac ;;
+  'destroy '*)
+    echo "$2" >> destroyed
+    [[ "$2" != "tank/data/child@${SCENARIO}" ]] ;;
+  *) exit 88 ;;
+esac
+"""
+
+
+@pytest.mark.parametrize(
+    ("scenario", "prune_only", "success", "destroyed", "diagnostic"),
+    [
+        ("ok", True, True, ["fork", "new"], ""),
+        ("ok", False, True, ["fork"], ""),
+        ("no-anchor", True, True, ["fork"], "No common snapshot"),
+        ("missing", True, True, [], "not found"),
+        ("unreadable", True, False, [], "permission denied"),
+        ("partial-tree", True, False, [], "Cannot enumerate"),
+        ("partial-source", True, False, [], "Cannot list snapshots of fast/data/child"),
+        ("partial-target", True, False, [], "Cannot list snapshots of tank/data/child"),
+        ("bad-source", True, False, [], "Invalid snapshot name or GUID"),
+        ("bad-target", True, False, [], "Invalid snapshot name or GUID"),
+        ("fork", True, False, ["fork"], "Failed to destroy"),
+        ("new", True, False, ["fork", "new"], "Failed to destroy"),
+    ],
+)
+def test_prune(
+    tmp_path: Path, scenario: str, prune_only: bool, success: bool, destroyed: list[str], diagnostic: str
+) -> None:
+    for name, script in (("zfs", ZFS), ("logger", '#!/bin/sh\necho "$*" >&2\n')):
+        command = tmp_path / name
+        command.write_text(script)
+        command.chmod(0o755)
+    (tmp_path / "destroyed").touch()
+    helper = tmp_path / "prune.sh"
+    helper.write_text(ENV.get_template("zfs-syncoid-prune-conflicts.sh.j2").render())
+    result = subprocess.run(
+        ["bash", str(helper), "fast/data", "tank/data", "true", str(prune_only).lower()],
+        cwd=tmp_path,
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "SCENARIO": scenario},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert (result.returncode == 0) == success, result.stderr
+    assert diagnostic in result.stderr
+    assert (tmp_path / "destroyed").read_text().splitlines() == [f"tank/data/child@{name}" for name in destroyed]
