@@ -122,3 +122,18 @@ def test_failed_health_check_stops_even_after_rollback_start(delve: Restore, tmp
     assert service_calls(delve) == ["stop", "start", "stop", "start", "stop"]
     (saved,) = (tmp_path / "work").iterdir()
     assert str(saved) in delve.error()
+
+
+def test_interrupt_during_final_stop_reports_manual_recovery(
+    delve: Restore, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    r = delve.runner
+    r.run_health_check = Mock(side_effect=KeyboardInterrupt)
+    r.stop_service = Mock(side_effect=[None, KeyboardInterrupt()])
+    with pytest.raises(KeyboardInterrupt):
+        delve.run()
+    (saved,) = (tmp_path / "work").iterdir()
+    stderr = capsys.readouterr().err
+    assert "Manual stop required" in stderr
+    assert str(saved) in stderr
+    assert read_db(saved / "data/delve.sqlite") == "original"

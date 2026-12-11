@@ -742,7 +742,7 @@ def restore_flow(cenv: Dict) -> int:
             if service_may_be_running:
                 try:
                     stop_service()
-                except Exception as stop_exc:
+                except (Exception, KeyboardInterrupt) as stop_exc:
                     print(f"Manual stop required for {SERVICE_NAME}: {stop_exc}", file=sys.stderr)
             if safety_snapshot_dir is not None:
                 print(f"Verify {SERVICE_NAME} is stopped; recover manually from {safety_snapshot_dir}", file=sys.stderr)
