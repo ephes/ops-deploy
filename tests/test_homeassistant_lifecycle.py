@@ -927,6 +927,24 @@ def test_restore_dry_run_validates_and_changes_nothing(tmp_path: Path) -> None:
 
 
 @needs_gnu
+def test_restore_checks_a_nested_manifest_whose_path_ends_like_the_root_entry(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    # Its manifest line ends in "  ./manifest.sha256" like the root entry the restore skips.
+    nested = p["site"] / "data" / "odd  ." / "manifest.sha256"
+    nested.parent.mkdir()
+    nested.write_text("original\n")
+    directory = take_backup(p, tmp_path)
+    assert "  ./data/odd  ./manifest.sha256\n" in (directory / "manifest.sha256").read_text()
+
+    (directory / "data" / "odd  ." / "manifest.sha256").write_text("tampered\n")
+    (p["backups"] / f"manual-{STAMP}.tar.gz").unlink()
+    subprocess.run(["tar", "-C", str(p["backups"]), "-czf", f"{directory}.tar.gz", directory.name], check=True)
+    done = run_script(restore_command(p), "restore.sh", tmp_path)
+    assert done.returncode == 1
+    assert calls(tmp_path) == []
+
+
+@needs_gnu
 def test_restore_refuses_an_archive_of_another_host_or_with_a_bad_checksum(tmp_path: Path) -> None:
     p = tree(tmp_path)
     directory = take_backup(p, tmp_path)

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import pwd
+import subprocess
 import sys
 import tarfile
 from pathlib import Path
@@ -394,6 +395,27 @@ def test_restore_script_dry_run_changes_nothing(tmp_path: Path) -> None:
     assert [line for line in calls(tmp_path) if line.startswith("systemctl")] == []
     assert not (p["bin"] / "psql.sql").exists()
     assert (p["site"] / ".env").read_text() == "PAPERLESS_SECRET_KEY=changed\n"
+    assert not list(p["backups"].glob("pre-restore-*"))
+
+
+@needs_gnu
+def test_restore_script_checks_a_nested_manifest_whose_path_ends_like_the_root_entry(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    # Its manifest line ends in "  ./manifest.sha256" like the root entry the restore skips.
+    nested = p["ext"] / "media" / "odd  ." / "manifest.sha256"
+    nested.parent.mkdir()
+    nested.write_text("original\n")
+    take_backup(p, tmp_path)
+    directory = p["backups"] / f"manual-{STAMP}"
+    assert "  ./media/odd  ./manifest.sha256\n" in (directory / "manifest.sha256").read_text()
+
+    (directory / "media" / "odd  ." / "manifest.sha256").write_text("tampered\n")
+    (p["backups"] / f"manual-{STAMP}.tar.gz").unlink()
+    subprocess.run(["tar", "-C", str(p["backups"]), "-czf", f"{directory}.tar.gz", directory.name], check=True)
+    done = run_restore(p, tmp_path)
+
+    assert done.returncode == 1
+    assert [line for line in calls(tmp_path) if line.startswith("systemctl")] == []
     assert not list(p["backups"].glob("pre-restore-*"))
 
 
