@@ -86,10 +86,27 @@ verify_sqlite_database() {
         echo "sqlite3 is required to verify $db" >&2
         return 1
     fi
-    if ! result=$(sqlite3 "$db" 'PRAGMA integrity_check') || [ "$result" != ok ]; then
+    # No ~/.sqliterc and a fixed output format, so `ok` is exactly the output.
+    if ! result=$(sqlite3 -init /dev/null -batch -noheader -list "$db" 'PRAGMA integrity_check') ||
+        [ "$result" != ok ]; then
         echo "SQLite integrity check of $db failed" >&2
         return 1
     fi
+}
+
+# install_sqlite_database OWNER GROUP MODE SRC DB: put SRC in place of DB.
+# The copy lands beside DB first. Only then go the replaced database's
+# -wal/-shm/-journal (SQLite would replay them into the new file), and the
+# copy is renamed over DB, so a failed copy leaves the live database and its
+# companion files as they were.
+install_sqlite_database() {
+    local owner=$1 group=$2 mode=$3 src=$4 db=$5 next
+    next=$(mktemp "$db.restore.XXXXXX") || return 1
+    if ! copy_file "$owner" "$group" "$mode" "$src" "$next"; then
+        rm -f -- "$next"
+        return 1
+    fi
+    rm -f -- "$db-wal" "$db-shm" "$db-journal" && mv -f -- "$next" "$db"
 }
 
 # require_mount MOUNT PATH...: stop the script unless MOUNT is mounted and

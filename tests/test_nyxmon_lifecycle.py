@@ -308,6 +308,7 @@ def test_restore_dry_run_is_labelled() -> None:
     "database",
     [
         "corrupt",
+        "damaged",
         "empty",
         "nul",
         "zip",
@@ -397,6 +398,43 @@ def test_restore_drops_the_replaced_databases_wal(tmp_path: Path) -> None:
     with closing(sqlite3.connect(live)) as conn:
         tables = {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert tables == {"archived"}
+
+
+def test_a_failed_database_copy_keeps_the_live_wal(tmp_path: Path) -> None:
+    archive = make_archive(tmp_path / "backups", "valid")
+    site = tmp_path / "site"
+    site.mkdir()
+    live = site / "db.sqlite3"
+    with closing(sqlite3.connect(live)) as conn:
+        conn.execute("CREATE TABLE replaced (v TEXT)")
+        conn.commit()
+    wal = committed_wal_bytes(live.rename(site / "seed"), "replaced")
+    (site / "seed").rename(live)
+    (site / "db.sqlite3-wal").write_bytes(wal)
+    cfg = NyxmonRestoreConfig(
+        host_name="m",
+        site_path=str(site),
+        logs_path=str(tmp_path / "logs"),
+        search_root=str(archive.parent),
+        archive=archive.name,
+        staging_dir=str(tmp_path / "staging"),
+        check_disk_space=False,
+        create_safety_backup=False,
+    )
+    # Installing the archived database beside the live one fails (e.g. an unknown owner).
+    failing_copy = 'copy_file() { case "$5" in *.restore.*) return 1 ;; esac; cp "$4" "$5"; chmod "$3" "$5"; }\n'
+    done = run_script(
+        restore(cfg).executed_commands[0],
+        FILES / "restore.sh",
+        tmp_path,
+        stubs="du() { echo 4096; }\nflock() { :; }\n" + failing_copy,
+        NYXMON_RESTORE_LOCK=str(tmp_path / "restore.lock"),
+    )
+    assert done.returncode != 0
+    assert (site / "db.sqlite3-wal").read_bytes() == wal
+    assert not list(site.glob("db.sqlite3.restore.*"))
+    with closing(sqlite3.connect(live)) as conn:
+        assert conn.execute("SELECT v FROM replaced").fetchall() == [("from the WAL",)]
 
 
 def test_restore_archive_must_be_a_name_below_the_root() -> None:

@@ -243,7 +243,20 @@ def restore_command(p: dict[str, Path], **extra: Any) -> str:
 @pytest.mark.parametrize("dry_run", [True, False])
 @pytest.mark.parametrize(
     "database",
-    ["corrupt", "empty", "nul", "zip", "linked", "sidecar", "error_rows", "missing_tool", "valid", "wal", "absent"],
+    [
+        "corrupt",
+        "damaged",
+        "empty",
+        "nul",
+        "zip",
+        "linked",
+        "sidecar",
+        "error_rows",
+        "missing_tool",
+        "valid",
+        "wal",
+        "absent",
+    ],
 )
 def test_restore_staged_database(tmp_path: Path, dry_run: bool, database: str) -> None:
     p = tree(tmp_path)

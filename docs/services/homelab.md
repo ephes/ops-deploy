@@ -287,8 +287,8 @@ route (`0600`), writes the role's `metadata.yml` (`sqlite_mode` `hot`,
    finishes, starts `homelab` and then fails, keeping the pre-restore copy.
 4. Stop `homelab` (a failure stops the restore), copy the site to
    `<site>.pre-restore-<timestamp>`, put back static, media and cache
-   (`rsync -a --delete`), the database (stale `-wal`/`-shm`/`-journal`
-   removed first), `.env`, the unit and the route, fix ownership, reload systemd and
+   (`rsync -a --delete`), the database (copied beside the live file, then the stale
+   `-wal`/`-shm`/`-journal` go and the copy is renamed into place), `.env`, the unit and the route, fix ownership, reload systemd and
    Traefik when their files changed, run `manage.py check --deploy` and
    `showmigrations` as `homelab`, check the database's integrity, restart
    `homelab` and probe the health URL (6 tries, 3 s apart).

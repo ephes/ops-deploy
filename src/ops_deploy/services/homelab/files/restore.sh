@@ -135,8 +135,7 @@ if has cache; then rsync -a "${delete[@]}" "$payload/cache/" "$CACHE/"; fi
 for spec in "${dirs[@]}"; do ensure_dir "$USER_NAME" "$GROUP_NAME" "${spec##*:}" "${spec%:*}"; done
 
 if has "$database"; then
-    rm -f "$DB-wal" "$DB-shm" "$DB-journal"
-    copy_file "$USER_NAME" "$GROUP_NAME" 0644 "$payload/$database" "$DB"
+    install_sqlite_database "$USER_NAME" "$GROUP_NAME" 0644 "$payload/$database" "$DB"
 fi
 if [ "$RESTORE_ENV" = 1 ] && has env/.env; then
     copy_file "$USER_NAME" "$GROUP_NAME" "$ENV_MODE" "$payload/env/.env" "$ENV_FILE"

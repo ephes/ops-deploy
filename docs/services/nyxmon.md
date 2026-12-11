@@ -253,8 +253,9 @@ symlinks or descending into snapshot directories.
    anything.
 4. Stop the optional warning digest timer and its oneshot, then the monitor
    and web service. Take a safety copy of the site directory (`<site>.pre-restore-<timestamp>`).
-5. Remove the replaced database's `-wal`, `-shm` and `-journal` files (the
-   safety copy keeps them), put back the database (`nyxmon 0600`) and run its
+5. Put back the database (`nyxmon 0600`): copy it beside the live file,
+   then remove the replaced database's `-wal`, `-shm` and `-journal` files
+   (the safety copy keeps them) and rename the copy into place. Run its
    integrity check, then the directories (`rsync --delete`), config files and
    units. Restore destination directory modes to `0755` after rsync, fix
    ownership and start both services.

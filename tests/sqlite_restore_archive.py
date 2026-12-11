@@ -64,6 +64,16 @@ def make_archive(root: Path, database: str) -> Path:
             db.write_bytes(b"PK\x05\x06" + b"\0" * 18)
         elif database == "linked":
             pass
+        elif database == "damaged":
+            # A real SQLite header over a damaged table page: only SQLite itself can tell.
+            with closing(sqlite3.connect(db)) as conn:
+                conn.execute("CREATE TABLE archived (v TEXT)")
+                conn.executemany("INSERT INTO archived VALUES (?)", [(f"row {i}" * 20,) for i in range(200)])
+                conn.commit()
+            data = bytearray(db.read_bytes())
+            page = 4096 if len(data) > 8192 else len(data) // 2
+            data[page + 8 : page + 1024] = b"\xff" * (1024 - 8)
+            db.write_bytes(bytes(data))
         else:
             with closing(sqlite3.connect(db)) as conn:
                 if database == "wal":

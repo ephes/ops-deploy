@@ -28,9 +28,11 @@
   file that resolves inside staging, without archived `-wal`/`-shm`/`-journal`
   files next to it; Nyxmon requires this even with `verify_sqlite` disabled.
   With verification enabled, a missing `sqlite3`, a file without the SQLite
-  header or a failed integrity check also aborts the restore. Nyxmon now
-  removes the replaced database's `-wal`/`-shm`/`-journal` files before
-  copying the archived database, as Homelab already did.
+  header or a failed integrity check also aborts the restore (the check
+  ignores `~/.sqliterc`). Both restores now copy the archived database beside
+  the live one first and only then remove the replaced database's
+  `-wal`/`-shm`/`-journal` files and rename the copy into place, so a failed
+  copy leaves the live database and its WAL untouched.
 
 - qBittorrent preferences retain their configured scalar types, including
   integer 0 and 1. Probe and apply now flag unexpected types. Only

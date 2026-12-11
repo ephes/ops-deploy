@@ -160,10 +160,7 @@ fi
 # -- restore ----------------------------------------------------------------
 phase=restore
 restore() {
-    # A WAL or journal of the replaced database would replay into the restored
-    # one when SQLite opens it; the site snapshot above still holds them.
-    rm -f -- "$DB-wal" "$DB-shm" "$DB-journal"
-    copy_file "$OWNER" "$GROUP" 0600 "$database" "$DB"
+    install_sqlite_database "$OWNER" "$GROUP" 0600 "$database" "$DB"
     if [ "$VERIFY_SQLITE" = 1 ]; then verify_sqlite_database "$DB"; fi
     for spec in "${DIRS[@]}"; do
         dest=${spec#*:}
