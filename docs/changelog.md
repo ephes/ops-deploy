@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Delve restores verify the archive's database before maintenance, then stop
+  the discovery timer, its collector and Delve and confirm each stop before
+  the safety snapshot, so the snapshot holds the last committed transaction.
+  A failed stop or snapshot leaves the live database untouched and resumes
+  the previously active units; after a restore or rollback the runner starts
+  only units that were active before (a resumed timer may still run the
+  collector on its schedule).
+
 - USB snapshot retention now stops before pruning when the source or target
   inventory is unreadable. A first seed can proceed when ZFS confirms the
   target dataset is absent on a readable pool.

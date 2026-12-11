@@ -426,8 +426,24 @@ def download_from_minio(bucket: str, key: str, dest_path: Path) -> None:
         raise RuntimeError(f"Download failed, file missing at {dest_path}")
 
 
+def unit_state(unit: str) -> str:
+    result = run_cmd(["systemctl", "show", "--property=LoadState,ActiveState", unit], check=False)
+    props = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    if result.returncode in (0, 4) and props.get("LoadState") == "not-found":
+        return "absent"
+    if result.returncode or props.get("LoadState") not in ("loaded", "masked") or not props.get("ActiveState"):
+        raise RuntimeError(f"Cannot determine systemd state of {unit}")
+    return props["ActiveState"]
+
+
+def stop_unit(unit: str) -> None:
+    run_cmd(["systemctl", "stop", unit])
+    if unit_state(unit) not in ("inactive", "failed", "absent"):
+        raise RuntimeError(f"Stop not confirmed for {unit}")
+
+
 def stop_service() -> None:
-    run_cmd(["systemctl", "stop", SERVICE_NAME])
+    stop_unit(SERVICE_NAME)
 
 
 def start_service() -> None:
@@ -620,16 +636,18 @@ def restore_flow(cenv: Dict) -> int:
     confirmed = False
     service_may_be_running = False
     safety_snapshot_dir = None
-    # Record this BEFORE any mkdir below: a fresh-target restore (no existing DB)
-    # must not take an empty-DB safety snapshot.
-    had_existing_db = Path(DB_PATH).is_file()
+    # The discovery collector writes to the same database; its timer may be
+    # disabled or absent on a host.
+    collector = SERVICE_NAME.removesuffix(".service") + "-discovery-collect"
+    timer = collector + ".timer"
+    collector += ".service"
+    resume_timer = False
+    service_was_active = False
 
     try:
         tarball_path = work_dir / "backup.tar.gz"
         extract_dir = work_dir / "extract"
         extract_dir.mkdir(parents=True, exist_ok=True)
-        Path(DATA_DIR).mkdir(parents=True, exist_ok=True)
-        Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
 
         emit_step("download", "running", "Downloading archive from MinIO")
         download_from_minio(bucket, storage_key, tarball_path)
@@ -650,34 +668,80 @@ def restore_flow(cenv: Dict) -> int:
         emit_step("extract", "running", "Extracting archive")
         safe_extract_tarball(tarball_path, extract_dir)
         verify_checksum_manifest(extract_dir, extract_dir / "manifest.sha256")
+        restored_db = extract_dir / "data" / Path(DB_PATH).name
+        if not restored_db.is_file():
+            raise RuntimeError(f"Backup archive missing data/{Path(DB_PATH).name}")
+        # An empty file passes the integrity check; a sqlite backup never is one.
+        if restored_db.stat().st_size == 0:
+            raise RuntimeError(f"Backup archive has an empty data/{Path(DB_PATH).name}")
+        sqlite_integrity_check(str(restored_db))
         emit_step("extract", "success", "Archive extracted and validated")
 
-        emit_step("safety_snapshot", "running", "Creating pre-restore safety snapshot")
-        if CREATE_SAFETY_SNAPSHOT and had_existing_db:
-            staged = work_dir / "safety"
-            staged.mkdir(mode=0o700)
-            create_safety_snapshot(staged)
-            # Publish only a complete snapshot, on the same encrypted mount.
-            published = work_dir.parent / f"delve-recovery-{work_dir.name}"
-            staged.rename(published)
-            # Own the path only once this run's rename succeeded: a failed rename
-            # must never clean up another run's retained snapshot of that name.
-            safety_snapshot_dir = published
-            emit_step("safety_snapshot", "success", f"Safety snapshot created at {safety_snapshot_dir}")
-        else:
-            emit_step("safety_snapshot", "success", "Safety snapshot skipped")
+        units = {unit: unit_state(unit) for unit in (timer, collector, SERVICE_NAME)}
+        for unit in (timer, SERVICE_NAME):
+            if units[unit] not in ("active", "inactive", "failed", "absent"):
+                raise RuntimeError(f"Unsettled state {units[unit]} for {unit}")
+        service_was_active = units[SERVICE_NAME] == "active"
+        resume_main = False
+        try:
+            # Quiesce every writer first, so the safety snapshot holds the last
+            # committed transaction.
+            emit_step("stop_service", "running", "Stopping Delve writers")
+            for unit, state in units.items():
+                if state == "absent":
+                    continue
+                if unit == timer:
+                    resume_timer = state == "active"
+                if unit == SERVICE_NAME:
+                    resume_main = service_was_active
+                    stop_service()
+                else:
+                    stop_unit(unit)
+            emit_step("stop_service", "success", "Delve writers stopped")
 
-        emit_step("stop_service", "running", f"Stopping {SERVICE_NAME}")
-        stop_service()
-        destructive_started = True
-        emit_step("stop_service", "success", f"Stopped {SERVICE_NAME}")
+            emit_step("safety_snapshot", "running", "Creating pre-restore safety snapshot")
+            # No empty-DB snapshot for a fresh target: nothing below has created
+            # the database or its directory yet.
+            if CREATE_SAFETY_SNAPSHOT and Path(DB_PATH).is_file():
+                staged = work_dir / "safety"
+                staged.mkdir(mode=0o700)
+                create_safety_snapshot(staged)
+                # Publish only a complete snapshot, on the same encrypted mount.
+                published = work_dir.parent / f"delve-recovery-{work_dir.name}"
+                staged.rename(published)
+                # Own the path only once this run's rename succeeded: a failed rename
+                # must never clean up another run's retained snapshot of that name.
+                safety_snapshot_dir = published
+                emit_step("safety_snapshot", "success", f"Safety snapshot created at {safety_snapshot_dir}")
+            else:
+                emit_step("safety_snapshot", "success", "Safety snapshot skipped")
+            emit_step("restore_db", "running", "Restoring SQLite database")
+            Path(DATA_DIR).mkdir(parents=True, exist_ok=True)
+            Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+            # The first write to the live database follows right after this block;
+            # a signal after this line but before it keeps the snapshot (finally).
+            destructive_started = True
+        except BaseException as exc:
+            # Nothing was replaced yet: put the units back as they were.
+            destructive_started = False
+            resume_errors = []
+            if resume_main:
+                try:
+                    service_may_be_running = True
+                    start_service()
+                    wait_service_active(90)
+                except Exception as resume_exc:
+                    resume_errors.append(f"resuming {SERVICE_NAME}: {resume_exc}")
+            if resume_timer:
+                try:
+                    run_cmd(["systemctl", "start", timer])
+                except Exception as resume_exc:
+                    resume_errors.append(f"resuming {timer}: {resume_exc}")
+            if resume_errors:
+                raise RuntimeError(f"{exc}; " + "; ".join(resume_errors)) from exc
+            raise
 
-        emit_step("restore_db", "running", "Restoring SQLite database")
         remove_sqlite_wal_shm(DB_PATH)
-        restored_db = extract_dir / "data" / Path(DB_PATH).name
-        if not restored_db.exists():
-            raise RuntimeError(f"Backup archive missing data/{Path(DB_PATH).name}")
-        Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(restored_db, DB_PATH)
         remove_sqlite_wal_shm(DB_PATH)
         sqlite_integrity_check(DB_PATH)
@@ -700,16 +764,24 @@ def restore_flow(cenv: Dict) -> int:
         run_cmd(["systemctl", "daemon-reload"])
         emit_step("restore_config", "success", "Config/system files restored")
 
-        emit_step("start_service", "running", f"Starting {SERVICE_NAME}")
-        service_may_be_running = True
-        start_service()
-        wait_service_active(90)
-        emit_step("start_service", "success", f"Started {SERVICE_NAME}")
+        if service_was_active:
+            emit_step("start_service", "running", f"Starting {SERVICE_NAME}")
+            service_may_be_running = True
+            start_service()
+            wait_service_active(90)
+            emit_step("start_service", "success", f"Started {SERVICE_NAME}")
 
-        emit_step("health_check", "running", "Running HTTP health check")
-        run_health_check()
+            emit_step("health_check", "running", "Running HTTP health check")
+            run_health_check()
+            emit_step("health_check", "success", "Service health check passed")
+        # The restored data is confirmed (integrity-checked, healthy if it runs):
+        # a timer start error below must not roll it back.
         confirmed = True
-        emit_step("health_check", "success", "Service health check passed")
+        if resume_timer:
+            try:
+                run_cmd(["systemctl", "start", timer])
+            except Exception as timer_exc:
+                raise RuntimeError(f"Data restored; resuming {timer} failed: {timer_exc}") from timer_exc
 
         file_count = sum(1 for p in extract_dir.rglob("*") if p.is_file())
         emit_result(
@@ -732,15 +804,21 @@ def restore_flow(cenv: Dict) -> int:
                 if ROLLBACK_ON_FAILURE and safety_snapshot_dir is not None:
                     emit_step("rollback", "running", "Restoring from safety snapshot")
                     restore_from_safety_snapshot(safety_snapshot_dir)
-                    service_may_be_running = True
-                    start_service()
-                    wait_service_active(90)
-                    run_health_check()
+                    if service_was_active:
+                        service_may_be_running = True
+                        start_service()
+                        wait_service_active(90)
+                        run_health_check()
                     confirmed = True
                     emit_step("rollback", "success", "Rollback completed")
                     message += " (rollback executed)"
             except Exception as rollback_exc:
                 message += f"; rollback failed: {rollback_exc}"
+            if confirmed and resume_timer:
+                try:
+                    run_cmd(["systemctl", "start", timer])
+                except Exception as timer_exc:
+                    message += f"; resuming {timer} failed: {timer_exc}"
             if not confirmed:
                 message += f"; verify {SERVICE_NAME} is stopped and recover manually"
                 if safety_snapshot_dir is not None:
