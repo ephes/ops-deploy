@@ -334,7 +334,9 @@ Minecraft world directory does not exist. Now:
 Minecraft Java validates and extracts the archive (including
 `config/server.properties`) before stopping the server. The runner always runs
 `systemctl stop`, which also waits for a stopping unit and cancels a pending
-automatic restart, and restarts the server afterwards only if it was active.
+automatic restart (a unit that is not installed yet is no error; the archive
+can bring it). A failure before any file is replaced restarts the server only
+if it was active.
 Downtime includes the time to copy the world, runtime directories
 and configuration. If the copy fails, the runner restarts a previously active
 server before returning the error. Reserve space on the encrypted work mount
@@ -343,8 +345,9 @@ any copies retained from earlier runs.
 
 If rollback fails, or automatic rollback is disabled and the restore fails
 after it starts replacing files, the failure result names a private `minecraft_recovery_*`
-directory under the configured work directory, and the runner leaves the
-service stopped (also when a start succeeded but its port or RCON check
+directory under the configured work directory. Whenever files were replaced
+without a confirmed restore or rollback (also without a safety snapshot), the
+runner leaves the service stopped (also when a start succeeded but its port or RCON check
 failed). An interrupted run that had started replacing files keeps that
 directory as well. Download and extraction files are cleaned separately. As root, stop the service before manual recovery, use
 `world/`, `config/`, `system/` and `absent.json` to restore the prior state,

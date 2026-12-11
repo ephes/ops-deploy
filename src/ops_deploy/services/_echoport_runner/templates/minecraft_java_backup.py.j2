@@ -762,7 +762,6 @@ def restore_flow(cenv: Dict) -> int:
     service_stopped = False
     destructive_started = False
     safety_snapshot_dir = None
-    retain_snapshot = False
     # Once replacement starts, the safety copy is removed only after a confirmed
     # restore or rollback; an interrupt or unexpected error keeps it.
     recovered = False
@@ -819,7 +818,9 @@ def restore_flow(cenv: Dict) -> int:
         was_active = service_is_active()
         # Always stop: this also waits for a deactivating unit and cancels a
         # pending automatic restart before the world is copied or replaced.
-        run_cmd(["systemctl", "stop", SERVICE_NAME])
+        # Unchecked for an inactive unit, which may not be installed yet (the
+        # archive can bring it).
+        run_cmd(["systemctl", "stop", SERVICE_NAME], check=was_active)
         service_stopped = was_active
         emit_step(
             "stop_service",
@@ -881,7 +882,6 @@ def restore_flow(cenv: Dict) -> int:
             rcon_password = read_rcon_password()
             wait_rcon_ready(rcon_port, rcon_password, START_TIMEOUT)
         emit_step("health_check", "success", "Service and port checks passed")
-        recovered = True
 
         file_count = sum(1 for p in extract_dir.rglob("*") if p.is_file())
         emit_result(
@@ -893,6 +893,8 @@ def restore_flow(cenv: Dict) -> int:
             file_count=file_count,
         )
         finish_stdout("success", "Restore completed")
+        # Only a fully reported success counts; a failing report rolls back.
+        recovered = True
         return 0
     except Exception as exc:
         rollback_error = ""
@@ -931,22 +933,24 @@ def restore_flow(cenv: Dict) -> int:
                 recovered = True
                 exc = RuntimeError(f"{exc} (rollback executed)")
             except Exception as rollback_exc:
-                retain_snapshot = True
                 rollback_error = f"{rollback_exc}; safety snapshot retained at {safety_snapshot_dir}"
-                emit_step("rollback", "failure", rollback_error)
 
         error_message = str(exc)
-        if destructive_started and safety_snapshot_dir is not None and not ROLLBACK_ON_FAILURE:
-            retain_snapshot = True
-            error_message += f"; automatic rollback disabled; safety snapshot retained at {safety_snapshot_dir}"
-        if retain_snapshot:
-            # Manual recovery starts from a stopped server, also when a start
-            # succeeded but its port or RCON check failed.
+        stop_error = ""
+        if destructive_started and not recovered:
+            # Replaced files without a confirmed rollback need manual recovery,
+            # which starts from a stopped server (also when a start succeeded
+            # but its port or RCON check failed). Stop before any report.
             try:
                 run_cmd(["systemctl", "stop", SERVICE_NAME])
             except Exception as stop_exc:
-                error_message += f"; stop for manual recovery failed: {stop_exc}"
-        elif service_stopped:
+                stop_error = f"; stop for manual recovery failed: {stop_exc}"
+        if rollback_error:
+            emit_step("rollback", "failure", rollback_error)
+        if destructive_started and safety_snapshot_dir is not None and not ROLLBACK_ON_FAILURE:
+            error_message += f"; automatic rollback disabled; safety snapshot retained at {safety_snapshot_dir}"
+        error_message += stop_error
+        if service_stopped and not (destructive_started and not recovered):
             try:
                 run_cmd(["systemctl", "start", SERVICE_NAME])
             except Exception as start_exc:

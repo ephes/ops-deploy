@@ -649,3 +649,50 @@ def test_minecraft_a_rollback_failing_after_its_start_leaves_the_server_stopped(
     assert "rollback failed: port 25565 not reachable" in minecraft.error()
     (snapshot,) = (minecraft.server.parent / "work").iterdir()
     assert (snapshot / "world" / WORLD / "level.dat").read_text() == "original"
+
+
+def test_minecraft_a_failing_success_report_keeps_the_copy_when_rollback_fails(minecraft: Minecraft) -> None:
+    minecraft.target.mkdir()
+    (minecraft.target / "level.dat").write_text("original")
+    minecraft.runner.service_is_active = lambda: True
+    finish = minecraft.runner.finish_stdout
+
+    def failing_success(status: str, *args: Any) -> None:
+        if status == "success":
+            raise BrokenPipeError("progress pipe closed")
+        finish(status, *args)
+
+    minecraft.runner.finish_stdout = failing_success
+    minecraft.runner.restore_from_safety_snapshot = _fail("disk full")
+
+    assert minecraft.run() == 1
+    (snapshot,) = (minecraft.server.parent / "work").iterdir()
+    assert (snapshot / "world" / WORLD / "level.dat").read_text() == "original"
+    assert minecraft.commands[-1][:2] == ["systemctl", "stop"]
+
+
+def test_minecraft_without_snapshot_or_rollback_a_failed_replacement_stays_stopped(minecraft: Minecraft) -> None:
+    minecraft.runner.CREATE_SAFETY_SNAPSHOT = False
+    minecraft.runner.ROLLBACK_ON_FAILURE = False
+    minecraft.runner.service_is_active = lambda: True
+    minecraft.runner.wait_tcp_port = _fail("port 25565 not reachable")
+
+    assert minecraft.run() == 1
+    assert minecraft.commands[-1][:2] == ["systemctl", "stop"]
+    assert "stop for manual recovery failed" not in minecraft.error()
+
+
+def test_minecraft_restores_when_the_inactive_unit_is_not_installed(minecraft: Minecraft) -> None:
+    run_cmd = minecraft.runner.run_cmd
+
+    def missing_unit(args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+        result: subprocess.CompletedProcess[str] = run_cmd(args, check)
+        if args[:2] == ["systemctl", "stop"] and len(minecraft.commands) == 1:
+            if check:
+                raise subprocess.CalledProcessError(5, args, "", "Unit minecraft-java.service not loaded.")
+            return subprocess.CompletedProcess(args, 5, "", "Unit minecraft-java.service not loaded.")
+        return result
+
+    minecraft.runner.run_cmd = missing_unit
+    assert minecraft.run() == 0
+    assert (minecraft.target / "level.dat").read_text() == "restored"
