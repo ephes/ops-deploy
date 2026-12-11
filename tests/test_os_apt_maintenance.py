@@ -416,3 +416,67 @@ def test_weekly_reboot_status(
         assert state["auto_reboot_attempted"] is False
         # One observation for the running snapshot, one after the APT steps.
         assert query.call_count == 2
+
+
+def test_partial_index_download_and_retry(tmp_path: Path) -> None:
+    apt = tmp_path / "apt-get"
+    apt.write_text(
+        """#!/bin/sh
+for action do :; done
+echo "$action" >> calls
+case " $* " in
+    *" -o APT::Update::Error-Mode=any "*)
+        if [ "$action" = update ] && [ -f outage ]; then
+            echo "mirror unavailable" >&2
+            exit 100
+        fi
+        ;;
+esac
+exit 0
+"""
+    )
+    apt.chmod(0o700)
+    runner = tmp_path / "runner.py"
+    state = tmp_path / "state.json"
+    cfg = config(apt_get_path=apt, state_dir=tmp_path, lock_file=tmp_path / "lock")
+    runner.write_text(module.render_role("os_apt_maintenance.py.j2", cfg, BIND))
+
+    def run(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, runner, *args], cwd=tmp_path, capture_output=True, text=True, timeout=15)
+
+    calls = tmp_path / "calls"
+    outage = tmp_path / "outage"
+    outage.touch()
+    previous = {"last_success_at": "2026-01-01T00:00:00Z", "last_success_epoch": 1767225600}
+    state.write_text(json.dumps(previous))
+    assert run().returncode == 100
+    failed = json.loads(state.read_bytes())
+    assert failed["last_status"] == "failed"
+    assert failed["steps"]["update_cache"]["exit_code"] == 100
+    assert failed["steps"]["update_cache"]["stderr_tail"].strip() == "mirror unavailable"
+    assert all(failed[k] == v for k, v in previous.items())
+    assert calls.read_text().splitlines() == ["update"]
+
+    weekly_state = state.read_bytes()
+    refresh = run("--refresh-only")
+    assert refresh.returncode == 1
+    assert "mirror unavailable" in refresh.stderr
+    assert state.read_bytes() == weekly_state
+
+    outage.unlink()
+    assert run("--refresh-only").returncode == 0
+    assert state.read_bytes() == weekly_state
+    assert run().returncode == 0
+    recovered = json.loads(state.read_bytes())
+    assert recovered["last_success_at"] == recovered["last_run_finished_at"]
+    assert recovered["last_status"] == "success"
+    assert calls.read_text().splitlines() == ["update"] * 4 + ["dist-upgrade", "autoremove", "autoclean"]
+
+    outage.touch()
+    calls.unlink()
+    runner.write_text(
+        module.render_role("os_apt_maintenance.py.j2", cfg.model_copy(update={"update_cache": False}), BIND)
+    )
+    assert run().returncode == 0
+    assert json.loads(state.read_bytes())["steps"]["update_cache"]["status"] == "skipped"
+    assert calls.read_text().splitlines() == ["dist-upgrade", "autoremove", "autoclean"]

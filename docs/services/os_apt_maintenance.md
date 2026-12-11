@@ -68,6 +68,19 @@ On a host pinned to an older boot entry, `stale_kernel` persists while that
 kernel runs. Follow the host's supervised kernel trial procedure. Automatic
 reboot requires both a successful maintenance run and explicit opt-in.
 
+## Recovering from a partial index download
+
+Both index updates use `APT::Update::Error-Mode=any`. If a mirror is unavailable,
+the weekly run records a failed `update_cache` step, preserves the last successful
+maintenance time and stops before upgrading packages. With `update_cache=false`
+the weekly run skips that check. The daily refresh reports failure through its
+own systemd unit and leaves the weekly state file untouched.
+
+After the mirror recovers, wait for the corresponding timer or retry the failed
+unit with `systemctl start os-apt-maintenance.service` (full weekly maintenance)
+or `systemctl start os-apt-maintenance-refresh.service` (index refresh only).
+Use the configured unit name if it differs from the default.
+
 ## Configuration
 
 The defaults follow the orchestration playbook's weekly policy, rather than
