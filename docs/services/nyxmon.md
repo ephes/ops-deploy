@@ -266,6 +266,9 @@ symlinks or descending into snapshot directories.
    `ReadWritePaths`, an existing one is left as it is. A planned destination
    that overlaps a skipped one (also through symlinks) or a dangling symlink
    at a skipped destination stops the restore before the services stop.
+   Both dry runs and live restores also reject two planned copies to the same
+   directory or nested directories, including through symlinks. The error names
+   both archive directories.
    To recover skipped legacy content, extract it separately and reconcile it
    by hand. New backups omit included source directories that were absent.
 3. With `dry_run`, stop here. Otherwise take the host-wide restore lock

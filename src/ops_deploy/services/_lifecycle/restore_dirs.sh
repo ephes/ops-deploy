@@ -4,7 +4,6 @@
 # alone; ensure_missing_dirs only creates one that does not exist yet).
 plan_dirs() {
     local root=$1 unconditional=${2:-} spec name decision dest
-    local -a skipped=()
     planned_dirs=()
     skipped_dirs=()
     for spec in "${DIRS[@]}"; do
@@ -81,34 +80,39 @@ plan_dirs() {
                 echo "Skipped directory $dest is a dangling symlink; repair it before restoring" >&2
                 return 1
             fi
-            skipped+=("$dest")
             skipped_dirs+=("$spec")
         fi
     done
 
-    # A configured destination may be nested below (or alias) another, by its
-    # configured path or through symlinks, including a skipped entry that is a
-    # symlink itself. An rsync or recursive chown there could touch a tree we
-    # promised to skip.
-    if [ "${#skipped[@]}" -gt 0 ] && [ "${#planned_dirs[@]}" -gt 0 ]; then
-        python3 - "${#skipped[@]}" "${skipped[@]}" "${planned_dirs[@]}" <<'PYTHON'
+    # rsync --delete must not erase another copy or a directory we skip.
+    if [ "${#planned_dirs[@]}" -gt 0 ]; then
+        python3 - "${#planned_dirs[@]}" "${planned_dirs[@]}" ${skipped_dirs[@]+"${skipped_dirs[@]}"} <<'PYTHON'
 import os
 import sys
+from itertools import combinations
 
 
-def entry(path):
-    """The directory entry itself, its parents resolved (a symlink stays a link)."""
-    path = os.path.normpath(path)
-    return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+def paths(dest):
+    path = os.path.normpath(dest)
+    # A copy can remove a symlink entry even if the link points outside it.
+    entry = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+    return (path, entry, os.path.realpath(dest))
 
 
-end = 2 + int(sys.argv[1])
-for dest in (spec.split(":", 1)[1] for spec in sys.argv[end:]):
-    for keep in sys.argv[2:end]:
-        for one in (os.path.normpath(dest), os.path.realpath(dest)):
-            for other in (os.path.normpath(keep), os.path.realpath(keep), entry(keep)):
-                if os.path.commonpath((one, other)) in (one, other):
-                    sys.exit(f"Restore destination {dest} overlaps skipped directory {keep}")
+def overlap(left, right):
+    return any(os.path.commonpath((a, b)) in (a, b) for a in paths(left) for b in paths(right))
+
+
+count = int(sys.argv[1])
+dirs = [spec.split(":", 1) for spec in sys.argv[2:]]
+planned = dirs[:count]
+for (name, dest), (other, target) in combinations(planned, 2):
+    if overlap(dest, target):
+        sys.exit(f"Restore destination {name} ({dest}) overlaps restore destination {other} ({target})")
+for name, dest in planned:
+    for other, keep in dirs[count:]:
+        if overlap(dest, keep):
+            sys.exit(f"Restore destination {name} ({dest}) overlaps skipped directory {other} ({keep})")
 PYTHON
     fi
 }

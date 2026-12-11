@@ -921,3 +921,43 @@ def test_restore_refuses_a_dangling_skipped_logs_link_with_a_trailing_slash(tmp_
     assert done.returncode != 0
     assert "dangling symlink" in done.stderr
     assert not any(line.startswith("systemctl") for line in calls(tmp_path))
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_restore_refuses_two_planned_copies_before_service_stop(tmp_path: Path, dry_run: bool) -> None:
+    archive = make_archive(tmp_path / "backups", "valid")
+    payload = archive.parent / "snapshot"
+    for name in ("media", "logs"):
+        (payload / name).mkdir()
+    with (payload / "metadata.yml").open("a") as metadata:
+        metadata.write("include_logs: true\n")
+    repack(payload)
+    site = tmp_path / "site"
+    media = site / "media"
+    logs = media / "logs"
+    logs.mkdir(parents=True)
+    for dest in (media, logs):
+        (dest / "marker").write_text(dest.name)
+    cfg = NyxmonRestoreConfig(
+        host_name="m",
+        site_path=str(site),
+        logs_path=str(logs),
+        archive=archive.name,
+        search_root=str(archive.parent),
+        staging_dir=str(tmp_path / "stage"),
+        dry_run=dry_run,
+        validate_checksums=False,
+        check_disk_space=False,
+    )
+    done = run_script(
+        restore(cfg).executed_commands[0],
+        FILES / "restore.sh",
+        tmp_path,
+        NYXMON_RESTORE_LOCK=str(tmp_path / "restore.lock"),
+    )
+    assert done.returncode != 0
+    assert "media (" in done.stderr
+    assert "logs (" in done.stderr
+    assert not any(line.startswith("systemctl") for line in calls(tmp_path))
+    for dest in (media, logs):
+        assert (dest / "marker").read_text() == dest.name

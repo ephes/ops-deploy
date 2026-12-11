@@ -915,3 +915,27 @@ def test_restore_refuses_a_dangling_skipped_directory_link(tmp_path: Path) -> No
     assert done.returncode != 0
     assert "dangling symlink" in done.stderr
     assert calls(tmp_path) == []
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_restore_refuses_two_planned_copies_before_service_stop(tmp_path: Path, dry_run: bool) -> None:
+    p = tree(tmp_path)
+    archive = minimal_archive(p)
+    payload = archive.parent / "manual"
+    for name in ("media", "cache"):
+        (payload / name).mkdir()
+    with (payload / "metadata.yml").open("a") as metadata:
+        metadata.write("include_media: True\ninclude_cache: True\n")
+    repack(payload)
+    cache = p["site"] / "cache"
+    media = cache / "uploads"
+    media.mkdir()
+    for dest in (media, cache):
+        (dest / "marker").write_text(dest.name)
+    done = run_restore(restore_command(p, media_root=str(media), archive=archive.name, dry_run=dry_run), tmp_path)
+    assert done.returncode != 0
+    assert "media (" in done.stderr
+    assert "cache (" in done.stderr
+    assert calls(tmp_path) == []
+    for dest in (media, cache):
+        assert (dest / "marker").read_text() == dest.name

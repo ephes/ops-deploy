@@ -338,7 +338,9 @@ line break) skips every optional tree. A skipped destination
 that does not exist is created empty (the unit names it), an existing one keeps
 its contents, owner and mode. A planned destination below or behind a
 symlink to a skipped one, or a skipped destination that is a dangling
-symlink, stops the restore before homelab is stopped.
+symlink, stops the restore before homelab is stopped. Both dry runs and live
+restores also reject two planned copies to the same directory or nested
+directories, including through symlinks. The error names both archive directories.
 For a legacy archive, extract any skipped files separately and reconcile
 them by hand. New backups omit an included source that was absent.
 The safety copy covers only the site. A failed restore keeps and reports it.
