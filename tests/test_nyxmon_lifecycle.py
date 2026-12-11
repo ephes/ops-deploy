@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import shlex
 import sqlite3
@@ -85,7 +86,6 @@ def test_backup_copies_state_writes_metadata_and_fetches(tmp_path: Path) -> None
     values = assignments(script)
     assert values["DIR"] == DIR
     assert values["STOP_ORDER"] == "(nyxmon-monitor.service nyxmon.service)"
-    assert values["START_ORDER"] == "(nyxmon.service nyxmon-monitor.service)"
     assert values["DIRS"] == (
         f"(1:{SITE}/media:media 1:{SITE}/staticfiles:static 0:{SITE}/cache:cache 1:/home/nyxmon/logs:logs)"
     )
@@ -105,6 +105,91 @@ def test_backup_copies_state_writes_metadata_and_fetches(tmp_path: Path) -> None
     }
     assert "nyxmon backup | Fetch the backup archive" in result.changed_ops
     assert local.stat().st_mode & 0o777 == 0o700
+
+
+def run_backup(command: str, tmp_path: Path, *, stubs: str, **env: str) -> subprocess.CompletedProcess[str]:
+    # macOS has flock(2) but no flock CLI. Lock the shell's inherited descriptor.
+    doubles = """
+flock() {
+    [ "$1" = -n ] && python3 -c 'import fcntl, sys; fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)' "$2"
+}
+systemctl() { if [ "$1" = show ]; then echo active; fi; }
+"""
+    return run_script(
+        command,
+        FILES / "backup.sh",
+        tmp_path,
+        stubs=doubles + stubs,
+        NYXMON_RESTORE_LOCK=str(tmp_path / "restore.lock"),
+        **env,
+    )
+
+
+@pytest.mark.parametrize(
+    "scenario", ["mixed", "copy-error", "stop-error", "lost-stop", "start-error", "hot", "locked", "hot-locked"]
+)
+def test_backup_preserves_service_state(tmp_path: Path, scenario: str) -> None:
+    monitor, web = "nyxmon-monitor.service", "nyxmon.service"
+    monitor_state = "inactive" if scenario == "mixed" else "active"
+    (tmp_path / monitor).write_text(monitor_state)
+    (tmp_path / web).write_text("active")
+    cfg = NyxmonBackupConfig(
+        host_name="m", root=str(tmp_path / "backups"), stop_services=not scenario.startswith("hot"), fetch_local=False
+    )
+    result = backup(cfg, deployed())
+    command = next(c for c in result.executed_commands if "STOP_ORDER=" in c)
+    doubles = r"""
+systemctl() {
+    echo "$*" >>"$LOG"
+    case "$1" in
+        daemon-reload) ;;
+        show) cat "${LOG%/*}/$5" ;;
+        stop)
+            [[ "$SCENARIO:$2" != stop-error:nyxmon.service ]] || return 1
+            printf inactive >"${LOG%/*}/$2"
+            [[ "$SCENARIO:$2" != lost-stop:nyxmon.service ]] ;;
+        start)
+            # A competing opener must still be excluded on the final restart.
+            (exec 8>>"$NYXMON_RESTORE_LOCK"; flock -n 8) 2>/dev/null && return 1
+            [[ "$SCENARIO:$2" != start-error:nyxmon.service ]] || return 1
+            printf active >"${LOG%/*}/$2" ;;
+        *) return 1 ;;
+    esac
+}
+verified_sqlite_backup() {
+    echo copy >>"$LOG"
+    [ "$SCENARIO" != copy-error ]
+}
+"""
+    with (tmp_path / "restore.lock").open("a") as lock:
+        if scenario.endswith("locked"):
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        done = run_backup(command, tmp_path, stubs=doubles, SCENARIO=scenario)
+
+    log = calls(tmp_path)
+    assert (done.returncode == 0) == (scenario in ("mixed", "hot")), done.stderr
+    if scenario.endswith("locked"):
+        assert "backup/restore lock" in done.stderr
+        assert log == []
+        assert not Path(cfg.root).exists()
+    elif scenario == "hot":
+        assert log == ["copy"]
+    else:
+        expected = ["daemon-reload", *(f"show -p ActiveState --value {unit}" for unit in (monitor, web))]
+        if scenario != "mixed":
+            expected.append(f"stop {monitor}")
+        expected.append(f"stop {web}")
+        if scenario in ("stop-error", "lost-stop"):
+            expected.append(f"show -p ActiveState --value {web}")
+        else:
+            expected.append("copy")
+        if scenario != "stop-error":
+            expected.append(f"start {web}")
+        if scenario != "mixed":
+            expected.append(f"start {monitor}")
+        assert log == expected
+    assert (tmp_path / monitor).read_text() == monitor_state
+    assert (tmp_path / web).read_text() == ("inactive" if scenario == "start-error" else "active")
 
 
 @needs_sqlite
@@ -143,7 +228,7 @@ def test_backup_archives_the_last_committed_wal_value(
         assert not Path(f"{db}-shm").exists()
     with nullcontext() if close_writer else writer:
         original = db.read_bytes()
-        done = run_script(command, FILES / "backup.sh", tmp_path, stubs=SQLITE_READER)
+        done = run_backup(command, tmp_path, stubs=SQLITE_READER)
         assert done.returncode == 0, done.stderr
         assert (tmp_path / "calls.log.sqlite-user").read_text().splitlines() == ["dbowner"]
         assert db.read_bytes() == original
@@ -190,7 +275,7 @@ sqlite3() {
     command sqlite3 "$@"
 }
 """
-    done = run_script(command, FILES / "backup.sh", tmp_path, stubs=SQLITE_READER + vanish)
+    done = run_backup(command, tmp_path, stubs=SQLITE_READER + vanish)
     assert done.returncode != 0
     assert not db.exists()
     assert not list((Path(cfg.root) / f"manual-{STAMP}" / "database").iterdir())
@@ -224,7 +309,7 @@ def test_backup_opens_the_source_name_byte_for_byte(tmp_path: Path) -> None:
         decoy.commit()
     (site / "db.sqlite3").symlink_to(real.name)
 
-    done = run_script(command, FILES / "backup.sh", tmp_path, stubs=SQLITE_READER)
+    done = run_backup(command, tmp_path, stubs=SQLITE_READER)
 
     assert done.returncode == 0, done.stderr
     subprocess.run(["bash", "-c", pack], check=True)
@@ -580,7 +665,7 @@ curl() {
     assert (other_run / "metadata.yml").read_text() == "other run\n"
     assert stat.S_IMODE(lock.stat().st_mode) == 0o600
     if failure == "locked":
-        assert "Another Nyxmon restore is running" in result.stderr
+        assert "Could not acquire the Nyxmon backup/restore lock" in result.stderr
         assert db.read_text() == "before"
         assert not snapshot.exists()
         assert not (tmp_path / "probed").exists()

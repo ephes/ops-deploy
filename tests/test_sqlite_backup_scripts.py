@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 from ops_deploy.services._lifecycle import script
-from ops_deploy.services.nyxmon.lifecycle import FILES, SQLITE_BACKUP_SETTINGS, START_ORDER, STOP_ORDER
+from ops_deploy.services.nyxmon.lifecycle import FILES, SQLITE_BACKUP_SETTINGS, STOP_ORDER
 from ops_deploy.services.work_app.backup import WorkAppBackupConfig, _sqlite_script
 from tests import stubs as stub_files
 
@@ -93,7 +93,8 @@ def stubs(
     bin_dir.mkdir()
     # The log is systemctl.log next to bin/: the same text for every test, written once (tests/stubs.py).
     stub = {
-        "systemctl": 'echo "$*" >> "${0%/*}/../systemctl.log"\n',
+        "systemctl": 'echo "$*" >> "${0%/*}/../systemctl.log"\nif [ "$1" = show ]; then echo active; fi\n',
+        "flock": "exit 0\n",
         "chown": "exit 0\n",
         "stat": "echo stub\n",
         "runuser": '[ "$1 $2 $3" = "-u stub --" ] || exit 1; shift 3; TMPDIR="${0%/*}/.." exec "$@"\n',
@@ -268,10 +269,10 @@ def nyxmon(
         **SQLITE_BACKUP_SETTINGS,
         "SQLITE_RETRY_DELAY": delay,
         "STOP_ORDER": STOP_ORDER,
-        "START_ORDER": START_ORDER,
         "DIRS": ("0:/nonexistent:media",),
         "COPIES": ("0600:/nonexistent:config/.env",),
     }
+    env = {**env, "NYXMON_RESTORE_LOCK": str(tmp_path / "restore.lock")}
     command = script(FILES / "backup.sh", values)
     return subprocess.run(["bash", "-c", command], capture_output=True, text=True, env=env, timeout=120)
 
@@ -324,10 +325,8 @@ def test_nyxmon_gives_up_after_three_attempts(tmp_path: Path) -> None:
     assert "attempt 3/3 failed" in result.stderr
     assert not nyxmon_copy(tmp_path).exists()
     # The services start again whatever failed (the role's ``always``).
-    assert systemctl_calls(tmp_path)[-4:] == [
-        "daemon-reload",
+    assert systemctl_calls(tmp_path)[-2:] == [
         "start nyxmon.service",
-        "daemon-reload",
         "start nyxmon-monitor.service",
     ]
 
@@ -343,12 +342,11 @@ def test_nyxmon_corrupt_copy_fails_closed(tmp_path: Path) -> None:
     assert not nyxmon_copy(tmp_path).exists()
     assert systemctl_calls(tmp_path) == [
         "daemon-reload",
+        "show -p ActiveState --value nyxmon-monitor.service",
+        "show -p ActiveState --value nyxmon.service",
         "stop nyxmon-monitor.service",
-        "daemon-reload",
         "stop nyxmon.service",
-        "daemon-reload",
         "start nyxmon.service",
-        "daemon-reload",
         "start nyxmon-monitor.service",
     ]
 

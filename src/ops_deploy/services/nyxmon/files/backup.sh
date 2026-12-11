@@ -1,10 +1,10 @@
 # nyxmon_backup's stop/copy/start block. The caller prepends the settings
 # (see lifecycle.py) and runs this with bash.
 start_services() {
-    [ "$STOP" = 1 ] || return 0
-    # Like the role's loop: every unit is started, then a failure is reported.
     local unit failed=0
-    for unit in "${START_ORDER[@]}"; do systemctl daemon-reload && systemctl start "$unit" || failed=1; done
+    for unit in ${resume_units[@]+"${resume_units[@]}"}; do
+        systemctl start "$unit" || failed=1
+    done
     return "$failed"
 }
 
@@ -24,6 +24,15 @@ sqlite_backup() {
 }
 
 if [ -n "$REQUIRED_MOUNT" ]; then require_mount "$REQUIRED_MOUNT" "$ROOT"; fi
+# Share the mutating restore's host-wide lock through the EXIT trap.
+lock=${NYXMON_RESTORE_LOCK:-/run/nyxmon-restore.lock}
+(umask 077 && : >>"$lock")
+chmod 0600 "$lock"
+exec 9>>"$lock"
+if ! flock -n 9; then
+    echo "Could not acquire the Nyxmon backup/restore lock: $lock" >&2
+    exit 1
+fi
 if [ "$RECORD" = 1 ]; then require_new_snapshot "$ROOT" "${DIR##*/}"; fi
 ensure_dir root root 0700 "$ROOT"
 restrict_archives "$ROOT" 0600
@@ -33,10 +42,29 @@ mkdir -m 0700 "$DIR"
 ensure_dir root root 0700 "$DIR"
 for sub in database media static cache logs config systemd traefik; do ensure_dir root root 0700 "$DIR/$sub"; done
 
-# The role's block/always: the services start again whatever failed.
-trap start_services EXIT
 if [ "$STOP" = 1 ]; then
-    for unit in "${STOP_ORDER[@]}"; do systemctl daemon-reload && systemctl stop "$unit"; done
+    systemctl daemon-reload
+    active_units=()
+    for unit in "${STOP_ORDER[@]}"; do
+        state=$(systemctl show -p ActiveState --value "$unit")
+        case "$state" in
+            active|activating|reloading) active_units+=("$unit") ;;
+            inactive|failed) ;;
+            *) echo "Cannot back up while $unit is in state '$state'." >&2; exit 1 ;;
+        esac
+    done
+    resume_units=()
+    trap start_services EXIT
+    for unit in ${active_units[@]+"${active_units[@]}"}; do
+        # A failed stop may still have taken effect. Restore that unit too.
+        if ! systemctl stop "$unit"; then
+            if [ "$(systemctl show -p ActiveState --value "$unit")" != active ]; then
+                resume_units=("$unit" ${resume_units[@]+"${resume_units[@]}"})
+            fi
+            exit 1
+        fi
+        resume_units=("$unit" ${resume_units[@]+"${resume_units[@]}"})
+    done
 fi
 
 db_copy="$DIR/database/$(basename "$DB")"

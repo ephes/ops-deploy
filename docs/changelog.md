@@ -25,6 +25,9 @@
   automatic saving after copying world and runtime data. An unconfirmed
   resume fails the backup before archiving or uploading.
 
+- Manual Nyxmon backups now share the restore lock and restart only services
+  they stopped. Services already down for maintenance stay down.
+
 - Restore uploads check the whole backup directory for supported, non-hidden
   archives. A name collision stops publication and preserves the existing file.
   Failed publication keeps staging for inspection before retry.
