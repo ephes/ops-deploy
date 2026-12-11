@@ -171,6 +171,7 @@ def test_valid_archive_restores_registered_payload(restore: Any, layout: str) ->
 
 def test_directory_restore_skips_an_absolute_link_inside_the_directory(restore: Any) -> None:
     runner, _, target, stage, _, _, run = restore
+    runner.update_step = Mock(wraps=runner.update_step)
     source = stage / target.name
     source.unlink()
     source.mkdir()
@@ -181,5 +182,10 @@ def test_directory_restore_skips_an_absolute_link_inside_the_directory(restore: 
     (target / "obsolete").touch()
     assert run() == 0
     runner.stop_service.assert_called_once_with("app")
+    runner.update_step.assert_any_call(
+        "extract",
+        "success",
+        "Backup extracted and contents verified; skipped 1 unsafe archive member(s), first: settings/current",
+    )
     assert list(target.iterdir()) == [target / "config"]
     assert (target / "config").read_bytes() == b"archived"

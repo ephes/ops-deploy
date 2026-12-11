@@ -603,9 +603,9 @@ def _is_safe_tar_member(member: tarfile.TarInfo, dest_dir: Path) -> bool:
     return True
 
 
-def extract_tarball(tarball_path: Path, dest_dir: Path) -> bool:
+def extract_tarball(tarball_path: Path, dest_dir: Path) -> Optional[str]:
     """
-    Extract a tarball to a destination directory safely.
+    Return an extraction summary on success, or None on failure.
 
     High: Validates all members before extraction to prevent path traversal.
     """
@@ -616,22 +616,29 @@ def extract_tarball(tarball_path: Path, dest_dir: Path) -> bool:
             # First pass: validate all members
             members = tar.getmembers()
             safe_members = []
+            first_skipped = None
             for member in members:
                 if _is_safe_tar_member(member, dest_dir):
                     safe_members.append(member)
                 elif Path(member.name) == Path("manifest.json"):
                     # An invalid manifest must not turn this into a manifestless restore.
-                    return False
+                    return None
                 else:
+                    if first_skipped is None:
+                        first_skipped = member.name
                     print(f"Skipping unsafe tar member: {member.name}", file=sys.stderr)
             tar.extractall(path=dest_dir, members=safe_members)
 
         print(f"Tarball extracted successfully ({len(safe_members)} members)", file=sys.stderr)
-        return True
+        summary = "Backup extracted and contents verified"
+        if first_skipped is not None:
+            skipped = len(members) - len(safe_members)
+            summary += f"; skipped {skipped} unsafe archive member(s), first: {first_skipped[:200]}"
+        return summary
 
     except Exception as e:
         print(f"Failed to extract tarball: {e}", file=sys.stderr)
-        return False
+        return None
 
 
 def check_restore_contents(backup_dir: Path, target_name: str, db_path: str, backup_files: list) -> None:
@@ -897,7 +904,8 @@ def main_restore(config: Optional[Dict], context: Dict, cenv: Dict) -> int:
         # Extract tarball
         update_step("extract", "running", "Extracting backup")
 
-        if not extract_tarball(tarball_path, restore_dir):
+        extract_summary = extract_tarball(tarball_path, restore_dir)
+        if extract_summary is None:
             update_step("extract", "failure", "Failed to extract backup")
             emit_echoport_result(False, error="Extraction failed")
             finish_deployment("failure", "Extraction failed")
@@ -911,7 +919,7 @@ def main_restore(config: Optional[Dict], context: Dict, cenv: Dict) -> int:
             finish_deployment("failure", "Archive contents failed verification")
             return 1
 
-        update_step("extract", "success", "Backup extracted and contents verified")
+        update_step("extract", "success", extract_summary)
 
         # Stop service before restore
         if service_name:
