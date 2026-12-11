@@ -165,30 +165,30 @@ def test_publish_and_retry(tmp_path: Path, collision: str, monkeypatch: pytest.M
     assert not list(root.glob(".restore-upload-*"))
 
 
-def test_publish_ignores_substituted_working_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_publish_rejects_substituted_working_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     staging = tmp_path / "staging"
     root = tmp_path / "root"
     staging.mkdir()
     root.mkdir()
     (staging / "a.tar.gz").write_bytes(b"uploaded")
-    os.utime(staging / "a.tar.gz", (946684800, 946684800))
     outside = tmp_path / "outside"
     outside.write_bytes(b"outside")
     os.utime(outside, (1, 1))
-    fsync = os.fsync
+    fchmod = os.fchmod
 
-    def swapping_fsync(fd: int) -> None:
-        # The root's owner replaces the working entry with a symlink.
-        fsync(fd)
+    def swapping_fchmod(fd: int, mode: int) -> None:
+        # The root's owner replaces the working entry before timestamps and link.
+        fchmod(fd, mode)
         (working,) = root.glob(".restore-upload-*")
         working.unlink()
         working.symlink_to(outside)
 
-    monkeypatch.setattr(os, "fsync", swapping_fsync)
-    _restore_upload_remote.publish(staging, root)
+    monkeypatch.setattr(os, "fchmod", swapping_fchmod)
+    with pytest.raises(FileExistsError):
+        _restore_upload_remote.publish(staging, root)
     assert outside.stat().st_mtime == 1
     assert outside.stat().st_nlink == 1
-    assert (root / "a.tar.gz").is_symlink()
+    assert (staging / "a.tar.gz").read_bytes() == b"uploaded"
 
 
 def test_all_archives_and_one_inventory_transport(tmp_path: Path) -> None:

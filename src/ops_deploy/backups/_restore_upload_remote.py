@@ -50,6 +50,10 @@ def publish(staging: Path, root: Path) -> None:
             os.utime(candidate.fileno(), ns=(times.st_atime_ns, times.st_mtime_ns))
             os.fsync(candidate.fileno())
             os.link(candidate.name, root / entry.name, follow_symlinks=False)
+            prepared = os.fstat(candidate.fileno())
+            published = (root / entry.name).lstat()
+            if (published.st_dev, published.st_ino) != (prepared.st_dev, prepared.st_ino):
+                raise FileExistsError("published entry is not the prepared archive")
     for entry in entries:
         entry.unlink()
     staging.rmdir()
