@@ -34,6 +34,7 @@ from tests.lifecycle_scripts import (
     repack,
     run_script,
 )
+from tests.sqlite_restore_archive import ERROR_ROWS, NO_SQLITE, make_archive
 
 STAMP = "20261104T120000"
 LATER = "20261104T130000"
@@ -237,6 +238,29 @@ def restore_command(p: dict[str, Path], **extra: Any) -> str:
     assert result.succeeded, result.error
     (command,) = result.executed_commands
     return command
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize(
+    "database",
+    ["corrupt", "empty", "nul", "zip", "linked", "sidecar", "error_rows", "missing_tool", "valid", "wal", "absent"],
+)
+def test_restore_staged_database(tmp_path: Path, dry_run: bool, database: str) -> None:
+    p = tree(tmp_path)
+    live = p["site"] / "db.sqlite3"
+    before = live.read_bytes()
+    archive = make_archive(p["backups"], database)
+    command = restore_command(p, archive=archive.name, dry_run=dry_run, create_safe_snapshot=False)
+    stubs = {"error_rows": ERROR_ROWS, "missing_tool": NO_SQLITE, "absent": NO_SQLITE}.get(database, "")
+    done = run_script(command, FILES / "restore.sh", tmp_path, stubs=stubs)
+    valid = database in ("valid", "wal", "absent")
+    assert (done.returncode == 0) == valid, done.stderr
+    if not valid or dry_run:
+        assert calls(tmp_path) == []
+    if not valid or dry_run or database == "absent":
+        assert live.read_bytes() == before
+    else:
+        assert live.read_bytes() == (p["backups"] / "snapshot/database/db.sqlite3").read_bytes()
 
 
 @needs_gnu

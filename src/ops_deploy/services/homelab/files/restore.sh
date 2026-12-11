@@ -93,6 +93,7 @@ fi
 if [ "$VALIDATE" = 1 ] && has manifest.sha256; then (cd "$payload" && sha256sum --quiet -c manifest.sha256); fi
 
 database="database/$(basename "$DB")"
+if has "$database" || [ -L "$payload/$database" ]; then verify_sqlite_database "$payload/$database" "$STAGING"; fi
 yes_no() { if has "$1"; then printf True; else printf False; fi; }
 env_planned=False
 if has env/.env && [ "$RESTORE_ENV" = 1 ]; then env_planned=True; fi
@@ -104,10 +105,6 @@ if [ "$DRY_RUN" = 1 ]; then
 fi
 
 # -- restore --------------------------------------------------------------------
-if has "$database" && ! command -v sqlite3 >/dev/null; then
-    echo "sqlite3 is required on the target to verify the restored database" >&2
-    exit 1
-fi
 # A changed route is written only while no Traefik transaction holds its lock;
 # check that before anything changes, so a held lock never stops homelab.
 traefik_changed=0
@@ -176,13 +173,7 @@ if [ "$env_present" = 1 ]; then
     in_site check --deploy
     in_site showmigrations
 fi
-if has "$database"; then
-    check=$(sqlite3 "$DB" "PRAGMA integrity_check")
-    if [ "$(printf '%s' "$check" | tr -d '[:space:]')" != ok ]; then
-        echo "SQLite integrity check of $DB failed: ${check:0:200}" >&2
-        exit 1
-    fi
-fi
+if has "$database"; then verify_sqlite_database "$DB"; fi
 systemctl restart "$SERVICE"
 
 if [ "$VERIFY_HTTP" = 1 ]; then

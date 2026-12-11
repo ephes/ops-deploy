@@ -23,6 +23,15 @@
   the backup before archiving. The Homelab backup needs `sqlite3` and
   `runuser` on the host and checks for them before it stops the service.
 
+- Homelab and Nyxmon check archived SQLite databases before stopping services,
+  including during a dry run. The staged database must be a nonempty regular
+  file that resolves inside staging, without archived `-wal`/`-shm`/`-journal`
+  files next to it; Nyxmon requires this even with `verify_sqlite` disabled.
+  With verification enabled, a missing `sqlite3`, a file without the SQLite
+  header or a failed integrity check also aborts the restore. Nyxmon now
+  removes the replaced database's `-wal`/`-shm`/`-journal` files before
+  copying the archived database, as Homelab already did.
+
 - qBittorrent preferences retain their configured scalar types, including
   integer 0 and 1. Probe and apply now flag unexpected types. Only
   `save_path` and `temp_path` tolerate trailing slashes.

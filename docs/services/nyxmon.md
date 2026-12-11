@@ -240,6 +240,12 @@ symlinks or descending into snapshot directories.
    `<staging_dir>/<timestamp>.<random suffix>` (`mktemp`; default
    `staging_dir` is `/tmp/nyxmon-restore`), check the metadata fields and
    `manifest.sha256`. On exit the run removes only its own directory.
+   The staged database must be a nonempty regular file that resolves inside
+   the staging directory, without archived `-wal`, `-shm` or `-journal` files
+   next to it, whether or not `verify_sqlite` is enabled. With `verify_sqlite`
+   enabled (the default), it must also carry the SQLite file header, the
+   target needs `sqlite3`, and the integrity check must return `ok` for the
+   staged database and again after copying it.
 2. Check disk space (twice the archive size).
 3. With `dry_run`, stop here. Otherwise take the host-wide restore lock
    (`flock` on `/run/nyxmon-restore.lock`, mode `0600`, whatever the staging
@@ -247,7 +253,8 @@ symlinks or descending into snapshot directories.
    anything.
 4. Stop the optional warning digest timer and its oneshot, then the monitor
    and web service. Take a safety copy of the site directory (`<site>.pre-restore-<timestamp>`).
-5. Put back the database (`nyxmon 0600`) and run its
+5. Remove the replaced database's `-wal`, `-shm` and `-journal` files (the
+   safety copy keeps them), put back the database (`nyxmon 0600`) and run its
    integrity check, then the directories (`rsync --delete`), config files and
    units. Restore destination directory modes to `0755` after rsync, fix
    ownership and start both services.

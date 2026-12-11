@@ -42,6 +42,56 @@ copy_file() {
     fi
 }
 
+# require_sqlite_file DB [INSIDE]: DB is a nonempty regular file (not a
+# symlink). With INSIDE (a staged archive) it has no -wal/-shm/-journal
+# companion and its resolved path lies below INSIDE, so an archive can neither
+# change the staged copy through SQLite recovery nor point the check elsewhere.
+require_sqlite_file() {
+    local db=$1 inside=${2:-} real root
+    if [ ! -f "$db" ] || [ -L "$db" ] || [ ! -s "$db" ]; then
+        echo "Expected a nonempty SQLite database file at $db" >&2
+        return 1
+    fi
+    if [ -n "$inside" ]; then
+        # SQLite would replay an archived journal or WAL into the staged copy.
+        local suffix
+        for suffix in -wal -shm -journal; do
+            if [ -e "$db$suffix" ] || [ -L "$db$suffix" ]; then
+                echo "Refusing staged SQLite companion file $db$suffix" >&2
+                return 1
+            fi
+        done
+        real=$(realpath -- "$db") && root=$(realpath -- "$inside") || return 1
+        case $real in
+            "$root"/*) ;;
+            *)
+                echo "SQLite database $db resolves outside $inside" >&2
+                return 1
+                ;;
+        esac
+    fi
+}
+
+# verify_sqlite_database DB [INSIDE]: require_sqlite_file, the SQLite file
+# header, then `PRAGMA integrity_check` printing exactly `ok`.
+verify_sqlite_database() {
+    local db=$1 result
+    require_sqlite_file "$@" || return 1
+    # integrity_check accepts some files that are not databases at all.
+    if ! printf 'SQLite format 3\0' | cmp -s -n 16 - "$db"; then
+        echo "$db is not a SQLite database" >&2
+        return 1
+    fi
+    if ! command -v sqlite3 >/dev/null; then
+        echo "sqlite3 is required to verify $db" >&2
+        return 1
+    fi
+    if ! result=$(sqlite3 "$db" 'PRAGMA integrity_check') || [ "$result" != ok ]; then
+        echo "SQLite integrity check of $db failed" >&2
+        return 1
+    fi
+}
+
 # require_mount MOUNT PATH...: stop the script unless MOUNT is mounted and
 # every PATH resolves below it, so a backup or a restore's work directory never
 # lands on the root filesystem when the external disk is missing. Listing the

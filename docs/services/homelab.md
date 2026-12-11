@@ -275,6 +275,11 @@ route (`0600`), writes the role's `metadata.yml` (`sqlite_mode` `hot`,
    mtime directly in the search root) or a name below it, unpack it, check
    `slug: homelab`, the required fields (`slug`, `timestamp`, `host`), the
    ops-library version and `manifest.sha256`, and print the plan.
+   If the archive contains a database, it must be a regular file that
+   resolves inside staging, has no archived `-wal`, `-shm` or `-journal`
+   file next to it and carries the SQLite file header, and the
+   target's `sqlite3` must report `ok` for its integrity check in staging. An archive without a database
+   leaves the live database in place.
 2. With `dry_run`, stop here.
 3. When the archived route differs from the live one and a Traefik
    transaction holds its lock, stop here too (nothing changed yet). A lock

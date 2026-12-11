@@ -29,11 +29,13 @@ from ops_deploy.testing import FakeRun, run_deploy_fake
 from tests.lifecycle_scripts import (
     SQLITE_READER,
     assert_archived_commit,
+    calls,
     check_archive_publication,
     committed_wal,
     needs_sqlite,
     run_script,
 )
+from tests.sqlite_restore_archive import ERROR_ROWS, NO_SQLITE, committed_wal_bytes, make_archive
 
 STAMP = "20261014T120000"
 SITE = "/home/nyxmon/site"
@@ -299,6 +301,102 @@ def test_restore_dry_run_is_labelled() -> None:
 
     assert result.changed_ops == ["nyxmon restore | Restore nyxmon (dry run)"]
     assert assignments(result.executed_commands[0])["DRY_RUN"] == "1"
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize(
+    "database",
+    [
+        "corrupt",
+        "empty",
+        "nul",
+        "zip",
+        "linked",
+        "sidecar",
+        "error_rows",
+        "missing_tool",
+        "absent",
+        "absent_unchecked",
+        "valid",
+        "wal",
+        "unchecked",
+    ],
+)
+def test_restore_staged_database(tmp_path: Path, dry_run: bool, database: str) -> None:
+    archive = make_archive(tmp_path / "backups", database.removesuffix("_unchecked"))
+    site = tmp_path / "site"
+    site.mkdir()
+    live = site / "db.sqlite3"
+    live.write_bytes(b"original")
+    cfg = NyxmonRestoreConfig(
+        host_name="m",
+        site_path=str(site),
+        logs_path=str(tmp_path / "logs"),
+        search_root=str(archive.parent),
+        archive=archive.name,
+        staging_dir=str(tmp_path / "staging"),
+        dry_run=dry_run,
+        check_disk_space=False,
+        create_safety_backup=False,
+        verify_sqlite=not database.endswith("unchecked"),
+    )
+    # The target uses GNU du for the disk-space estimate.
+    # The host-wide lock lives under /run on the target; macOS has no flock CLI.
+    stubs = "du() { echo 4096; }\nflock() { :; }\n" + {
+        "error_rows": ERROR_ROWS,
+        "missing_tool": NO_SQLITE,
+        "unchecked": NO_SQLITE,
+        "absent_unchecked": NO_SQLITE,
+    }.get(database, "")
+    done = run_script(
+        restore(cfg).executed_commands[0],
+        FILES / "restore.sh",
+        tmp_path,
+        stubs=stubs,
+        NYXMON_RESTORE_LOCK=str(tmp_path / "restore.lock"),
+    )
+    valid = database in ("valid", "wal", "unchecked")
+    assert (done.returncode == 0) == valid, done.stderr
+    if not valid or dry_run:
+        assert calls(tmp_path) == []
+        assert live.read_bytes() == b"original"
+    else:
+        assert live.read_bytes() == (archive.parent / "snapshot/database/db.sqlite3").read_bytes()
+
+
+def test_restore_drops_the_replaced_databases_wal(tmp_path: Path) -> None:
+    archive = make_archive(tmp_path / "backups", "valid")
+    site = tmp_path / "site"
+    site.mkdir()
+    live = site / "db.sqlite3"
+    # The replaced database left a WAL with a committed change (an interrupted shutdown).
+    with closing(sqlite3.connect(live)) as conn:
+        conn.execute("CREATE TABLE replaced (v TEXT)")
+        conn.commit()
+    (site / "db.sqlite3-wal").write_bytes(committed_wal_bytes(live.rename(site / "seed"), "replaced"))
+    (site / "seed").rename(live)
+    cfg = NyxmonRestoreConfig(
+        host_name="m",
+        site_path=str(site),
+        logs_path=str(tmp_path / "logs"),
+        search_root=str(archive.parent),
+        archive=archive.name,
+        staging_dir=str(tmp_path / "staging"),
+        check_disk_space=False,
+        create_safety_backup=False,
+    )
+    done = run_script(
+        restore(cfg).executed_commands[0],
+        FILES / "restore.sh",
+        tmp_path,
+        stubs="du() { echo 4096; }\nflock() { :; }\n",
+        NYXMON_RESTORE_LOCK=str(tmp_path / "restore.lock"),
+    )
+    assert done.returncode == 0, done.stderr
+    assert not (site / "db.sqlite3-wal").exists()
+    with closing(sqlite3.connect(live)) as conn:
+        tables = {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert tables == {"archived"}
 
 
 def test_restore_archive_must_be_a_name_below_the_root() -> None:

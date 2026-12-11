@@ -99,6 +99,14 @@ for field in "${REQUIRED_FIELDS[@]}"; do
 done
 if [ "$VALIDATE" = 1 ]; then (cd "$content" && sha256sum --quiet -c manifest.sha256); fi
 
+database="$content/database/$(basename "$DB")"
+# The database is required either way; verify_sqlite adds the integrity check.
+if [ "$VERIFY_SQLITE" = 1 ]; then
+    verify_sqlite_database "$database" "$staging"
+else
+    require_sqlite_file "$database" "$staging"
+fi
+
 # -- prepare ----------------------------------------------------------------
 size=$(du -sb "$content" | awk '{print $1}')
 if [ "$CHECK_DISK" = 1 ]; then
@@ -152,10 +160,11 @@ fi
 # -- restore ----------------------------------------------------------------
 phase=restore
 restore() {
-    copy_file "$OWNER" "$GROUP" 0600 "$content/database/$(basename "$DB")" "$DB"
-    if [ "$VERIFY_SQLITE" = 1 ] && command -v sqlite3 >/dev/null; then
-        sqlite3 "$DB" 'PRAGMA integrity_check'
-    fi
+    # A WAL or journal of the replaced database would replay into the restored
+    # one when SQLite opens it; the site snapshot above still holds them.
+    rm -f -- "$DB-wal" "$DB-shm" "$DB-journal"
+    copy_file "$OWNER" "$GROUP" 0600 "$database" "$DB"
+    if [ "$VERIFY_SQLITE" = 1 ]; then verify_sqlite_database "$DB"; fi
     for spec in "${DIRS[@]}"; do
         dest=${spec#*:}
         ensure_dir "$OWNER" "$GROUP" 0755 "$dest"
