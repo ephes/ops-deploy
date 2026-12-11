@@ -11,11 +11,14 @@
 #   WORK_OWNER_LABEL      how errors name that owner ("root", "the runner user")
 # and emit_step(name, state, message). Fail closed: no fallback to /tmp, / or
 # the system temp dir; nothing is created when the mount check fails.
+import atexit
+import fcntl
 import os
 import shutil
 import stat
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 
@@ -92,27 +95,49 @@ def prepare_work_dir() -> int:
     return device
 
 
-def prune_stale_run_dirs(device: int, now: Optional[float] = None) -> tuple[list[str], list[str]]:
-    """Remove run dirs in WORK_DIR older than WORK_RETENTION_HOURS.
+# Old runners prune by prefix alone. Keep both generations out of each
+# other's namespace, including when a job was queued before registration.
+_LOCKED_PREFIX = "locked-"
 
-    Only direct children named like a run dir that are real directories on
-    the work mount are removed; symlinks and other entries are left alone.
-    shutil.rmtree does not follow symlinks inside the tree.
-    """
+
+@contextmanager
+def _work_dir_lock():
+    """Serialize creation and pruning until the new run holds its own lock."""
+    fd = os.open(WORK_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def prune_stale_run_dirs(device: int, now: Optional[float] = None) -> tuple[list[str], list[str]]:
+    """Remove expired, inactive runs from the lock-aware generation."""
     cutoff = (time.time() if now is None else now) - WORK_RETENTION_HOURS * 3600
+    prefixes = tuple(_LOCKED_PREFIX + prefix for prefix in RUN_DIR_PREFIXES)
     removed: list[str] = []
     failed: list[str] = []
-    with os.scandir(WORK_DIR) as entries:
+    with _work_dir_lock(), os.scandir(WORK_DIR) as entries:
         for entry in entries:
-            if not entry.name.startswith(RUN_DIR_PREFIXES):
-                continue
-            if not entry.is_dir(follow_symlinks=False):
-                continue
-            info = entry.stat(follow_symlinks=False)
-            if info.st_dev != device or info.st_mtime >= cutoff:
+            if not entry.name.startswith(prefixes):
                 continue
             try:
-                shutil.rmtree(entry.path)
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                fd = os.open(entry.path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    info = os.fstat(fd)
+                    if info.st_dev != device or info.st_mtime >= cutoff:
+                        continue
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        continue
+                    shutil.rmtree(entry.path)
+                finally:
+                    os.close(fd)
+            except FileNotFoundError:
+                continue  # The owner cleaned up as we scanned.
             except OSError as exc:
                 failed.append(f"{entry.name}: {exc}")
                 continue
@@ -120,16 +145,29 @@ def prune_stale_run_dirs(device: int, now: Optional[float] = None) -> tuple[list
     return removed, failed
 
 
+def _new_locked_work_dir(prefix: str) -> tuple[Path, int]:
+    with _work_dir_lock():
+        path = Path(tempfile.mkdtemp(prefix=_LOCKED_PREFIX + prefix, dir=WORK_DIR))
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except BaseException:
+            os.close(fd)
+            raise
+        return path, fd
+
+
 def create_run_dir(prefix: str) -> Path:
-    """Check the mount, prune stale run dirs, create a fresh 0700 run dir."""
+    """Check the mount, prune stale runs and lock a fresh 0700 run directory."""
     device = prepare_work_dir()
     removed, failed = prune_stale_run_dirs(device)
     if removed:
         emit_step("init", "running", f"Removed {len(removed)} stale work dir(s) older than {WORK_RETENTION_HOURS}h")
     if failed:
         emit_step("init", "running", "Could not remove stale work dir(s): " + "; ".join(failed))
-    run_dir = Path(tempfile.mkdtemp(prefix=prefix, dir=WORK_DIR))
-    info = os.lstat(run_dir)
+    run_dir, fd = _new_locked_work_dir(prefix)
+    atexit.register(os.close, fd)  # One backup or restore per runner process.
+    info = os.fstat(fd)
     if info.st_dev != device or info.st_uid != WORK_OWNER_UID or os.path.realpath(run_dir) != str(run_dir):
         shutil.rmtree(run_dir, ignore_errors=True)
         raise RuntimeError(f"Run directory is not a {WORK_OWNER_LABEL}-owned directory on {WORK_MOUNT}: {run_dir}")

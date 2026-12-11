@@ -67,6 +67,23 @@ so a failed Django stop or start no longer leaves Next.js down), and
 `marina_staging_backup.py.j2` (2026-12-06, below). The copies in ops-deploy
 are the ones used for deployment.
 
+### Retention of external work directories
+
+Runners using `_work_dir.py.j2` create private `locked-<runner prefix>...`
+directories on the configured mount. Creation and pruning take a short-lived
+exclusive flock on the work directory. Before releasing it, the creator locks
+the new directory itself. A subsequent start removes an expired directory
+only if it can acquire that lock. An open archive remains accessible even if
+its directory timestamp is old. Exiting or killing the runner releases its
+lock automatically. Normal end-of-run cleanup still happens immediately.
+
+After updating the ops-control pin, re-register each affected runner (for
+example, `just register-graphyard-backup`). Older runners ignore the new
+prefix. New runners leave directories with the old prefixes alone because
+there is no reliable way to tell whether an older job is still using one.
+After draining older jobs, inspect and remove their abandoned directories
+manually. Keep any explicitly retained recovery snapshots.
+
 ### Backup object keys for Minecraft Java, UniFi and Home Assistant
 
 A nonempty `ECHOPORT_KEY_PREFIX` still selects `<prefix>.tar.gz` verbatim.
@@ -347,7 +364,7 @@ The rendered unifi runner reads the login from
 `/etc/echoport-backups/unifi-mongodb.json` and never puts the password on a
 command line (`ps`) or in a tool's environment. For every MongoDB call it
 creates a private `0700` directory below its work dir (prefix
-`unifi_backup_mongo_auth_`, so one left by a killed run is pruned with the
+`locked-unifi_backup_mongo_auth_`, so one left by a killed run is pruned with the
 run dirs) and removes it when the call returns:
 
 - `mongodump` (backup, safety snapshot, the restore's health check) and
@@ -392,7 +409,7 @@ space. Automatic cleanup skips it. If moving the dump fails, the result gives
 the original scratch path and its retention period. Copy that dump to a private
 directory on the encrypted mount immediately, before the next stale-run cleanup.
 If the restore process was interrupted after it began replacing MongoDB, look
-for `unifi_restore_*/safety_db/<database>` (or, if the rollback had already
+for `locked-unifi_restore_*/safety_db/<database>` (or, if the rollback had already
 moved it, `unifi-recovery-*/<database>`) in the work directory and secure the
 dump from the interrupted run before starting another run.
 
@@ -816,9 +833,10 @@ missing while planning (the pinned client is installed before the aliases);
 and the retired shared alias is looked up and removed once, with the first
 target, not once per target. The role's own `minio_alias` include is not
 ported: the former playbook passed it no credentials, so it never ran.
-`tests/test_echoport_runner_generic.py` compares the runner, `config.json`
-and the sudoers rule with what the role wrote on macmini (2026-11-10, sixteen
-targets) and plans no mutating operation on that host.
+`tests/test_echoport_runner_generic.py` checks the rendered script against the
+current sixteen-target fixture. It compares `config.json` and the sudoers
+rule with the files recorded on macmini and checks that registering an
+up-to-date host again plans no changes.
 
 ## Golden tests
 
