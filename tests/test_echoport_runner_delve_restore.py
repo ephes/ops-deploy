@@ -5,7 +5,10 @@ from __future__ import annotations
 import shutil
 import signal
 import sqlite3
+import subprocess
+import sys
 import threading
+from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock
@@ -51,6 +54,15 @@ def delve(tmp_path: Path) -> Restore:
 
     r.safe_extract_tarball = extract
     return case
+
+
+@pytest.fixture(autouse=True)
+def keep_signal_handlers() -> Iterator[None]:
+    """The runner's final stop ignores SIGINT and SIGTERM for the rest of its process."""
+    previous = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+    yield
+    for sig, handler in previous.items():
+        signal.signal(sig, handler)
 
 
 def service_calls(case: Restore) -> list[str]:
@@ -141,6 +153,12 @@ def test_interrupt_during_final_stop_reports_manual_recovery(
     assert read_db(saved / "data/delve.sqlite") == "original"
 
 
+# Stands in for systemctl: the signals a Ctrl-C or a process-group SIGTERM would send.
+SIGNALED_CHILD = (
+    "import os, signal; [os.kill(os.getpid(), s) for s in (signal.SIGTERM, signal.SIGINT)]; print('stopped')"
+)
+
+
 def test_signals_end_a_restore_but_not_its_final_cleanup(delve: Restore, capsys: pytest.CaptureFixture[str]) -> None:
     r = delve.runner
     with pytest.raises(KeyboardInterrupt):
@@ -150,10 +168,12 @@ def test_signals_end_a_restore_but_not_its_final_cleanup(delve: Restore, capsys:
     def stop() -> None:
         nonlocal stops
         stops += 1
-        if stops == 3:  # the final stop: neither signal may interrupt it
+        if stops == 3:  # the final stop: neither signal may interrupt it or systemctl
             for sig in (signal.SIGTERM, signal.SIGINT):
                 # The runner is single-threaded; pytest may not be, so target this thread.
                 signal.pthread_kill(threading.get_ident(), sig)
+            child = subprocess.run([sys.executable, "-c", SIGNALED_CHILD], capture_output=True, text=True, check=False)
+            assert (child.returncode, child.stdout) == (0, "stopped\n")
 
     r.run_health_check = Mock(side_effect=RuntimeError("unhealthy"))  # restore and rollback
     r.stop_service = stop

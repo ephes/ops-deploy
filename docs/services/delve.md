@@ -176,6 +176,6 @@ Only then remove that run's retained directory manually. A successful restore
 or verified automatic rollback cleans up its own copy.
 
 SIGTERM or Ctrl-C ends a running restore through the same failure path. Once
-the runner's final cleanup has begun, it ignores both signals, so they cannot
-skip the stop of a Delve that may run on unconfirmed data; if that stop fails,
-stderr names the unit to stop by hand.
+the runner's final cleanup has begun, it ignores both signals, also for the
+`systemctl stop` it starts, so they cannot skip the stop of a Delve that may run
+on unconfirmed data; if that stop fails, stderr names the unit to stop by hand.

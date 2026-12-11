@@ -758,6 +758,11 @@ def restore_flow(cenv: Dict) -> int:
         if destructive_started and not confirmed:
             if service_may_be_running:
                 try:
+                    # Ignored, not only deferred: systemctl inherits SIG_IGN, so a
+                    # Ctrl-C or a process-group SIGTERM cannot kill it before it
+                    # queues the stop.
+                    signal.signal(signal.SIGINT, signal.SIG_IGN)
+                    signal.signal(signal.SIGTERM, signal.SIG_IGN)
                     stop_service()
                 except (Exception, KeyboardInterrupt) as stop_exc:
                     print(f"Manual stop required for {SERVICE_NAME}: {stop_exc}", file=sys.stderr)
