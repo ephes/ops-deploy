@@ -763,6 +763,9 @@ def restore_flow(cenv: Dict) -> int:
     destructive_started = False
     safety_snapshot_dir = None
     retain_snapshot = False
+    # Once replacement starts, the safety copy is removed only after a confirmed
+    # restore or rollback; an interrupt or unexpected error keeps it.
+    recovered = False
     # False on a fresh install: no world to snapshot, the rollback removes the restored one.
     world_present = True
 
@@ -807,16 +810,22 @@ def restore_flow(cenv: Dict) -> int:
             raise RuntimeError(f"Backup archive missing world directory: world/{world_name}")
         world_target = resolve_world_target(world_name)
 
+        if not (extract_dir / "config" / "server.properties").is_file():
+            raise RuntimeError("Backup archive missing config/server.properties")
         if CREATE_SAFETY_SNAPSHOT:
             snapshot_world_present(world_target)
 
         emit_step("stop_service", "running", f"Stopping {SERVICE_NAME}")
-        if service_is_active():
-            run_cmd(["systemctl", "stop", SERVICE_NAME])
-            service_stopped = True
-            emit_step("stop_service", "success", f"Stopped {SERVICE_NAME}")
-        else:
-            emit_step("stop_service", "success", "Service not active, stop skipped")
+        was_active = service_is_active()
+        # Always stop: this also waits for a deactivating unit and cancels a
+        # pending automatic restart before the world is copied or replaced.
+        run_cmd(["systemctl", "stop", SERVICE_NAME])
+        service_stopped = was_active
+        emit_step(
+            "stop_service",
+            "success",
+            f"Stopped {SERVICE_NAME}" if was_active else f"{SERVICE_NAME} was not active; ensured stopped",
+        )
 
         if CREATE_SAFETY_SNAPSHOT:
             emit_step("safety_snapshot", "running", "Creating pre-restore safety snapshot")
@@ -872,6 +881,7 @@ def restore_flow(cenv: Dict) -> int:
             rcon_password = read_rcon_password()
             wait_rcon_ready(rcon_port, rcon_password, START_TIMEOUT)
         emit_step("health_check", "success", "Service and port checks passed")
+        recovered = True
 
         file_count = sum(1 for p in extract_dir.rglob("*") if p.is_file())
         emit_result(
@@ -918,6 +928,7 @@ def restore_flow(cenv: Dict) -> int:
                 else:
                     emit_step("rollback", "success", f"Rollback completed: restored world {world_name} removed")
                 service_stopped = False
+                recovered = True
                 exc = RuntimeError(f"{exc} (rollback executed)")
             except Exception as rollback_exc:
                 retain_snapshot = True
@@ -928,7 +939,14 @@ def restore_flow(cenv: Dict) -> int:
         if destructive_started and safety_snapshot_dir is not None and not ROLLBACK_ON_FAILURE:
             retain_snapshot = True
             error_message += f"; automatic rollback disabled; safety snapshot retained at {safety_snapshot_dir}"
-        if service_stopped and not retain_snapshot:
+        if retain_snapshot:
+            # Manual recovery starts from a stopped server, also when a start
+            # succeeded but its port or RCON check failed.
+            try:
+                run_cmd(["systemctl", "stop", SERVICE_NAME])
+            except Exception as stop_exc:
+                error_message += f"; stop for manual recovery failed: {stop_exc}"
+        elif service_stopped:
             try:
                 run_cmd(["systemctl", "start", SERVICE_NAME])
             except Exception as start_exc:
@@ -940,7 +958,7 @@ def restore_flow(cenv: Dict) -> int:
         finish_stdout("failure", f"Restore failed: {error_message}")
         return 1
     finally:
-        if safety_snapshot_dir is not None and not retain_snapshot:
+        if safety_snapshot_dir is not None and (recovered or not destructive_started):
             shutil.rmtree(safety_snapshot_dir, ignore_errors=True)
         shutil.rmtree(work_dir, ignore_errors=True)
 

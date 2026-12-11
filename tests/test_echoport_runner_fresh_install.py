@@ -530,7 +530,7 @@ def test_minecraft_a_failing_snapshot_of_a_present_world_fails_before_any_change
 
     assert minecraft.run() == 1
     assert (minecraft.target / "level.dat").read_text() == "live"
-    assert [cmd[1] for cmd in minecraft.commands] == (["stop", "start"] if active else [])
+    assert [cmd[1] for cmd in minecraft.commands] == (["stop", "start"] if active else ["stop"])
     assert list((minecraft.server.parent / "work").iterdir()) == []
     assert minecraft.steps("rollback") == []
     assert minecraft.steps("safety_snapshot") == [("running", "Creating pre-restore safety snapshot")]
@@ -605,3 +605,47 @@ def test_minecraft_preserves_snapshot_for_manual_rollback(minecraft: Minecraft) 
     assert (snapshot / "world/mods/live.jar").read_text() == "live"
     assert minecraft.steps("rollback") == []
     assert [cmd[1] for cmd in minecraft.commands if cmd[:2] == ["systemctl", "start"]] == ["start"]
+
+
+def test_minecraft_an_interrupted_replacement_keeps_the_safety_copy(minecraft: Minecraft) -> None:
+    minecraft.target.mkdir()
+    (minecraft.target / "level.dat").write_text("original")
+    rsync_dir = minecraft.runner.rsync_dir
+
+    def interrupted(src: Path, dst: Path, delete: bool = True) -> None:
+        if dst == minecraft.target:
+            raise KeyboardInterrupt
+        rsync_dir(src, dst, delete)
+
+    minecraft.runner.rsync_dir = interrupted
+    with pytest.raises(KeyboardInterrupt):
+        minecraft.run()
+    (snapshot,) = (minecraft.server.parent / "work").iterdir()
+    assert (snapshot / "world" / WORLD / "level.dat").read_text() == "original"
+
+
+def test_minecraft_an_archive_without_server_properties_fails_before_the_stop(minecraft: Minecraft) -> None:
+    minecraft.runner.service_is_active = lambda: True
+    extract = minecraft.runner.safe_extract_tarball
+
+    def without_properties(tarball: Path, extract_dir: Path) -> None:
+        extract(tarball, extract_dir)
+        (extract_dir / "config/server.properties").unlink()
+
+    minecraft.runner.safe_extract_tarball = without_properties
+    assert minecraft.run() == 1
+    assert "missing config/server.properties" in minecraft.error()
+    assert minecraft.commands == []
+
+
+def test_minecraft_a_rollback_failing_after_its_start_leaves_the_server_stopped(minecraft: Minecraft) -> None:
+    minecraft.target.mkdir()
+    (minecraft.target / "level.dat").write_text("original")
+    minecraft.runner.service_is_active = lambda: True
+    minecraft.runner.wait_tcp_port = _fail("port 25565 not reachable")
+
+    assert minecraft.run() == 1
+    assert minecraft.commands[-1][:2] == ["systemctl", "stop"]
+    assert "rollback failed: port 25565 not reachable" in minecraft.error()
+    (snapshot,) = (minecraft.server.parent / "work").iterdir()
+    assert (snapshot / "world" / WORLD / "level.dat").read_text() == "original"
