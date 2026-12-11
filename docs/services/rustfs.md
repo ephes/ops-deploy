@@ -215,8 +215,9 @@ as its library in `/usr/local/lib/rustfs-replication-monitor`), the jobs file
   numbers. Each truncated page must supply a new continuation token for that
   listing. A repeated token discards the partial count and skips the heartbeat
   write for that job. Later jobs use the remaining run budget. Every failure
-  names side, operation and listing page, a malformed answer included, and carries only constant text (no server data), for
-  example `heartbeat job failed for bucket=backups: replica list backups
+  names side, operation and listing page, a malformed answer included, and
+  carries only constant text (no server data), for example
+  `heartbeat job failed for bucket=backups: replica list backups
   page 37: no complete answer within 30 s (attempt 3)` or `local PUT
   backups: run budget of 600 s spent before attempt 1`; the probe writes the
   same text into `status.json` `error` (`replica GET backups: heartbeat

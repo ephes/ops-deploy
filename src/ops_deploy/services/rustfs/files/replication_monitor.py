@@ -228,7 +228,7 @@ class Side:
 
         Every field the result depends on is validated on its page: a key, a
         decimal size and a timestamp per object, ``IsTruncated`` exactly
-        ``true`` or ``false``, and a continuation token on a truncated page.
+        ``true`` or ``false``, and a new continuation token on each truncated page.
         """
         seen_tokens = set()
         token, page = None, 0
