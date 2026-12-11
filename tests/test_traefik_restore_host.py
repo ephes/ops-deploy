@@ -350,3 +350,34 @@ def test_unsuitable_staging_base_is_preserved(tmp_path: Path, kind: str) -> None
             HOST.restore(cfg, action)
         assert base.lstat() == before
         assert not Path(cfg["acme_path"]).exists()
+
+
+def test_disabled_publication_still_refuses_staging_on_the_acme_path(tmp_path: Path) -> None:
+    archive(tmp_path)
+    cfg = request(tmp_path, include_acme=False, staging_dir=str(tmp_path / "live/acme.json"))
+    Path(cfg["acme_path"]).parent.mkdir()
+    for action in ("validate", "apply"):
+        with pytest.raises(ValueError, match="overlaps"):
+            HOST.restore(cfg, action)
+        assert not Path(cfg["acme_path"]).exists()
+
+
+def test_busy_publication_creates_no_custom_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = archive(tmp_path)
+    second = archive(tmp_path, suffix="zip", body=b"second archive")
+    cfg = request(tmp_path, archive=str(first))
+    custom = tmp_path / "live/custom"
+    rival = {**cfg, "archive": str(second), "staging_dir": str(tmp_path / "other-stage"), "acme_dir": str(custom)}
+    Path(cfg["acme_path"]).parent.mkdir()
+    replace = os.replace
+
+    def while_locked(temporary: str, target: Path) -> None:
+        with pytest.raises(BlockingIOError):
+            HOST.restore(rival, "apply")
+        assert not custom.exists()
+        replace(temporary, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(HOST.os, "replace", while_locked)
+        HOST.restore(cfg, "apply")
+    assert Path(cfg["acme_path"]).read_bytes() == BODY

@@ -40,9 +40,13 @@ def paths(request, archive):
     if ".." in staging.parts or str(staging) in {"/", "/tmp", "/etc", "/var", "/var/lib"}:
         raise ValueError("Invalid restore staging path")
     physical = staging.parent.resolve() / staging.name
+    destination = Path(request["acme_path"]).resolve()
+    if physical == destination:
+        # The kept staging base must never occupy the live ACME path, even
+        # when this restore does not publish.
+        raise ValueError("Restore staging overlaps archive/publication")
     targets = [archive.resolve()]
     if request["include_acme"]:
-        destination = Path(request["acme_path"]).resolve()
         if archive.resolve() == destination:
             raise ValueError("Archive and publication must differ")
         targets.extend([destination, Path(request["acme_dir"] or str(destination.parent)).resolve()])
@@ -174,11 +178,17 @@ def publication_policy(request):
 
 def publish(source, request):
     destination, directory, *_ = publication_policy(request)
-    directory.mkdir(parents=True, exist_ok=True, mode=int(request["acme_dir_mode"], 8))
+    directory_mode = int(request["acme_dir_mode"], 8)
+    if not destination.parent.exists():
+        # publication_policy only allows a missing parent when it is the
+        # configured directory itself; it must exist to carry the lock.
+        destination.parent.mkdir(parents=True, exist_ok=True, mode=directory_mode)
     descriptor = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         # The parent inode survives atomic replacement of the destination.
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # A busy publisher must not create a custom directory either.
+        directory.mkdir(parents=True, exist_ok=True, mode=directory_mode)
         publish_locked(source, request, *publication_policy(request))
     finally:
         os.close(descriptor)
