@@ -20,6 +20,7 @@ host's commands replaced.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -126,7 +127,9 @@ class Unifi(Restore):
 
         def dump(creds: dict[str, Any], out: Path) -> None:
             self.mongo.append("dump")
-            (out / creds["database"]).mkdir(parents=True)
+            db = out / creds["database"]
+            db.mkdir(parents=True)
+            (db / "devices.bson").write_bytes(b"before restore")
 
         runner.safe_extract_tarball = extract
         runner.mongo_collection_count = lambda creds: self.count
@@ -157,7 +160,17 @@ def test_unifi_an_empty_database_is_not_snapshotted_and_the_restore_goes_on(unif
     assert unifi.steps("rollback") == [("success", "Rollback not required")]
 
 
-def test_unifi_a_failing_fresh_restore_drops_the_restored_database(unifi: Unifi) -> None:
+def test_unifi_a_failing_fresh_restore_drops_the_restored_database(unifi: Unifi, tmp_path: Path) -> None:
+    config = tmp_path / "system.properties"
+    unifi.runner.SYSTEM_PROPERTIES = str(config)
+
+    def copy_config(src: Path, dst: Path) -> bool:
+        if dst == config:
+            dst.write_text("restored config")
+            return True
+        return False
+
+    unifi.runner.copy_file_optional = copy_config
     unifi.runner.run_health_check = _fail("controller not healthy")
 
     assert unifi.run() == 1
@@ -166,7 +179,10 @@ def test_unifi_a_failing_fresh_restore_drops_the_restored_database(unifi: Unifi)
         ("running", "Restore failed; dropping the restored database (fresh install, no snapshot)"),
         ("success", "MongoDB rollback completed: empty database restored"),
     ]
-    assert unifi.error() == "controller not healthy (rollback executed)"
+    assert config.read_text() == "restored config"
+    assert f"reconcile {unifi.runner.DATA_DIR}" in unifi.error()
+    assert "empty database restored" in unifi.error()
+    assert "reconcile config/system files" in unifi.error()
 
 
 def test_unifi_a_failing_drop_in_the_fresh_rollback_is_reported(unifi: Unifi) -> None:
@@ -181,18 +197,107 @@ def test_unifi_a_failing_drop_in_the_fresh_rollback_is_reported(unifi: Unifi) ->
     unifi.runner.mongo_restore = _fail("restore failed")
 
     assert unifi.run() == 1
-    assert unifi.steps("rollback")[-1] == ("failure", "MongoDB rollback failed: drop refused")
-    assert unifi.error() == "restore failed; rollback failed: drop refused"
+    assert unifi.steps("rollback")[-1][0] == "failure"
+    assert "restore failed; MongoDB rollback failed: drop refused" in unifi.error()
+    assert "previous empty state (no dump)" in unifi.error()
+    assert "data sync did not start" in unifi.error()
 
 
-def test_unifi_a_database_with_collections_is_snapshotted_and_rolled_back(unifi: Unifi) -> None:
+def test_unifi_a_database_with_collections_is_snapshotted_and_rolled_back(unifi: Unifi, tmp_path: Path) -> None:
     unifi.count = 3
     unifi.runner.run_health_check = _fail("unhealthy")
 
     assert unifi.run() == 1
     assert unifi.mongo == ["dump", "drop", ("restore", "database"), "drop", ("restore", "safety_db")]
+    assert list((tmp_path / "work").iterdir()) == []
     assert unifi.steps("safety_snapshot")[-1] == ("success", "MongoDB safety snapshot created")
-    assert unifi.steps("rollback")[-1] == ("success", "MongoDB rollback completed")
+    assert unifi.steps("rollback")[-1] == ("success", "MongoDB rollback completed from safety snapshot")
+
+
+@pytest.mark.parametrize("rollback_fails", [False, True])
+def test_unifi_partial_data_sync_reports_recovery(unifi: Unifi, tmp_path: Path, rollback_fails: bool) -> None:
+    unifi.count = 1
+
+    def partial_sync(src: Path, dst: Path, **kwargs: Any) -> None:
+        (dst / "keystore").write_bytes(b"partially applied")
+        raise RuntimeError("rsync interrupted")
+
+    unifi.runner.DATA_DIR = str(tmp_path)
+    unifi.runner.rsync_dir = partial_sync
+    if rollback_fails:
+
+        def restore(creds: dict[str, Any], path: Path) -> None:
+            if path.parent.name != "database":
+                raise RuntimeError("rollback interrupted")
+
+        unifi.runner.mongo_restore = restore
+
+    assert unifi.run() == 1
+    assert (tmp_path / "keystore").read_bytes() == b"partially applied"
+    message = unifi.error()
+    assert "rsync interrupted" in message
+    assert f"reconcile {tmp_path}" in message
+    assert "separate config/system copy did not start" in message
+    assert unifi.events[-1]["status"] == "failure"
+    state, result = unifi.steps("result")[-1]
+    assert state == "failure"
+    assert json.loads(result.removeprefix("ECHOPORT_RESULT:"))["error"] == message
+    work = tmp_path / "work"
+    if rollback_fails:
+        (saved,) = work.iterdir()
+        assert saved.stat().st_mode & 0o777 == 0o700
+        assert not saved.name.startswith(unifi.runner.RUN_DIR_PREFIXES)
+        assert f"safety dump at {saved / 'unifi'}" in message
+        assert "MongoDB rollback failed: rollback interrupted" in message
+        assert (saved / "unifi/devices.bson").read_bytes() == b"before restore"
+    else:
+        assert "MongoDB rollback completed from safety snapshot" in message
+        assert list(work.iterdir()) == []
+
+
+def test_unifi_interrupted_dump_uses_prunable_scratch(unifi: Unifi) -> None:
+    unifi.count = 1
+
+    def interrupt(creds: dict[str, Any], out: Path) -> None:
+        assert out.parent.name.startswith(unifi.runner.RUN_DIR_PREFIXES)
+        assert out.name == "safety_db"
+        raise KeyboardInterrupt
+
+    unifi.runner.mongo_dump = interrupt
+    with pytest.raises(KeyboardInterrupt):
+        unifi.run()
+
+
+def test_unifi_interrupted_database_restore_keeps_dump(unifi: Unifi, tmp_path: Path) -> None:
+    unifi.count = 1
+
+    def interrupt(creds: dict[str, Any], path: Path) -> None:
+        raise KeyboardInterrupt
+
+    unifi.runner.mongo_restore = interrupt
+    with pytest.raises(KeyboardInterrupt):
+        unifi.run()
+    (scratch,) = (tmp_path / "work").iterdir()
+    (dump,) = scratch.iterdir()
+    assert (dump / "unifi/devices.bson").read_bytes() == b"before restore"
+
+
+def test_unifi_failed_dump_move_preserves_original(
+    unifi: Unifi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unifi.count = 1
+    unifi.runner.mongo_restore = _fail("restore refused")
+
+    def refuse_move(src: Path, dst: Path) -> None:
+        raise OSError("move refused")
+
+    monkeypatch.setattr(Path, "rename", refuse_move)
+    assert unifi.run() == 1
+    (scratch,) = (tmp_path / "work").iterdir()
+    (saved,) = scratch.iterdir()
+    assert (saved / "unifi/devices.bson").read_bytes() == b"before restore"
+    assert f"safety dump at {saved / 'unifi'}" in unifi.error()
+    assert "copy it before stale-run cleanup" in unifi.error()
 
 
 def test_unifi_a_failing_snapshot_of_a_present_database_fails_before_any_change(unifi: Unifi) -> None:
@@ -750,3 +855,73 @@ def test_minecraft_an_interrupted_recovery_stop_is_retried(minecraft: Minecraft)
         minecraft.run()
     assert len(stops) == 3
     assert minecraft.commands[-1][:2] == ["systemctl", "stop"]
+
+
+@pytest.mark.parametrize("stop_fails", [False, True])
+def test_unifi_a_failed_health_check_stops_unifi_before_the_rollback(unifi: Unifi, stop_fails: bool) -> None:
+    unifi.count = 3
+    unifi.runner.service_is_active = lambda: True
+    unifi.runner.run_health_check = _fail("controller unhealthy")
+    run_cmd = unifi.runner.run_cmd
+    order: list[str] = []
+
+    def command(args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+        result: subprocess.CompletedProcess[str] = run_cmd(args, check)
+        if args[:2] == ["systemctl", "stop"]:
+            order.append("stop")
+            if stop_fails and order.count("stop") == 2:
+                raise subprocess.CalledProcessError(1, args, "", "stop timed out")
+        if args[:2] == ["systemctl", "start"]:
+            order.append("start")
+        return result
+
+    unifi.runner.run_cmd = command
+    unifi.runner.mongo_drop_database = lambda creds: order.append("drop")
+    assert unifi.run() == 1
+    if stop_fails:
+        assert order == ["stop", "drop", "start", "stop"]
+        assert "MongoDB rollback failed" in unifi.error()
+        assert "recover MongoDB manually from the safety dump" in unifi.error()
+    else:
+        assert order == ["stop", "drop", "start", "stop", "drop", "start"]
+        assert "MongoDB rollback completed from safety snapshot" in unifi.error()
+
+
+@pytest.mark.parametrize("rollback_fails", [False, True])
+def test_unifi_starts_again_only_on_a_rolled_back_database(unifi: Unifi, rollback_fails: bool) -> None:
+    unifi.count = 1
+    unifi.runner.service_is_active = lambda: True
+    unifi.runner.rsync_dir = _fail("rsync failed")
+    if rollback_fails:
+
+        def restore(creds: dict[str, Any], path: Path) -> None:
+            if path.parent.name != "database":
+                raise RuntimeError("rollback interrupted")
+
+        unifi.runner.mongo_restore = restore
+
+    assert unifi.run() == 1
+    starts = [cmd for cmd in unifi.commands if cmd[:2] == ["systemctl", "start"]]
+    assert starts == ([] if rollback_fails else [["systemctl", "start", unifi.runner.SERVICE_NAME]])
+
+
+def test_unifi_an_unreadable_dump_path_is_still_preserved(
+    unifi: Unifi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unifi.count = 1
+    unifi.runner.rsync_dir = _fail("rsync failed")
+    real_stat = os.stat
+
+    def flaky_stat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        p = Path(path)
+        if p.name == "unifi" and p.parent.name == "safety_db":
+            raise OSError(5, "Input/output error")
+        return real_stat(path, *args, **kwargs)
+
+    # Below Path.is_dir(), which from Python 3.14 swallows the error.
+    monkeypatch.setattr(os, "stat", flaky_stat)
+    assert unifi.run() == 1
+    (saved,) = (tmp_path / "work").iterdir()
+    assert saved.name.startswith("unifi-recovery-")
+    assert (saved / "unifi/devices.bson").read_bytes() == b"before restore"
+    assert f"safety dump at {saved / 'unifi'}" in unifi.error()

@@ -255,6 +255,20 @@ def read_mongo_credentials() -> Dict[str, str]:
     }
 
 
+def _confirmed_missing(path: Path) -> bool:
+    """True only when the dump directory is known to be absent; an unreadable
+    path is unknown and still gets preserved."""
+    # os.stat, not Path.is_dir(): from Python 3.14 is_dir() reports any
+    # lookup error as False.
+    try:
+        mode = os.stat(path).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return not stat.S_ISDIR(mode)
+
+
 def service_is_active() -> bool:
     result = run_cmd(["systemctl", "is-active", SERVICE_NAME], check=False)
     return result.stdout.strip() == "active"
@@ -743,9 +757,13 @@ def restore_flow(cenv: Dict) -> int:
 
     service_stopped = False
     destructive_started = False
-    safety_snapshot_dir = work_dir / "safety_db"
-    # Fresh install: the database had no collections, so the rollback drops it.
-    snapshot_empty = False
+    data_started = False
+    config_started = False
+    initially_active = False
+    service_started = False
+    db_rolled_back = False
+    safety_snapshot_dir = None
+    keep_work_dir = False
 
     try:
         tarball_path = work_dir / "backup.tar.gz"
@@ -773,7 +791,8 @@ def restore_flow(cenv: Dict) -> int:
         emit_step("extract", "success", "Archive extracted and validated")
 
         emit_step("stop_service", "running", f"Stopping {SERVICE_NAME}")
-        if service_is_active():
+        initially_active = service_is_active()
+        if initially_active:
             run_cmd(["systemctl", "stop", SERVICE_NAME])
             service_stopped = True
             emit_step("stop_service", "success", f"Stopped {SERVICE_NAME}")
@@ -782,13 +801,14 @@ def restore_flow(cenv: Dict) -> int:
 
         emit_step("safety_snapshot", "running", "Creating pre-restore MongoDB safety snapshot")
         if mongo_collection_count(creds) == 0:
-            snapshot_empty = True
             emit_step(
                 "safety_snapshot",
                 "success",
                 f"Database {creds['database']} has no collections: nothing to snapshot (fresh install)",
             )
         else:
+            safety_snapshot_dir = work_dir / "safety_db"
+            safety_snapshot_dir.mkdir(mode=0o700)
             mongo_dump(creds, safety_snapshot_dir)
             emit_step("safety_snapshot", "success", "MongoDB safety snapshot created")
 
@@ -797,16 +817,19 @@ def restore_flow(cenv: Dict) -> int:
         if not dump_dir.exists():
             raise RuntimeError(f"Archive missing MongoDB dump directory: {dump_dir}")
         destructive_started = True
+        keep_work_dir = safety_snapshot_dir is not None
         mongo_drop_database(creds)
         mongo_restore(creds, dump_dir)
         emit_step("restore_db", "success", "MongoDB restored")
 
         emit_step("restore_data", "running", "Restoring UniFi data directory")
         # Keep DATA_DIR/db untouched during restore; MongoDB data is restored via mongorestore.
+        data_started = True
         rsync_dir(extract_dir / "data", Path(DATA_DIR), delete=True, excludes=["db/*"])
         emit_step("restore_data", "success", "Data directory restored")
 
         emit_step("restore_config", "running", "Restoring config/system files")
+        config_started = True
         copy_file_optional(extract_dir / "config" / "system.properties", Path(SYSTEM_PROPERTIES))
         copy_file_optional(extract_dir / "config" / "keystore", Path(KEYSTORE_PATH))
         if copy_file_optional(extract_dir / "config" / "unifi.env", Path(ENV_FILE)):
@@ -821,6 +844,7 @@ def restore_flow(cenv: Dict) -> int:
         emit_step("restore_config", "success", "Config/system files restored")
 
         emit_step("start_service", "running", f"Starting {SERVICE_NAME}")
+        service_started = True
         run_cmd(["systemctl", "start", SERVICE_NAME])
         wait_service_active(START_TIMEOUT)
         service_stopped = False
@@ -843,50 +867,84 @@ def restore_flow(cenv: Dict) -> int:
             file_count=file_count,
         )
         finish_stdout("success", "Restore completed")
+        keep_work_dir = False
         return 0
     except Exception as exc:
         msg = safe_error(exc)
-        rollback_error = ""
-        rollback_executed = False
-        if destructive_started and snapshot_empty:
-            emit_step("rollback", "running", "Restore failed; dropping the restored database (fresh install, no snapshot)")
-            try:
-                mongo_drop_database(creds)
-                rollback_executed = True
-                emit_step("rollback", "success", "MongoDB rollback completed: empty database restored")
-            except Exception as rollback_exc:
-                rollback_error = safe_error(rollback_exc)
-                emit_step("rollback", "failure", f"MongoDB rollback failed: {rollback_error}")
-        elif destructive_started and safety_snapshot_dir.exists():
-            emit_step("rollback", "running", "Restore failed; attempting MongoDB rollback from safety snapshot")
-            try:
+        if destructive_started:
+            if safety_snapshot_dir is None:
+                action = "dropping the restored database (fresh install, no snapshot)"
+            else:
                 snapshot_dump_dir = safety_snapshot_dir / creds["database"]
-                if not snapshot_dump_dir.exists():
+                action = "attempting MongoDB rollback from safety snapshot"
+            emit_step("rollback", "running", f"Restore failed; {action}")
+            try:
+                if service_started:
+                    # UniFi must not write while its database is replaced again;
+                    # a failing stop fails the rollback and keeps the dump.
+                    run_cmd(["systemctl", "stop", SERVICE_NAME])
+                    service_stopped = initially_active
+                if safety_snapshot_dir is not None and not snapshot_dump_dir.is_dir():
                     raise RuntimeError(f"Safety snapshot dump missing: {snapshot_dump_dir}")
                 mongo_drop_database(creds)
-                mongo_restore(creds, snapshot_dump_dir)
-                rollback_executed = True
-                emit_step("rollback", "success", "MongoDB rollback completed")
+                if safety_snapshot_dir is None:
+                    db_status = "MongoDB rollback completed: empty database restored"
+                else:
+                    mongo_restore(creds, snapshot_dump_dir)
+                    db_status = "MongoDB rollback completed from safety snapshot"
             except Exception as rollback_exc:
-                rollback_error = safe_error(rollback_exc)
-                emit_step("rollback", "failure", f"MongoDB rollback failed: {rollback_error}")
+                db_status = f"MongoDB rollback failed: {safe_error(rollback_exc)}"
+                if safety_snapshot_dir is None:
+                    db_status += "; manually return the database to its previous empty state (no dump)"
+                elif _confirmed_missing(snapshot_dump_dir):
+                    db_status += f"; recover MongoDB from another pre-restore backup (dump missing at {snapshot_dump_dir})"
+                else:
+                    recovery_dir = work_dir.with_name(f"unifi-recovery-{work_dir.name}")
+                    try:
+                        safety_snapshot_dir.rename(recovery_dir)
+                    except OSError as move_exc:
+                        db_status += f"; could not move dump out of scratch: {safe_error(move_exc)}"
+                        db_status += f"; copy it before stale-run cleanup ({WORK_RETENTION_HOURS}h)"
+                    else:
+                        keep_work_dir = False
+                        snapshot_dump_dir = recovery_dir / creds["database"]
+                    db_status += f"; recover MongoDB manually from the safety dump at {snapshot_dump_dir}"
+                emit_step("rollback", "failure", db_status)
+            else:
+                keep_work_dir = False
+                db_rolled_back = True
+                emit_step("rollback", "success", db_status)
+            msg += f"; {db_status}"
+            if data_started:
+                msg += f"; reconcile {DATA_DIR} (including any config inside it) with a pre-restore copy"
+            else:
+                msg += "; data sync did not start"
+            if config_started:
+                msg += "; reconcile config/system files with a pre-restore copy"
+            else:
+                msg += "; separate config/system copy did not start"
         else:
             emit_step("rollback", "success", "Rollback not required")
-        if service_stopped:
+        # Once MongoDB was replaced, UniFi starts again only on a rolled-back
+        # database, never on an empty or partially restored one.
+        if service_stopped and (not destructive_started or db_rolled_back):
             try:
                 run_cmd(["systemctl", "start", SERVICE_NAME], check=False)
             except Exception:
                 pass
-        if rollback_executed:
-            msg = f"{msg} (rollback executed)"
-        if rollback_error:
-            msg = f"{msg}; rollback failed: {rollback_error}"
         emit_step("error", "failure", msg)
         emit_result(False, error=msg)
         finish_stdout("failure", f"Restore failed: {msg}")
         return 1
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        if keep_work_dir:
+            try:
+                tarball_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            shutil.rmtree(extract_dir, ignore_errors=True)
+        else:
+            shutil.rmtree(work_dir, ignore_errors=True)
 
 
 def main() -> int:

@@ -304,6 +304,40 @@ run dirs) and removes it when the call returns:
 
 Tool output in an error is reported with the password replaced by `********`.
 
+### Recovering a partial UniFi restore
+
+A failed restore reports the MongoDB rollback outcome in the Echoport result.
+Once MongoDB was replaced, the runner starts a previously active UniFi again
+only after a successful MongoDB rollback; otherwise it does not start UniFi.
+If the restore had already started UniFi and the rollback could not stop it,
+it may still run: check `systemctl is-active` and stop it before manual
+recovery.
+Once data sync starts, rsync may have replaced or deleted files under the data
+directory, including the keystore and `system.properties`. Once the separate
+config/system copy starts, its destinations may also have changed. Stop UniFi
+before manual repairs. Reconcile the reported components with a known-good
+pre-restore filesystem backup, including files deleted by rsync. Exclude the
+MongoDB data files from this filesystem repair.
+
+If MongoDB rollback also failed, the result gives the database dump directory
+inside a root-only `unifi-recovery-*` directory on the encrypted work mount.
+With UniFi stopped, verify the dump and database name, then use the runner's
+MongoDB credentials to drop the partial database and restore the dump with
+`mongorestore --db=<database> --dir=<reported-directory>`. For a previously
+empty database, confirm the target and drop the partial database to recover
+the empty state. There is no dump in that case. After reconciling the files,
+reload systemd if the unit changed, start UniFi and verify controller health.
+If the restore had already started UniFi (a failed health check), the rollback
+stops it first; a failing stop counts as a failed rollback and keeps the dump.
+Remove the retained recovery directory after verification to reclaim its disk
+space. Automatic cleanup skips it. If moving the dump fails, the result gives
+the original scratch path and its retention period. Copy that dump to a private
+directory on the encrypted mount immediately, before the next stale-run cleanup.
+If the restore process was interrupted after it began replacing MongoDB, look
+for `unifi_restore_*/safety_db/<database>` (or, if the rollback had already
+moved it, `unifi-recovery-*/<database>`) in the work directory and secure the
+dump from the interrupted run before starting another run.
+
 ### Restores onto a fresh install (unifi, minecraft-java)
 
 Both runners take a safety snapshot before a restore changes anything. On a
