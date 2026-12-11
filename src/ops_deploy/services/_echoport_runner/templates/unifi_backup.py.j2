@@ -258,10 +258,15 @@ def read_mongo_credentials() -> Dict[str, str]:
 def _confirmed_missing(path: Path) -> bool:
     """True only when the dump directory is known to be absent; an unreadable
     path is unknown and still gets preserved."""
+    # os.stat, not Path.is_dir(): from Python 3.14 is_dir() reports any
+    # lookup error as False.
     try:
-        return not path.is_dir()
+        mode = os.stat(path).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return True
     except OSError:
         return False
+    return not stat.S_ISDIR(mode)
 
 
 def service_is_active() -> bool:

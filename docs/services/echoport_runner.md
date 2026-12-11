@@ -308,7 +308,10 @@ Tool output in an error is reported with the password replaced by `********`.
 
 A failed restore reports the MongoDB rollback outcome in the Echoport result.
 Once MongoDB was replaced, the runner starts a previously active UniFi again
-only after a successful MongoDB rollback; otherwise UniFi stays stopped.
+only after a successful MongoDB rollback; otherwise it does not start UniFi.
+If the restore had already started UniFi and the rollback could not stop it,
+it may still run: check `systemctl is-active` and stop it before manual
+recovery.
 Once data sync starts, rsync may have replaced or deleted files under the data
 directory, including the keystore and `system.properties`. Once the separate
 config/system copy starts, its destinations may also have changed. Stop UniFi

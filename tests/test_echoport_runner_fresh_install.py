@@ -20,6 +20,7 @@ host's commands replaced.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -909,14 +910,16 @@ def test_unifi_an_unreadable_dump_path_is_still_preserved(
 ) -> None:
     unifi.count = 1
     unifi.runner.rsync_dir = _fail("rsync failed")
-    is_dir = Path.is_dir
+    real_stat = os.stat
 
-    def flaky_is_dir(self: Path) -> bool:
-        if self.name == "unifi" and self.parent.name == "safety_db":
+    def flaky_stat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        p = Path(path)
+        if p.name == "unifi" and p.parent.name == "safety_db":
             raise OSError(5, "Input/output error")
-        return is_dir(self)
+        return real_stat(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "is_dir", flaky_is_dir)
+    # Below Path.is_dir(), which from Python 3.14 swallows the error.
+    monkeypatch.setattr(os, "stat", flaky_stat)
     assert unifi.run() == 1
     (saved,) = (tmp_path / "work").iterdir()
     assert saved.name.startswith("unifi-recovery-")
