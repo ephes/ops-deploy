@@ -9,8 +9,8 @@ temporary password). Ported from ops-control's torrent playbook:
 - a login succeeds with 204 and no body (qBittorrent 5.2+) or 200 ``Ok.`` (older);
 - when the desired login fails, the temporary password from the container
   log logs in as ``admin`` and sets the desired credentials;
-- the preferences are compared as a subset (strings without a trailing
-  slash), set when they differ, and compared again.
+- managed preferences are checked for presence, type and value before and after
+  writing. Trailing slashes are ignored on save_path and temp_path.
 
 Prints ``current`` or ``drift <keys>`` (probe; ``credentials`` when the
 desired login fails), ``changed`` or ``noop`` (apply). Errors name the
@@ -79,12 +79,18 @@ class WebUI:
             raise Fail("POST /api/v2/app/setPreferences answered " + str(status))
 
 
-def norm(value):
-    return value.rstrip("/") if isinstance(value, str) and value != "/" else value
+def preference_matches(key, expected, actual):
+    if type(actual) is not type(expected):
+        return False
+    if key in {"save_path", "temp_path"} and isinstance(expected, str) and expected and actual:
+        return expected.rstrip("/") == actual.rstrip("/")
+    return expected == actual
 
 
 def drift(desired, current):
-    return sorted(key for key, value in desired.items() if norm(current.get(key)) != norm(value))
+    return sorted(
+        key for key, value in desired.items() if key not in current or not preference_matches(key, value, current[key])
+    )
 
 
 def temporary_password(req):

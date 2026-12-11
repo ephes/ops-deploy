@@ -262,6 +262,7 @@ class FakeWebUI:
         self.bad_hosts = 0
         self.sets = 0
         self.types: dict[str, str] = {}
+        self.after_set: dict[str, Any] = {}
 
 
 @pytest.fixture
@@ -313,6 +314,7 @@ def webui() -> Iterator[tuple[FakeWebUI, int]]:
                     ui.credentials = (values["web_ui_username"], values["web_ui_password"])
                 ui.types.update({k: type(v).__name__ for k, v in values.items()})
                 ui.prefs.update({k: v for k, v in values.items() if not k.startswith("web_ui_")})
+                ui.prefs.update(ui.after_set)
                 self._reply(200)
             else:
                 self._reply(403)
@@ -395,6 +397,46 @@ def test_drift_is_named_by_key_and_corrected(webui: tuple[FakeWebUI, int]) -> No
     assert run(QBITTORRENT, "probe", qbt_request(port)).stdout == "drift listen_port upnp\n"
     assert run(QBITTORRENT, "apply", qbt_request(port)).stdout == "changed\n"
     assert ui.prefs["listen_port"] == 40000
+
+
+def test_preference_drift_checks_types_presence_and_only_normalizes_paths(webui: tuple[FakeWebUI, int]) -> None:
+    ui, port = webui
+    ui.credentials = ("fixture-user", "fixture-password-0123")
+    req = qbt_request(
+        port,
+        listen_port=1,
+        upnp=False,
+        random_port=False,
+        current_network_interface="tun0",
+        save_path="/downloads",
+        temp_path="/incomplete/",
+    )
+    ui.prefs = {
+        "listen_port": True,
+        "upnp": 0,
+        "current_network_interface": "tun0/",
+        "save_path": "/downloads/",
+        "temp_path": "/incomplete",
+    }
+    ui.after_set = {"save_path": "/downloads/", "temp_path": "/incomplete"}
+
+    assert run(QBITTORRENT, "probe", req).stdout == "drift current_network_interface listen_port random_port upnp\n"
+    assert run(QBITTORRENT, "apply", req).stdout == "changed\n"
+    assert run(QBITTORRENT, "probe", req).stdout == "current\n"
+    assert run(QBITTORRENT, "apply", req).stdout == "noop\n"
+    assert ui.sets == 1
+
+
+def test_readback_rejects_numeric_switch(webui: tuple[FakeWebUI, int]) -> None:
+    ui, port = webui
+    ui.credentials = ("fixture-user", "fixture-password-0123")
+    ui.after_set = {"upnp": 0}
+
+    result = run(QBITTORRENT, "apply", qbt_request(port))
+
+    assert result.returncode == 1
+    assert result.stderr == "qbittorrent_preferences: preferences did not apply: upnp\n"
+    assert ui.sets == 1
 
 
 def test_a_webui_that_is_down_fails_the_probe(site: Path) -> None:

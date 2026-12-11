@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The qBittorrent probe and apply now flag unexpected preference types. Only
+  `save_path` and `temp_path` tolerate trailing slashes.
+
 - Compose app Servarr item steps now report the object IDs when a requested
   match is ambiguous and stop before writing any tags or items in that step.
 

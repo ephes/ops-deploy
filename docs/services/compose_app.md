@@ -191,9 +191,10 @@ and the object IDs it matches.
   The login succeeds with 204 (qBittorrent 5.2+) or 200 `Ok.`; when the
   desired credentials fail, the temporary password from `docker compose logs
   --tail=500 <service>` logs in as `admin` and sets them. The preferences
-  are compared as a subset (strings without a trailing slash), set when they
-  differ, and compared again; a remaining difference fails with the key
-  names. The probe lists drift (`credentials` when the login fails); after a
+  must contain each managed key with its configured type and value. Only
+  `save_path` and `temp_path` tolerate trailing slashes. Apply writes the
+  configured preferences on drift and reports any keys that still differ on
+  read-back. The probe lists drift (`credentials` when the login fails); after a
   run that recreated the containers the apply runs (it prints `noop` when
   nothing had to change).
 - `json_key_copy`: waits (`wait_seconds`) until a JSON file an app generates
