@@ -503,7 +503,9 @@ def test_minecraft_an_entry_that_existed_but_could_not_be_snapshotted_is_kept(mi
     assert (minecraft.server / "ops.json/keep").read_text() == "keep"
 
 
-def test_minecraft_a_world_that_is_not_a_directory_fails_before_any_change(minecraft: Minecraft) -> None:
+@pytest.mark.parametrize("active", [True, False])
+def test_minecraft_a_world_that_is_not_a_directory_fails_before_any_change(minecraft: Minecraft, active: bool) -> None:
+    minecraft.runner.service_is_active = lambda: active
     minecraft.target.write_text("not a world")
 
     assert minecraft.run() == 1
@@ -513,7 +515,11 @@ def test_minecraft_a_world_that_is_not_a_directory_fails_before_any_change(minec
     assert minecraft.steps("rollback") == []
 
 
-def test_minecraft_a_failing_snapshot_of_a_present_world_fails_before_any_change(minecraft: Minecraft) -> None:
+@pytest.mark.parametrize("active", [True, False])
+def test_minecraft_a_failing_snapshot_of_a_present_world_fails_before_any_change(
+    minecraft: Minecraft, active: bool
+) -> None:
+    minecraft.runner.service_is_active = lambda: active
     minecraft.target.mkdir()
     (minecraft.target / "level.dat").write_text("live")
 
@@ -524,6 +530,223 @@ def test_minecraft_a_failing_snapshot_of_a_present_world_fails_before_any_change
 
     assert minecraft.run() == 1
     assert (minecraft.target / "level.dat").read_text() == "live"
-    assert not any(cmd[:2] == ["systemctl", "stop"] for cmd in minecraft.commands)
+    assert [cmd[1] for cmd in minecraft.commands] == (["stop", "start"] if active else ["stop"])
+    assert list((minecraft.server.parent / "work").iterdir()) == []
     assert minecraft.steps("rollback") == []
     assert minecraft.steps("safety_snapshot") == [("running", "Creating pre-restore safety snapshot")]
+
+
+def test_minecraft_copies_the_last_save_after_stop_before_replacing_the_world(minecraft: Minecraft) -> None:
+    runner = minecraft.runner
+    minecraft.target.mkdir()
+    level = minecraft.target / "level.dat"
+    level.write_text("before stop")
+    events: list[str] = []
+    runner.service_is_active = lambda: True
+    run_cmd = runner.run_cmd
+    rsync_dir = runner.rsync_dir
+
+    def command(args: list[str], check: bool = True) -> Any:
+        if args[:2] == ["systemctl", "stop"] and "stop" not in events:
+            assert minecraft.steps("extract")[-1][0] == "success"
+            level.write_text("final save")
+            events.append("stop")
+        return run_cmd(args, check)
+
+    def sync(src: Path, dst: Path, delete: bool = True) -> None:
+        if src == minecraft.target:
+            events.append("snapshot")
+        if dst == minecraft.target:
+            events.append("write")
+        rsync_dir(src, dst, delete)
+
+    runner.run_cmd = command
+    runner.rsync_dir = sync
+    minecraft.fail_start()
+    assert minecraft.run() == 1
+    assert events == ["stop", "snapshot", "write", "write"]
+    assert level.read_text() == "final save"
+    assert list((minecraft.server.parent / "work").iterdir()) == []
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_minecraft_failed_rollback_retains_only_the_private_originals(minecraft: Minecraft, existing: bool) -> None:
+    if existing:
+        minecraft.target.mkdir()
+        (minecraft.target / "level.dat").write_text("original")
+    minecraft.runner.service_is_active = lambda: True
+    minecraft.fail_start()
+    minecraft.runner.restore_from_safety_snapshot = _fail("disk full")
+
+    assert minecraft.run() == 1
+    work = minecraft.server.parent / "work"
+    (snapshot,) = work.iterdir()
+    assert not snapshot.name.startswith(minecraft.runner.RUN_DIR_PREFIXES)
+    assert snapshot.stat().st_mode & 0o777 == 0o700
+    assert (snapshot / "config/server.properties").read_text() == "level-name=world\n"
+    assert (snapshot / "world/mods/live.jar").read_text() == "live"
+    if existing:
+        assert (snapshot / "world" / WORLD / "level.dat").read_text() == "original"
+    else:
+        assert not (snapshot / "world" / WORLD).exists()
+    assert minecraft.commands[-1][:2] == ["systemctl", "stop"]
+    assert "port 25565 not reachable; rollback failed: disk full" in minecraft.error()
+    assert str(snapshot) in minecraft.error()
+
+
+def test_minecraft_preserves_snapshot_for_manual_rollback(minecraft: Minecraft) -> None:
+    minecraft.runner.ROLLBACK_ON_FAILURE = False
+    minecraft.runner.service_is_active = lambda: True
+    minecraft.runner.wait_tcp_port = _fail("restore start failed")
+
+    assert minecraft.run() == 1
+    (snapshot,) = (minecraft.server.parent / "work").iterdir()
+    assert f"automatic rollback disabled; safety snapshot retained at {snapshot}" in minecraft.error()
+    assert (snapshot / "world/mods/live.jar").read_text() == "live"
+    assert minecraft.steps("rollback") == []
+    assert [cmd[1] for cmd in minecraft.commands if cmd[:2] == ["systemctl", "start"]] == ["start"]
+
+
+def test_minecraft_an_interrupted_replacement_keeps_the_safety_copy(minecraft: Minecraft) -> None:
+    minecraft.target.mkdir()
+    (minecraft.target / "level.dat").write_text("original")
+    rsync_dir = minecraft.runner.rsync_dir
+
+    def interrupted(src: Path, dst: Path, delete: bool = True) -> None:
+        if dst == minecraft.target:
+            raise KeyboardInterrupt
+        rsync_dir(src, dst, delete)
+
+    minecraft.runner.rsync_dir = interrupted
+    with pytest.raises(KeyboardInterrupt):
+        minecraft.run()
+    (snapshot,) = (minecraft.server.parent / "work").iterdir()
+    assert (snapshot / "world" / WORLD / "level.dat").read_text() == "original"
+
+
+def test_minecraft_an_archive_without_server_properties_fails_before_the_stop(minecraft: Minecraft) -> None:
+    minecraft.runner.service_is_active = lambda: True
+    extract = minecraft.runner.safe_extract_tarball
+
+    def without_properties(tarball: Path, extract_dir: Path) -> None:
+        extract(tarball, extract_dir)
+        (extract_dir / "config/server.properties").unlink()
+
+    minecraft.runner.safe_extract_tarball = without_properties
+    assert minecraft.run() == 1
+    assert "missing config/server.properties" in minecraft.error()
+    assert minecraft.commands == []
+
+
+def test_minecraft_a_rollback_failing_after_its_start_leaves_the_server_stopped(minecraft: Minecraft) -> None:
+    minecraft.target.mkdir()
+    (minecraft.target / "level.dat").write_text("original")
+    minecraft.runner.service_is_active = lambda: True
+    minecraft.runner.wait_tcp_port = _fail("port 25565 not reachable")
+
+    assert minecraft.run() == 1
+    assert minecraft.commands[-1][:2] == ["systemctl", "stop"]
+    assert "rollback failed: port 25565 not reachable" in minecraft.error()
+    (snapshot,) = (minecraft.server.parent / "work").iterdir()
+    assert (snapshot / "world" / WORLD / "level.dat").read_text() == "original"
+
+
+def test_minecraft_a_failing_success_report_keeps_the_copy_when_rollback_fails(minecraft: Minecraft) -> None:
+    minecraft.target.mkdir()
+    (minecraft.target / "level.dat").write_text("original")
+    minecraft.runner.service_is_active = lambda: True
+    finish = minecraft.runner.finish_stdout
+
+    def failing_success(status: str, *args: Any) -> None:
+        if status == "success":
+            raise BrokenPipeError("progress pipe closed")
+        finish(status, *args)
+
+    minecraft.runner.finish_stdout = failing_success
+    minecraft.runner.restore_from_safety_snapshot = _fail("disk full")
+
+    assert minecraft.run() == 1
+    (snapshot,) = (minecraft.server.parent / "work").iterdir()
+    assert (snapshot / "world" / WORLD / "level.dat").read_text() == "original"
+    assert minecraft.commands[-1][:2] == ["systemctl", "stop"]
+
+
+def test_minecraft_without_snapshot_or_rollback_a_failed_replacement_stays_stopped(minecraft: Minecraft) -> None:
+    minecraft.runner.CREATE_SAFETY_SNAPSHOT = False
+    minecraft.runner.ROLLBACK_ON_FAILURE = False
+    minecraft.runner.service_is_active = lambda: True
+    minecraft.runner.wait_tcp_port = _fail("port 25565 not reachable")
+
+    assert minecraft.run() == 1
+    assert minecraft.commands[-1][:2] == ["systemctl", "stop"]
+    assert "stop for manual recovery failed" not in minecraft.error()
+
+
+def _stop_fails(minecraft: Minecraft, load_state: str, active_state: str = "inactive") -> None:
+    run_cmd = minecraft.runner.run_cmd
+
+    def command(args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+        result: subprocess.CompletedProcess[str] = run_cmd(args, check)
+        if args[:2] == ["systemctl", "stop"] and len(minecraft.commands) == 1:
+            return subprocess.CompletedProcess(args, 5, "", "stop failed")
+        if args[:2] == ["systemctl", "show"]:
+            return subprocess.CompletedProcess(args, 0, f"LoadState={load_state}\nActiveState={active_state}\n", "")
+        return result
+
+    minecraft.runner.run_cmd = command
+
+
+def test_minecraft_restores_when_the_inactive_unit_is_not_installed(minecraft: Minecraft) -> None:
+    _stop_fails(minecraft, "not-found")
+    assert minecraft.run() == 0
+    assert (minecraft.target / "level.dat").read_text() == "restored"
+
+
+@pytest.mark.parametrize(("load_state", "active_state"), [("loaded", "active"), ("not-found", "active")])
+def test_minecraft_a_failing_stop_of_a_running_or_installed_unit_aborts_before_the_copy(
+    minecraft: Minecraft, load_state: str, active_state: str
+) -> None:
+    minecraft.target.mkdir()
+    (minecraft.target / "level.dat").write_text("original")
+    _stop_fails(minecraft, load_state, active_state)
+
+    assert minecraft.run() == 1
+    assert "systemctl stop minecraft-java failed" in minecraft.error()
+    assert minecraft.steps("safety_snapshot") == []
+    assert (minecraft.target / "level.dat").read_text() == "original"
+    assert list((minecraft.server.parent / "work").iterdir()) == []
+
+
+def test_minecraft_an_interrupt_after_the_start_stops_the_server(minecraft: Minecraft) -> None:
+    minecraft.runner.service_is_active = lambda: True
+
+    def interrupted(*args: Any) -> None:
+        raise KeyboardInterrupt
+
+    minecraft.runner.wait_tcp_port = interrupted
+    with pytest.raises(KeyboardInterrupt):
+        minecraft.run()
+    assert minecraft.commands[-1][:2] == ["systemctl", "stop"]
+    assert len(list((minecraft.server.parent / "work").iterdir())) == 1
+
+
+def test_minecraft_an_interrupted_recovery_stop_is_retried(minecraft: Minecraft) -> None:
+    minecraft.runner.service_is_active = lambda: True
+    minecraft.runner.ROLLBACK_ON_FAILURE = False
+    minecraft.runner.wait_tcp_port = _fail("port 25565 not reachable")
+    run_cmd = minecraft.runner.run_cmd
+    stops: list[int] = []
+
+    def command(args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+        result: subprocess.CompletedProcess[str] = run_cmd(args, check)
+        if args[:2] == ["systemctl", "stop"]:
+            stops.append(1)
+            if len(stops) == 2:
+                raise KeyboardInterrupt
+        return result
+
+    minecraft.runner.run_cmd = command
+    with pytest.raises(KeyboardInterrupt):
+        minecraft.run()
+    assert len(stops) == 3
+    assert minecraft.commands[-1][:2] == ["systemctl", "stop"]

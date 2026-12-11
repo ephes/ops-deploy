@@ -331,6 +331,32 @@ Minecraft world directory does not exist. Now:
   world target that exists but is no directory still fails before any
   change.
 
+Minecraft Java validates and extracts the archive (including
+`config/server.properties`) before stopping the server. The runner always runs
+`systemctl stop`, which also waits for a stopping unit and cancels a pending
+automatic restart. Only a unit systemd reports as not installed and inactive
+(`LoadState=not-found`, `ActiveState=inactive`) counts as stopped when the stop fails; the archive can bring it.
+Any other stop failure aborts before the safety copy. A failure before any file is replaced restarts the server only
+if it was active.
+Downtime includes the time to copy the world, runtime directories
+and configuration. If the copy fails, the runner restarts a previously active
+server before returning the error. Reserve space on the encrypted work mount
+for the download, extracted archive and the complete local safety copy, plus
+any copies retained from earlier runs.
+
+If rollback fails, or automatic rollback is disabled and the restore fails
+after it starts replacing files, the failure result names a private `minecraft_recovery_*`
+directory under the configured work directory. Whenever files were replaced
+without a confirmed restore or rollback (also without a safety snapshot), the
+runner leaves the service stopped (also when a start succeeded but its port or RCON check
+failed). An interrupted run that had started replacing files keeps that
+directory as well and tries to stop the server (best effort; a failed stop and
+the retained directory are printed on stderr). Download and extraction files are cleaned separately. As root, stop the service before manual recovery, use
+`world/`, `config/`, `system/` and `absent.json` to restore the prior state,
+then start and verify the server. Remove the retained directory after verifying
+recovery. Stale-run pruning leaves these directories alone, including any
+partial copy left by an interrupted process.
+
 ### Class B: the playbook's own target, credential and Nyxmon steps
 
 The same-host root runners of class B (mail-db-backup, postfixadmin-backup,

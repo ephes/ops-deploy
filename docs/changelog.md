@@ -15,6 +15,9 @@
   A freshly imported pool must be on the drive and its GUID readable before
   replication starts.
 
+- Minecraft Java Echoport restores stop the server before copying its world. A
+  failed rollback reports the private recovery directory and keeps its contents.
+
 - Nyxmon restore stops writers before taking its site snapshot and keeps the
   copy on failure, including when Django or HTTP verification fails. Restores
   of one host are serialized by a root-only lock in `/run`, each run unpacks

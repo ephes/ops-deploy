@@ -264,6 +264,22 @@ def service_is_active() -> bool:
     return result.stdout.strip() == "active"
 
 
+def stop_service_unit() -> None:
+    """Stop the unit; this also waits for a stopping unit and cancels a pending restart.
+
+    Only a unit systemd confirms as not installed and not running counts as
+    stopped; any other stop failure is an error.
+    """
+    result = run_cmd(["systemctl", "stop", SERVICE_NAME], check=False)
+    if result.returncode == 0:
+        return
+    show = run_cmd(["systemctl", "show", "-p", "LoadState", "-p", "ActiveState", SERVICE_NAME], check=False)
+    state = dict(line.partition("=")[::2] for line in show.stdout.splitlines())
+    if show.returncode == 0 and state.get("LoadState") == "not-found" and state.get("ActiveState") == "inactive":
+        return
+    raise RuntimeError(f"systemctl stop {SERVICE_NAME} failed: {(result.stderr or '').strip()}")
+
+
 def rcon_cmd(port: int, password: str, command: str, timeout_seconds: int = 30) -> str:
     args = [
         "timeout",
@@ -520,6 +536,13 @@ def wait_rcon_ready(port: int, password: str, timeout_seconds: int = START_TIMEO
     raise RuntimeError(f"RCON did not become ready on port {port} in {timeout_seconds}s")
 
 
+def snapshot_world_present(world_target: Path) -> bool:
+    world_present = world_target.exists() or world_target.is_symlink()
+    if world_present and not world_target.is_dir():
+        raise RuntimeError(f"World target is not a directory for safety snapshot: {world_target}")
+    return world_present
+
+
 def create_safety_snapshot(snapshot_dir: Path, world_name: str, world_target: Path) -> bool:
     """Snapshot the world, runtime dirs and config; False: no world (a fresh install).
 
@@ -527,9 +550,7 @@ def create_safety_snapshot(snapshot_dir: Path, world_name: str, world_target: Pa
     the runtime dirs and config are snapshotted all the same. A world target
     that exists but is not a directory is an error.
     """
-    world_present = world_target.exists() or world_target.is_symlink()
-    if world_present and not world_target.is_dir():
-        raise RuntimeError(f"World target is not a directory for safety snapshot: {world_target}")
+    world_present = snapshot_world_present(world_target)
 
     world_out = snapshot_dir / "world"
     config_out = snapshot_dir / "config"
@@ -756,7 +777,11 @@ def restore_flow(cenv: Dict) -> int:
     work_dir = create_run_dir("minecraft_restore_")
     service_stopped = False
     destructive_started = False
-    safety_snapshot_dir = work_dir / "safety"
+    safety_snapshot_dir = None
+    # Once replacement starts, the safety copy is removed only after a confirmed
+    # restore or rollback; an interrupt or unexpected error keeps it.
+    recovered = False
+    stopped_for_recovery = False
     # False on a fresh install: no world to snapshot, the rollback removes the restored one.
     world_present = True
 
@@ -797,12 +822,31 @@ def restore_flow(cenv: Dict) -> int:
             world_backup.relative_to(extract_world_root)
         except ValueError:
             raise RuntimeError(f"Manifest world_name escapes world/ root: {world_name}")
-        if not world_backup.exists():
+        if not world_backup.is_dir():
             raise RuntimeError(f"Backup archive missing world directory: world/{world_name}")
         world_target = resolve_world_target(world_name)
 
+        if not (extract_dir / "config" / "server.properties").is_file():
+            raise RuntimeError("Backup archive missing config/server.properties")
+        if CREATE_SAFETY_SNAPSHOT:
+            snapshot_world_present(world_target)
+
+        emit_step("stop_service", "running", f"Stopping {SERVICE_NAME}")
+        was_active = service_is_active()
+        # Always stop before the world is copied or replaced; a unit that is
+        # not installed yet is no error (the archive can bring it).
+        stop_service_unit()
+        service_stopped = was_active
+        emit_step(
+            "stop_service",
+            "success",
+            f"Stopped {SERVICE_NAME}" if was_active else f"{SERVICE_NAME} was not active; ensured stopped",
+        )
+
         if CREATE_SAFETY_SNAPSHOT:
             emit_step("safety_snapshot", "running", "Creating pre-restore safety snapshot")
+            # A private sibling outside the stale-run prefixes survives a failed rollback.
+            safety_snapshot_dir = Path(tempfile.mkdtemp(prefix="minecraft_recovery_", dir=work_dir.parent))
             world_present = create_safety_snapshot(safety_snapshot_dir, world_name, world_target)
             if world_present:
                 emit_step("safety_snapshot", "success", "Safety snapshot created")
@@ -814,13 +858,6 @@ def restore_flow(cenv: Dict) -> int:
                     " this server does not have yet); runtime directories and config snapshotted",
                 )
 
-        emit_step("stop_service", "running", f"Stopping {SERVICE_NAME}")
-        if service_is_active():
-            run_cmd(["systemctl", "stop", SERVICE_NAME])
-            service_stopped = True
-            emit_step("stop_service", "success", f"Stopped {SERVICE_NAME}")
-        else:
-            emit_step("stop_service", "success", "Service not active, stop skipped")
         destructive_started = True
 
         emit_step("restore_data", "running", "Restoring world and runtime directories")
@@ -871,6 +908,8 @@ def restore_flow(cenv: Dict) -> int:
             file_count=file_count,
         )
         finish_stdout("success", "Restore completed")
+        # Only a fully reported success counts; a failing report rolls back.
+        recovered = True
         return 0
     except Exception as exc:
         rollback_error = ""
@@ -878,7 +917,7 @@ def restore_flow(cenv: Dict) -> int:
             destructive_started
             and CREATE_SAFETY_SNAPSHOT
             and ROLLBACK_ON_FAILURE
-            and safety_snapshot_dir.exists()
+            and safety_snapshot_dir is not None
         ):
             if world_present:
                 emit_step("rollback", "running", "Restore failed; attempting rollback from safety snapshot")
@@ -890,7 +929,7 @@ def restore_flow(cenv: Dict) -> int:
                     " and restoring the snapshotted config",
                 )
             try:
-                run_cmd(["systemctl", "stop", SERVICE_NAME], check=False)
+                stop_service_unit()
                 restore_from_safety_snapshot(safety_snapshot_dir, world_name, world_target, world_present)
                 run_cmd(["systemctl", "start", SERVICE_NAME])
                 wait_service_active(START_TIMEOUT)
@@ -906,17 +945,32 @@ def restore_flow(cenv: Dict) -> int:
                 else:
                     emit_step("rollback", "success", f"Rollback completed: restored world {world_name} removed")
                 service_stopped = False
+                recovered = True
                 exc = RuntimeError(f"{exc} (rollback executed)")
             except Exception as rollback_exc:
-                rollback_error = str(rollback_exc)
-                emit_step("rollback", "failure", rollback_error)
+                rollback_error = f"{rollback_exc}; safety snapshot retained at {safety_snapshot_dir}"
 
-        if service_stopped:
-            try:
-                run_cmd(["systemctl", "start", SERVICE_NAME], check=False)
-            except Exception:
-                pass
         error_message = str(exc)
+        stop_error = ""
+        if destructive_started and not recovered:
+            # Replaced files without a confirmed rollback need manual recovery,
+            # which starts from a stopped server (also when a start succeeded
+            # but its port or RCON check failed). Stop before any report.
+            try:
+                stop_service_unit()
+                stopped_for_recovery = True
+            except Exception as stop_exc:
+                stop_error = f"; stop for manual recovery failed: {stop_exc}"
+        if rollback_error:
+            emit_step("rollback", "failure", rollback_error)
+        if destructive_started and safety_snapshot_dir is not None and not ROLLBACK_ON_FAILURE:
+            error_message += f"; automatic rollback disabled; safety snapshot retained at {safety_snapshot_dir}"
+        error_message += stop_error
+        if service_stopped and not (destructive_started and not recovered):
+            try:
+                run_cmd(["systemctl", "start", SERVICE_NAME])
+            except Exception as start_exc:
+                error_message += f"; restart failed: {start_exc}"
         if rollback_error:
             error_message = f"{error_message}; rollback failed: {rollback_error}"
         emit_step("error", "failure", error_message)
@@ -924,6 +978,17 @@ def restore_flow(cenv: Dict) -> int:
         finish_stdout("failure", f"Restore failed: {error_message}")
         return 1
     finally:
+        if destructive_started and not recovered and not stopped_for_recovery:
+            # An interrupt or a failing report left the replacement unconfirmed:
+            # stop the server for manual recovery; the safety copy stays.
+            try:
+                stop_service_unit()
+            except Exception as stop_exc:
+                print(f"stop for manual recovery failed: {stop_exc}", file=sys.stderr)
+            if safety_snapshot_dir is not None:
+                print(f"safety snapshot retained at {safety_snapshot_dir}", file=sys.stderr)
+        if safety_snapshot_dir is not None and (recovered or not destructive_started):
+            shutil.rmtree(safety_snapshot_dir, ignore_errors=True)
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
