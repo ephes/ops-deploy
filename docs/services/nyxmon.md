@@ -229,23 +229,37 @@ symlinks or descending into snapshot directories.
 
 **Restore.** One bash script on the host runs the role's phases in order:
 
-1. Validate. With `required_mount`, check the mount first. Pick `latest`
-   (the newest `*.tar.gz` under the root) or a name below the root, unpack
-   it under `<staging_dir>/<timestamp>` (default `/tmp/nyxmon-restore`),
-   check the metadata fields and `manifest.sha256`.
+1. Validate. With `required_mount`, check the mount first. The site path is
+   resolved (`realpath`), so the snapshot always lies beside the real site
+   directory. Pick `latest` (the newest `*.tar.gz` under the root) or a name
+   below the root, unpack it into this run's own directory
+   `<staging_dir>/<timestamp>.<random suffix>` (`mktemp`; default
+   `staging_dir` is `/tmp/nyxmon-restore`), check the metadata fields and
+   `manifest.sha256`. On exit the run removes only its own directory.
 2. Check disk space (twice the archive size).
-3. With `dry_run`, stop here.
-4. Take a safety copy of the site directory (`<site>.pre-restore-<timestamp>`).
-5. Stop both services. Put back the database (`nyxmon 0600`) and run its
+3. With `dry_run`, stop here. Otherwise take the host-wide restore lock
+   (`flock` on `/run/nyxmon-restore.lock`, mode `0600`, whatever the staging
+   directory); a second restore that finds it held stops before changing
+   anything.
+4. Stop the optional warning digest timer and its oneshot, then the monitor
+   and web service. Take a safety copy of the site directory (`<site>.pre-restore-<timestamp>`).
+5. Put back the database (`nyxmon 0600`) and run its
    integrity check, then the directories (`rsync --delete`), config files and
    units. Restore destination directory modes to `0755` after rsync, fix
    ownership and start both services.
-6. Verify: `nyxmon.service` enabled and started, then the HTTP probe on
-   `/admin/login/` with `X-Forwarded-Proto: https`.
+6. Enable and start `nyxmon.service`, run the Django checks when `manage.py`
+   exists, and run the configured HTTP probe. Resume a previously active digest timer.
 
-If step 5 fails, the safety copy is synced back, the services are started
-and the run fails (the role's `rescue`). The staging directory and the
-safety copy are always removed.
+A copy, start or verification failure stops the writers again before syncing
+the complete safety snapshot back. After the site is recovered, previously
+active services and timer are restarted. If the rollback copy fails or the
+snapshot was disabled, writers stay stopped for manual recovery. An incomplete
+snapshot is removed before writers restart. If removal fails, writers stay
+stopped. A digest timer restart failure also triggers rollback. The failure output reports the retained snapshot
+path and current unit states. External systemd files and external logs are
+outside the snapshot and may need manual repair. Staging is cleaned on exit.
+Each snapshot uses a fresh directory, so `safety_rsync_delete` has no effect.
+Only a verified restore removes its snapshot when `cleanup_safety_backup` is enabled.
 
 Like the role, the restore does not put the Traefik route back. The role's
 condition (`is exists`) was evaluated on the Ansible controller, where the
@@ -292,8 +306,9 @@ second run changes nothing.
   outside its files.
 - `tests/test_nyxmon_lifecycle.py` (fake connector): backup settings,
   metadata, archive and fetch, refusals before any change; the restore
-  script's settings; removal order, a second removal without change, the
-  confirmation.
+  script's settings, removal order and confirmation. Temporary site and archive
+  files exercise a verified restore, an HTTP failure, a failed rollback and
+  cleanup after a partial snapshot.
 - `tests/smoke/test_nyxmon_lifecycle_smoke.py`: backup with a marker account
   and media file, a dry-run restore (nothing restored), the restore (both
   back, no staging or safety copy left), removal twice (the second without

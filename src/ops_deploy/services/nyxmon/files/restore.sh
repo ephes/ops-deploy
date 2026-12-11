@@ -2,21 +2,77 @@
 # and always clean up. The caller prepends the settings (see lifecycle.py).
 # The mount check comes before the cleanup trap: a rejected path is never removed.
 if [ -n "$REQUIRED_MOUNT" ]; then require_mount "$REQUIRED_MOUNT" "$STAGING_BASE"; fi
-staging="$STAGING_BASE/$STAMP"
+# Each invocation gets its own staging directory (created below), so a
+# concurrent run never extracts into or removes this one's files.
+staging=""
 safety=""
+# Resolve "/", "." and links: an unresolved spelling could put the sibling
+# snapshot inside the site it protects, and ownership repair needs the directory.
+SITE=$(realpath "$SITE")
+if [ "$SITE" = / ]; then
+    echo "Refusing to restore Nyxmon into the filesystem root." >&2
+    exit 1
+fi
 
-cleanup() {
-    rm -rf "$staging"
-    if [ "$SAFETY" = 1 ] && [ "$CLEANUP_SAFETY" = 1 ] && [ -n "$safety" ]; then rm -rf "$safety"; fi
-}
-trap cleanup EXIT
+# Only a fully copied snapshot may ever be used as a rollback source.
+phase=prepare
+digest_timer=nyxmon-warning-digest.timer
+digest_service=nyxmon-warning-digest.service
+stop_units=()
+resume_units=()
 
-start_services() {
-    # Like the role's loop: every unit is started, then a failure is reported.
+# Arrays expand as ${a[@]+"${a[@]}"}: empty arrays are unbound under set -u in bash < 4.4.
+stop_writers() {
+    # Try every unit, so one failed stop does not leave later writers running.
     local unit failed=0
-    for unit in "${START_ORDER[@]}"; do systemctl daemon-reload && systemctl start "$unit" || failed=1; done
+    for unit in ${stop_units[@]+"${stop_units[@]}"}; do systemctl stop "$unit" || failed=1; done
     return "$failed"
 }
+
+start_services() {
+    local unit failed=0
+    systemctl daemon-reload || return 1
+    for unit in "$@"; do systemctl start "$unit" || failed=1; done
+    return "$failed"
+}
+
+recover() {
+    echo "Nyxmon restore failed. Safety snapshot covers the site only; external units and logs are outside it." >&2
+    if [ "$phase" = restore ]; then
+        if ! stop_writers; then
+            echo "Could not stop writers for rollback." >&2
+            return 1
+        elif [ -z "$safety" ]; then
+            echo "Safety snapshot disabled; leaving writers stopped." >&2
+            return 1
+        elif ! rsync -ac --delete "$safety/" "$SITE/"; then
+            echo "Site rollback failed; leaving writers stopped." >&2
+            return 1
+        fi
+        echo "Previous site restored." >&2
+    elif [ -n "$safety" ]; then
+        echo "Snapshot incomplete; removing $safety before restarting writers." >&2
+        if ! rm -rf "$safety"; then
+            echo "Could not remove incomplete snapshot at $safety; leaving writers stopped." >&2
+            return 1
+        fi
+    fi
+    start_services ${resume_units[@]+"${resume_units[@]}"} || echo "Service restart failed." >&2
+}
+
+cleanup() {
+    local status=$? unit state
+    if [ "$status" != 0 ] && [[ "$phase" = snapshot || "$phase" = restore ]]; then
+        recover || true
+        if [ "$phase" = restore ] && [ -n "$safety" ]; then echo "Retained safety snapshot: $safety" >&2; fi
+        for unit in ${stop_units[@]+"${stop_units[@]}"}; do
+            state=$(systemctl is-active "$unit") || true
+            echo "$unit: ${state:-unknown}" >&2
+        done
+    fi
+    if [ -n "$staging" ]; then rm -rf "$staging"; fi
+}
+trap cleanup EXIT
 
 # -- validate ---------------------------------------------------------------
 # Owner unchanged (the role gives none): the connecting user's, root.
@@ -30,7 +86,8 @@ if [ ! -e "$archive" ]; then
     echo "Backup archive $archive not found on $HOST_NAME." >&2
     exit 1
 fi
-ensure_dir root root "$STAGING_MODE" "$staging"
+staging=$(mktemp -d "$STAGING_BASE/$STAMP.XXXXXX")
+chmod "$STAGING_MODE" "$staging"
 tar -xzf "$archive" -C "$staging"
 content="$staging/$(basename "$archive" .tar.gz)"
 metadata=$(cat "$content/metadata.yml")
@@ -55,14 +112,46 @@ if [ "$DRY_RUN" = 1 ]; then
     echo "Dry run enabled, stopping before changes."
     exit 0
 fi
+# One mutating restore per host at a time, whatever staging directory each
+# uses: a concurrent run's rollback would replay its snapshot over this one.
+# The lock lives in root-owned /run (no planted links) and is held until this
+# script, including its rollback, has exited. It is root-only: any user who can
+# open it could hold the lock and block every restore.
+lock=${NYXMON_RESTORE_LOCK:-/run/nyxmon-restore.lock}
+(umask 077 && : >>"$lock")
+chmod 0600 "$lock"
+exec 9>>"$lock"
+if ! flock -n 9; then
+    echo "Another Nyxmon restore is running on $HOST_NAME; nothing was changed." >&2
+    exit 1
+fi
+# An installed digest timer can launch a oneshot writer. Stop the timer
+# before the oneshot, and resume the timer (never replay a delivery).
+systemctl daemon-reload
+timer_active=0
+for unit in "$digest_timer" "$digest_service" "${STOP_ORDER[@]}"; do
+    load=$(systemctl show -p LoadState --value "$unit") || [ "$load" = not-found ]
+    if [ "$load" = not-found ] && [[ "$unit" == nyxmon-warning-digest.* ]]; then continue; fi
+    state=$(systemctl show -p ActiveState --value "$unit")
+    stop_units+=("$unit")
+    case "$state" in
+        active|activating|reloading)
+            if [ "$unit" != "$digest_service" ]; then resume_units=("$unit" ${resume_units[@]+"${resume_units[@]}"}); fi
+            if [ "$unit" = "$digest_timer" ]; then timer_active=1; fi ;;
+    esac
+done
+phase=snapshot
+stop_writers
 if [ "$SAFETY" = 1 ]; then
+    # Reserve the name before copying; a retry must never reuse a retained copy.
+    mkdir -m 0700 "$SITE.$SAFETY_PREFIX-$STAMP"
     safety="$SITE.$SAFETY_PREFIX-$STAMP"
     if [ "$SAFETY_DELETE" = 1 ]; then rsync -a --delete "$SITE/" "$safety/"; else rsync -a "$SITE/" "$safety/"; fi
 fi
 
 # -- restore ----------------------------------------------------------------
+phase=restore
 restore() {
-    for unit in "${STOP_ORDER[@]}"; do systemctl daemon-reload && systemctl stop "$unit"; done
     copy_file "$OWNER" "$GROUP" 0600 "$content/database/$(basename "$DB")" "$DB"
     if [ "$VERIFY_SQLITE" = 1 ] && command -v sqlite3 >/dev/null; then
         sqlite3 "$DB" 'PRAGMA integrity_check'
@@ -93,21 +182,9 @@ restore() {
         done
     fi
     if [ "$FIX_OWNERSHIP" = 1 ]; then chown_tree "$OWNER" "$GROUP" "$SITE" "$LOGS"; fi
-    start_services
+    start_services "${START_ORDER[@]}"
 }
-set +e
-(
-    set -e
-    restore
-)
-failed=$?
-set -e
-if [ "$failed" != 0 ]; then
-    if [ "$SAFETY" = 1 ]; then rsync -a --delete "$safety/" "$SITE/"; fi
-    start_services
-    echo "Nyxmon restore failed; safety snapshot reapplied." >&2
-    exit 1
-fi
+restore
 
 # -- verify -----------------------------------------------------------------
 systemctl enable "$PRIMARY"
@@ -133,3 +210,6 @@ if [ "$VERIFY_HTTP" = 1 ]; then
         sleep "$HEALTH_DELAY"
     done
 fi
+if [ "$timer_active" = 1 ]; then systemctl start "$digest_timer"; fi
+phase=verified
+if [ -n "$safety" ] && [ "$CLEANUP_SAFETY" = 1 ]; then rm -rf "$safety"; fi
