@@ -47,6 +47,12 @@ def _gnu() -> bool:
 needs_gnu = pytest.mark.skipif(not _gnu(), reason="needs GNU find, rsync and sqlite3, as on the Linux targets")
 
 
+needs_restore_bash = pytest.mark.skipif(
+    subprocess.run(["bash", "-c", "((BASH_VERSINFO[0] >= 4))"], check=False).returncode != 0,
+    reason="the restore script needs bash 4 (mapfile)",
+)
+
+
 def assignments(command: str) -> dict[str, str]:
     values = {}
     for line in command.splitlines():
@@ -396,6 +402,7 @@ def preflight_archive(p: dict[str, Path], *, data: str = "directory") -> str:
 
 
 @pytest.mark.parametrize("low_space", ["staging", "site"])
+@needs_restore_bash
 def test_restore_checks_each_filesystem_at_the_point_of_use(tmp_path: Path, low_space: str) -> None:
     p = tree(tmp_path)
     archive = preflight_archive(p)
@@ -414,7 +421,9 @@ def test_restore_checks_each_filesystem_at_the_point_of_use(tmp_path: Path, low_
         "os.statvfs = probe\n"
     )
     tar = tmp_path / "tar"
-    tar.write_text('#!/bin/sh\necho extract >> "$LOG"\nexec /usr/bin/tar "$@"\n')
+    real_tar = shutil.which("tar")
+    assert real_tar
+    tar.write_text(f'#!/bin/sh\necho extract >> "$LOG"\nexec {shlex.quote(real_tar)} "$@"\n')
     tar.chmod(0o755)
     done = run_script(
         restore_command(p, archive=archive, dry_run=True, validate_checksums=False),
@@ -435,6 +444,7 @@ def test_restore_checks_each_filesystem_at_the_point_of_use(tmp_path: Path, low_
 
 @pytest.mark.parametrize("dry_run", [True, False])
 @pytest.mark.parametrize("data", ["absent", "file"])
+@needs_restore_bash
 def test_restore_requires_data_directory_before_service_calls(tmp_path: Path, dry_run: bool, data: str) -> None:
     p = tree(tmp_path)
     archive = preflight_archive(p, data=data)
@@ -447,6 +457,7 @@ def test_restore_requires_data_directory_before_service_calls(tmp_path: Path, dr
     assert not list(tmp_path.glob("site.pre-restore-*"))
 
 
+@needs_restore_bash
 def test_restore_dry_run_allows_missing_optional_directories(tmp_path: Path) -> None:
     p = tree(tmp_path)
     archive = preflight_archive(p)
