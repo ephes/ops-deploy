@@ -134,7 +134,7 @@ def test_failed_rollback_retains_private_inputs_and_reports_outstanding_work(tmp
     assert "rollback influx failed" in message
     assert "unresolved: influx, sqlite;" in message
     assert stat.S_IMODE(recovery.stat().st_mode) == 0o700
-    assert not recovery.name.startswith(run.runner.RUN_DIR_PREFIXES)
+    assert not recovery.name.startswith(tuple(run.runner._LOCKED_PREFIX + p for p in run.runner.RUN_DIR_PREFIXES))
     assert all((recovery / name).read_text() == name for name in ("influx", "sqlite", "config"))
     assert not run.active
 
