@@ -191,12 +191,12 @@ Only regular archives can be published.
 
 A missing backup root is created root-owned with mode 0700. Existing entries
 keep their contents, owner and mode. Before publishing, the helper checks every
-staged name for collisions. It copies each archive into a root-only file (mode
-0600) on the target filesystem, creates the final name with a hard link,
-checks that the name refers to that file and only then assigns the root's
-owner/group. The root's owner can still change its own directory afterwards;
-the helper only guarantees that it never replaces an existing entry and never
-reports a published name that is not the uploaded copy. The published file keeps the archive's
+staged name for collisions. It copies each archive into a file (mode 0600) in
+a root-only working directory on the target filesystem, creates the final name
+with a hard link from that directory's open descriptor and only then assigns
+the root's owner/group. The root's owner can still change its own directory
+afterwards; the helper only guarantees that it never replaces an existing
+entry and that each name it publishes is the uploaded copy. The published file keeps the archive's
 modification time for restores that select the latest backup. A concurrent writer that claims the name first
 keeps it. Allow space for the staged batch in `/tmp` and the new archives in
 the backup root. Finish copies the full batch within the configured timeout,
@@ -208,8 +208,8 @@ archives in the same batch can already be visible as complete files. A lost
 SSH result leaves the remote outcome uncertain. Confirm the remote writer has
 stopped, inspect staging and compare the target files with the intended batch
 before retrying or cleaning up. An interrupted writer may leave a hidden
-`.restore-upload-*` working file in the backup root. Once the writer has
-stopped, inspect and remove its abandoned working file. A retry skips upload if even one supported
+`.restore-upload-*` working directory in the backup root. Once the writer has
+stopped, inspect and remove its abandoned working directory. A retry skips upload if even one supported
 archive is now present. After success the helper removes staging and the
 restore wrapper selects the requested archive as usual.
 

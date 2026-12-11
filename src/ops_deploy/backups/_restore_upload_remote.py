@@ -1,5 +1,6 @@
 """Standalone Python sent to the restore target over SSH."""
 
+import contextlib
 import os
 import shutil
 import stat
@@ -40,28 +41,34 @@ def publish(staging: Path, root: Path) -> None:
         raise FileExistsError("archive name already in use")
 
     owner = root.stat()
-    for entry in entries:
-        # Prepare a complete root-only file on the destination filesystem.
-        # link() creates exactly the final name or fails, including on dangling
-        # links. The root's owner may rename the working entry, so timestamps
-        # go through the descriptor, link() never follows a substituted
-        # symlink, and the owner receives the file only once it is published.
-        with tempfile.NamedTemporaryFile(dir=root, prefix=".restore-upload-") as candidate:
-            with entry.open("rb") as source:
-                shutil.copyfileobj(source, candidate)
-            candidate.flush()
-            os.fchmod(candidate.fileno(), 0o600)
-            times = entry.stat()
-            os.utime(candidate.fileno(), ns=(times.st_atime_ns, times.st_mtime_ns))
-            os.fsync(candidate.fileno())
-            final = root / entry.name
-            os.link(candidate.name, final, follow_symlinks=False)
-            prepared = os.fstat(candidate.fileno())
-            published = final.lstat()
-            if (published.st_dev, published.st_ino) != (prepared.st_dev, prepared.st_ino):
-                # Someone else holds the name now; leave it for inspection.
-                raise FileExistsError("published entry is not the prepared archive")
-            os.fchown(candidate.fileno(), owner.st_uid, owner.st_gid)
+    # Prepare each complete file in a root-only directory on the destination
+    # filesystem. The root's owner can rename entries of its own directory but
+    # cannot change this one's contents, and link() resolves the working name
+    # through the open directory descriptor, so the final name always gets the
+    # prepared inode. link() creates exactly that name or fails, including on
+    # dangling links; the owner receives the file only once it is published.
+    private = tempfile.mkdtemp(dir=root, prefix=".restore-upload-")
+    private_fd = os.open(private, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for entry in entries:
+            fd = os.open("archive", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=private_fd)
+            try:
+                with os.fdopen(fd, "wb") as candidate, entry.open("rb") as source:
+                    shutil.copyfileobj(source, candidate)
+                    candidate.flush()
+                    times = entry.stat()
+                    os.utime(candidate.fileno(), ns=(times.st_atime_ns, times.st_mtime_ns))
+                    os.fsync(candidate.fileno())
+                    os.link("archive", root / entry.name, src_dir_fd=private_fd, follow_symlinks=False)
+                    os.fchown(candidate.fileno(), owner.st_uid, owner.st_gid)
+            finally:
+                os.unlink("archive", dir_fd=private_fd)
+    finally:
+        os.close(private_fd)
+        # Best effort: the name may no longer be ours, and rmdir only removes
+        # an empty directory.
+        with contextlib.suppress(OSError):
+            os.rmdir(private)
     for entry in entries:
         entry.unlink()
     staging.rmdir()
