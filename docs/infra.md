@@ -714,7 +714,11 @@ completed.
 
 USB replication checks the imported pool name, backing drive and any known pool
 GUID again at completion, including after an unsuccessful import. Every listed
-device path must belong to the drive. A confirmed absent pool needs no export. A pool that
+device path must belong to the drive, and a freshly imported pool must pass
+that check before replication starts. The pool GUID must be readable before
+replication, even when the drive has no configured GUID. Only ZFS's own "no
+such pool" answer confirms an absent pool, which needs no export; any other
+diagnostic or a member shown only by its GUID counts as unconfirmed. A pool that
 was already imported stays imported when `force_export` is false. If the pool
 belongs to another drive or its identity cannot be checked, the service skips
 unmount and export, records a drive failure and preserves any earlier error.

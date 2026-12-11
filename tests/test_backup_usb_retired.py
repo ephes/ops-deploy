@@ -130,6 +130,9 @@ case "$*" in
   "import "*) touch "$FAKE_DEVICE.imported"; exit "${FAKE_IMPORT_RC:-0}" ;;
   "list -v -H -P vault")
     device=$FAKE_DEVICE
+    if [ -n "$FAKE_IMPORT_FOREIGN" ] && [ -e "$FAKE_DEVICE.imported" ]; then
+      device="$FAKE_DEVICE.other"; touch "$device"
+    fi
     if [ -e "$FAKE_DEVICE.synced" ]; then
       case "$FAKE_FINISH" in
         vdev-error) printf 'vault\\t%s\\n' "$device"; exit 7 ;;
@@ -341,6 +344,17 @@ def test_unreadable_guid_stops_before_replication(tmp_path: Path) -> None:
     assert any("Cannot read the guid" in line for line in log)
     # Without any known guid the path check still cleans up the import.
     assert "zpool export vault" in log
+    assert any("--result failed" in line for line in log)
+
+
+@needs_bash4
+def test_imported_pool_on_another_drive_stops_before_changes(tmp_path: Path) -> None:
+    rc, log = run_script(tmp_path, "", FAKE_NEEDS_IMPORT="1", FAKE_IMPORT_FOREIGN="1")
+
+    assert rc != 0
+    assert any("is not confirmed" in line and "(state: foreign)" in line for line in log)
+    assert not any(line.startswith(("syncoid ", "zfs load-key", "zfs mount")) for line in log)
+    assert "zpool export vault" not in log
     assert any("--result failed" in line for line in log)
 
 

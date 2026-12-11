@@ -12,6 +12,8 @@
 
 - USB replication records a drive failure when the final pool or device lookup
   fails or identifies another drive. Only a verified pool is unmounted and exported.
+  A freshly imported pool must be on the drive and its GUID readable before
+  replication starts.
 
 - Nyxmon restore stops writers before taking its site snapshot and keeps the
   copy on failure, including when Django or HTTP verification fails. Restores

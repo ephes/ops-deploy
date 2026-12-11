@@ -238,6 +238,12 @@ replicate_device() {
       logger -t "${log_tag}" "Importing pool ${pool} from ${label}"
       zpool import "${search_args[@]}" -o cachefile=none "${pool}"
     fi
+    # The imported pool must sit entirely on this drive before anything changes.
+    state=$(pool_state "${device}")
+    if [[ "${state}" != owned ]]; then
+      logger -t "${log_tag}" "Imported pool ${pool} is not confirmed on ${label} (state: ${state}); refusing to replicate"
+      exit 1
+    fi
   else
     logger -t "${log_tag}" "Cannot establish ownership of pool ${pool} on ${label} (state: ${state})"
     exit 1
