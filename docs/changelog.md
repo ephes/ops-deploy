@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The RustFS replication status endpoint closes each status file exactly once.
+  A close that reported an error was retried and could close a descriptor
+  another request had opened meanwhile.
+
 - Minecraft Java backups (the Echoport runner and `just backup`) count
   `save-all flush` as confirmed only when its answer ends with "Saved the
   game". An earlier confirmation followed by a save failure now fails the

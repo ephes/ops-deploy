@@ -1342,6 +1342,36 @@ def status_jobs(tmp_path: Path) -> Path:
     return path
 
 
+@pytest.mark.parametrize("kind", ["file", "directory"])
+def test_status_read_closes_its_descriptor_exactly_once(status: types.ModuleType, tmp_path: Path, kind: str) -> None:
+    import os
+    import time
+
+    path = tmp_path / "status.json"
+    if kind == "file":
+        path.write_text(json.dumps({"level": "ok"}))
+    else:
+        path.mkdir()
+    closed: list[int] = []
+
+    class CloseReportsAnError:
+        """``os`` whose close releases the descriptor and then fails, as Linux close(2) may."""
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(os, name)
+
+        def close(self, fd: int) -> None:
+            closed.append(fd)
+            os.close(fd)
+            raise OSError("close failed after releasing the descriptor")
+
+    status.__dict__["os"] = CloseReportsAnError()
+    value, _age, problem = status.read_status(path, time.time())
+    # A retried close could hit a descriptor another request opened meanwhile.
+    assert len(closed) == 1
+    assert (value, problem) == (None, "status_unreadable")
+
+
 def test_status_summary_is_ok_while_every_job_is_fresh(status: types.ModuleType, tmp_path: Path) -> None:
     for job in JOBS:
         write_state(tmp_path / "state", job.name)
