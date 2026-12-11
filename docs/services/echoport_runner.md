@@ -170,14 +170,18 @@ A live production drill requires separate authorization.
 
 `fastdeploy_backup.py.j2` serves `fastdeploy-backup` and
 `weeknotes-home-backup`. The runner stops the configured writers and checks
-each unit's `ActiveState` before taking the safety snapshot, and again after
-it: a writer that left `inactive` meanwhile (started, or failed after running)
+each unit's `ActiveState` and `InactiveExitTimestampMonotonic` before taking
+the safety snapshot, and again after it: a writer that left `inactive`
+meanwhile (started, or failed after running) or started and stopped again
 stops the restore before any data changes. The snapshot must contain
 the services and runner directories, environment file and a nonempty PostgreSQL
 dump. A stop or snapshot failure before data changes brings previously active
 writers back. Rollback checks the stop and snapshot again before copying files.
 It restarts previously active writers only after files, ownership and database
-have been restored.
+have been restored. An interrupt (Ctrl-C, SIGINT) before the first data change
+starts the previously active writers again; after it (also during failure handling and rollback),
+the runner stops all writers, also those it had already started on the
+restored data, and keeps the snapshot.
 
 On failure, the Echoport result includes the original error, rollback progress
 for files and database, and the last known state of each writer (with automatic
@@ -185,7 +189,7 @@ rollback disabled: how far the restore of files and database got). If recovery i
 incomplete, the result gives the private `fd-recovery-*` directory on the
 encrypted work mount (created with the work directory's mount and owner
 checks, kept from the first data change until a restore or rollback is
-confirmed, also when the run is interrupted; an interrupted run emits no
+confirmed, also when the run is interrupted; an interrupted run usually emits no
 result, so take the path from its earlier `safety_snapshot` step); with `fastdeploy_echoport_backup_create_safety_snapshot` disabled
 there is none. Check each unit, finish restoring the files and database
 from that directory, then restart the writers and verify application health.

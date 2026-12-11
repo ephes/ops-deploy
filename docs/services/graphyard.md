@@ -569,7 +569,10 @@ state and health before removing the snapshot. Stale-run pruning leaves
 these directories alone. Disabling safety-snapshot cleanup also retains
 snapshots after a successful restore.
 
-An interrupted run (Ctrl-C, SIGINT) emits no failure result. Before the
+An interrupted run (Ctrl-C, SIGINT) usually emits no failure result. Before the
 first data write it starts the units that were running again; after it, it
-stops both units and keeps the snapshot. Take the directory from the
+stops both units and keeps the snapshot. The same applies to an interrupt
+during failure handling and rollback: once every attempted component is back
+from the snapshot it starts the units that were running, otherwise it stops
+both; after any write the snapshot stays. Take the directory from the
 earlier `safety_snapshot` step and recover as above.
