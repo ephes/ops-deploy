@@ -128,6 +128,13 @@ recorded success, `null` when USB is disabled, no names are set or the max age
 is `0`. It never changes `usb_replication.ok`, its `issues` or
 `summary.overall_ok`; a consumer adds its own rule (ops-control: a warning).
 
+Both checks require a success timestamp with an explicit UTC offset (including
+`Z`). Up to one minute ahead of the collector clock counts as age zero to allow
+for small clock corrections between replication and collection. A later or
+unparseable time, or one without a timezone, yields a `null` age and fails an
+active freshness check. The report retains the original `last_success_at` for
+diagnosis. A subsequent valid success updates the affected drive.
+
 The replication summary records the attempt's drive. A live capacity measurement
 identifies its imported pool separately in `usb_replication.usage_pool_guid`.
 A stored sample keeps the GUID of the pool it was read from

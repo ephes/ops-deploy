@@ -24,13 +24,22 @@ def load_replication_state(path: str) -> tuple[dict[str, Any], str | None]:
     return payload, None
 
 
-def _iso_epoch(value: Any) -> int | None:
+MAX_FUTURE_SKEW_SECONDS = 60
+
+
+def _success_age_hours(value: Any, now_epoch: int) -> float | None:
     if not isinstance(value, str) or not value:
         return None
     try:
-        return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp())
+        observed = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
     except ValueError:
         return None
+    if observed.tzinfo is None:
+        return None
+    age_seconds = now_epoch - observed.timestamp()
+    if age_seconds < -MAX_FUTURE_SKEW_SECONDS:
+        return None
+    return max(0.0, age_seconds) / 3600
 
 
 USB_USAGE_FIELDS = (
@@ -134,11 +143,7 @@ def build_usb_replication_health(
     capacity_warning_ok = ratio < warning_ratio if ratio is not None else None
     capacity_critical_ok = ratio < critical_ratio if ratio is not None else None
 
-    last_success_epoch = _iso_epoch(state.get("last_success_at"))
-    if last_success_epoch is None:
-        last_success_age_hours = None
-    else:
-        last_success_age_hours = max(0.0, (now_epoch - last_success_epoch) / 3600)
+    last_success_age_hours = _success_age_hours(state.get("last_success_at"), now_epoch)
 
     if protection_max_age_hours <= 0:
         protection_fresh: bool | None = None
@@ -214,12 +219,9 @@ def build_usb_rotation_health(
     for name in device_names:
         entry = known.get(name)
         last_success_at = entry.get("last_success_at") if isinstance(entry, dict) else None
-        epoch = _iso_epoch(last_success_at)
         devices[name] = {
             "last_success_at": last_success_at,
-            "last_success_age_hours": (
-                None if epoch is None else max(0.0, (now_epoch - epoch) / 3600)
-            ),
+            "last_success_age_hours": _success_age_hours(last_success_at, now_epoch),
         }
 
     oldest_device: str | None = None

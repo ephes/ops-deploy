@@ -10,6 +10,10 @@
   with 75. The endpoint keeps the lock holder's result. First-deploy state
   initialization uses the same lock.
 
+- fractal_monitoring treats USB replication success times without a timezone or
+  more than one minute ahead of the collector clock as unknown for both overall
+  protection and per-drive rotation.
+
 - chesslab, fastdeploy and work_app default to CPython 3.15.3 (from 3.14).
   `python_version` takes a release (`3.15.3`) or a minor series. The new
   `helpers.python_runtime.ensure_python` installs a missing release for the

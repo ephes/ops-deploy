@@ -111,3 +111,19 @@ def test_rotation_never_changes_the_replication_verdict() -> None:
 def test_rotation_names_are_plain_unique_words(names: tuple[str, ...]) -> None:
     with pytest.raises(ValidationError):
         BackupEndpointConfig(usb_rotation_device_names=names)
+
+
+def test_clock_rollback_requires_a_plausible_success_for_each_drive() -> None:
+    state = _state(stkt39te=1, sth2tsue=0)
+    assert _rotation(state)["fresh"] is True
+
+    now = NOW - HOUR
+    result = _rotation(state, now_epoch=now)
+    assert result["fresh"] is False
+    assert result["oldest_device"] == "sth2tsue"
+    assert result["devices"]["stkt39te"]["last_success_age_hours"] == 0
+    assert result["devices"]["sth2tsue"] == {"last_success_at": _iso(NOW), "last_success_age_hours": None}
+    assert _rotation(state, now_epoch=now, max_age_hours=0)["fresh"] is None
+
+    state["devices"]["sth2tsue"]["last_success_at"] = _iso(now)
+    assert _rotation(state, now_epoch=now)["fresh"] is True
