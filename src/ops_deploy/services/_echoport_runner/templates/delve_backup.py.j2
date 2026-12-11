@@ -434,6 +434,25 @@ def start_service() -> None:
     run_cmd(["systemctl", "start", SERVICE_NAME])
 
 
+def final_stop_service() -> None:
+    """Stop the unit with SIGINT and SIGTERM ignored, so one signal cannot skip the
+    stop that keeps unconfirmed data offline; a signal already pending when the
+    handlers change interrupts at most the first attempt."""
+    previous = {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        for attempt in (1, 2):
+            try:
+                stop_service()
+                return
+            except KeyboardInterrupt:
+                if attempt == 2:
+                    raise
+    finally:
+        for sig, handler in previous.items():
+            if handler is not None:
+                signal.signal(sig, handler)
+
+
 def wait_service_active(timeout_seconds: int = 90) -> None:
     deadline = time.time() + timeout_seconds
     while time.time() < deadline:
@@ -645,8 +664,11 @@ def restore_flow(cenv: Dict) -> int:
             staged.mkdir(mode=0o700)
             create_safety_snapshot(staged)
             # Publish only a complete snapshot, on the same encrypted mount.
-            safety_snapshot_dir = work_dir.parent / f"delve-recovery-{work_dir.name}"
-            staged.rename(safety_snapshot_dir)
+            published = work_dir.parent / f"delve-recovery-{work_dir.name}"
+            staged.rename(published)
+            # Own the path only once this run's rename succeeded: a failed rename
+            # must never clean up another run's retained snapshot of that name.
+            safety_snapshot_dir = published
             emit_step("safety_snapshot", "success", f"Safety snapshot created at {safety_snapshot_dir}")
         else:
             emit_step("safety_snapshot", "success", "Safety snapshot skipped")
@@ -741,7 +763,7 @@ def restore_flow(cenv: Dict) -> int:
         if destructive_started and not confirmed:
             if service_may_be_running:
                 try:
-                    stop_service()
+                    final_stop_service()
                 except (Exception, KeyboardInterrupt) as stop_exc:
                     print(f"Manual stop required for {SERVICE_NAME}: {stop_exc}", file=sys.stderr)
             if safety_snapshot_dir is not None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import signal
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -129,11 +130,55 @@ def test_interrupt_during_final_stop_reports_manual_recovery(
 ) -> None:
     r = delve.runner
     r.run_health_check = Mock(side_effect=KeyboardInterrupt)
-    r.stop_service = Mock(side_effect=[None, KeyboardInterrupt()])
+    r.stop_service = Mock(side_effect=[None, KeyboardInterrupt(), KeyboardInterrupt()])
     with pytest.raises(KeyboardInterrupt):
         delve.run()
+    assert r.stop_service.call_count == 3
     (saved,) = (tmp_path / "work").iterdir()
     stderr = capsys.readouterr().err
     assert "Manual stop required" in stderr
     assert str(saved) in stderr
     assert read_db(saved / "data/delve.sqlite") == "original"
+
+
+def test_final_stop_ignores_signals_and_retries_one_interrupt(
+    delve: Restore, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    r = delve.runner
+    seen: list[object] = []
+
+    def stop() -> None:
+        seen.append((signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)))
+        if len(seen) == 2:
+            raise KeyboardInterrupt  # a signal pending as the handlers changed
+
+    before = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
+    r.run_health_check = Mock(side_effect=KeyboardInterrupt)
+    r.stop_service = stop
+    with pytest.raises(KeyboardInterrupt):
+        delve.run()
+    assert seen[1:] == [(signal.SIG_IGN, signal.SIG_IGN)] * 2
+    assert (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)) == before
+    assert "Manual stop required" not in capsys.readouterr().err
+    (saved,) = (tmp_path / "work").iterdir()
+    assert read_db(saved / "data/delve.sqlite") == "original"
+
+
+def test_failed_publish_keeps_an_existing_recovery_directory(delve: Restore, tmp_path: Path) -> None:
+    r = delve.runner
+    work = tmp_path / "work"
+    run_dir: Path = work / (r._LOCKED_PREFIX + "delve_restore_reused")
+    earlier = work / f"delve-recovery-{run_dir.name}"
+    (earlier / "data").mkdir(parents=True)
+    (earlier / "data/delve.sqlite").write_text("earlier run")
+
+    def create_run_dir(prefix: str) -> Path:
+        run_dir.mkdir(mode=0o700)
+        return run_dir
+
+    r.create_run_dir = create_run_dir
+    assert delve.run() == 1
+    assert service_calls(delve) == []
+    assert (earlier / "data/delve.sqlite").read_text() == "earlier run"
+    assert read_db(Path(r.DB_PATH)) == "original"
+    assert sorted(work.iterdir()) == [earlier]
