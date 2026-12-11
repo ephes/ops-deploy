@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Minecraft Java backups (the Echoport runner and `just backup`) count
+  `save-all flush` as confirmed only when its answer ends with "Saved the
+  game". An earlier confirmation followed by a save failure now fails the
+  backup instead of archiving an unflushed world.
+
 - Homelab and Nyxmon restores accept an optional directory's `include_*` flag
   only as `true`, `True` or `TRUE` (or the matching false spellings), and read
   `metadata.yml` only in the one-line form the backups write. A spelling such

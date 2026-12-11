@@ -89,6 +89,12 @@ def test_world_copy_precedes_resume_and_publication(backup: Backup, active: bool
         ("save-off", 124, "save-off failed"),
         ("save-off", "", "save-off did not confirm"),
         ("save-all flush", "Unable to save the game", "flush did not confirm"),
+        # A late "Saved the game" from an earlier save-all before this flush's failure.
+        (
+            "save-all flush",
+            "Saved the gameUnable to save the game (is there enough disk space?)",
+            "flush did not confirm",
+        ),
         ("save-on", 124, "Auto-save unconfirmed"),
         ("save-on", "", "Auto-save unconfirmed"),
     ],

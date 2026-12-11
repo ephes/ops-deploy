@@ -34,7 +34,7 @@ caller (the playbook never set it, so the role archived its default
 ``world``) and must be the ``level-name`` of the live (and archived)
 ``server.properties``; running means the unit's state, not ``pgrep -f
 server.jar`` (which misses Forge); a failed ``save-on`` fails the run;
-``save-all flush`` must answer "Saved the game"; the role's retention (the 10
+``save-all flush`` must answer with "Saved the game" at the end; the role's retention (the 10
 newest ``*.tar.gz``, whoever wrote them) and blanket ``chmod`` of other
 archives are replaced by the recorded-snapshot retention of
 :mod:`ops_deploy.services._lifecycle.local_backup`; the rollback; the restore

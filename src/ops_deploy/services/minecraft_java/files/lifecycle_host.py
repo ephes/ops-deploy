@@ -332,7 +332,9 @@ def backup(cfg):
             say("save-off: " + rcon(cfg, password, "save-off", cfg["save_timeout"]))
             saved = rcon(cfg, password, "save-all flush", cfg["save_timeout"])
             say("save-all flush: " + saved)
-            if "saved the game" not in saved.lower():
+            # The confirmation must end the answer: "Saved the game" followed
+            # by a failure message is no confirmation.
+            if not saved.strip().lower().endswith("saved the game"):
                 raise Failure(f"save-all did not confirm completion: {saved!r}")
             time.sleep(cfg["save_wait"])
         write_archive(cfg, worlds, optional)

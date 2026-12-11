@@ -614,9 +614,19 @@ def test_running_backup_brackets_the_archive_with_save_off_flush_and_save_on(
     assert PASSWORD not in stubs.read_text()
 
 
-def test_unconfirmed_save_all_fails_without_an_archive_and_still_saves_on(tmp_path: Path, stubs: Path) -> None:
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Unable to save the game (is there enough disk space?)",
+        # The confirmation must end the answer, not merely appear in it.
+        "Saved the game\nUnable to save the game (is there enough disk space?)",
+    ],
+)
+def test_unconfirmed_save_all_fails_without_an_archive_and_still_saves_on(
+    tmp_path: Path, stubs: Path, answer: str
+) -> None:
     unit(tmp_path, "active")
-    rcon = FakeRcon(answers={"save-all flush": "Unable to save the game (is there enough disk space?)"})
+    rcon = FakeRcon(answers={"save-all flush": answer})
     try:
         cfg = backup_cfg(tmp_path, server_tree(tmp_path, "one"), rcon_port=rcon.port)
         module = host()
