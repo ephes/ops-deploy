@@ -206,20 +206,31 @@ rollback() {
     fi
     rollback_status=incomplete
     local failures=0
-    local spec name dest path saved reload=0 unit
-    local units=()
+    local spec name dest path saved reload=0 unit held
+    local units=() service_held=0 matter_held=0 otbr_held=0
     if [ "$otbr_available" = 1 ]; then units+=("$OTBR_SERVICE"); fi
     if [ "$matter_available" = 1 ]; then units+=("$MATTER_SERVICE"); fi
     if [ "$service_available" = 1 ]; then units+=("$SERVICE"); fi
 
     # A restore can introduce a unit that also needs stopping before recovery.
+    # A unit that refused to stop may still write its state: leave that state
+    # alone (reported below) and carry on with the independent steps.
     if [ "$service_available" = 1 ] || [ -e "$UNIT_PATH" ]; then
-        systemctl stop "$SERVICE" || rollback_failed "stop $SERVICE"
+        systemctl stop "$SERVICE" || { rollback_failed "stop $SERVICE"; service_held=1; }
     fi
-    if [ "$matter_available" = 1 ]; then systemctl stop "$MATTER_SERVICE" || rollback_failed "stop $MATTER_SERVICE"; fi
-    if [ "$otbr_available" = 1 ]; then systemctl stop "$OTBR_SERVICE" || rollback_failed "stop $OTBR_SERVICE"; fi
-    if [ -d "$safety" ]; then
-        ensure_dir "$OWNER" "$GROUP" 0750 "$SITE" && rsync -a --delete "$safety/" "$SITE/" || rollback_failed "restore $SITE"
+    if [ "$matter_available" = 1 ]; then
+        systemctl stop "$MATTER_SERVICE" || { rollback_failed "stop $MATTER_SERVICE"; matter_held=1; }
+    fi
+    if [ "$otbr_available" = 1 ]; then
+        systemctl stop "$OTBR_SERVICE" || { rollback_failed "stop $OTBR_SERVICE"; otbr_held=1; }
+    fi
+    # --checksum: a file the restore or a writer changed can keep its size and
+    # mtime, which rsync's quick check would take for unchanged.
+    if [ "$service_held" = 1 ] || [ "$matter_held" = 1 ]; then
+        # The Matter server's storage defaults to a directory inside the site.
+        rollback_failed "restore $SITE skipped while a service using it may still run"
+    elif [ -d "$safety" ]; then
+        ensure_dir "$OWNER" "$GROUP" 0750 "$SITE" && rsync -a --checksum --delete "$safety/" "$SITE/" || rollback_failed "restore $SITE"
         if [ "$FIX_OWNERSHIP" = 1 ]; then chown_tree "$OWNER" "$GROUP" "$SITE" || rollback_failed "ownership of $SITE"; fi
     elif [ -e "$SITE" ]; then
         rollback_failed "inspect newly created $SITE (no prior site snapshot)"
@@ -230,8 +241,15 @@ rollback() {
     done
     for spec in "${EXTRAS[@]}"; do
         IFS=: read -r name dest _ <<<"$spec"
-        if [ -d "$safety_extra/dirs/$name" ]; then
-            rsync -a --delete "$safety_extra/dirs/$name/" "$dest/" || rollback_failed "restore $dest"
+        case $name in
+            thread) held=$otbr_held ;;
+            matter-*) held=$matter_held ;;
+            *) held=0 ;;
+        esac
+        if [ "$held" = 1 ]; then
+            rollback_failed "restore $dest skipped while its service may still run"
+        elif [ -d "$safety_extra/dirs/$name" ]; then
+            rsync -a --checksum --delete "$safety_extra/dirs/$name/" "$dest/" || rollback_failed "restore $dest"
         elif [ -e "$safety_extra/absent/$name" ]; then
             rm -rf -- "$dest" || rollback_failed "remove $dest"
         else

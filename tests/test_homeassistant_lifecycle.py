@@ -212,12 +212,20 @@ systemctl() {
     case $1 in
         is-active) printf '%s\n' "$ACTIVE"; [ "$ACTIVE" = active ] ;;
         start) [ "$2" != "${FAIL_ROLLBACK_START:-}" ] || ! grep -q "^curl " "$LOG" ;;
-        stop) [ -z "${SYSTEMCTL_STOP_FAILS:-}" ] ;;
+        stop)
+            [ -z "${SYSTEMCTL_STOP_FAILS:-}" ] || return 1
+            [ "$2" != "${FAIL_ROLLBACK_STOP:-}" ] || ! grep -q "^curl " "$LOG" ;;
         show) printf '%s\n' "${LOAD_STATE:-not-found}" ;;
         *) return 0 ;;
     esac
 }
-curl() { printf 'curl %s\n' "$*" >>"$LOG"; printf %s "${HTTP_STATUS:-200}"; }
+curl() {
+    printf 'curl %s\n' "$*" >>"$LOG"
+    # What the restore installed, and a same-size write that keeps the old mtime.
+    [ -z "${INSTALLED:-}" ] || cp "$INSTALLED" "$LOG.installed"
+    [ -z "${TAMPER:-}" ] || { printf 'name: TAMPERED\n' >"$TAMPER"; touch -r "$TAMPER_REF" "$TAMPER"; }
+    printf %s "${HTTP_STATUS:-200}"
+}
 getent() { return 0; }
 groupadd() { printf 'groupadd %s\n' "$*" >>"$LOG"; }
 useradd() { printf 'useradd %s\n' "$*" >>"$LOG"; }
@@ -448,11 +456,12 @@ def test_restore_script_reads_an_archive_whose_metadata_the_role_wrote(tmp_path:
     assert done.returncode == 0, done.stderr
 
 
-@pytest.mark.parametrize("failure", ["route", "otbr-agent", "none"])
+@pytest.mark.parametrize("failure", ["route", "otbr-agent", "none", "tampered"])
 def test_rollback_cleanup_requires_every_step(tmp_path: Path, failure: str) -> None:
     p = tree(tmp_path)
     snapshot = tmp_path / "snapshot"
-    make_site(snapshot, "archived")
+    # A different size than "original", so the restore's rsync installs it.
+    make_site(snapshot, "archived-from-backup")
     (snapshot / "metadata.yml").write_text("timestamp: backup\nhost: macmini\nconfig_path: config\ndata_path: data\n")
     (snapshot / "homeassistant.service").write_text("[Service]\n# archived\n")
     (snapshot / "homeassistant.traefik.yml").write_text("http: {routers: {}}\n")
@@ -477,10 +486,20 @@ def test_rollback_cleanup_requires_every_step(tmp_path: Path, failure: str) -> N
         HTTP_STATUS="503",
         LOCK_ROLLBACK_ROUTE="1" if failure == "route" else "",
         FAIL_ROLLBACK_START=failure if failure == "otbr-agent" else "",
+        INSTALLED=str(p["site"] / "config" / "configuration.yaml"),
+        **(
+            {
+                "TAMPER": str(p["site"] / "config" / "configuration.yaml"),
+                "TAMPER_REF": str(tmp_path / f"site.pre-restore-{LATER}" / "config" / "configuration.yaml"),
+            }
+            if failure == "tampered"
+            else {}
+        ),
     )
 
     assert done.returncode == 1
     assert "answered 503" in done.stderr
+    assert (tmp_path / "calls.log.installed").read_text() == "name: archived-from-backup\n"
     assert (p["site"] / "config" / "configuration.yaml").read_text() == "name: original\n"
     assert calls(tmp_path)[-4:] == [
         "systemctl start matter-server",
@@ -490,7 +509,7 @@ def test_rollback_cleanup_requires_every_step(tmp_path: Path, failure: str) -> N
     ]
     route = p["etc"] / "homeassistant.yml"
     assert route.read_text() == ("http: {routers: {}}\n" if failure == "route" else "http: {}\n")
-    if failure == "none":
+    if failure in ("none", "tampered"):
         assert "rollback: complete." in done.stdout
         assert not list(tmp_path.glob("site.pre-restore-*"))
     else:
@@ -500,6 +519,45 @@ def test_rollback_cleanup_requires_every_step(tmp_path: Path, failure: str) -> N
         safety = tmp_path / f"site.pre-restore-{LATER}"
         assert (safety / "config" / "configuration.yaml").read_text() == "name: original\n"
         assert (tmp_path / f"{safety.name}.extra" / "system" / route.name).read_text() == "http: {}\n"
+
+
+def test_rollback_leaves_the_state_of_a_unit_that_refused_to_stop(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    snapshot = tmp_path / "snapshot"
+    make_site(snapshot, "archived-from-backup")
+    (snapshot / "metadata.yml").write_text("timestamp: backup\nhost: macmini\nconfig_path: config\ndata_path: data\n")
+    p["backups"].mkdir()
+    with tarfile.open(p["backups"] / "snapshot.tar.gz", "w:gz") as archive:
+        archive.add(snapshot, arcname="snapshot")
+
+    done = run_script(
+        restore_command(
+            p,
+            archive="snapshot.tar.gz",
+            validate_checksums=False,
+            cleanup_after_rollback=True,
+            verify_http=True,
+            health_forwarded_for="",
+            health_retries=0,
+        ),
+        "restore.sh",
+        tmp_path,
+        LOAD_STATE="loaded",
+        HTTP_STATUS="503",
+        FAIL_ROLLBACK_STOP="homeassistant",
+    )
+
+    assert done.returncode == 1
+    assert "Rollback incomplete: stop homeassistant" in done.stderr
+    assert f"Rollback incomplete: restore {p['site']} skipped" in done.stderr
+    assert "rollback: incomplete." in done.stdout
+    # The running writer's files stay as the restore left them; the snapshot stays.
+    assert (p["site"] / "config" / "configuration.yaml").read_text() == "name: archived-from-backup\n"
+    safety = tmp_path / f"site.pre-restore-{LATER}"
+    assert (safety / "config" / "configuration.yaml").read_text() == "name: original\n"
+    assert (tmp_path / f"{safety.name}.extra").is_dir()
+    # The independent steps still ran.
+    assert "systemctl start homeassistant" in calls(tmp_path)
 
 
 @needs_gnu

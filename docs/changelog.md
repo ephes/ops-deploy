@@ -9,7 +9,9 @@
   resolved site directory.
 
 - Home Assistant restore reports incomplete rollback steps and keeps both safety
-  snapshots for manual recovery, even when rollback cleanup is enabled.
+  snapshots for manual recovery, even when rollback cleanup is enabled. The
+  rollback leaves the state of a unit that refuses to stop untouched and compares
+  file contents, so a same-size file with an unchanged mtime is restored too.
 
 - qBittorrent preferences retain their configured scalar types, including
   integer 0 and 1. Probe and apply now flag unexpected types. Only

@@ -1213,6 +1213,10 @@ Deliberate differences from the roles:
   what did not exist before), works without the unit, and starts the Thread and
   Matter services the restore stopped as well as Home Assistant. If a rollback step
   fails, recovery continues and the output identifies the path or service to repair.
+  A unit that refuses to stop keeps its state as the restore left it: the site
+  (Home Assistant or the Matter server) or its Thread/Matter directory is not
+  rolled back while it may still be written. The rollback compares file contents
+  (`rsync --checksum`), so a changed file with the old size and mtime is put back too.
   Both safety snapshot paths are printed and retained. With `cleanup_after_rollback`
   enabled they are removed only after file recovery and confirmation that each
   required unit is active.
@@ -1232,7 +1236,9 @@ Deliberate differences from the roles:
 Tests check the planned settings with the fake connector and run both scripts end
 to end in a temporary tree (GNU tools, as on the Linux targets): backup contents
 and archive layout, restore and service order, a role-written archive, rollback
-after a failed start, dry run, host mismatch and a bad checksum. No real Home
+after a failed health check (with a locked route, a failed auxiliary start, a unit
+that refuses to stop and a same-size changed file), dry run, host mismatch and a
+bad checksum. No real Home
 Assistant backup or restore has run with this code.
 
 ## Protected lazy controller-template callbacks
