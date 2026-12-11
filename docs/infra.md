@@ -702,7 +702,8 @@ original `Persistent=true` behavior, so normal scheduling or a missed scheduled
 job can run independently of deployment.
 
 With `abort_partial_receive` enabled, Syncoid and USB jobs need an executable
-cleanup helper at the configured path. It reads the receive-resume tokens of
+cleanup helper at the configured path; both the Syncoid and the USB
+replication deploy install it. It reads the receive-resume tokens of
 the target and, for recursive jobs, all descendant filesystems and volumes
 before aborting any pending receive. An explicitly absent target permits an
 initial replication. An incomplete inventory or a failed abort stops the job

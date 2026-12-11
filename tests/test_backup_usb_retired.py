@@ -463,3 +463,23 @@ def test_partial_receive_preflight(
         lines = log.read_text().splitlines()
     assert (rc == 0) == success, lines
     assert [line.removeprefix("zfs receive -A ") for line in lines if line.startswith("zfs receive -A ")] == aborted
+
+
+@pytest.mark.parametrize("cleanup", [True, False])
+def test_usb_deploy_installs_the_partial_receive_helper_its_jobs_call(cleanup: bool) -> None:
+    from ops_deploy.infra.backup import deploy_usb_replication
+    from ops_deploy.testing import run_deploy_fake
+    from tests import fakehost
+
+    job = SyncoidJob(source="tank/photos", target="vault/photos", abort_partial_receive=cleanup)
+    cfg = UsbReplicationConfig(
+        pool="vault", device="/dev/test", jobs=(job,), key_manage=False, abort_partial_receive_script_path="/opt/abort"
+    )
+    run = run_deploy_fake(deploy_usb_replication, cfg, responses=fakehost.UBUNTU)
+    assert run.succeeded, str(run.error)
+    uploads = dict(run.uploads)
+    if cleanup:
+        assert uploads["/opt/abort"].decode() == render(cfg, "zfs-syncoid-abort-partial-receive.sh")
+        assert b'fail "Failed to abort partial receive' in uploads["/opt/abort"]
+    else:
+        assert "/opt/abort" not in uploads

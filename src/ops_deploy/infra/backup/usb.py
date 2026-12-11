@@ -36,5 +36,9 @@ def deploy_usb_replication(cfg: UsbReplicationConfig, key: SecretStr | None = No
         resource(cfg, "zfs-usb-alert.sh", cfg.alert_script_path)
     if cfg.spindown_enabled:
         resource(cfg, "zfs-usb-spindown.sh", cfg.spindown_script_path)
+    if any(job.abort_partial_receive for job in cfg.jobs):
+        # The USB run calls this helper unconditionally and relies on its
+        # failure status, so a USB-only host needs the current version too.
+        resource(cfg, "zfs-syncoid-abort-partial-receive.sh", cfg.abort_partial_receive_script_path)
     resource(cfg, "zfs-usb-replication.sh", "/usr/local/bin/zfs-usb-replication.sh")
     timer(cfg, "zfs-usb")
