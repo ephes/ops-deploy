@@ -746,7 +746,9 @@ def test_remove_directory_after_its_only_owned_dropin() -> None:
     assert commands.index(f"rm -rf {directory}/sqlite-privacy.conf") < commands.index(f"rmdir -- {directory}")
 
 
-@pytest.mark.parametrize("flag_value", ["false", "true", "", "true\ninclude_cache: false"])
+@pytest.mark.parametrize(
+    "flag_value", ["false", "true", "", "true\ninclude_cache: false", "true\ninclude_cache : false"]
+)
 def test_restore_optional_cache(tmp_path: Path, flag_value: str) -> None:
     archive = make_archive(tmp_path / "backups", "valid")
     payload = archive.parent / "snapshot"

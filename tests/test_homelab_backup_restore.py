@@ -771,7 +771,9 @@ def test_restore_staging_must_lie_apart_from_relocated_data() -> None:
 
 
 @needs_rsync
-@pytest.mark.parametrize("flag_value", ["False", "True", "", "True\ninclude_media: False"])
+@pytest.mark.parametrize(
+    "flag_value", ["False", "True", "", "True\ninclude_media: False", "True\ninclude_media : False"]
+)
 def test_restore_optional_media(tmp_path: Path, flag_value: str) -> None:
     p = tree(tmp_path)
     archive = minimal_archive(p)
@@ -821,4 +823,45 @@ def test_restore_refuses_media_inside_skipped_cache(tmp_path: Path) -> None:
     assert done.returncode != 0
     assert "overlaps skipped directory" in done.stderr
     assert (media / "live").exists()
+    assert calls(tmp_path) == []
+
+
+@needs_rsync
+def test_restore_creates_a_missing_skipped_directory(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    archive = minimal_archive(p)
+    payload = archive.parent / "manual"
+    (payload / "media").mkdir()
+    with (payload / "metadata.yml").open("a") as metadata:
+        metadata.write("include_media: False\n")
+    repack(payload)
+    dest = tmp_path / "absent-media"
+    done = run_restore(
+        restore_command(p, media_root=str(dest), archive=archive.name, create_safe_snapshot=False), tmp_path
+    )
+    assert done.returncode == 0, done.stderr
+    assert "media: skipped (excluded)" in done.stdout
+    assert dest.is_dir()
+    assert list(dest.iterdir()) == []
+
+
+def test_restore_refuses_media_reached_through_a_skipped_cache_link(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    archive = minimal_archive(p)
+    payload = archive.parent / "manual"
+    (payload / "media").mkdir()
+    with (payload / "metadata.yml").open("a") as metadata:
+        metadata.write("include_media: True\n")
+    repack(payload)
+    outside = tmp_path / "outside-cache"
+    outside.mkdir()
+    media = tmp_path / "media"
+    media.mkdir()
+    (media / "cache").symlink_to(outside)
+    done = run_restore(
+        restore_command(p, media_root=str(media), cache_dir=str(media / "cache"), archive=archive.name), tmp_path
+    )
+    assert done.returncode != 0
+    assert "overlaps skipped directory" in done.stderr
+    assert (media / "cache").is_symlink()
     assert calls(tmp_path) == []

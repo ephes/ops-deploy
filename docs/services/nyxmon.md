@@ -250,7 +250,9 @@ symlinks or descending into snapshot directories.
    Media is unconditional. Static, cache and logs require exactly one true
    `include_*` flag and a real archive directory. An included empty directory
    clears its destination. Missing directories and false, missing, duplicate
-   or unrecognized flags skip the optional tree and its ownership repair.
+   or unrecognized flags skip the optional tree and its ownership repair; a
+   skipped destination that does not exist is created empty for the units'
+   `ReadWritePaths`, an existing one is left as it is.
    To recover skipped legacy content, extract it separately and reconcile it
    by hand. New backups omit included source directories that were absent.
 3. With `dry_run`, stop here. Otherwise take the host-wide restore lock

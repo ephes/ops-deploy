@@ -7,7 +7,8 @@
 
 - Homelab and Nyxmon restores report and skip excluded or ambiguous archive
   directories, preserving live files, modes and ownership. An explicitly
-  included empty directory still follows the configured deletion policy.
+  included empty directory still follows the configured deletion policy. A
+  missing skipped directory is created empty so the units still start.
 
 - Restore uploads check the whole backup directory for supported, non-hidden
   archives. A name collision stops publication and preserves the existing file.

@@ -203,6 +203,7 @@ for spec in ${planned_dirs[@]+"${planned_dirs[@]}"}; do
         ensure_dir "$USER_NAME" "$GROUP_NAME" "$mode" "$dest"
     fi
 done
+ensure_missing_dirs "$USER_NAME" "$GROUP_NAME" 0755 "media:$MEDIA_MODE"
 
 if has "$database"; then
     install_sqlite_database "$USER_NAME" "$GROUP_NAME" 0644 "$payload/$database" "$DB"

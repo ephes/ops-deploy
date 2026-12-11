@@ -170,6 +170,7 @@ restore() {
         ensure_dir "$OWNER" "$GROUP" 0755 "$dest"
         if [ "$FIX_OWNERSHIP" = 1 ]; then chown_tree "$OWNER" "$GROUP" "$dest"; fi
     done
+    ensure_missing_dirs "$OWNER" "$GROUP" 0755
     for spec in "${CONFIGS[@]}"; do
         IFS=: read -r mode name dest <<<"$spec"
         if [ -e "$content/config/$name" ]; then
