@@ -23,6 +23,9 @@
   and cleans up its own files. Concurrent ACME publications in the same
   destination directory report a busy lock and can be retried.
 
+- Syncoid and USB replication now stop when configured partial-receive cleanup
+  cannot inspect the target, abort a pending receive, or run its helper.
+
 - DDNS compares A and AAAA records by address at the provider, on read-back
   and at each authoritative nameserver. Equivalent IPv6 spellings no longer
   trigger updates or public mismatch alerts.

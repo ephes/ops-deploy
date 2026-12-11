@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -11,7 +12,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from ops_deploy.infra.backup import SnapshotRetention, SyncoidJob, UsbReplicationConfig
+from ops_deploy.infra.backup import SnapshotRetention, SyncoidConfig, SyncoidJob, UsbReplicationConfig
 from ops_deploy.infra.backup.render import render
 from tests import stubs
 
@@ -173,8 +174,31 @@ case "$*" in
   *) ;;
 esac
 """
-ZFS = """#!/bin/sh
+ZFS = r"""#!/bin/sh
 echo "zfs $*" >> "$FAKE_LOG"
+case "$*" in
+  "list -r -H -t filesystem,volume -o name,receive_resume_token vault/photos" | \
+  "list -d 0 -H -t filesystem,volume -o name,receive_resume_token vault/photos")
+    root=vault/photos
+    case "$FAKE_RECEIVE" in
+      absent) echo "cannot open '$root': dataset does not exist" >&2; exit 1 ;;
+      unreadable) exit 2 ;;
+      root-missing) printf '%s\t-\n' "$root/sub"; exit 0 ;;
+    esac
+    token=-
+    [ "$FAKE_RECEIVE" = clean ] || token=1-abc
+    printf '%s\t%s\n' "$root" "$token"
+    [ "$2" = -r ] || exit 0
+    case "$FAKE_RECEIVE" in
+      partial) exit 1 ;;
+      noisy) echo "iteration failed" >&2 ;;
+      malformed) printf '%s\t\n' "$root/sub"; exit 0 ;;
+    esac
+    printf '%s\t%s\n' "$root/sub" "$token"
+    printf '%s\t-\n' "$root/clean"
+    exit 0 ;;
+  "receive -A "*) [ "$FAKE_RECEIVE" != abort-error ]; exit $? ;;
+esac
 case "$1 $2 $3 $4 $5" in
   "list -H -o name "*)
     for name in $FAKE_EXISTING; do
@@ -204,7 +228,9 @@ echo "state $*" >> "$FAKE_LOG"
 """
 
 
-def run_script(tmp_path: Path, existing: str, *, force_export: bool = False, **env: str) -> tuple[int, list[str]]:
+def run_script(
+    tmp_path: Path, existing: str, *, force_export: bool = False, cleanup_job: SyncoidJob | None = None, **env: str
+) -> tuple[int, list[str]]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name, content in (("zpool", ZPOOL), ("zfs", ZFS), ("syncoid", SYNCOID), ("logger", LOGGER)):
@@ -215,6 +241,9 @@ def run_script(tmp_path: Path, existing: str, *, force_export: bool = False, **e
     device = tmp_path / "usb-owned"
     device.write_text("")
     cfg = config(
+        jobs=(cleanup_job,) if cleanup_job else JOBS,
+        retired_targets=() if cleanup_job else (RETIRED,),
+        abort_partial_receive_script_path=str(tmp_path / "abort"),
         device=str(device),
         force_export=force_export,
         syncoid_path=str(bin_dir / "syncoid"),
@@ -386,3 +415,51 @@ def test_failed_import_that_made_the_pool_visible_still_exports(tmp_path: Path) 
     assert "zpool export vault" in log
     assert not any(line.startswith("syncoid ") for line in log)
     assert any("--result failed --exit-code 17" in line for line in log)
+
+
+@pytest.mark.parametrize("caller", ["unit", pytest.param("usb", marks=needs_bash4)])
+@pytest.mark.parametrize(
+    ("scenario", "recursive", "success", "aborted"),
+    [
+        ("clean", True, True, []),
+        ("absent", True, True, []),
+        ("pending", True, True, ["vault/photos", "vault/photos/sub"]),
+        ("pending", False, True, ["vault/photos"]),
+        ("partial", True, False, []),
+        ("noisy", True, False, []),
+        ("malformed", True, False, []),
+        ("root-missing", True, False, []),
+        ("unreadable", False, False, []),
+        ("abort-error", True, False, ["vault/photos"]),
+        ("missing-helper", True, False, []),
+    ],
+)
+def test_partial_receive_preflight(
+    tmp_path: Path, caller: str, scenario: str, recursive: bool, success: bool, aborted: list[str]
+) -> None:
+    job = SyncoidJob(source="tank/photos", target="vault/photos", recursive=recursive, abort_partial_receive=True)
+    helper = tmp_path / "abort"
+    cfg = SyncoidConfig(jobs=(job,), abort_partial_receive_script_path=str(helper))
+    if scenario != "missing-helper":
+        stubs.install(helper, render(cfg, "zfs-syncoid-abort-partial-receive.sh"))
+    if caller == "usb":
+        rc, lines = run_script(tmp_path, "", cleanup_job=job, FAKE_RECEIVE=scenario)
+        assert any(line.startswith("syncoid ") for line in lines) == success
+        assert any(f"--result {'success' if success else 'failed'} " in line for line in lines)
+    else:
+        unit = render(cfg, "zfs-syncoid-replication.service")
+        (pre,) = [line.removeprefix("ExecStartPre=") for line in unit.splitlines() if line.startswith("ExecStartPre=")]
+        assert shlex.split(pre) == [str(helper), job.target, str(recursive).lower()]
+        stubs.install(tmp_path / "zfs", ZFS)
+        stubs.install(tmp_path / "logger", LOGGER)
+        log = tmp_path / "log"
+        log.touch()
+        env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "FAKE_LOG": str(log), "FAKE_RECEIVE": scenario}
+        if scenario == "missing-helper":
+            with pytest.raises(FileNotFoundError):
+                subprocess.run(shlex.split(pre), env=env, timeout=10)
+            return
+        rc = subprocess.run(shlex.split(pre), env=env, timeout=10).returncode
+        lines = log.read_text().splitlines()
+    assert (rc == 0) == success, lines
+    assert [line.removeprefix("zfs receive -A ") for line in lines if line.startswith("zfs receive -A ")] == aborted

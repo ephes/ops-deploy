@@ -1,43 +1,52 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Abort any partial ZFS receive on a target dataset (and optionally its descendants).
-# Usage: zfs-syncoid-abort-partial-receive.sh <target_dataset> [recursive]
-#
-# Exit 0 always — partial receives that are aborted are logged, datasets
-# without a pending receive are silently skipped.
 
+target="${1:?Usage: $0 <target_dataset> [recursive]}"
+case "${2:-false}" in
+  true) depth=(-r) ;;
+  false) depth=(-d 0) ;;
+  *) echo "Invalid recursive flag" >&2; exit 1 ;;
+esac
 log_tag="zfs-syncoid-abort-partial"
-target="${1:-}"
-recursive="${2:-false}"
 
-if [[ -z "${target}" ]]; then
-  logger -t "${log_tag}" "Usage: ${0} <target_dataset> [recursive]"
+fail() {
+  logger -t "${log_tag}" "$*"
   exit 1
-fi
-
-abort_if_pending() {
-  local ds="${1}"
-  # zfs get -H -o value receive_resume_token returns "-" when there is no
-  # pending receive, and a base64 token string when there is one.
-  local token
-  token="$(zfs get -H -o value receive_resume_token "${ds}" 2>/dev/null || echo "-")"
-  if [[ "${token}" != "-" && -n "${token}" ]]; then
-    logger -t "${log_tag}" "Aborting partial receive on ${ds}"
-    local abort_output abort_rc
-    abort_output="$(zfs receive -A "${ds}" 2>&1)" && abort_rc=0 || abort_rc=$?
-    if [[ ${abort_rc} -eq 0 ]]; then
-      logger -t "${log_tag}" "Successfully aborted partial receive on ${ds}"
-    else
-      logger -t "${log_tag}" "WARNING: zfs receive -A on ${ds} exited ${abort_rc}: ${abort_output}"
-    fi
-  fi
 }
 
-if [[ "${recursive}" == "true" ]]; then
-  # Process the target and all descendants
-  while IFS= read -r ds; do
-    abort_if_pending "${ds}"
-  done < <(zfs list -r -H -o name "${target}" 2>/dev/null || echo "${target}")
-else
-  abort_if_pending "${target}"
+# ZFS may return partial rows and an iteration diagnostic even on exit 0.
+err=$(mktemp)
+trap 'rm -f "${err}"' EXIT
+status=0
+rows=$(LC_ALL=C zfs list "${depth[@]}" -H -t filesystem,volume -o name,receive_resume_token "${target}" 2>"${err}") || status=$?
+if (( status != 0 )) && [[ -z "${rows}" && "$(<"${err}")" == "cannot open '${target}': dataset does not exist" ]]; then
+  exit 0  # Initial replication.
 fi
+if (( status != 0 )) || [[ -s "${err}" ]]; then
+  fail "Cannot inspect partial receives on ${target}: $(<"${err}")"
+fi
+
+pending=()
+found_target=false
+while IFS= read -r row; do
+  ds=${row%%$'\t'*}
+  token=${row#*$'\t'}
+  if [[ "${row}" != *$'\t'* || -z "${token}" || "${token}" == *[[:space:]]* ]]; then
+    fail "Unreadable receive_resume_token inventory for ${target}"
+  fi
+  if [[ "${ds}" == "${target}" ]]; then
+    found_target=true
+  elif [[ "${2:-false}" != true || "${ds}" != "${target}/"* ]]; then
+    fail "Unexpected dataset in inventory for ${target}"
+  fi
+  if [[ "${token}" != "-" ]]; then
+    pending+=("${ds}")
+  fi
+done <<< "${rows}"
+[[ "${found_target}" == true ]] || fail "Target ${target} missing from its inventory"
+
+for ((i=0; i<${#pending[@]}; i++)); do
+  ds=${pending[i]}
+  logger -t "${log_tag}" "Aborting partial receive on ${ds}"
+  zfs receive -A "${ds}" || fail "Failed to abort partial receive on ${ds}"
+done

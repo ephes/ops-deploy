@@ -701,6 +701,14 @@ mail staging, snapshot pruning, attestation or spindown. Timers retain their
 original `Persistent=true` behavior, so normal scheduling or a missed scheduled
 job can run independently of deployment.
 
+With `abort_partial_receive` enabled, Syncoid and USB jobs need an executable
+cleanup helper at the configured path. It reads the receive-resume tokens of
+the target and, for recursive jobs, all descendant filesystems and volumes
+before aborting any pending receive. An explicitly absent target permits an
+initial replication. An incomplete inventory or a failed abort stops the job
+before Syncoid starts. Check the service journal and the target's ZFS state
+before retrying. Earlier successful aborts remain effective.
+
 For Syncoid jobs with conflict pruning enabled, the pre-start helper lists the
 target and then the source snapshots and their GUIDs for each dataset pair.
 It relies on the unit's own Syncoid run being the only writer to the target,
