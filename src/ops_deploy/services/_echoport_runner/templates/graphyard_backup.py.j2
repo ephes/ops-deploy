@@ -933,6 +933,20 @@ def restore_flow(cenv: Dict[str, str]) -> int:
     pending: list[str] = []
     preserve_snapshot = False
 
+    def handle_interrupt() -> None:
+        # Before the first write (or once a rollback restored every component)
+        # the data is the original: bring stopped units back. Otherwise the
+        # units go down (the forward pass or the rollback may have started them
+        # on unvalidated data) and the snapshot stays (finally).
+        if not pending:
+            best_effort_start_services(stops_attempted)
+        else:
+            for unit in (AGENT_SERVICE, WEB_SERVICE):
+                try:
+                    stop_service(unit)
+                except Exception:  # noqa: BLE001
+                    pass
+
     try:
         emit_step("init", "running", "Validating Graphyard restore configuration")
         validate_config_paths("restore")
@@ -1037,17 +1051,7 @@ def restore_flow(cenv: Dict[str, str]) -> int:
         preserve_snapshot = False
         return 0
     except KeyboardInterrupt:
-        # Before the first write nothing changed: bring stopped units back.
-        # After it, the units go down (the forward pass may have started them
-        # on unvalidated data) and the snapshot stays (finally).
-        if not pending:
-            best_effort_start_services(stops_attempted)
-        else:
-            for unit in (AGENT_SERVICE, WEB_SERVICE):
-                try:
-                    stop_service(unit)
-                except Exception:  # noqa: BLE001
-                    pass
+        handle_interrupt()
         raise
     except Exception as exc:  # noqa: BLE001
         message = safe_error(exc)
@@ -1081,6 +1085,10 @@ def restore_flow(cenv: Dict[str, str]) -> int:
                 preserve_snapshot = False
                 emit_step("rollback", "success", "Rollback completed")
                 message += " (rollback executed)"
+            except KeyboardInterrupt:
+                # The sibling handler above does not cover this except block.
+                handle_interrupt()
+                raise
             except Exception as rollback_exc:  # noqa: BLE001
                 detail = safe_error(rollback_exc)
                 emit_step("rollback", "failure", detail)

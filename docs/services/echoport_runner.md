@@ -170,14 +170,17 @@ A live production drill requires separate authorization.
 
 `fastdeploy_backup.py.j2` serves `fastdeploy-backup` and
 `weeknotes-home-backup`. The runner stops the configured writers and checks
-each unit's `ActiveState` before taking the safety snapshot, and again after
-it: a writer that left `inactive` meanwhile (started, or failed after running)
+each unit's `ActiveState` and `InactiveExitTimestampMonotonic` before taking
+the safety snapshot, and again after it: a writer that left `inactive`
+meanwhile (started, or failed after running) or started and stopped again
 stops the restore before any data changes. The snapshot must contain
 the services and runner directories, environment file and a nonempty PostgreSQL
 dump. A stop or snapshot failure before data changes brings previously active
 writers back. Rollback checks the stop and snapshot again before copying files.
 It restarts previously active writers only after files, ownership and database
-have been restored.
+have been restored. An interrupt (Ctrl-C, SIGINT) before the first data change
+starts the previously active writers again; after it, the runner stops all
+writers, also those it had already started on the restored data.
 
 On failure, the Echoport result includes the original error, rollback progress
 for files and database, and the last known state of each writer (with automatic

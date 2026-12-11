@@ -208,3 +208,36 @@ def test_interrupt_after_a_write_leaves_the_units_down(tmp_path: Path) -> None:
     assert not run.active
     (recovery,) = tmp_path.glob("graphyard-recovery-*")
     assert (recovery / "influx").read_text() == "influx"
+
+
+@pytest.mark.parametrize("phase", ["data", "services"])
+def test_interrupt_during_the_rollback_keeps_the_interrupt_handling(tmp_path: Path, phase: str) -> None:
+    run = Restore(tmp_path)
+    initial = run.active.copy()
+    web = run.runner.WEB_SERVICE
+
+    def rollback_influx(path: Path, label: str) -> None:
+        run.writes.append(("influx", label))
+        if label == "rollback" and phase == "data":
+            run.runner.start_service(web)  # a unit came up meanwhile
+            raise KeyboardInterrupt
+
+    def start_web() -> None:
+        run.runner.start_service(web)
+        if run.runner.start_graphyard_web.call_count == 2 and phase == "services":
+            raise KeyboardInterrupt
+        if run.runner.start_graphyard_web.call_count == 1:
+            raise RuntimeError("web start failed")
+
+    run.runner.run_influx_restore = rollback_influx
+    run.runner.start_graphyard_web = Mock(side_effect=start_web)
+    with pytest.raises(KeyboardInterrupt):
+        run.runner.restore_flow({"ECHOPORT_KEY": "key", "ECHOPORT_CHECKSUM": "sum"})
+    if phase == "data":
+        # Part of the data is still the restored archive: units stay down.
+        assert not run.active
+    else:
+        # Every component is back to the original: the original units run again.
+        assert run.active == initial
+    (recovery,) = tmp_path.glob("graphyard-recovery-*")
+    assert (recovery / "influx").read_text() == "influx"

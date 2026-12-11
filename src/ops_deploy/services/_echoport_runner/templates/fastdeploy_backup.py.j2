@@ -758,13 +758,39 @@ def create_recovery_dir() -> Path:
     return recovery
 
 
-def require_writers_still_stopped(states: dict[str, str]) -> None:
-    """After the snapshot: any state but inactive (also a new failure) means a
+def writer_activity(service: str) -> tuple[str, str]:
+    """ActiveState and the last time the unit left inactive, read in one
+    query: a unit that started and stopped again between two readings
+    differs in the latter."""
+    output = run_cmd(
+        ["systemctl", "show", "--property=ActiveState", "--property=InactiveExitTimestampMonotonic", service]
+    ).stdout
+    values = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+    return values.get("ActiveState", ""), values.get("InactiveExitTimestampMonotonic", "")
+
+
+def stopped_writer_baseline(states: dict[str, str]) -> dict[str, tuple[str, str]]:
+    """The confirmed stopped state each writer must still have after the snapshot."""
+    baseline = {}
+    for service in WRITER_SERVICES:
+        baseline[service] = writer_activity(service)
+        states[service] = baseline[service][0]
+        if states[service] != "inactive":
+            raise RuntimeError(f"{service}: expected inactive, got {states[service]!r}")
+    return baseline
+
+
+def require_writers_still_stopped(states: dict[str, str], baseline: dict[str, tuple[str, str]]) -> None:
+    """After the snapshot: any state but inactive (also a new failure), or a
+    start since the baseline (a writer that ran and stopped again), means a
     writer ran during the copy, so the snapshot may be mixed."""
     for service in WRITER_SERVICES:
-        states[service] = writer_state(service)
+        activity = writer_activity(service)
+        states[service] = activity[0]
         if states[service] != "inactive":
             raise RuntimeError(f"{service} left inactive during the safety snapshot: {states[service]!r}")
+        if activity != baseline[service]:
+            raise RuntimeError(f"{service} started and stopped again during the safety snapshot")
 
 
 def run_rollback(snapshot_dir: Path, states: dict[str, str], restart: list[str]) -> str:
@@ -1031,6 +1057,7 @@ def restore(cenv: Dict) -> int:
             if state == "active":
                 restart.append(service)
         stop_writers(states)
+        stopped = stopped_writer_baseline(states)
         emit_step("stop_writers", "success", "Writer services stopped")
 
         emit_step("safety_snapshot", "running", "Creating pre-restore safety snapshot")
@@ -1044,7 +1071,7 @@ def restore(cenv: Dict) -> int:
             emit_step("safety_snapshot", "success", "Safety snapshot skipped")
 
         # systemd or an operator may have started a writer during the snapshot.
-        require_writers_still_stopped(states)
+        require_writers_still_stopped(states, stopped)
         emit_step("restore_files", "running", "Restoring filesystem data")
         destructive_phase_started = True
         # Kept until a restore or rollback is confirmed (also on KeyboardInterrupt).
@@ -1089,12 +1116,19 @@ def restore(cenv: Dict) -> int:
 
     except KeyboardInterrupt:
         # Before the first data change: bring previously active writers back.
-        # After it, the writers stay down and the snapshot stays (finally).
+        # After it, the writers go down (the forward pass may already have
+        # started them on unvalidated data) and the snapshot stays (finally).
         if not destructive_phase_started and states:
             try:
                 start_writers(restart, states)
             except Exception as start_exc:
                 print(f"Writer recovery after interrupt failed: {start_exc}", file=sys.stderr)
+        elif destructive_phase_started:
+            for service in WRITER_SERVICES:
+                try:
+                    run_cmd(["systemctl", "stop", service])
+                except Exception as stop_exc:
+                    print(f"Writer stop after interrupt failed: {service}: {stop_exc}", file=sys.stderr)
         raise
     except Exception as exc:
         print(f"Restore failed: {exc}", file=sys.stderr)

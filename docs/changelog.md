@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- FastDeploy Echoport restores also stop the restore when a writer started
+  and stopped again during the safety snapshot (its last start time changed,
+  not only its state). An interrupt after the writers were started again on
+  restored data now stops them, as an interrupt after any data change does.
+  Graphyard Echoport restores apply the interrupt handling during rollback
+  too: units go down while a component still holds restored data.
+
 - The RustFS replication status endpoint closes each status file exactly once.
   A close that reported an error was retried and could close a descriptor
   another request had opened meanwhile.

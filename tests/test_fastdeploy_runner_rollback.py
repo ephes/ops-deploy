@@ -22,6 +22,7 @@ class Restore:
         self.events: list[dict[str, Any]] = []
         self.state = {"web": "active", "worker": "active", "idle": "inactive"}
         self.rollback = False
+        self.starts: dict[str, int] = {}
         self.runner = r = load_runner("fastdeploy-backup")
         r.WRITER_SERVICES = list(self.state)
         r.create_run_dir = lambda prefix: Path(tempfile.mkdtemp(prefix=prefix, dir=base))
@@ -62,6 +63,9 @@ class Restore:
             self.state["web"] = "active"  # started by systemd or an operator meanwhile
         if self.fault == "writer crashed during snapshot":
             self.state["worker"] = "failed"  # it ran (and wrote) during the copy
+        if self.fault == "writer ran and stopped during snapshot":
+            self.command(["systemctl", "start", "idle"])  # a timer ran it meanwhile
+            self.command(["systemctl", "stop", "idle"])
         if self.fault == "interrupted snapshot":
             raise KeyboardInterrupt
 
@@ -74,6 +78,8 @@ class Restore:
         self.db = path.read_text()
 
     def health(self) -> None:
+        if self.fault == "interrupted health check":
+            raise KeyboardInterrupt
         self.rollback = True
         if self.fault == "crashed writer":
             self.state["worker"] = "failed"
@@ -92,8 +98,11 @@ class Restore:
             Path(args[-1]).touch()
         elif args[0] == "systemctl":
             action, service = args[1], args[-1]
-            if action == "show":
+            if action == "show" and "--value" in args:
                 output = self.state[service]
+            elif action == "show":
+                since = self.starts.get(service, 0)
+                output = f"ActiveState={self.state[service]}\nInactiveExitTimestampMonotonic={since}\n"
             elif action == "stop":
                 if service == "worker" and self.fault == ("rollback stop" if self.rollback else "initial stop"):
                     raise RuntimeError("worker stop failed")
@@ -107,6 +116,7 @@ class Restore:
             else:
                 assert action == "start"
                 self.state[service] = "active"
+                self.starts[service] = self.starts.get(service, 0) + 1
         else:
             assert args[0] == "chown"
         return subprocess.CompletedProcess(args, 0, output, "")
@@ -152,6 +162,7 @@ def test_failed_rollback_retains_snapshot_and_reports_progress(tmp_path: Path, f
         "missing initial dump",
         "reactivated writer",
         "writer crashed during snapshot",
+        "writer ran and stopped during snapshot",
         "successful rollback",
         "crashed writer",
     ],
@@ -164,6 +175,8 @@ def test_original_state_recovered(tmp_path: Path, fault: str) -> None:
     assert not list(tmp_path.glob("fd-recovery-*"))
     if fault in ("successful rollback", "crashed writer"):
         assert "rollback completed: files=restored; database=restored" in error
+    elif fault == "writer ran and stopped during snapshot":
+        assert "idle started and stopped again during the safety snapshot" in error
     else:
         assert "files=untouched; database=untouched" in error
 
@@ -191,3 +204,12 @@ def test_interrupt_before_any_data_change_restarts_writers(tmp_path: Path) -> No
         restore.runner.restore(dict(RESTORE_ENV))
     assert restore.state == {"web": "active", "worker": "active", "idle": "inactive"}
     assert restore.live.read_text() == restore.db == "original"
+
+
+def test_interrupt_after_the_writers_restarted_stops_them(tmp_path: Path) -> None:
+    restore = Restore(tmp_path, "interrupted health check")
+    with pytest.raises(KeyboardInterrupt):
+        restore.runner.restore(dict(RESTORE_ENV))
+    assert set(restore.state.values()) == {"inactive"}
+    assert restore.live.read_text() == restore.db == "replacement"
+    assert (restore.snapshot / "database/fastdeploy.dump").read_text() == "original"
