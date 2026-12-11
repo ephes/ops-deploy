@@ -62,6 +62,8 @@ class Restore:
             self.state["web"] = "active"  # started by systemd or an operator meanwhile
         if self.fault == "writer crashed during snapshot":
             self.state["worker"] = "failed"  # it ran (and wrote) during the copy
+        if self.fault == "interrupted snapshot":
+            raise KeyboardInterrupt
 
     def import_db(self, path: Path) -> None:
         if self.fault == "interrupted import":
@@ -181,3 +183,11 @@ def test_interrupted_restore_keeps_the_snapshot(tmp_path: Path) -> None:
         restore.runner.restore(dict(RESTORE_ENV))
     assert (restore.snapshot / "database/fastdeploy.dump").read_text() == "original"
     assert (restore.snapshot / "services/value").read_text() == "original"
+
+
+def test_interrupt_before_any_data_change_restarts_writers(tmp_path: Path) -> None:
+    restore = Restore(tmp_path, "interrupted snapshot")
+    with pytest.raises(KeyboardInterrupt):
+        restore.runner.restore(dict(RESTORE_ENV))
+    assert restore.state == {"web": "active", "worker": "active", "idle": "inactive"}
+    assert restore.live.read_text() == restore.db == "original"

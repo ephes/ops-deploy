@@ -1087,6 +1087,15 @@ def restore(cenv: Dict) -> int:
         keep_snapshot = safety_snapshot_dir is not None and not CLEANUP_SAFETY_SNAPSHOT
         return 0
 
+    except KeyboardInterrupt:
+        # Before the first data change: bring previously active writers back.
+        # After it, the writers stay down and the snapshot stays (finally).
+        if not destructive_phase_started and states:
+            try:
+                start_writers(restart, states)
+            except Exception as start_exc:
+                print(f"Writer recovery after interrupt failed: {start_exc}", file=sys.stderr)
+        raise
     except Exception as exc:
         print(f"Restore failed: {exc}", file=sys.stderr)
         message = str(exc)
