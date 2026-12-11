@@ -175,7 +175,7 @@ then start Delve and verify its HTTP health endpoint and the recovered data.
 Only then remove that run's retained directory manually. A successful restore
 or verified automatic rollback cleans up its own copy.
 
-SIGTERM or Ctrl-C ends a running restore through the same failure path. When
-Delve may be running on unconfirmed data, the runner's final stop blocks both
-signals until `systemctl stop` returns; if that stop still fails, stderr names
-the unit to stop by hand.
+SIGTERM or Ctrl-C ends a running restore through the same failure path. Once
+the runner's final cleanup has begun, it ignores both signals, so they cannot
+skip the stop of a Delve that may run on unconfirmed data; if that stop fails,
+stderr names the unit to stop by hand.

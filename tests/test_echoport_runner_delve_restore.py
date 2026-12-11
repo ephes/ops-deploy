@@ -131,10 +131,9 @@ def test_interrupt_during_final_stop_reports_manual_recovery(
 ) -> None:
     r = delve.runner
     r.run_health_check = Mock(side_effect=KeyboardInterrupt)
-    r.stop_service = Mock(side_effect=[None] + [KeyboardInterrupt()] * 3)
+    r.stop_service = Mock(side_effect=[None, KeyboardInterrupt()])
     with pytest.raises(KeyboardInterrupt):
         delve.run()
-    assert r.stop_service.call_count == 4
     (saved,) = (tmp_path / "work").iterdir()
     stderr = capsys.readouterr().err
     assert "Manual stop required" in stderr
@@ -142,75 +141,31 @@ def test_interrupt_during_final_stop_reports_manual_recovery(
     assert read_db(saved / "data/delve.sqlite") == "original"
 
 
-def blocked() -> set[int]:
-    return set(signal.pthread_sigmask(signal.SIG_BLOCK, []))
-
-
-def test_final_stop_blocks_signals_and_retries_a_pending_interrupt(
-    delve: Restore, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_signals_end_a_restore_but_not_its_final_cleanup(delve: Restore, capsys: pytest.CaptureFixture[str]) -> None:
     r = delve.runner
-    seen: list[set[int]] = []
-
-    def stop() -> None:
-        seen.append(blocked())
-        if len(seen) == 2:
-            raise KeyboardInterrupt  # a handler that was pending before the block
-
-    before = blocked()
-    r.run_health_check = Mock(side_effect=KeyboardInterrupt)
-    r.stop_service = stop
     with pytest.raises(KeyboardInterrupt):
-        delve.run()
-    assert len(seen) == 3
-    assert all({signal.SIGINT, signal.SIGTERM} <= mask for mask in seen[1:])
-    assert blocked() == before
-    assert "Manual stop required" not in capsys.readouterr().err
-    (saved,) = (tmp_path / "work").iterdir()
-    assert read_db(saved / "data/delve.sqlite") == "original"
-
-
-def test_repeated_signals_cannot_skip_the_final_stop(delve: Restore, capsys: pytest.CaptureFixture[str]) -> None:
-    def interrupt(signum: int, frame: object) -> None:
-        raise KeyboardInterrupt
-
-    r = delve.runner
-    sigmask = signal.pthread_sigmask
-    storms = 0
+        r.interrupt_restore(signal.SIGTERM, None)
     stops = 0
-
-    def stormy_sigmask(how: int, mask: object) -> object:
-        nonlocal storms
-        if how == signal.SIG_BLOCK and mask and storms < 5:
-            storms += 1
-            signal.pthread_kill(threading.get_ident(), signal.SIGTERM)  # arrives before the block holds
-        return sigmask(how, mask)  # type: ignore[arg-type]
 
     def stop() -> None:
         nonlocal stops
         stops += 1
-        if stops == 3:  # the final stop: both signals are blocked and must not interrupt it
+        if stops == 3:  # the final stop: neither signal may interrupt it
             for sig in (signal.SIGTERM, signal.SIGINT):
                 # The runner is single-threaded; pytest may not be, so target this thread.
                 signal.pthread_kill(threading.get_ident(), sig)
 
     r.run_health_check = Mock(side_effect=RuntimeError("unhealthy"))  # restore and rollback
     r.stop_service = stop
-    previous = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGINT, signal.SIGTERM)}
+    previous = {sig: signal.signal(sig, r.interrupt_restore) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
-        signal.pthread_sigmask = stormy_sigmask  # type: ignore[assignment]
-        try:
-            assert delve.run() == 1
-        finally:
-            signal.pthread_sigmask = sigmask
-        assert (storms, stops) == (5, 3)
-        assert signal.getsignal(signal.SIGTERM) is interrupt
-        assert signal.getsignal(signal.SIGINT) is interrupt
-        assert not {signal.SIGINT, signal.SIGTERM} & set(sigmask(signal.SIG_BLOCK, []))
-        assert "Manual stop required" not in capsys.readouterr().err
+        assert delve.run() == 1
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
+    assert stops == 3
+    assert "Manual stop required" not in capsys.readouterr().err
+    assert "rollback failed: unhealthy" in delve.error()
 
 
 def test_failed_publish_keeps_an_existing_recovery_directory(delve: Restore, tmp_path: Path) -> None:

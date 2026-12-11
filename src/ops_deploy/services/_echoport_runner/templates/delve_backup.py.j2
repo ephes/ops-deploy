@@ -434,35 +434,16 @@ def start_service() -> None:
     run_cmd(["systemctl", "start", SERVICE_NAME])
 
 
-def final_stop_service() -> None:
-    """Stop the unit with SIGINT and SIGTERM blocked, so no signal can skip the stop
-    that keeps unconfirmed data offline. Blocking is one idempotent call, retried
-    until it holds; after it only a handler that was already pending can raise, at
-    most once per signal, so the third stop attempt is the last. Signals that
-    arrive meanwhile are discarded: the runner is finishing anyway."""
-    signals = {signal.SIGINT, signal.SIGTERM}
-    blocked = False
-    try:
-        while not blocked:
-            try:
-                signal.pthread_sigmask(signal.SIG_BLOCK, signals)
-                blocked = True
-            except KeyboardInterrupt:
-                continue
-        for attempt in (1, 2, 3):
-            try:
-                stop_service()
-                return
-            except KeyboardInterrupt:
-                if attempt == 3:
-                    raise
-    finally:
-        if blocked:
-            previous = {sig: signal.signal(sig, signal.SIG_IGN) for sig in signals}
-            signal.pthread_sigmask(signal.SIG_UNBLOCK, signals)
-            for sig, handler in previous.items():
-                if handler is not None:
-                    signal.signal(sig, handler)
+# SIGINT and SIGTERM end a restore through its failure path (main installs
+# interrupt_restore), except once the final cleanup has begun: there a signal must
+# not skip the stop that keeps unconfirmed data offline, and the runner is
+# finishing anyway.
+_signals_deferred = False
+
+
+def interrupt_restore(signum, frame) -> None:
+    if not _signals_deferred:
+        raise KeyboardInterrupt(f"Restore terminated by signal {signum}")
 
 
 def wait_service_active(timeout_seconds: int = 90) -> None:
@@ -615,6 +596,7 @@ def backup_flow(cenv: Dict) -> int:
 
 
 def restore_flow(cenv: Dict) -> int:
+    global _signals_deferred
     emit_step("init", "running", "Validating restore configuration")
 
     target_name = cenv.get("ECHOPORT_TARGET", "delve")
@@ -772,10 +754,11 @@ def restore_flow(cenv: Dict) -> int:
         finish_stdout("failure", f"Restore failed: {message}")
         return 1
     finally:
+        _signals_deferred = True
         if destructive_started and not confirmed:
             if service_may_be_running:
                 try:
-                    final_stop_service()
+                    stop_service()
                 except (Exception, KeyboardInterrupt) as stop_exc:
                     print(f"Manual stop required for {SERVICE_NAME}: {stop_exc}", file=sys.stderr)
             if safety_snapshot_dir is not None:
@@ -800,10 +783,8 @@ def main() -> int:
     action = cenv.get("ECHOPORT_ACTION", "backup")
 
     if action == "restore":
-        def interrupt_restore(signum, frame):
-            raise KeyboardInterrupt("Restore terminated")
-
         signal.signal(signal.SIGTERM, interrupt_restore)
+        signal.signal(signal.SIGINT, interrupt_restore)
         return restore_flow(cenv)
     return backup_flow(cenv)
 
