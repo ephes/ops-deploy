@@ -1,0 +1,119 @@
+"""Automatic saving around a world copy in the rendered Echoport runner."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.test_echoport_runner_fresh_install import load_runner
+
+Backup = tuple[Any, list[str], dict[str, str | int]]
+
+
+@pytest.fixture
+def backup(tmp_path: Path) -> Backup:
+    runner = load_runner("minecraft-java-backup")
+    (tmp_path / "world").mkdir()
+    props = tmp_path / "server.properties"
+    props.write_text("enable-rcon=true\nlevel-name=world\n")
+    runner.SERVER_DIR = str(tmp_path)
+    runner.SERVER_PROPERTIES = str(props)
+    runner.ENV_FILE = str(tmp_path / "env")
+    runner.SYSTEMD_UNIT = str(tmp_path / "minecraft.service")
+    runner.ALLOWED_ROOTS = [str(tmp_path)]
+    runner.SAVE_FLUSH_DELAY = 0
+    runner.validate_config_paths = runner.ensure_binaries = lambda: None
+    runner.create_run_dir = lambda prefix: tmp_path / "work"
+    runner.read_rcon_password = lambda: "fixture"
+    runner.service_is_active = lambda: True
+    events: list[str] = []
+    replies: dict[str, str | int] = {
+        "save-off": "Automatic saving is now disabled",
+        "save-all": "Saved the game",
+        "save-all flush": "Saving the game...Saved the game",
+        "save-on": "Automatic saving is now enabled",
+    }
+
+    def run_cmd(args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+        if args[0] == "timeout":
+            command = args[-1]
+            events.append(command)
+            answer = replies[command]
+            rc = answer if isinstance(answer, int) else 0
+            if check and rc:
+                raise subprocess.CalledProcessError(rc, args)
+            output = answer if isinstance(answer, str) else ""
+            if "-c" not in args and output:
+                output += "\x1b[0m"  # mcrcon resets terminal colors after each reply
+            return subprocess.CompletedProcess(args, rc, output, "")
+        assert args[0] == runner.MC_PATH
+        events.append(args[1])
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    runner.run_cmd = run_cmd
+    runner.rsync_dir = lambda src, dst, delete: events.append(src.name)
+
+    def archive(payload: Path, dest: Path) -> None:
+        events.append("archive")
+        dest.write_bytes(b"archive")
+
+    runner.create_tarball = archive
+    runner.emit_result = lambda success, **kwargs: events.append(f"result {success}")
+    runner.finish_stdout = lambda status, message: events.append(f"finish {status}")
+    return runner, events, replies
+
+
+@pytest.mark.parametrize("active", [True, False])
+def test_world_copy_precedes_resume_and_publication(backup: Backup, active: bool) -> None:
+    runner, events, _ = backup
+    runner.service_is_active = lambda: active
+
+    assert runner.backup_flow({}) == 0
+    copies = ["world", *runner.OPTIONAL_DIRS]
+    assert events == [
+        *(["save-off", "save-all flush", *copies, "save-on"] if active else copies),
+        "archive",
+        "cp",
+        "stat",
+        "result True",
+        "finish success",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("command", "reply", "error"),
+    [
+        ("save-off", 124, "save-off failed"),
+        ("save-off", "", "save-off did not confirm"),
+        ("save-all flush", "Unable to save the game", "flush did not confirm"),
+        ("save-on", 124, "Auto-save unconfirmed"),
+        ("save-on", "", "Auto-save unconfirmed"),
+    ],
+)
+def test_rcon_failure_recovers_without_publishing(backup: Backup, command: str, reply: str | int, error: str) -> None:
+    runner, events, replies = backup
+    replies[command] = reply
+    with pytest.raises(RuntimeError, match=error):
+        runner.backup_flow({})
+    expected = ["save-off"]
+    if command != "save-off":
+        expected.append("save-all flush")
+    if command == "save-on":
+        expected.extend(["world", *runner.OPTIONAL_DIRS])
+    assert events == [*expected, "save-on"]
+
+
+def test_failed_world_copy_still_resumes(backup: Backup) -> None:
+    runner, events, _ = backup
+
+    def fail_copy(src: Path, dst: Path, delete: bool) -> None:
+        events.append(src.name)
+        raise OSError("copy failed")
+
+    runner.rsync_dir = fail_copy
+    with pytest.raises(OSError, match="copy failed"):
+        runner.backup_flow({})
+    assert events == ["save-off", "save-all flush", "world", "save-on"]

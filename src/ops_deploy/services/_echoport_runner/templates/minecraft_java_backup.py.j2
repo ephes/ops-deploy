@@ -3,7 +3,7 @@
 Minecraft Java backup/restore runner for Echoport.
 
 Service-owned same-host script:
-- Backup: RCON quiesce (save-off/save-all), copy world/config/runtime files,
+- Backup: RCON quiesce (save-off/save-all flush), copy world/runtime files, resume saving, copy config,
   generate manifests, archive, upload to MinIO.
 - Restore: download + checksum verify, safe extract, stop service, restore files,
   ownership fix, start service, health verification. On a fresh install (the
@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tarfile
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Optional
@@ -285,6 +286,7 @@ def rcon_cmd(port: int, password: str, command: str, timeout_seconds: int = 30) 
         "timeout",
         str(timeout_seconds),
         MCRCON_PATH,
+        "-c",
         "-H",
         "127.0.0.1",
         "-P",
@@ -293,7 +295,10 @@ def rcon_cmd(port: int, password: str, command: str, timeout_seconds: int = 30) 
         password,
         command,
     ]
-    result = run_cmd(args)
+    result = run_cmd(args, check=False)
+    if result.returncode:
+        # CalledProcessError would include the RCON password from argv.
+        raise RuntimeError(f"RCON {command} failed (exit {result.returncode})")
     return (result.stdout or "").strip()
 
 
@@ -633,6 +638,39 @@ def restore_from_safety_snapshot(
     run_cmd(["systemctl", "daemon-reload"])
 
 
+@contextmanager
+def quiesce_world(service_active: bool, rcon_enabled: bool, port: int):
+    if not service_active:
+        emit_step("quiesce", "success", "Service not active, quiesce skipped")
+        yield
+        return
+    if not rcon_enabled:
+        raise RuntimeError("Service is running but RCON is disabled; cannot quiesce safely")
+
+    password = read_rcon_password()
+    emit_step("quiesce", "running", "Running save-off/save-all flush via RCON")
+    # The server may apply save-off even if its reply never arrives.
+    try:
+        disabled = rcon_cmd(port, password, "save-off", timeout_seconds=15)
+        if disabled.lower() not in ("automatic saving is now disabled", "saving is already turned off"):
+            raise RuntimeError("save-off did not confirm automatic saving is disabled")
+        saved = rcon_cmd(port, password, "save-all flush", timeout_seconds=30)
+        if "saved the game" not in saved.lower():
+            raise RuntimeError("save-all flush did not confirm completion")
+        time.sleep(SAVE_FLUSH_DELAY)
+        emit_step("quiesce", "success", "World flushed to disk")
+        yield
+    finally:
+        try:
+            enabled = rcon_cmd(port, password, "save-on", timeout_seconds=15)
+            if enabled.lower() not in ("automatic saving is now enabled", "saving is already turned on"):
+                raise RuntimeError("Unconfirmed save-on response")
+        except Exception as exc:
+            raise RuntimeError(
+                f"Auto-save unconfirmed: run save-on over RCON or restart {SERVICE_NAME} now"
+            ) from exc
+
+
 def backup_flow(cenv: Dict) -> int:
     emit_step("init", "running", "Validating backup configuration")
     target_name = cenv.get("ECHOPORT_TARGET", "minecraft_java")
@@ -648,7 +686,6 @@ def backup_flow(cenv: Dict) -> int:
     emit_step("init", "success", f"Configuration loaded for {target_name} run {run_id}")
 
     work_dir = create_run_dir("minecraft_backup_")
-    saves_disabled = False
 
     try:
         emit_step("detect_state", "running", "Reading server state")
@@ -663,22 +700,6 @@ def backup_flow(cenv: Dict) -> int:
         service_active = service_is_active()
         emit_step("detect_state", "success", f"world={world_name} active={service_active}")
 
-        if service_active:
-            if not rcon_enabled:
-                raise RuntimeError("Service is running but RCON is disabled; cannot quiesce safely")
-            rcon_password = read_rcon_password()
-            emit_step("quiesce", "running", "Running save-off/save-all via RCON")
-            rcon_cmd(rcon_port, rcon_password, "save-off", timeout_seconds=15)
-            saves_disabled = True
-            save_out = rcon_cmd(rcon_port, rcon_password, "save-all", timeout_seconds=30).lower()
-            if save_out and "save" not in save_out:
-                raise RuntimeError(f"Unexpected save-all output: {save_out}")
-            time.sleep(SAVE_FLUSH_DELAY)
-            emit_step("quiesce", "success", "World flushed to disk")
-        else:
-            emit_step("quiesce", "success", "Service not active, quiesce skipped")
-
-        emit_step("copy_data", "running", "Copying world and runtime data")
         payload = work_dir / "payload"
         world_out = payload / "world"
         config_out = payload / "config"
@@ -687,9 +708,11 @@ def backup_flow(cenv: Dict) -> int:
         config_out.mkdir(parents=True, exist_ok=True)
         system_out.mkdir(parents=True, exist_ok=True)
 
-        rsync_dir(world_dir, world_out / world_name, delete=True)
-        for dirname in OPTIONAL_DIRS:
-            rsync_dir(Path(SERVER_DIR) / dirname, world_out / dirname, delete=True)
+        with quiesce_world(service_active, rcon_enabled, rcon_port):
+            emit_step("copy_data", "running", "Copying world and runtime data")
+            rsync_dir(world_dir, world_out / world_name, delete=True)
+            for dirname in OPTIONAL_DIRS:
+                rsync_dir(Path(SERVER_DIR) / dirname, world_out / dirname, delete=True)
         emit_step("copy_data", "success", "World/runtime data copied")
 
         emit_step("copy_config", "running", "Copying server configuration")
@@ -742,14 +765,6 @@ def backup_flow(cenv: Dict) -> int:
         finish_stdout("success", f"Backup completed: {storage_key}")
         return 0
     finally:
-        try:
-            if saves_disabled:
-                props = read_properties(Path(SERVER_PROPERTIES))
-                rcon_port = parse_int(props.get("rcon.port", str(DEFAULT_RCON_PORT)), DEFAULT_RCON_PORT)
-                rcon_password = read_rcon_password()
-                rcon_cmd(rcon_port, rcon_password, "save-on", timeout_seconds=15)
-        except Exception as exc:
-            emit_step("quiesce", "failure", f"Failed to re-enable save-on: {exc}")
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
