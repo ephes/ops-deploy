@@ -39,6 +39,8 @@
   the first with cp315 wheels, merges keys before the relay's duplicate-key
   check.
 
+- RustFS replica probes preserve both markers when a heartbeat leads the replica clock by more than 60 seconds. The status endpoint flags existing markers beyond the same tolerance.
+
 - Weekly APT maintenance now reports `stale_kernel` for Debian 13
   `+deb13` kernel images, including cloud kernels, even when the reboot
   marker is absent. Each status snapshot uses one reboot observation.

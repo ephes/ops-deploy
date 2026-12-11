@@ -1040,6 +1040,120 @@ def test_probe_requires_evidence_to_refresh_parity(
     assert marker.stat().st_mtime > 100
 
 
+def test_probe_and_status_recover_from_clock_skew(
+    monitor: types.ModuleType, status: types.ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = int(datetime.now(UTC).timestamp())
+    monkeypatch.setattr(monitor.time, "time", lambda: now)
+    job = rows()[0]
+    state = tmp_path / job["name"]
+    markers = [state / "lag.marker", state / "parity.marker"]
+    key = (job["heartbeat_bucket"], job["heartbeat_key"])
+
+    def probe(offset: float, **fields: Any) -> int:
+        modified = datetime.fromtimestamp(now + offset, UTC).isoformat()
+        FakeApi.objects = {key: (heartbeat_object(job["bucket"], **fields), modified)}
+        return int(monitor.probe(monitor.library(), "http://replica:9020", str(tmp_path), [job]))
+
+    def summary() -> dict[str, Any]:
+        return dict(status.job_summary(job, tmp_path, 960, now))
+
+    assert probe(86400) == 2
+    assert not any(path.exists() for path in markers)
+    assert probe(-300) == 0
+    confirmed = [path.stat().st_mtime for path in markers]
+    for offset in (60.5, 86400):
+        assert probe(offset) == 2
+        report = json.loads((state / "status.json").read_text())
+        assert report["critical_reasons"] == ["heartbeat_in_future"]
+        assert report["parity_ok"] is False
+        assert report["lag_seconds"] is None
+        assert summary()["critical"]
+        assert [path.stat().st_mtime for path in markers] == confirmed
+
+    for offset in (60, 60.5, 86400):
+        for path in markers:
+            os.utime(path, (now + offset, now + offset))
+        row = summary()
+        for name in ("lag_marker", "parity_marker"):
+            assert (name + "_in_future" in row["reasons"]) == (offset > 60)
+            assert row[name + "_age_seconds"] == (None if offset > 60 else 0)
+
+    assert probe(0, parity_ok=False, queued_count=1) == 2
+    assert summary()["reasons"] == ["probe_critical", "parity_marker_in_future"]
+    assert probe(60) == 0
+    assert summary()["reasons"] == []
+    assert summary()["lag_seconds"] == 0
+    assert summary()["parity_ok"] is True
+    assert [path.stat().st_mtime for path in markers] == [now, now]
+
+
+def test_probe_binds_the_heartbeat_body_to_the_listed_version(
+    monitor: types.ModuleType, status: types.ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = int(datetime.now(UTC).timestamp())
+    monkeypatch.setattr(monitor.time, "time", lambda: now)
+    job = rows()[0]
+    state = tmp_path / job["name"]
+    markers = [state / "lag.marker", state / "parity.marker"]
+    key = (job["heartbeat_bucket"], job["heartbeat_key"])
+    path = "/{}/{}".format(*key)
+
+    def at(offset: float) -> tuple[bytes, str]:
+        return heartbeat_object(job["bucket"]), datetime.fromtimestamp(now + offset, UTC).isoformat()
+
+    def probe() -> dict[str, Any]:
+        assert monitor.probe(monitor.library(), "http://replica:9020", str(tmp_path), [job]) == 2
+        return dict(json.loads((state / "status.json").read_text()))
+
+    # A far-future listing is judged before the body: a failing GET cannot
+    # hide it behind a probe error that starts the parity grace.
+    FakeApi.objects = {key: at(86400)}
+    FakeApi.fault = lambda endpoint, method, p, query: "lost" if method == "GET" and p == path else None
+    assert probe()["critical_reasons"] == ["heartbeat_in_future"]
+    assert not any(marker.exists() for marker in markers)
+
+    # A version replacing the listed one before the GET is not judged by its
+    # predecessor's timestamp: a far-future one is reported as such, any
+    # other one fails the run; neither touches a marker.
+    for replacement, reason in ((86400, "heartbeat_in_future"), (-100, "probe_error")):
+        FakeApi.objects = {key: at(-300)}
+
+        def replace(endpoint: str, method: str, p: str, query: Any, offset: float = replacement) -> None:
+            if method == "GET" and p == path:
+                FakeApi.objects[key] = at(offset)
+
+        FakeApi.fault = replace
+        report = probe()
+        assert report["critical_reasons"] == [reason]
+        assert reason == "heartbeat_in_future" or "changed while it was read" in report["error"]
+        assert not (state / "lag.marker").exists()
+        assert (state / "parity.marker").exists() == (reason == "probe_error")
+
+
+def test_probe_judges_the_heartbeat_at_the_time_it_was_listed(
+    monitor: types.ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [float(int(datetime.now(UTC).timestamp()))]
+    start = clock[0]
+    monkeypatch.setattr(monitor.time, "time", lambda: clock[0])
+    job = rows()[0]
+    key = (job["heartbeat_bucket"], job["heartbeat_key"])
+    FakeApi.objects = {key: (heartbeat_object(job["bucket"]), datetime.fromtimestamp(start + 75, UTC).isoformat())}
+
+    def slow_list(endpoint: str, method: str, path: str, query: Any) -> None:
+        if "list-type" in query:
+            clock[0] += 30
+
+    # Each listing takes 30 s: the heartbeat is 45 s and then 15 s ahead when
+    # it is seen, within the tolerance, though 75 s ahead of the run's start.
+    FakeApi.fault = slow_list
+    assert monitor.probe(monitor.library(), "http://replica:9020", str(tmp_path), [job]) == 0
+    report = json.loads((tmp_path / job["name"] / "status.json").read_text())
+    assert report["critical_reasons"] == []
+    assert report["lag_seconds"] == 0
+
+
 def test_probe_tolerates_a_short_replication_queue(
     monitor: types.ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

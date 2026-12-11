@@ -223,8 +223,24 @@ as its library in `/usr/local/lib/rustfs-replication-monitor`), the jobs file
   described below.
 - `replica` (`rustfs-replication-lag-check.timer`): per job it reads the
   replicated heartbeat object with the monitor identity and writes
-  `<state_root>/<job>/status.json` (same fields as the MinIO replica probe),
-  sets `lag.marker` to the object's modification time and touches
+  `<state_root>/<job>/status.json` (same fields as the MinIO replica probe). It
+  allows up to 60 seconds of clock skew between hosts. Within that tolerance
+  a future heartbeat has zero lag and its lag marker is capped at replica time.
+  A larger lead records `heartbeat_in_future` as critical and leaves both
+  markers untouched, including on the first run. The probe judges the listed
+  modification time before it reads the heartbeat body, and lists the object
+  again afterwards: a replacement in between is reported as
+  `heartbeat_in_future` when it lies beyond the tolerance, otherwise as a
+  `probe_error` for that run, instead of a body judged by its predecessor's
+  timestamp. The status endpoint flags an
+  existing marker over 60 seconds ahead as `lag_marker_in_future` or
+  `parity_marker_in_future` with unknown age. A plausible heartbeat replaces
+  the lag marker and, when parity is confirmed, the parity marker.
+  If parity is unconfirmed and its marker exceeds the clock tolerance, the
+  probe records `parity_marker_in_future` in `critical_reasons` and sets
+  `parity_breach_seconds` to null. The job is immediately critical because
+  the probe cannot establish how long parity has been missing.
+  In normal operation the probe sets `lag.marker` to the object's modification time and touches
   `parity.marker` whenever parity holds (created on the first run, so a new
   job starts its parity grace). Levels follow the MinIO probe: warning and
   critical by lag hours. A parity breach (a non-empty replication queue, or
