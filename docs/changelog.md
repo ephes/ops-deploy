@@ -3,9 +3,8 @@
 ## Unreleased
 
 - Restore uploads check the whole backup directory for supported, non-hidden
-  archives. A
-  name collision stops publication and preserves the existing file. Failed
-  publication keeps staging for inspection before retry.
+  archives. A name collision stops publication and preserves the existing file.
+  Failed publication keeps staging for inspection before retry.
 
 - Syncoid conflict pruning now checks both snapshot inventories and their GUIDs
   before deleting anything in a dataset pair. An inventory or deletion error
