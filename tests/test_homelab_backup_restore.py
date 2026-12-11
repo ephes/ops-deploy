@@ -767,3 +767,38 @@ def test_restore_staging_must_lie_apart_from_relocated_data() -> None:
     for staging in ("/etc/systemd/system", "/etc/traefik/dynamic", "/etc"):
         with pytest.raises(ValidationError):
             HomelabRestoreConfig(host_name="m", staging_dir=staging)
+
+
+@needs_rsync
+@pytest.mark.parametrize("flag_value", ["False", "True", "", "True\ninclude_media: False"])
+def test_restore_optional_media(tmp_path: Path, flag_value: str) -> None:
+    p = tree(tmp_path)
+    archive = minimal_archive(p)
+    payload = archive.parent / "manual"
+    (payload / "media").mkdir()
+    if flag_value:
+        with (payload / "metadata.yml").open("a") as metadata:
+            metadata.write(f"include_media: {flag_value}\n")
+    else:
+        (payload / "media/legacy").touch()
+    repack(payload)
+    dest = tmp_path / "external-media"
+    dest.mkdir(mode=0o700)
+    live = dest / "live"
+    live.write_text("keep")
+    for dry_run in (True, False):
+        command = restore_command(
+            p, media_root=str(dest), archive=archive.name, dry_run=dry_run, create_safe_snapshot=False
+        )
+        done = run_restore(command, tmp_path)
+        assert done.returncode == 0, done.stderr
+        included = flag_value == "True"
+        assert ("media: restore" if included else "media: skipped") in done.stdout
+        if dry_run or not included:
+            assert live.read_text() == "keep"
+            assert dest.stat().st_mode & 0o777 == 0o700
+            assert not (dest / "legacy").exists()
+            assert not any(str(dest) in line for line in calls(tmp_path))
+        else:
+            assert list(dest.iterdir()) == []
+            assert dest.stat().st_mode & 0o777 == 0o755

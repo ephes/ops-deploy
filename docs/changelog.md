@@ -5,6 +5,10 @@
 - The RustFS replication endpoint now reports status and marker read errors per
   job. Healthy jobs remain visible when a neighboring job has a file error.
 
+- Homelab and Nyxmon restores report and skip excluded or ambiguous archive
+  directories, preserving live files, modes and ownership. An explicitly
+  included empty directory still follows the configured deletion policy.
+
 - Restore uploads check the whole backup directory for supported, non-hidden
   archives. A name collision stops publication and preserves the existing file.
   Failed publication keeps staging for inspection before retry.

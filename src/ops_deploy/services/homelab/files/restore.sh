@@ -139,7 +139,8 @@ yes_no() { if has "$1"; then printf True; else printf False; fi; }
 env_planned=False
 if has env/.env && [ "$RESTORE_ENV" = 1 ]; then env_planned=True; fi
 echo "Archive: $base"
-echo "Components -> database=$(yes_no "$database"), static=$(yes_no static), media=$(yes_no media), env=$env_planned"
+echo "Components -> database=$(yes_no "$database"), env=$env_planned"
+plan_dirs "$payload"
 echo "Dry-run: $([ "$DRY_RUN" = 1 ] && printf True || printf False)"
 if [ "$DRY_RUN" = 1 ]; then
     exit 0
@@ -186,15 +187,22 @@ if [ "$SAFETY" = 1 ]; then
     rsync -a "$SITE/" "$safety/"
 fi
 
-dirs=("$STATIC:0755" "$MEDIA:$MEDIA_MODE" "$CACHE:0755")
-for spec in "${dirs[@]}"; do ensure_dir "$USER_NAME" "$GROUP_NAME" "${spec##*:}" "${spec%:*}"; done
 delete=()
 [ "$RSYNC_DELETE" = 1 ] && delete=(--delete)
-if [ "$REBUILD_STATIC" != 1 ] && has static; then rsync -a "${delete[@]}" "$payload/static/" "$STATIC/"; fi
-if has media; then rsync -a "${delete[@]}" "$payload/media/" "$MEDIA/"; fi
-if has cache; then rsync -a "${delete[@]}" "$payload/cache/" "$CACHE/"; fi
-# rsync -a copies the backup's 0700 directory mode onto the destinations.
-for spec in "${dirs[@]}"; do ensure_dir "$USER_NAME" "$GROUP_NAME" "${spec##*:}" "${spec%:*}"; done
+rebuild_static=0
+for spec in ${planned_dirs[@]+"${planned_dirs[@]}"}; do
+    name=${spec%%:*}
+    dest=${spec#*:}
+    mode=0755
+    if [ "$name" = media ]; then mode=$MEDIA_MODE; fi
+    ensure_dir "$USER_NAME" "$GROUP_NAME" "$mode" "$dest"
+    if [ "$name" = static ] && [ "$REBUILD_STATIC" = 1 ]; then
+        rebuild_static=1
+    else
+        rsync -a ${delete[@]+"${delete[@]}"} "$payload/$name/" "$dest/"
+        ensure_dir "$USER_NAME" "$GROUP_NAME" "$mode" "$dest"
+    fi
+done
 
 if has "$database"; then
     install_sqlite_database "$USER_NAME" "$GROUP_NAME" 0644 "$payload/$database" "$DB"
@@ -226,8 +234,10 @@ if has configs/traefik.yml; then
         copy_file root root 0644 "$payload/configs/traefik.yml" "$TRAEFIK"
     fi
 fi
-if [ "$REBUILD_STATIC" = 1 ] && [ "$env_present" = 1 ]; then in_site collectstatic --noinput; fi
-if [ "$FIX_PERMISSIONS" = 1 ]; then chown_tree "$USER_NAME" "$GROUP_NAME" "$STATIC" "$MEDIA" "$CACHE"; fi
+if [ "$rebuild_static" = 1 ] && [ "$env_present" = 1 ]; then in_site collectstatic --noinput; fi
+if [ "$FIX_PERMISSIONS" = 1 ]; then
+    for spec in ${planned_dirs[@]+"${planned_dirs[@]}"}; do chown_tree "$USER_NAME" "$GROUP_NAME" "${spec#*:}"; done
+fi
 if [ "$RELOAD_SYSTEMD" = 1 ] && [ "$unit_changed" = 1 ]; then systemctl daemon-reload; fi
 if [ "$RELOAD_TRAEFIK" = 1 ] && [ "$traefik_changed" = 1 ]; then systemctl reload "$TRAEFIK_SERVICE" || true; fi
 if [ "$env_present" = 1 ]; then

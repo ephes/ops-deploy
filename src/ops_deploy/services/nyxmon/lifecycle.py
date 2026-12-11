@@ -250,7 +250,7 @@ def deploy_nyxmon_restore(cfg: NyxmonRestoreConfig) -> None:
         name="Restore nyxmon" + (" (dry run)" if cfg.dry_run else ""),
         commands=[
             script(
-                FILES / "restore.sh",
+                FILES.parents[1] / "_lifecycle" / "restore_dirs.sh",
                 {
                     "REQUIRED_MOUNT": cfg.required_mount or "",
                     "HOST_NAME": cfg.host_name,
@@ -264,7 +264,6 @@ def deploy_nyxmon_restore(cfg: NyxmonRestoreConfig) -> None:
                     "MULTIPLIER": str(cfg.disk_space_multiplier),
                     "DRY_RUN": flag(cfg.dry_run),
                     "SITE": site,
-                    "LOGS": cfg.logs_path,
                     "DB": f"{site}/db.sqlite3",
                     "OWNER": owner,
                     "GROUP": cfg.site_group,
@@ -301,6 +300,7 @@ def deploy_nyxmon_restore(cfg: NyxmonRestoreConfig) -> None:
                     "HEALTH_RETRIES": str(cfg.health_retries),
                     "HEALTH_DELAY": str(cfg.health_delay),
                 },
+                call=(FILES / "restore.sh").read_text(),
             )
         ],
         _shell_executable="bash",

@@ -325,7 +325,7 @@ def deploy_homelab_restore(cfg: HomelabRestoreConfig) -> None:
         name="Restore homelab" + (" (dry run)" if cfg.dry_run else ""),
         commands=[
             script(
-                FILES / "restore.sh",
+                FILES.parents[1] / "_lifecycle" / "restore_dirs.sh",
                 {
                     "REQUIRED_MOUNT": cfg.required_mount or "",
                     "STAMP": stamp,
@@ -346,9 +346,7 @@ def deploy_homelab_restore(cfg: HomelabRestoreConfig) -> None:
                     "GROUP_NAME": cfg.group,
                     "SERVICE": cfg.service_name,
                     "DB": cfg.database,
-                    "STATIC": cfg.static,
-                    "MEDIA": cfg.media,
-                    "CACHE": cfg.cache,
+                    "DIRS": (f"static:{cfg.static}", f"media:{cfg.media}", f"cache:{cfg.cache}"),
                     "ENV_FILE": cfg.env,
                     "UNIT": cfg.systemd_unit_path,
                     "TRAEFIK": cfg.traefik_config_path,
@@ -373,6 +371,7 @@ def deploy_homelab_restore(cfg: HomelabRestoreConfig) -> None:
                     "HEALTH_DELAY": str(cfg.healthcheck_delay),
                     "EXPECTED": cfg.expected_content,
                 },
+                call=(FILES / "restore.sh").read_text(),
             )
         ],
         _shell_executable="bash",

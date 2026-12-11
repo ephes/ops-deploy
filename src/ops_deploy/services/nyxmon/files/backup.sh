@@ -47,7 +47,14 @@ delete=()
 [ "$DELETE" = 1 ] && delete=(--delete)
 for spec in "${DIRS[@]}"; do
     IFS=: read -r include src dest <<<"$spec"
-    if [ "$include" = 1 ] && [ -e "$src" ]; then rsync -a "${delete[@]}" "$src/" "$DIR/$dest/"; fi
+    if [ "$include" = 1 ]; then
+        if [ -e "$src" ]; then
+            rsync -a ${delete[@]+"${delete[@]}"} "$src/" "$DIR/$dest/"
+        else
+            # A missing source was never captured as an intentionally empty tree.
+            rmdir "$DIR/$dest"
+        fi
+    fi
 done
 
 for spec in "${COPIES[@]}"; do
