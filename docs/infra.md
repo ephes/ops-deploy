@@ -794,8 +794,8 @@ Owned ARM Ubuntu/ZFS2.2.2 fixtures cover encrypted file-vdev pools, a mirror,
 ordered datasets, source-key failures, native systemd/SSH configuration and
 strict repeats. Synthetic runtime fixtures exercise real syncoid/bookmark
 continuity and retention; physical USB/spindown efficacy is not attested.
-The unchanged retention helper relies on native ZFS hold refusal and can fail
-on a held candidate; it does not silently skip all held snapshots. Corrupt
+During retention, ZFS refuses to destroy a held candidate and the helper exits
+with an error. Corrupt
 anchor JSON refuses before mutation, with the original JSON decoder exception.
 These component results do not constitute a production deployment receipt.
 
