@@ -702,8 +702,9 @@ original `Persistent=true` behavior, so normal scheduling or a missed scheduled
 job can run independently of deployment.
 
 Before pruning, USB retention reads the source snapshots and bookmarks and the
-target snapshots. An invalid entry for the requested dataset or a failed lookup
-stops replication before deletion, including in dry-run mode. Check the named
+target snapshots. An invalid entry for the requested dataset (also a name with
+`%`, which `zfs destroy` reads as a range), a truncated listing or a failed
+lookup stops replication before deletion, including in dry-run mode. Check the named
 dataset and query before retrying. On a first seed, retention skips a missing
 target dataset after confirming its pool is readable.
 

@@ -78,21 +78,25 @@ def list_snapshots(dataset: str, kind: str = "snapshot") -> list[Snapshot]:
     query = f"{kind} inventory for {dataset}"
     if result.returncode or result.stderr:
         raise RuntimeError(f"{query} failed (exit {result.returncode}): {result.stderr.strip()}")
+    if result.stdout and not result.stdout.endswith("\n"):
+        raise RuntimeError(f"{query} is truncated: its last line has no newline")
     snapshots: list[Snapshot] = []
-    for number, line in enumerate(result.stdout.splitlines(), 1):
+    for number, line in enumerate(result.stdout.split("\n")[:-1], 1):
         fields = line.split("\t")
         full_name = fields[0]
-        if full_name.startswith(f"{dataset}/"):
-            continue
         owner, marker, name = full_name.partition(separator)
+        if marker and owner.startswith(f"{dataset}/"):
+            continue  # an entry of a child dataset
+        # No "%": zfs destroy reads it as a snapshot range.
         if (
             owner != dataset
             or not marker
             or len(full_name) >= 256
             or name in {".", ".."}
-            or not re.fullmatch(r"[a-zA-Z0-9_.:% -]+", name)
+            or not re.fullmatch(r"[a-zA-Z0-9_.: -]+", name)
             or len(fields) != 3
             or not re.fullmatch(r"[0-9]{1,20}", fields[1])
+            or not int(fields[1]) < 2**64
             or not re.fullmatch(r"[0-9]{1,20}", fields[2])
             or not 0 < int(fields[2]) < 2**64
         ):

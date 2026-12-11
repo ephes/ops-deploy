@@ -231,6 +231,9 @@ def rotate(dry_run: bool) -> list[str]:
         ("tank/data", "snapshot", "tank/data@broken\t20"),
         ("vault/data", "snapshot", "vault/data@\t30\t8"),
         ("vault/data", "snapshot", "other@foreign\t30\t8"),
+        ("vault/data", "snapshot", "vault/data@autosnap_a%autosnap_z\t10\t5"),  # a zfs destroy range
+        ("tank/data", "bookmark", "tank/data/held\t30\t8"),  # no separator: not a child entry
+        ("tank/data", "bookmark", f"tank/data#held\t{2**64}\t8"),
     ],
 )
 def test_incomplete_inventory_stops_rotation(
@@ -267,3 +270,13 @@ def test_target_probe(zfs_inventory: Inventory, error: str, dry_run: bool) -> No
 def test_readable_rotation_preserves_bookmark_target(zfs_inventory: Inventory, dry_run: bool) -> None:
     assert rotate(dry_run) == ["autosnap_old"]
     assert zfs_inventory[1] == ([] if dry_run else ["vault/data@autosnap_old"])
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_truncated_inventory_stops_rotation(zfs_inventory: Inventory, dry_run: bool) -> None:
+    replies, destroyed = zfs_inventory
+    # Cut inside the last GUID: "8" would still parse, as another bookmark's GUID.
+    replies["tank/data", "bookmark"] = (0, "tank/data#held\t30\t8", "")
+    with pytest.raises(RuntimeError, match="bookmark inventory for tank/data is truncated"):
+        rotate(dry_run)
+    assert destroyed == []
