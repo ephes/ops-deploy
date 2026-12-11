@@ -503,7 +503,9 @@ def test_minecraft_an_entry_that_existed_but_could_not_be_snapshotted_is_kept(mi
     assert (minecraft.server / "ops.json/keep").read_text() == "keep"
 
 
-def test_minecraft_a_world_that_is_not_a_directory_fails_before_any_change(minecraft: Minecraft) -> None:
+@pytest.mark.parametrize("active", [True, False])
+def test_minecraft_a_world_that_is_not_a_directory_fails_before_any_change(minecraft: Minecraft, active: bool) -> None:
+    minecraft.runner.service_is_active = lambda: active
     minecraft.target.write_text("not a world")
 
     assert minecraft.run() == 1
@@ -590,3 +592,16 @@ def test_minecraft_failed_rollback_retains_only_the_private_originals(minecraft:
     assert minecraft.commands[-1][:2] == ["systemctl", "stop"]
     assert "port 25565 not reachable; rollback failed: disk full" in minecraft.error()
     assert str(snapshot) in minecraft.error()
+
+
+def test_minecraft_preserves_snapshot_for_manual_rollback(minecraft: Minecraft) -> None:
+    minecraft.runner.ROLLBACK_ON_FAILURE = False
+    minecraft.runner.service_is_active = lambda: True
+    minecraft.runner.wait_tcp_port = _fail("restore start failed")
+
+    assert minecraft.run() == 1
+    (snapshot,) = (minecraft.server.parent / "work").iterdir()
+    assert f"automatic rollback disabled; safety snapshot retained at {snapshot}" in minecraft.error()
+    assert (snapshot / "world/mods/live.jar").read_text() == "live"
+    assert minecraft.steps("rollback") == []
+    assert [cmd[1] for cmd in minecraft.commands if cmd[:2] == ["systemctl", "start"]] == ["start"]

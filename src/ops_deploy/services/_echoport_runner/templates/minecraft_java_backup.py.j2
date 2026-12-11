@@ -520,6 +520,13 @@ def wait_rcon_ready(port: int, password: str, timeout_seconds: int = START_TIMEO
     raise RuntimeError(f"RCON did not become ready on port {port} in {timeout_seconds}s")
 
 
+def snapshot_world_present(world_target: Path) -> bool:
+    world_present = world_target.exists() or world_target.is_symlink()
+    if world_present and not world_target.is_dir():
+        raise RuntimeError(f"World target is not a directory for safety snapshot: {world_target}")
+    return world_present
+
+
 def create_safety_snapshot(snapshot_dir: Path, world_name: str, world_target: Path) -> bool:
     """Snapshot the world, runtime dirs and config; False: no world (a fresh install).
 
@@ -527,9 +534,7 @@ def create_safety_snapshot(snapshot_dir: Path, world_name: str, world_target: Pa
     the runtime dirs and config are snapshotted all the same. A world target
     that exists but is not a directory is an error.
     """
-    world_present = world_target.exists() or world_target.is_symlink()
-    if world_present and not world_target.is_dir():
-        raise RuntimeError(f"World target is not a directory for safety snapshot: {world_target}")
+    world_present = snapshot_world_present(world_target)
 
     world_out = snapshot_dir / "world"
     config_out = snapshot_dir / "config"
@@ -802,6 +807,9 @@ def restore_flow(cenv: Dict) -> int:
             raise RuntimeError(f"Backup archive missing world directory: world/{world_name}")
         world_target = resolve_world_target(world_name)
 
+        if CREATE_SAFETY_SNAPSHOT:
+            snapshot_world_present(world_target)
+
         emit_step("stop_service", "running", f"Stopping {SERVICE_NAME}")
         if service_is_active():
             run_cmd(["systemctl", "stop", SERVICE_NAME])
@@ -917,6 +925,9 @@ def restore_flow(cenv: Dict) -> int:
                 emit_step("rollback", "failure", rollback_error)
 
         error_message = str(exc)
+        if destructive_started and safety_snapshot_dir is not None and not ROLLBACK_ON_FAILURE:
+            retain_snapshot = True
+            error_message += f"; automatic rollback disabled; safety snapshot retained at {safety_snapshot_dir}"
         if service_stopped and not retain_snapshot:
             try:
                 run_cmd(["systemctl", "start", SERVICE_NAME])
