@@ -1,0 +1,13 @@
+from urllib.parse import quote
+from uuid import uuid4
+
+
+def backup_storage_key(cenv: Dict, target: str) -> str:
+    prefix = cenv.get("ECHOPORT_KEY_PREFIX")
+    if prefix:
+        return f"{prefix}.tar.gz"
+
+    run_id = cenv.get("ECHOPORT_RUN_ID")
+    if run_id is not None and run_id != "":
+        return f"{target}/run-{quote(str(run_id), safe='')}.tar.gz"
+    return f"{target}/backup-{uuid4().hex}.tar.gz"

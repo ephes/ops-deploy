@@ -240,6 +240,8 @@ def normalize_root(root: str) -> str:
 
 {% include '_work_dir.py.j2' %}
 
+{% include '_backup_key.py.j2' %}
+
 
 def path_in_allowed_roots(path: str) -> bool:
     """Check whether a path is contained in allowed roots."""
@@ -551,9 +553,8 @@ def count_logical_components(zigbee_present: bool, components: Dict[str, bool]) 
 
 def backup(cenv: Dict) -> int:
     """Run Home Assistant backup flow."""
-    target = cenv.get("ECHOPORT_TARGET", "homeassistant")
+    target = cenv.get("ECHOPORT_TARGET") or "homeassistant"
     timestamp = cenv.get("ECHOPORT_TIMESTAMP", datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%S"))
-    key_prefix = cenv.get("ECHOPORT_KEY_PREFIX", f"{target}/{timestamp}")
     bucket = cenv.get("ECHOPORT_BUCKET", DEFAULT_BUCKET)
 
     work_dir = create_run_dir("ha-backup-")
@@ -678,7 +679,7 @@ def backup(cenv: Dict) -> int:
         create_tarball(stage_dir, tarball_path)
         checksum = calculate_sha256(tarball_path)
         size_bytes = tarball_path.stat().st_size
-        key = f"{key_prefix}.tar.gz"
+        key = backup_storage_key(cenv, target)
 
         run_cmd([MC_PATH, "cp", str(tarball_path), f"{MINIO_ALIAS}/{bucket}/{key}"])
         emit_step("upload", "success", f"Uploaded {size_bytes:,} bytes")
