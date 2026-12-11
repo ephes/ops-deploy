@@ -957,7 +957,7 @@ def restore(
                 or any(os.path.lexists(f"{db_backup_path}{suffix}") for suffix in SQLITE_SIDECARS)):
             raise ValueError(f"Backup must contain a standalone SQLite database: {db_filename}")
         # Inspect the archive file itself without recovering or creating any sidecars.
-        error = sqlite_integrity_error(db_backup_path.as_uri() + "?immutable=1")
+        error = sqlite_integrity_error(db_backup_path, immutable=True)
         if error:
             raise ValueError(f"Backup database {error}")
 
