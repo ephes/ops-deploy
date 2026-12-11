@@ -129,7 +129,7 @@ def test_nyxmon_restore_resets_rsync_destination_modes(tmp_path: Path) -> None:
         target = site / name
         directories.append(f"{name}:{target}")
     # Execute the production restore function with service/ownership boundaries stubbed.
-    body = "restore() {" + (FILES / "restore.sh").read_text().split("\nrestore() {", 1)[1].split("\nset +e", 1)[0]
+    body = "restore() {" + (FILES / "restore.sh").read_text().split("\nrestore() {", 1)[1].split("\nrestore\n", 1)[0]
     command = "\n".join(
         [
             "set -euo pipefail",
@@ -137,10 +137,12 @@ def test_nyxmon_restore_resets_rsync_destination_modes(tmp_path: Path) -> None:
             'set_attrs() { chmod "$3" "$4"; }',
             'copy_file() { cp "$4" "$5"; }',
             "start_services() { :; }",
-            "STOP_ORDER=() CONFIGS=()",
+            "START_ORDER=() CONFIGS=()",
+            "chown() { :; }",
             "OWNER=fixture GROUP=fixture VERIFY_SQLITE=0 SYSTEM_FILES=0 FIX_OWNERSHIP=0",
             f"content={shlex.quote(str(content))} DB={shlex.quote(str(site / 'db.sqlite3'))}",
-            f"DIRS=({' '.join(shlex.quote(value) for value in directories)})",
+            'database="$content/database/db.sqlite3"',
+            f"planned_dirs=({' '.join(shlex.quote(value) for value in directories)})",
             body,
             "restore",
         ]

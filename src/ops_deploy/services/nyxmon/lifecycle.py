@@ -1,10 +1,12 @@
 """nyxmon backup, restore and removal (the ``nyxmon_backup``, ``nyxmon_restore`` and ``nyxmon_remove`` roles).
 
 A backup is ``<root>/<prefix>-<timestamp>`` with ``database/``, ``media/``,
-``static/``, ``logs/``, ``config/``, ``systemd/``, ``traefik/``,
+``static/``, ``cache/``, ``logs/``, ``config/``, ``systemd/``, ``traefik/``,
 ``metadata.yml`` and ``manifest.sha256``, packed as ``<dir>.tar.gz`` with the
 directory as the archive's only top-level entry, exactly as the role writes
-it. Either tool restores the other's archives.
+it. Included directories with missing sources are omitted. Only explicitly
+included optional trees are restored. Unlike the role, recursive ownership
+repair covers only the directory payloads this run copied.
 
 Backup and restore run on the host as one bash script each (``files/``), so
 backup restarts services after copying, and restore can roll the site back
@@ -96,6 +98,7 @@ class NyxmonRestoreConfig(MountGuard):
     disk_space_multiplier: float = Field(default=2.0, gt=0)
     site_path: AbsolutePath = "/home/nyxmon/site"
     logs_path: AbsolutePath = "/home/nyxmon/logs"
+    # Repair ownership recursively within the copied directory payloads.
     fix_ownership: bool = True
     site_owner: UnixUser = "nyxmon"
     site_group: UnixUser = "nyxmon"

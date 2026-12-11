@@ -449,7 +449,8 @@ def test_restore_staged_database_must_stay_inside_its_own_run(tmp_path: Path) ->
 def test_backup_script_writes_the_role_layout(tmp_path: Path) -> None:
     p = tree(tmp_path)
 
-    directory = take_backup(p, tmp_path)
+    missing_cache = tmp_path / "absent-cache"
+    directory = take_backup(p, tmp_path, cache_dir=str(missing_cache), include_cache=True)
 
     copy = sqlite3.connect(directory / "database" / "db.sqlite3")
     assert copy.execute("SELECT v FROM t").fetchall() == [("original",)]
@@ -457,7 +458,7 @@ def test_backup_script_writes_the_role_layout(tmp_path: Path) -> None:
     assert (directory / "env" / ".env").read_text() == "MARKER=original\n"
     assert (directory / "static" / "app.css").exists()
     assert (directory / "media" / "services" / "logos" / "logo.png").exists()
-    assert list((directory / "cache").iterdir()) == []
+    assert not (directory / "cache").exists()
     assert (directory / "configs" / "homelab.service").read_text() == "[Service]\n"
     assert (directory / "configs" / "traefik.yml").read_text() == "http: {}\n"
     metadata = yaml.safe_load((directory / "metadata.yml").read_text())
@@ -802,3 +803,22 @@ def test_restore_optional_media(tmp_path: Path, flag_value: str) -> None:
         else:
             assert list(dest.iterdir()) == []
             assert dest.stat().st_mode & 0o777 == 0o755
+
+
+def test_restore_refuses_media_inside_skipped_cache(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    archive = minimal_archive(p)
+    payload = archive.parent / "manual"
+    (payload / "media").mkdir()
+    with (payload / "metadata.yml").open("a") as metadata:
+        metadata.write("include_media: True\n")
+    repack(payload)
+    cache = p["site"] / "cache"
+    media = cache / "uploads"
+    media.mkdir()
+    (media / "live").touch()
+    done = run_restore(restore_command(p, media_root=str(media), archive=archive.name), tmp_path)
+    assert done.returncode != 0
+    assert "overlaps skipped directory" in done.stderr
+    assert (media / "live").exists()
+    assert calls(tmp_path) == []

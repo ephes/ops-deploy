@@ -152,7 +152,9 @@ def test_backup_archives_the_last_committed_wal_value(
         with closing(sqlite3.connect(db)) as restarted:
             restarted.execute("INSERT INTO backup_probe VALUES ('after restart')")
             restarted.commit()
-    assert_archived_commit(Path(cfg.root) / f"manual-{STAMP}", tmp_path)
+    directory = Path(cfg.root) / f"manual-{STAMP}"
+    assert not (directory / "media").exists()  # The included source was absent.
+    assert_archived_commit(directory, tmp_path)
 
 
 @needs_sqlite
