@@ -65,6 +65,12 @@ def select_usb_usage(
         if not path:
             durable = {}
         guid = durable.get("usage_pool_guid") or durable.get("pool_guid")
+        if not guid and path and isinstance(devices, dict):
+            # The drive's recorded pool still validates the exporter cache.
+            guid = next(
+                (e.get("pool_guid") for e in devices.values() if isinstance(e, dict) and e.get("device_path") == path),
+                None,
+            )
 
     present = current.get("present_device_paths")
     if present and path not in present:

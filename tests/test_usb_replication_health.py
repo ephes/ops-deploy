@@ -502,3 +502,29 @@ def test_capacity_sample_keeps_only_the_guid_it_was_read_with(tmp_path: Path) ->
     usage = health_module.select_usb_usage({}, state, live_observed=False)
     assert usage["last_known_used_ratio"] == 0.7
     assert usage["usage_pool_guid"] is None
+
+
+def test_all_absent_summary_validates_the_cache_with_the_drive_guid(tmp_path: Path) -> None:
+    path = tmp_path / "status.json"
+    state_module.record_state(
+        path, result="success", exit_code=0, device_name="a", device_path="/dev/a", pool="vault", pool_guid="111"
+    )
+    # The sample was taken while the GUID could not be read.
+    state_module.record_state(
+        path,
+        result="success",
+        exit_code=0,
+        device_name="a",
+        device_path="/dev/a",
+        pool="vault",
+        size_bytes=1000,
+        alloc_bytes=700,
+        free_bytes=300,
+    )
+    state = state_module.record_state(
+        path, result="skipped_absent", exit_code=0, device_path="/dev/a,/dev/b", pool="vault"
+    )
+    cache = {"usage_pool_guid": "111", "last_known_used_ratio": 0.97, "last_known_observed_epoch": 10**12}
+    usage = health_module.select_usb_usage(cache, state, live_observed=False)
+    assert usage["last_known_used_ratio"] == 0.97
+    assert usage["usage_pool_guid"] == "111"
