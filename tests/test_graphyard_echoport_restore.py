@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import stat
 import subprocess
+import tempfile
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -23,6 +24,8 @@ class Restore:
         self.fail_influx: set[str] = set()
         self.writes: list[tuple[str, str]] = []
         r.create_run_dir = lambda prefix: self.work
+        r.create_recovery_dir = lambda: Path(tempfile.mkdtemp(prefix="graphyard-recovery-", dir=base))
+        self.start_during_snapshot = False
         for name in (
             "validate_config_paths",
             "ensure_binaries",
@@ -67,6 +70,8 @@ class Restore:
         assert not self.active
         for name in ("influx", "sqlite", "config"):
             (path / name).write_text(name)
+        if self.start_during_snapshot:
+            self.active.add(self.runner.AGENT_SERVICE)  # an operator or timer started it
 
     def influx(self, path: Path, label: str) -> None:
         assert not self.active
@@ -139,4 +144,14 @@ def test_rollback_stops_a_unit_awaiting_automatic_restart(tmp_path: Path) -> Non
     assert not run.restarting
     assert run.active == {unit, run.runner.AGENT_SERVICE}
     assert [component for component, _ in run.writes] == ["influx", "sqlite", "config"] * 2
+    assert not list(tmp_path.iterdir())
+
+
+def test_writer_started_during_the_snapshot_stops_before_any_write(tmp_path: Path) -> None:
+    run = Restore(tmp_path)
+    run.active.remove(run.runner.AGENT_SERVICE)
+    run.start_during_snapshot = True
+    assert "changed state during the safety snapshot" in run.failure()
+    assert not run.writes
+    assert run.runner.WEB_SERVICE in run.active
     assert not list(tmp_path.iterdir())

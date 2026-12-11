@@ -553,8 +553,10 @@ default, and update the ops-control inventory and rollback fallbacks together.
 ## Echoport restore recovery
 
 The `graphyard-backup` runner stops active agent and web units before taking
-its safety snapshot. A failure before the first data write restores the units
-that were running. A successful restore starts and validates both services.
+its safety snapshot (in a private `graphyard-recovery-*` directory created
+with the work directory's mount and owner checks) and checks afterwards that
+neither unit changed state meanwhile. A failure before the first data write
+restores the units that were running. A successful restore starts and validates both services.
 
 After a data write starts, rollback stops the writers and restores each
 attempted component (InfluxDB, SQLite, configuration) from the snapshot.

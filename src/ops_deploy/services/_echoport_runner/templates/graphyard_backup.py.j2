@@ -713,15 +713,33 @@ def restore_sqlite_from_stage(stage_dir: Path) -> None:
     sqlite_integrity_check(DB_PATH)
 
 
+def graphyard_unit_states() -> dict[str, str]:
+    return {
+        unit: run_cmd(["systemctl", "show", "--property=ActiveState", "--value", unit]).stdout.strip()
+        for unit in (AGENT_SERVICE, WEB_SERVICE)
+    }
+
+
 def active_graphyard_services() -> list[str]:
     active = []
-    for unit in (AGENT_SERVICE, WEB_SERVICE):
-        state = run_cmd(["systemctl", "show", "--property=ActiveState", "--value", unit]).stdout.strip()
+    for unit, state in graphyard_unit_states().items():
         if state == "active":
             active.append(unit)
         elif state not in {"inactive", "failed"}:
             raise RuntimeError(f"Unconfirmed service state for {unit}: {state}")
     return active
+
+
+def create_recovery_dir() -> Path:
+    """A private dir next to the run dirs, with create_run_dir's checks but no
+    stale-run pruning (that could remove this restore's own run dir)."""
+    device = prepare_work_dir()
+    recovery = Path(tempfile.mkdtemp(prefix="graphyard-recovery-", dir=WORK_DIR))
+    info = os.lstat(recovery)
+    if info.st_dev != device or info.st_uid != WORK_OWNER_UID or os.path.realpath(recovery) != str(recovery):
+        shutil.rmtree(recovery, ignore_errors=True)
+        raise RuntimeError(f"Recovery directory is not a {WORK_OWNER_LABEL}-owned directory on {WORK_MOUNT}: {recovery}")
+    return recovery
 
 
 def start_graphyard_web() -> None:
@@ -939,16 +957,20 @@ def restore_flow(cenv: Dict[str, str]) -> int:
             stop_service(unit)
         if active_graphyard_services():
             raise RuntimeError("Graphyard services still active after stop")
+        stopped_states = graphyard_unit_states()
         emit_step("stop_services", "success", "Graphyard services stopped")
 
         emit_step("safety_snapshot", "running", "Creating pre-restore safety snapshot")
         if CREATE_SAFETY_SNAPSHOT:
             # A private sibling survives both run cleanup and later stale-run pruning.
-            safety_snapshot_dir = Path(tempfile.mkdtemp(prefix="graphyard-recovery-", dir=work_dir.parent))
+            safety_snapshot_dir = create_recovery_dir()
             create_safety_snapshot(safety_snapshot_dir)
-            emit_step("safety_snapshot", "success", "Safety snapshot created")
+            emit_step("safety_snapshot", "success", f"Safety snapshot created at {safety_snapshot_dir}")
         else:
             emit_step("safety_snapshot", "success", "Safety snapshot skipped")
+        # A writer started (or run and failed) during the snapshot makes it mixed.
+        if graphyard_unit_states() != stopped_states:
+            raise RuntimeError("Graphyard services changed state during the safety snapshot")
 
         restore_component = {
             "influx": lambda stage, label: run_influx_restore(stage / "influx-backup", label),
