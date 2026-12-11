@@ -173,7 +173,8 @@ in place and the runner resumes the units that were active before.
 After a restore or a verified rollback, the runner starts and health-checks
 Delve only if it was active before maintenance, then resumes a previously
 active timer. A unit that was failed before stays stopped, and the runner never
-starts the oneshot collector itself. A timer that does not resume after a
+starts the oneshot collector itself; a resumed timer with `Persistent=true` may
+run a collection it missed during the window, as after any timer restart. A timer that does not resume after a
 successful restore fails the run (`Data restored; resuming ... failed`)
 without rolling the data back.
 

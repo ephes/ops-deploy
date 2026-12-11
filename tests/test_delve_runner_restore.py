@@ -135,12 +135,12 @@ def test_health_failure_rolls_back_last_commit(delve: Delve) -> None:
     assert delve.states == {MAIN: "active", TIMER: "active", COLLECTOR: "inactive"}
 
 
-@pytest.mark.parametrize("missing", [True, False])
-def test_archive_db_preflight_before_maintenance(delve: Delve, missing: bool) -> None:
-    if missing:
+@pytest.mark.parametrize("archive", ["missing", "corrupt", "empty"])
+def test_archive_db_preflight_before_maintenance(delve: Delve, archive: str) -> None:
+    if archive == "missing":
         delve.archived.unlink()
     else:
-        delve.archived.write_bytes(b"corrupt")
+        delve.archived.write_bytes(b"corrupt" if archive == "corrupt" else b"")
     assert delve.run() == 1
     assert not delve.commands
     assert values(delve.live) == ["original"]
@@ -173,3 +173,18 @@ def test_failed_service_resume_keeps_snapshot_error_and_resumes_timer(delve: Del
     assert "snapshot failed" in delve.error()
     assert "start refused for delve" in delve.error()
     assert delve.states[TIMER] == "active"
+
+
+def test_interrupt_before_the_first_write_resumes_original_units(delve: Delve) -> None:
+    emit = delve.runner.emit_step
+
+    def interrupt_at_restore(name: str, state: str, message: str = "") -> None:
+        emit(name, state, message)
+        if (name, state) == ("restore_db", "running"):
+            raise KeyboardInterrupt
+
+    delve.runner.emit_step = interrupt_at_restore
+    with pytest.raises(KeyboardInterrupt):
+        delve.run()
+    assert values(delve.live) == ["original", "last commit"]
+    assert delve.states == {MAIN: "active", TIMER: "active", COLLECTOR: "inactive"}
