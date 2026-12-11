@@ -29,6 +29,7 @@ from ops_deploy.services.nfs_tls_status import (
     status_id,
 )
 from ops_deploy.services.nfs_tls_status import deploy as nts
+from ops_deploy.services.nfs_tls_status.files import nfs_tls_status as exporter
 from ops_deploy.services.os_lifecycle.deploy import HTTPD_SCRIPT
 from ops_deploy.testing import FakeRun, run_deploy_fake
 from tests import fakehost, stubs
@@ -231,25 +232,26 @@ print("LoadState=" + ("loaded" if active else "not-found"))
 print("ActiveState=" + (active or "inactive"))
 print("SubState=" + ("running" if active == "active" else "dead"))
 """
-# Prints the file's notAfter line as openssl does; anything else is not a certificate.
+# Stand-in for openssl x509 -dates, reading both date lines from the fixture.
 FAKE_OPENSSL = """
 import sys
 path = sys.argv[sys.argv.index("-in") + 1]
-lines = [line for line in open(path).read().splitlines() if line.startswith("notAfter=")]
+lines = [line for line in open(path).read().splitlines() if line.startswith(("notBefore=", "notAfter="))]
 if not lines:
     print("Could not find certificate from " + path, file=sys.stderr)
     sys.exit(1)
-print(lines[0])
+print(*lines, sep="\\n")
 """
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 
 def not_after(days: float) -> str:
-    """openssl's ``-enddate`` line for a certificate ending ``days`` from now (day padded like openssl)."""
+    """openssl's ``-dates`` output for a certificate ending ``days`` from now (day padded like openssl)."""
 
     end = time.gmtime(time.time() + days * 86400)
     clock = time.strftime("%H:%M:%S", end)
-    return f"notAfter={MONTHS[end.tm_mon - 1]} {end.tm_mday:>2} {clock} {end.tm_year} GMT"
+    expires = f"{MONTHS[end.tm_mon - 1]} {end.tm_mday:>2} {clock} {end.tm_year} GMT"
+    return f"notBefore=Jan  1 00:00:00 2000 GMT\nnotAfter={expires}"
 
 
 def mountinfo_line(where: str, fstype: str, source: str, options: str) -> str:
@@ -477,13 +479,15 @@ def test_an_autofs_trigger_without_the_nfs_mount_is_not_enough(tmp_path: Path) -
 @pytest.mark.parametrize(
     ("content", "days_left", "failed"),
     [
+        (not_after(400.5).replace("2000 GMT", "bad"), 400, [("ok", "warning")]),
+        ("notBefore=Jan  1 00:00:00 2000 GMT", None, [("ok", "warning"), ("days_left", "critical")]),
         (not_after(30.5), 30, [("ok", "warning")]),
         (not_after(-2.5), -3, [("ok", "warning"), ("days_left", "critical")]),
         (not_after(0.5), 0, [("ok", "warning"), ("days_left", "critical")]),
         (None, None, [("ok", "warning"), ("days_left", "critical")]),
         ("-----BEGIN PRIVATE KEY-----\n", None, [("ok", "warning"), ("days_left", "critical")]),
     ],
-    ids=["expiring", "expired", "last day", "missing", "not a certificate"],
+    ids=["invalid start", "missing end", "expiring", "expired", "last day", "missing", "not a certificate"],
 )
 def test_certificate_expiry(
     tmp_path: Path, content: str | None, days_left: int | None, failed: list[tuple[str, str]]
@@ -494,6 +498,7 @@ def test_certificate_expiry(
     report = run_exporter(tmp_path, cfg, units=ACTIVE, certificates=certificates)
 
     entry = report["certificates"]["etc_tlshd_client_pem"]
+    assert report["ok"] is False
     assert entry["days_left"] == days_left
     assert entry["ok"] is False
     assert entry["problems"]
@@ -501,6 +506,39 @@ def test_certificate_expiry(
     assert report["certificates"]["etc_tlshd_nfs_ca_pem"]["ok"] is True
     prefix = "$.certificates.etc_tlshd_client_pem."
     assert failed_rules(cfg, report) == [(prefix + key, severity) for key, severity in failed]
+
+
+@pytest.mark.parametrize(
+    ("now", "problems"),
+    [(1893455999, ["not yet valid"]), (1893456000, []), (1924992000, ["expired"])],
+)
+def test_certificate_validity_boundaries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, now: int, problems: list[str]
+) -> None:
+    cert = tmp_path / "rotated"
+    cert.write_text("notBefore=Jan  1 00:00:00 2030 GMT\nnotAfter=Jan  1 00:00:00 2031 GMT")
+    healthy = tmp_path / "healthy"
+    healthy.write_text("notBefore=Jan  1 00:00:00 2020 GMT\nnotAfter=Jan  1 00:00:00 2040 GMT")
+
+    def read_dates(argv: list[str]) -> tuple[int, str, str]:
+        assert argv[:-1] == ["openssl", "x509", "-noout", "-dates", "-in"]
+        return 0, Path(argv[-1]).read_text(), ""
+
+    monkeypatch.setattr(exporter, "run", read_dates)
+    config = {
+        "warn_days": 60,
+        "units": [],
+        "mounts": [],
+        "certificates": [{"id": path.name, "path": str(path)} for path in (cert, healthy)],
+    }
+    report = exporter.build_report(config, "", now)
+    entry = report["certificates"]["rotated"]
+    assert entry["not_before"] == "2030-01-01T00:00:00+00:00"
+    assert entry["not_before_epoch"] == 1893456000
+    assert entry["not_after_epoch"] == 1924992000
+    assert entry["problems"] == problems
+    assert entry["ok"] is report["ok"] is (not problems)
+    assert report["certificates"]["healthy"]["ok"] is True
 
 
 def test_the_problems_name_no_certificate_content(tmp_path: Path) -> None:

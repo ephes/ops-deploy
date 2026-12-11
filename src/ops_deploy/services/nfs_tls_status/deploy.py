@@ -115,8 +115,9 @@ class NfsTlsStatusConfig(EndpointConfig):
     report's group), ``site_path`` the report's directory. ``bind`` is an
     IPv4 address or ``"tailscale"`` (the address ``tailscale ip --4`` prints).
     ``port`` has no default: each host picks a free one. ``units`` must be
-    active; ``mounts`` present as configured; ``certificates`` are warned
-    about below ``warn_days`` days and critical once expired. ``httpd_impl``,
+    active and ``mounts`` present as configured. Certificates warn on unreadable
+    dates, future start times or fewer than ``warn_days`` whole days left. An
+    unknown end date or less than one whole day left is critical. ``httpd_impl``,
     ``httpd_rust_version`` and ``httpd_rust_sha256`` select the HTTP server.
     ``tlshd_ca``: the running ``tlshd.service`` must see this file as its
     system CA bundle (critical).
@@ -174,7 +175,7 @@ class NfsTlsStatusConfig(EndpointConfig):
         """The json-metrics rules of this report (Nyxmon compares a JSON path with a constant).
 
         Units and mounts: ``ok == true``, critical. Certificates: ``ok == true``
-        (at least ``warn_days`` left), warning, and ``days_left > 0``,
+        (both dates readable, validity begun and enough whole days left), warning, and ``days_left > 0``,
         critical (a missing or unreadable certificate has ``days_left`` null,
         which fails the rule). With ``tlshd_ca``: ``tlshd_trust.ok == true``,
         critical. The report must be younger than

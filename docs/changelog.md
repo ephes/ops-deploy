@@ -49,6 +49,9 @@
 
 - RustFS replica probes preserve both markers when a heartbeat leads the replica clock by more than 60 seconds. The status endpoint flags existing markers beyond the same tolerance.
 
+- NFS-TLS status reports both certificate validity dates and flags certificates
+  before their start time, including in the overall status.
+
 - Weekly APT maintenance now reports `stale_kernel` for Debian 13
   `+deb13` kernel images, including cloud kernels, even when the reboot
   marker is absent. Each status snapshot uses one reboot observation.
