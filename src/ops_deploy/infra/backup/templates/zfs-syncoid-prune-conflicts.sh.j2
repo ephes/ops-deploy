@@ -24,6 +24,18 @@ fail() {
   exit 1
 }
 
+# ZFS can report an iteration error on stderr and still exit 0 with partial
+# output, so any diagnostic makes a listing unusable.
+zfs_err=$(mktemp)
+trap 'rm -f "${zfs_err}"' EXIT
+_zfs_read() {
+  local output
+  output=$(zfs "$@" 2>"${zfs_err}") && [[ ! -s "${zfs_err}" ]] || return 1
+  printf '%s' "${output}"
+}
+# One literal snapshot name: no ranges, lists or other destroy syntax.
+snap_re='^[A-Za-z0-9_.: -]+$'
+
 # Only an exact missing-dataset diagnostic permits skipping a pair.
 _dataset_exists() {
   local ds="$1" probe
@@ -47,15 +59,15 @@ _process_dataset() {
     _dataset_exists "${src_ds}" || return 0
   fi
   for ds in "${src_ds}" "${tgt_ds}"; do
-    rows=$(zfs list -H -p -d 1 -t snapshot -o name,guid -s creation "${ds}") ||
-      fail "Cannot list snapshots of ${ds}"
+    rows=$(_zfs_read list -H -p -d 1 -t snapshot -o name,guid -s creation "${ds}") ||
+      fail "Cannot list snapshots of ${ds}: $(<"${zfs_err}")"
     [[ -n "${rows}" ]] || continue
 
     while IFS= read -r row; do
       full_name=${row%%$'\t'*}
       name=${full_name#*@}
       guid=${row#*$'\t'}
-      if [[ "${full_name}" != "${ds}@"?* || ! "${guid}" =~ ^[0-9]+$ ]]; then
+      if [[ "${full_name}" != "${ds}@${name}" || ! "${name}" =~ ${snap_re} || ! "${guid}" =~ ^[0-9]+$ ]]; then
         fail "Invalid snapshot name or GUID in inventory for ${ds}"
       fi
       if [[ "${ds}" == "${src_ds}" ]]; then
@@ -94,8 +106,8 @@ _dataset_exists "${target_dataset}" || exit 0
 
 datasets=${target_dataset}
 if _is_true "${recursive}"; then
-  datasets=$(zfs list -r -H -t filesystem,volume -o name "${target_dataset}") ||
-    fail "Cannot enumerate datasets under ${target_dataset}"
+  datasets=$(_zfs_read list -r -H -t filesystem,volume -o name "${target_dataset}") ||
+    fail "Cannot enumerate datasets under ${target_dataset}: $(<"${zfs_err}")"
   [[ "${datasets%%$'\n'*}" == "${target_dataset}" ]] || fail "Missing root dataset ${target_dataset}"
 fi
 while IFS= read -r tgt_ds; do

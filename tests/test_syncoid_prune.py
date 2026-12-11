@@ -31,6 +31,7 @@ case "$*" in
   'list -r -H -t filesystem,volume -o name tank/data')
     echo tank/data
     [[ "$SCENARIO" != partial-tree ]] || exit 1
+    [[ "$SCENARIO" != silent-tree ]] || echo "cannot iterate filesystems: I/O error" >&2
     echo tank/data/child ;;
   'list -H -p -d 1 -t snapshot -o name,guid -s creation '*)
     ds=${!#}
@@ -42,13 +43,15 @@ case "$*" in
           echo "I/O error reading snapshots" >&2
           exit 1
         fi
-        [[ "$SCENARIO" != bad-source ]] || printf '%s\n' "$ds@extra"$'\t-' ;;
+        [[ "$SCENARIO" != bad-source ]] || printf '%s\n' "$ds@extra"$'\t-'
+        [[ "$SCENARIO" != silent-source ]] || echo "cannot iterate snapshots: I/O error" >&2 ;;
       tank/data/child)
         printf '%s\n' "$ds@offsite"$'\t99' "$ds@fork"$'\t321'
         [[ "$SCENARIO" == no-anchor ]] || printf '%s\n' "$ds@common"$'\t42'
         printf '%s\n' "$ds@new"$'\t100'
         [[ "$SCENARIO" != partial-target ]] || exit 1
-        [[ "$SCENARIO" != bad-target ]] || printf '%s\n' "$ds@extra"$'\t' ;;
+        [[ "$SCENARIO" != bad-target ]] || printf '%s\n' "$ds@extra"$'\t'
+        [[ "$SCENARIO" != range-target ]] || printf '%s\n' "$ds@fork%new"$'\t7' ;;
       *) exit 88 ;;
     esac ;;
   'destroy '*)
@@ -73,6 +76,9 @@ esac
         ("partial-target", True, False, [], "Cannot list snapshots of tank/data/child"),
         ("bad-source", True, False, [], "Invalid snapshot name or GUID"),
         ("bad-target", True, False, [], "Invalid snapshot name or GUID"),
+        ("range-target", True, False, [], "Invalid snapshot name or GUID"),
+        ("silent-source", True, False, [], "cannot iterate snapshots"),
+        ("silent-tree", True, False, [], "cannot iterate filesystems"),
         ("fork", True, False, ["fork"], "Failed to destroy"),
         ("new", True, False, ["fork", "new"], "Failed to destroy"),
     ],
