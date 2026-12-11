@@ -163,25 +163,31 @@ def read_status(path, now):
         return None, None, "status_missing"
     except OSError:
         return None, None, "status_unreadable"
+    # Exactly one close: close() releases the descriptor even when it reports
+    # an error, and in this threaded server a second close could hit a
+    # descriptor another request has opened under the same number. A close
+    # error still makes the status unreadable.
+    readable = False
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            os.close(fd)
-            return None, None, "status_unreadable"
-        age = max(0, int(now - info.st_mtime))
-        chunks, size = [], 0
-        while size <= MAX_STATUS_BYTES:
-            chunk = os.read(fd, MAX_STATUS_BYTES + 1 - size)
-            if not chunk:
-                break
-            chunks.append(chunk)
-            size += len(chunk)
-        os.close(fd)
+        if stat.S_ISREG(info.st_mode):
+            age = max(0, int(now - info.st_mtime))
+            chunks, size = [], 0
+            while size <= MAX_STATUS_BYTES:
+                chunk = os.read(fd, MAX_STATUS_BYTES + 1 - size)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                size += len(chunk)
+            readable = True
     except OSError:
+        pass
+    finally:
         try:
             os.close(fd)
         except OSError:
-            pass
+            readable = False
+    if not readable:
         return None, None, "status_unreadable"
     raw = b"".join(chunks)
     if len(raw) > MAX_STATUS_BYTES:

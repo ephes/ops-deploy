@@ -780,6 +780,13 @@ def test_restore_staging_must_lie_apart_from_relocated_data() -> None:
         "True\ninclude_media: False",
         "True\ninclude_media : False",
         'True\n"include_media": False',
+        # Not a YAML boolean; YAML reads it as a string.
+        "TrUe",
+        # The same key spelled with an escape or as an explicit key.
+        'True\n"include_\\x6dedia": False',
+        "True\n? include_media\n: False",
+        # An indented line continues the value: YAML reads the string "True more".
+        "True\n  more",
     ],
 )
 def test_restore_optional_media(tmp_path: Path, flag_value: str) -> None:

@@ -241,7 +241,7 @@ directory with a regular `level.dat`; hidden names, pre-restore copies
 (`*.pre-restore-*`) and links are not worlds, and a link or special file
 inside a world fails the backup before an archive exists. While the unit is
 `active` (or `reloading`) the archive is bracketed with RCON `save-off`, `save-all flush`
-(which must answer "Saved the game") and, always, `save-on`; a stopped server
+(whose answer must end with "Saved the game") and, always, `save-on`; a stopped server
 is never started, and a stopped unit while something answers on the game or
 RCON port, or a unit that is `activating`/`deactivating`, is refused. The
 archive is written to a private temporary name and linked into place, so a
@@ -290,7 +290,7 @@ Deliberate differences from the roles:
   archived) `server.properties` selects. The playbooks never set it, so the
   role archived its default `world`, not the world the server plays.
 - "Running" is the unit's state, not `pgrep -f server.jar` (which misses
-  Forge). `save-all flush` must answer "Saved the game" (the role accepted any
+  Forge). `save-all flush` must answer with "Saved the game" at the end (the role accepted any
   answer containing "save"), and a failed `save-on` fails the run (the role
   only warned).
 - The backup timestamp is UTC (`YYYYmmddTHHMMSS`), the role's was host-local.

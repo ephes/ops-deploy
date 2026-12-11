@@ -325,9 +325,16 @@ The plan restores static, media and cache only when the corresponding
 directory. This includes an empty tree, which clears the destination when
 `use_rsync_delete` is enabled (static only without `rebuild_static`, which
 runs `collectstatic` instead, only when the site has an `.env` after the
-restore, and leaves files it does not manage). False, missing, duplicate or unrecognized
+restore, and leaves files it does not manage). "Explicitly true" means one
+plain top-level `include_*: true` line with `true`, `True` or `TRUE`
+(`TrUe`, `yes` and the like are not true). False, missing, duplicate or unrecognized
 flags (also a second spelling such as `include_media : false`) skip the
-tree, including ownership repair and static rebuilding; a skipped destination
+tree, including ownership repair and static rebuilding. `metadata.yml` is
+read only in the one-line form the backup writes (printable ASCII, plain
+keys, every value closed on its line, `- ` items in column 0 only below a key without a
+value); any other line (a multi-line, escaped or commented value, a quoted,
+explicit, aliased or tagged key, a document marker, a tab, CR or another
+line break) skips every optional tree. A skipped destination
 that does not exist is created empty (the unit names it), an existing one keeps
 its contents, owner and mode. A planned destination below or behind a
 symlink to a skipped one, or a skipped destination that is a dangling

@@ -659,7 +659,8 @@ def quiesce_world(service_active: bool, rcon_enabled: bool, port: int):
         if not disabled.lower().endswith(("automatic saving is now disabled", "saving is already turned off")):
             raise RuntimeError("save-off did not confirm automatic saving is disabled")
         saved = rcon_cmd(port, password, "save-all flush", timeout_seconds=30)
-        if "saved the game" not in saved.lower():
+        # An earlier "Saved the game" followed by a failure must not count.
+        if not saved.lower().endswith("saved the game"):
             raise RuntimeError("save-all flush did not confirm completion")
         time.sleep(SAVE_FLUSH_DELAY)
         emit_step("quiesce", "success", "World flushed to disk")
