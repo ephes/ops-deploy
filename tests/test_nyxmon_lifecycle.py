@@ -246,10 +246,16 @@ curl() {
         (tmp_path / unit).write_text("active\n")
     script = script.replace("# nyxmon_restore:", doubles + "\n# nyxmon_restore:", 1)
     result = subprocess.run(
-        ["bash", "-c", script], capture_output=True, text=True, timeout=15, env={**os.environ, "FAILURE": failure}
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        env={**os.environ, "FAILURE": failure, "NYXMON_RESTORE_LOCK": str(tmp_path / "restore.lock")},
     )
     snapshot = tmp_path / f"site.pre-restore-{STAMP}"
     assert (result.returncode == 0) == (failure == "none"), result.stderr
+    # Each run extracts into its own staging directory and removes only that one.
+    assert list((tmp_path / "stage").iterdir()) == []
     if failure == "locked":
         assert "Another Nyxmon restore is running" in result.stderr
         assert db.read_text() == "before"

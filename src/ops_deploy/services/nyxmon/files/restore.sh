@@ -2,7 +2,9 @@
 # and always clean up. The caller prepends the settings (see lifecycle.py).
 # The mount check comes before the cleanup trap: a rejected path is never removed.
 if [ -n "$REQUIRED_MOUNT" ]; then require_mount "$REQUIRED_MOUNT" "$STAGING_BASE"; fi
-staging="$STAGING_BASE/$STAMP"
+# Each invocation gets its own staging directory (created below), so a
+# concurrent run never extracts into or removes this one's files.
+staging=""
 safety=""
 # Resolve "/", "." and links: an unresolved spelling could put the sibling
 # snapshot inside the site it protects, and ownership repair needs the directory.
@@ -68,7 +70,7 @@ cleanup() {
             echo "$unit: ${state:-unknown}" >&2
         done
     fi
-    rm -rf "$staging"
+    if [ -n "$staging" ]; then rm -rf "$staging"; fi
 }
 trap cleanup EXIT
 
@@ -84,7 +86,8 @@ if [ ! -e "$archive" ]; then
     echo "Backup archive $archive not found on $HOST_NAME." >&2
     exit 1
 fi
-ensure_dir root root "$STAGING_MODE" "$staging"
+staging=$(mktemp -d "$STAGING_BASE/$STAMP.XXXXXX")
+chmod "$STAGING_MODE" "$staging"
 tar -xzf "$archive" -C "$staging"
 content="$staging/$(basename "$archive" .tar.gz)"
 metadata=$(cat "$content/metadata.yml")
@@ -109,9 +112,11 @@ if [ "$DRY_RUN" = 1 ]; then
     echo "Dry run enabled, stopping before changes."
     exit 0
 fi
-# One mutating restore at a time: a concurrent run's rollback would replay its
-# snapshot over this one. The lock is held until this script has exited.
-exec 9>"$STAGING_BASE/.restore.lock"
+# One mutating restore per host at a time, whatever staging directory each
+# uses: a concurrent run's rollback would replay its snapshot over this one.
+# The lock lives in root-owned /run (no planted links) and is held until this
+# script, including its rollback, has exited.
+exec 9>>"${NYXMON_RESTORE_LOCK:-/run/nyxmon-restore.lock}"
 if ! flock -n 9; then
     echo "Another Nyxmon restore is running on $HOST_NAME; nothing was changed." >&2
     exit 1
