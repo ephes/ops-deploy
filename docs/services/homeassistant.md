@@ -1184,8 +1184,8 @@ A restore picks `latest` (the newest `*.tar.gz` in the search root) or a named
 archive. With `check_disk_space` enabled (default), it checks that staging has
 room for the uncompressed archive contents before extracting into
 `<staging_dir>/<archive>-<timestamp>`. It requires exactly one snapshot
-directory with `config/` and `data/` (logs are optional; each present one a
-real directory, not a symlink), the metadata fields
+directory with `config/` and `data/` (logs and the Thread/Matter directories
+are optional; each present one a real directory, not a symlink), the metadata fields
 `timestamp`, `host`, `config_path` and `data_path`, a matching backup host
 (`enforce_host_match`) and a valid checksum manifest. After extraction the
 site filesystem must still have `disk_space_multiplier` times the archive

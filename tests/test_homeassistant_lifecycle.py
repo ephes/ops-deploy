@@ -387,9 +387,13 @@ def test_backup_script_snapshots_state_and_excludes_the_live_database(tmp_path: 
     assert calls(tmp_path) == []
 
 
-def preflight_archive(p: dict[str, Path], *, data: str = "directory") -> str:
+def preflight_archive(p: dict[str, Path], *, data: str = "directory", thread_symlink: bool = False) -> str:
     snapshot = p["backups"] / "snapshot"
     (snapshot / "config").mkdir(parents=True)
+    if thread_symlink:
+        empty = p["backups"].parent / "empty"
+        empty.mkdir()
+        (snapshot / "thread").symlink_to(empty)
     (snapshot / "config" / "payload").write_bytes(bytes(16384))
     (snapshot / "metadata.yml").write_text("host: macmini\ntimestamp: now\nconfig_path: config\ndata_path: data\n")
     if data == "directory":
@@ -461,6 +465,19 @@ def test_restore_requires_data_directory_before_service_calls(tmp_path: Path, dr
     assert ("is missing" if data == "absent" else "symlink or not a directory") in done.stderr
     assert calls(tmp_path) == []
     assert not list(tmp_path.glob("site.pre-restore-*"))
+
+
+@needs_restore_bash
+def test_restore_rejects_a_symlinked_extra_directory_before_service_calls(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    # rsync --delete through the link would empty the live Thread state.
+    archive = preflight_archive(p, thread_symlink=True)
+    done = run_script(
+        restore_command(p, archive=archive, validate_checksums=False, dry_run=True), "restore.sh", tmp_path
+    )
+    assert done.returncode == 1
+    assert "Directory 'thread' in the backup snapshot is a symlink" in done.stderr
+    assert calls(tmp_path) == []
 
 
 @needs_restore_bash

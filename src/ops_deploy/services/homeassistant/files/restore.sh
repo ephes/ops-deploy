@@ -148,17 +148,26 @@ if [ "$VALIDATE" = 1 ]; then
 fi
 
 # A present entry must be a real directory: rsync would follow a symlink out
-# of the snapshot. Only optional entries may be missing.
+# of the snapshot. Only optional entries and the Thread/Matter extras may be
+# missing.
+check_snapshot_dir() {
+    local path="$snapshot/$1" required=$2
+    if [ -L "$path" ] || { [ -e "$path" ] && [ ! -d "$path" ]; }; then
+        echo "Directory '$1' in the backup snapshot is a symlink or not a directory" >&2
+        exit 1
+    fi
+    if [ "$required" = 1 ] && [ ! -d "$path" ]; then
+        echo "Required directory '$1' is missing from the backup snapshot" >&2
+        exit 1
+    fi
+}
 for spec in "${DIRS[@]}"; do
     IFS=: read -r name _ optional <<<"$spec"
-    if [ -L "$snapshot/$name" ] || { [ -e "$snapshot/$name" ] && [ ! -d "$snapshot/$name" ]; }; then
-        echo "Directory '$name' in the backup snapshot is a symlink or not a directory" >&2
-        exit 1
-    fi
-    if [ "$optional" != 1 ] && [ ! -d "$snapshot/$name" ]; then
-        echo "Required directory '$name' is missing from the backup snapshot" >&2
-        exit 1
-    fi
+    if [ "$optional" = 1 ]; then check_snapshot_dir "$name" 0; else check_snapshot_dir "$name" 1; fi
+done
+for spec in "${EXTRAS[@]}"; do
+    IFS=: read -r name _ <<<"$spec"
+    check_snapshot_dir "$name" 0
 done
 
 # -- prepare ----------------------------------------------------------------
