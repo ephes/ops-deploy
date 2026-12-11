@@ -159,6 +159,7 @@ endpoint (`age_seconds` is the file's age):
   `days_left` counts whole days until `not_after`, rounded down, even before
   validity starts. It is null if the end date is unavailable. Fewer than
   `warn_days` remaining, the final partial day and expiry all raise problems.
+  Certificate error messages omit the file contents.
 - `tlshd_trust` (with `tlshd_ca`, else `null`) is `ok` when, read through
   `/proc/<MainPID>/root` (the running `tlshd`'s mount namespace), its
   `/etc/ssl/certs` is `/etc/tlshd/trust` itself (`dir_bound`: same device
