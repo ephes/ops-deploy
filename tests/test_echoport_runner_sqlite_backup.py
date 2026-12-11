@@ -21,6 +21,7 @@ def test_disappearing_source_fails_backup(tmp_path: Path, vanish_on: int) -> Non
     runner.create_run_dir = lambda prefix: run_dir
     runner.validate_config_paths = runner.ensure_binaries = runner.assert_influx_container_running = Mock()
     runner.SQLITE_BUSY_TIMEOUT_MS = runner.SQLITE_BACKUP_RETRY_DELAY_SECONDS = 0
+    runner.run_influx_backup = lambda *args: pytest.fail("continued to InfluxDB after losing SQLite source")
     runner.upload_to_minio = Mock()
     runner.emit_result = Mock()
     errors: list[str | None] = []
