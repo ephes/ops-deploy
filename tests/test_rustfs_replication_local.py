@@ -395,8 +395,10 @@ def test_status_isolates_file_errors_and_recovers(tmp_path: Path, filename: str,
     assert summary(tmp_path, manifest, 960, now) == healthy
 
 
-@pytest.mark.parametrize("broken", ["fifo", "directory", "nan", "overflow", "deep"])
-def test_status_rejects_odd_files_and_non_finite_numbers(tmp_path: Path, broken: str) -> None:
+@pytest.mark.parametrize("broken", ["fifo", "directory", "nan", "overflow", "deep", "close"])
+def test_status_rejects_odd_files_and_non_finite_numbers(
+    tmp_path: Path, broken: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     summary = runpy.run_path(str(FILES / "replication_status.py"))["summary"]
     now = int(time.time())
     jobs = [dict(name="backups", required=True, critical_hours=2, parity_critical_hours=2, warning_hours=1)]
@@ -416,13 +418,31 @@ def test_status_rejects_odd_files_and_non_finite_numbers(tmp_path: Path, broken:
     elif broken == "overflow":
         status.write_text('{"level": "ok", "lag_seconds": 1e400}')
     else:
-        status.write_text('{"level": "ok", "error": ' + "[" * 100_000 + "]" * 100_000 + "}")
+        status.write_text('{"level": "ok", "lag_seconds": 17}')
     fds = len(os.listdir("/dev/fd"))
+    if broken == "deep":  # whether deep nesting overflows depends on the Python version's decoder
+        real_loads = json.loads
+
+        def deep(*args: Any, **kwargs: Any) -> Any:
+            if "parse_float" in kwargs:  # only the status file, not the manifest
+                raise RecursionError
+            return real_loads(*args, **kwargs)
+
+        monkeypatch.setattr(json, "loads", deep)
+    elif broken == "close":
+        real_close = os.close
+
+        def failing_close(fd: int) -> None:
+            real_close(fd)
+            raise OSError(5, "Input/output error")
+
+        monkeypatch.setattr(os, "close", failing_close)
     results: list[dict[str, Any]] = []
     worker = threading.Thread(target=lambda: results.append(summary(tmp_path, manifest, 960, now)), daemon=True)
     worker.start()
     worker.join(10)
     assert results, "summary did not return within 10 s"
+    monkeypatch.undo()
     result = results[0]
     assert len(os.listdir("/dev/fd")) == fds  # every descriptor was closed
     assert result["critical_jobs"] == ["backups"]

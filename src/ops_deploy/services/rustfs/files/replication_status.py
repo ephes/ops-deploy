@@ -166,6 +166,7 @@ def read_status(path, now):
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
+            os.close(fd)
             return None, None, "status_unreadable"
         age = max(0, int(now - info.st_mtime))
         chunks, size = [], 0
@@ -175,10 +176,13 @@ def read_status(path, now):
                 break
             chunks.append(chunk)
             size += len(chunk)
-    except OSError:
-        return None, None, "status_unreadable"
-    finally:
         os.close(fd)
+    except OSError:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        return None, None, "status_unreadable"
     raw = b"".join(chunks)
     if len(raw) > MAX_STATUS_BYTES:
         return None, age, "status_unreadable"
