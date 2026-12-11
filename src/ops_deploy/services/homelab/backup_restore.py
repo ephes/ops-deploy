@@ -55,7 +55,7 @@ from pyinfra.operations import files, python, server
 from ops_deploy.base._common import output
 from ops_deploy.core.config import ServiceName, UnixUser
 from ops_deploy.helpers.traefik import route_guard_command
-from ops_deploy.services._lifecycle import exists, flag, private_local_dir, script
+from ops_deploy.services._lifecycle import CHECKSUM_MANIFEST, exists, flag, private_local_dir, script
 from ops_deploy.services._lifecycle.canonical import (
     ArchiveName,
     CanonicalPath,
@@ -295,6 +295,7 @@ def deploy_homelab_backup(cfg: HomelabBackupConfig) -> None:
                     "METADATA": backup_metadata(cfg, stamp=stamp, commit=commit, sqlite_mode="@SQLITE_MODE@"),
                     "MANIFEST": flag(cfg.manifest_enabled),
                 },
+                helpers=(CHECKSUM_MANIFEST,),
             )
         ],
         _shell_executable="bash",

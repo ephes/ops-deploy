@@ -78,7 +78,7 @@ from ops_deploy.base._common import output
 from ops_deploy.core.config import ServiceName, UnixUser
 from ops_deploy.helpers.probes import stdin_arguments
 from ops_deploy.helpers.traefik import route_guard_command
-from ops_deploy.services._lifecycle import flag, private_local_dir, script
+from ops_deploy.services._lifecycle import CHECKSUM_MANIFEST, flag, private_local_dir, script
 from ops_deploy.services._lifecycle.canonical import CanonicalPath, FileMode, Hostname, Prefix, Url
 from ops_deploy.services._lifecycle.local_backup import MountGuard, SnapshotRetention, retention
 
@@ -383,7 +383,7 @@ def deploy_paperless_backup(cfg: PaperlessBackupConfig) -> None:
     settings, backup_dir = backup_settings(cfg, stamp=stamp)
     server.shell(
         name="Back up Paperless",
-        commands=[script(FILES / "backup.sh", settings)],
+        commands=[script(FILES / "backup.sh", settings, helpers=(CHECKSUM_MANIFEST,))],
         _shell_executable="bash",
         **_stdin(cfg.exporter_passphrase, cfg.postgres_password),
     )
@@ -758,7 +758,7 @@ def deploy_paperless_restore(cfg: PaperlessRestoreConfig) -> None:
     }
     server.shell(
         name="Restore Paperless" + (" (dry run)" if cfg.dry_run else ""),
-        commands=[script(FILES / "restore.sh", settings)],
+        commands=[script(FILES / "restore.sh", settings, helpers=(CHECKSUM_MANIFEST,))],
         _shell_executable="bash",
         **_stdin(cfg.importer_passphrase, cfg.postgres_password, cfg.postgres_admin_password),
     )

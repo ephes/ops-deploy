@@ -269,6 +269,11 @@ route (`0600`), writes the role's `metadata.yml` (`sqlite_mode` `hot`,
 `offline` or `missing`) and `manifest.sha256`, packs `<dir>.tar.gz`
 (`0600`) and fetches it into `~/backups/homelab` (`0700`, the copy `0600`).
 
+With checksums enabled, the backup hashes every regular payload file, including
+nested files named `manifest.sha256`. A listing, sort or checksum failure stops
+the backup before packing. Restore checks the entries recorded in the archive's
+root manifest. Older archives can omit nested files of that name.
+
 **Restore.** One host script, in the role's order:
 
 1. Create a unique work directory under `staging_dir`, pick `latest` (the newest `*.tar.gz` by

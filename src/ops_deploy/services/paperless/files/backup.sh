@@ -139,7 +139,7 @@ copy_file "$OWNER" "$GROUP" "$FILE_MODE" "$metadata" "$DIR/metadata.yml"
 rm -f -- "$metadata"
 
 if [ "$CHECKSUMS" = 1 ]; then
-    (cd "$DIR" && find . -type f ! -name manifest.sha256 -print0 | sort -z | xargs -0 sha256sum >manifest.sha256)
+    write_checksum_manifest "$DIR"
 fi
 if [ "$HANDOVER" = 1 ]; then
     # The role's owners and modes, now that root writes nothing more below $DIR.

@@ -79,5 +79,5 @@ copy_file "$OWNER" "$GROUP" "$FILE_MODE" "$metadata.new" "$metadata"
 rm -f "$metadata.new"
 
 if [ "$MANIFEST" = 1 ]; then
-    (cd "$DIR" && find . -type f ! -name manifest.sha256 -print0 | sort -z | xargs -0 sha256sum >manifest.sha256)
+    write_checksum_manifest "$DIR"
 fi

@@ -94,6 +94,43 @@ def test_archive_publication(tmp_path: Path) -> None:
     check_archive_publication(result.executed_commands[-1], tmp_path, f"manual-{STAMP}")
 
 
+def test_archive_checks_nested_manifest(tmp_path: Path) -> None:
+    cfg = HomeAssistantBackupConfig(host_name="macmini", root=str(tmp_path), fetch_local=False)
+    _, manifest, archive = split(backup(cfg))
+    directory = tmp_path / f"manual-{STAMP}"
+    payload = directory / "nested space\ttab" / "manifest.sha256"
+    payload.parent.mkdir(parents=True)
+    payload.write_text("original")
+    (directory / "manifest.sha256").write_text("previous manifest")
+
+    subprocess.run(["bash", "-ec", manifest + "\n" + archive], check=True)
+    with tarfile.open(tmp_path / f"{directory.name}.tar.gz") as packed:
+        packed.extractall(tmp_path / "restore", filter="data")
+    restored = tmp_path / "restore" / directory.name
+    check = ["sha256sum", "-c", "manifest.sha256"]
+    subprocess.run(check, cwd=restored, check=True)
+    (restored / payload.relative_to(directory)).write_text("changed")
+    assert subprocess.run(check, cwd=restored).returncode != 0
+
+
+@pytest.mark.parametrize("stage", ["find", "sort", "sha256sum"])
+def test_failed_checksum_stage_stops_archive(tmp_path: Path, stage: str) -> None:
+    cfg = HomeAssistantBackupConfig(host_name="macmini", root=str(tmp_path), fetch_local=False)
+    _, manifest, archive = split(backup(cfg))
+    directory = tmp_path / f"manual-{STAMP}"
+    directory.mkdir()
+    (directory / "payload").write_text("data")
+    # Emit real output before failing, so a partial listing could pass a downstream stage.
+    stub = tmp_path / stage
+    stub.write_text(f'#!/bin/sh\n"{shutil.which(stage)}" "$@"\nexit 1\n')
+    stub.chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    result = subprocess.run(["bash", "-ec", manifest + "\n" + archive], env=env)
+    assert result.returncode != 0
+    assert list(directory.iterdir()) == [directory / "payload"]
+    assert not (tmp_path / f"{directory.name}.tar.gz").exists()
+
+
 def test_backup_plans_the_role_steps(tmp_path: Path) -> None:
     cfg = HomeAssistantBackupConfig(host_name="macmini", local_dir=tmp_path / "local")
 
@@ -110,7 +147,7 @@ def test_backup_plans_the_role_steps(tmp_path: Path) -> None:
         "(/etc/systemd/system/homeassistant.service:homeassistant.service "
         "/etc/traefik/dynamic/homeassistant.yml:homeassistant.traefik.yml)"
     )
-    assert "sha256sum > manifest.sha256" in manifest
+    assert f"write_checksum_manifest {cfg.root}/manual-{STAMP}" in manifest
     assert "Home Assistant backup | Fetch the backup archive" in result.changed_ops
     assert (tmp_path / "local").stat().st_mode & 0o777 == 0o700
 
