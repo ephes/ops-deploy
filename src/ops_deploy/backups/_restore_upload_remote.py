@@ -48,14 +48,21 @@ def publish(staging: Path, root: Path) -> None:
     # prepared inode. link() creates exactly that name or fails, including on
     # dangling links; the owner receives the file only once it is published.
     private = tempfile.mkdtemp(dir=root, prefix=".restore-upload-")
-    private_fd = os.open(private, os.O_RDONLY | os.O_DIRECTORY)
+    private_fd = os.open(private, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
+        # Only this user can have created a directory it owns that nobody else
+        # can write to, so the descriptor holds a private directory.
+        acquired = os.fstat(private_fd)
+        if acquired.st_uid != os.geteuid() or acquired.st_mode & 0o022:
+            raise PermissionError("working directory is not private")
+        os.fchmod(private_fd, 0o700)
         for entry in entries:
             fd = os.open("archive", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=private_fd)
             try:
                 with os.fdopen(fd, "wb") as candidate, entry.open("rb") as source:
                     shutil.copyfileobj(source, candidate)
                     candidate.flush()
+                    os.fchmod(candidate.fileno(), 0o600)
                     times = entry.stat()
                     os.utime(candidate.fileno(), ns=(times.st_atime_ns, times.st_mtime_ns))
                     os.fsync(candidate.fileno())
@@ -64,11 +71,13 @@ def publish(staging: Path, root: Path) -> None:
             finally:
                 os.unlink("archive", dir_fd=private_fd)
     finally:
-        os.close(private_fd)
-        # Best effort: the name may no longer be ours, and rmdir only removes
-        # an empty directory.
+        # rmdir only removes an empty directory, and only while the name is ours.
         with contextlib.suppress(OSError):
-            os.rmdir(private)
+            current = os.lstat(private)
+            acquired = os.fstat(private_fd)
+            if (current.st_dev, current.st_ino) == (acquired.st_dev, acquired.st_ino):
+                os.rmdir(private)
+        os.close(private_fd)
     for entry in entries:
         entry.unlink()
     staging.rmdir()

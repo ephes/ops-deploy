@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -191,6 +192,34 @@ def test_publish_ignores_substituted_working_directory(tmp_path: Path, monkeypat
     assert outside.stat().st_mtime == 1
     assert outside.stat().st_nlink == 1
     assert not list((tmp_path / "moved").iterdir())
+
+
+@pytest.mark.parametrize("swap", ["symlink", "shared"])
+def test_publish_refuses_replaced_working_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, swap: str) -> None:
+    staging = tmp_path / "staging"
+    root = tmp_path / "root"
+    staging.mkdir()
+    root.mkdir()
+    (staging / "a.tar.gz").write_bytes(b"uploaded")
+    mkdtemp = tempfile.mkdtemp
+
+    def swapping_mkdtemp(**kwargs: object) -> str:
+        # The root's owner replaces the new directory before it is opened.
+        private = Path(mkdtemp(**kwargs))  # type: ignore[call-overload]
+        private.rmdir()
+        if swap == "symlink":
+            (tmp_path / "elsewhere").mkdir()
+            private.symlink_to(tmp_path / "elsewhere")
+        else:
+            private.mkdir(mode=0o777)
+            private.chmod(0o777)
+        return str(private)
+
+    monkeypatch.setattr(tempfile, "mkdtemp", swapping_mkdtemp)
+    with pytest.raises(OSError, match=r"symbolic links|Not a directory|not private"):
+        _restore_upload_remote.publish(staging, root)
+    assert not (root / "a.tar.gz").exists()
+    assert (staging / "a.tar.gz").read_bytes() == b"uploaded"
 
 
 def test_all_archives_and_one_inventory_transport(tmp_path: Path) -> None:
