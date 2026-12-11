@@ -40,8 +40,15 @@ def paths(request, archive):
     if ".." in staging.parts or str(staging) in {"/", "/tmp", "/etc", "/var", "/var/lib"}:
         raise ValueError("Invalid restore staging path")
     physical = staging.parent.resolve() / staging.name
-    destination = Path(request["acme_path"]).resolve()
-    if physical == destination:
+    try:
+        destination = Path(request["acme_path"]).resolve()
+    except (OSError, RuntimeError):
+        if request["include_acme"]:
+            raise
+        # An unusable path is never published to; the lexical form still
+        # keeps the staging base off it.
+        destination = Path(os.path.abspath(request["acme_path"]))
+    if physical.is_relative_to(destination):
         # The kept staging base must never occupy the live ACME path, even
         # when this restore does not publish.
         raise ValueError("Restore staging overlaps archive/publication")
@@ -154,6 +161,8 @@ def publication_policy(request):
     directory = Path(request["acme_dir"] or str(destination.parent))
     ensure_parent(destination)
     ensure_parent(directory / ".entry")
+    if directory.is_relative_to(destination):
+        raise ValueError("ACME directory overlaps the ACME file")
     if directory.exists() and not directory.is_dir():
         raise ValueError("ACME directory is not a directory")
     if destination.exists() or destination.is_symlink():
@@ -179,7 +188,7 @@ def publication_policy(request):
 def publish(source, request):
     destination, directory, *_ = publication_policy(request)
     directory_mode = int(request["acme_dir_mode"], 8)
-    if not destination.parent.exists():
+    if directory == destination.parent and not destination.parent.exists():
         # publication_policy only allows a missing parent when it is the
         # configured directory itself; it must exist to carry the lock.
         destination.parent.mkdir(parents=True, exist_ok=True, mode=directory_mode)

@@ -381,3 +381,24 @@ def test_busy_publication_creates_no_custom_directory(tmp_path: Path, monkeypatc
         patch.setattr(HOST.os, "replace", while_locked)
         HOST.restore(cfg, "apply")
     assert Path(cfg["acme_path"]).read_bytes() == BODY
+
+
+@pytest.mark.parametrize(
+    ("staging", "acme_dir"),
+    [("live/acme.json/stage", None), ("staging", "live/acme.json"), ("staging", "live/acme.json/x")],
+)
+def test_staging_and_acme_directory_never_occupy_the_acme_file_path(
+    tmp_path: Path, staging: str, acme_dir: str | None
+) -> None:
+    archive(tmp_path)
+    cfg = request(
+        tmp_path,
+        include_acme=acme_dir is not None,
+        staging_dir=str(tmp_path / staging),
+        acme_dir=str(tmp_path / acme_dir) if acme_dir else None,
+    )
+    Path(cfg["acme_path"]).parent.mkdir()
+    for action in ("validate", "apply"):
+        with pytest.raises(ValueError, match="overlaps"):
+            HOST.restore(cfg, action)
+        assert not Path(cfg["acme_path"]).exists()
