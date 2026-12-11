@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The RustFS replication monitor stops a bucket listing on a repeated continuation
+  token. It reports the side and page, skips that heartbeat and continues with
+  the next job.
+
 - Delve restores verify the archive's database before maintenance, then stop
   the discovery timer, its collector and Delve and confirm each stop before
   the safety snapshot, so the snapshot holds the last committed transaction.

@@ -604,6 +604,36 @@ def page(query: dict[str, str]) -> int:
     return int(query.get("continuation-token", 0)) // int(query["max-keys"]) + 1
 
 
+@pytest.mark.parametrize(("side", "tokens"), [("local", ["A", "A"]), ("replica", ["A", "B", "A"])])
+def test_listing_cycle_only_fails_its_job(
+    monitor: types.ModuleType, capsys: pytest.CaptureFixture[str], side: str, tokens: list[str]
+) -> None:
+    backups_with(1)
+    requested: list[str | None] = []
+
+    class CyclicListing(FakeApi):
+        def answer(self, method: str, path: str, query: dict[str, str], body: bytes) -> tuple[int, bytes]:
+            on_replica = self.endpoint.startswith("http://replica")
+            if path == "/backups" and on_replica == (side == "replica"):
+                requested.append(query.get("continuation-token"))
+                # Reuse a real object's page, replacing only its continuation fields.
+                status, data = super().answer(method, path, {**query, "continuation-token": "0"}, body)
+                token = tokens[len(requested) - 1]
+                tail = f"<IsTruncated>true</IsTruncated><NextContinuationToken>{token}</NextContinuationToken>"
+                return status, data.replace(b"<IsTruncated>false</IsTruncated>", tail.encode())
+            return super().answer(method, path, query, body)
+
+    monitor.library().Api = CyclicListing
+    assert heartbeat(monitor, SimClock(monitor).run()) == 2
+    assert requested == [None, *tokens[:-1]]
+    assert capsys.readouterr().err == (
+        f"heartbeat job failed for bucket=backups: {side} list backups page {len(tokens)}: "
+        "object listing repeated a continuation token\n"
+    )
+    assert [path for path, _ in FakeApi.puts] == ["/backups/_replication-health/jobs/obsidian.json"]
+    assert written("_replication-health/jobs/obsidian.json")["parity_ok"] is True
+
+
 def test_a_lost_listing_page_is_retried_and_counted_once(
     monitor: types.ModuleType, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -624,6 +654,8 @@ def test_a_lost_listing_page_is_retried_and_counted_once(
     assert clock.sleeps == [3]
     payload = written()
     assert payload["source_objects"] == payload["destination_objects"] == 5
+    assert payload["source_size_bytes"] == payload["destination_size_bytes"] == 500
+    assert written("_replication-health/jobs/obsidian.json")["parity_ok"] is True
     assert payload["parity_ok"] is True
 
 

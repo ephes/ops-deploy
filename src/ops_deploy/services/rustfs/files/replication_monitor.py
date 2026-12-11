@@ -230,6 +230,7 @@ class Side:
         decimal size and a timestamp per object, ``IsTruncated`` exactly
         ``true`` or ``false``, and a continuation token on a truncated page.
         """
+        seen_tokens = set()
         token, page = None, 0
         while True:
             page += 1
@@ -251,8 +252,12 @@ class Side:
                 if truncated is None:
                     raise self.iam.Refused("object listing has no valid IsTruncated")
                 token = text(root, "NextContinuationToken")
-                if truncated and not token:
-                    raise self.iam.Refused("truncated object listing without a continuation token")
+                if truncated:
+                    if not token:
+                        raise self.iam.Refused("truncated object listing without a continuation token")
+                    if token in seen_tokens:
+                        raise self.iam.Refused("object listing repeated a continuation token")
+                    seen_tokens.add(token)
             yield rows
             if not truncated:
                 return
