@@ -82,7 +82,9 @@ def select_usb_usage(
         ):
             source = current
 
-    return {**{field: source.get(field) for field in USB_USAGE_FIELDS}, "usage_pool_guid": guid}
+    # Name the pool the chosen sample came from, not merely the drive's pool.
+    sample_guid = source.get("usage_pool_guid") if source is current else source.get("last_known_pool_guid")
+    return {**{field: source.get(field) for field in USB_USAGE_FIELDS}, "usage_pool_guid": sample_guid}
 
 
 def build_usb_replication_health(

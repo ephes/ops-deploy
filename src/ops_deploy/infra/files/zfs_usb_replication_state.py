@@ -95,10 +95,8 @@ def record_state(
             for field in list(state):
                 if field.startswith("last_known_"):
                     del state[field]
-            previous_guid = None
         if device_name:
             state.update({key: value for key, value in entry.items() if key.startswith("last_known_")})
-            previous_guid = entry.get("pool_guid")
         state.pop("usage_device_path", None)
         state.pop("usage_pool_guid", None)
         # The summary describes whichever drive made the latest attempt, so a
@@ -122,7 +120,9 @@ def record_state(
         )
         if "last_known_size_bytes" in state:
             state["usage_device_path"] = previous_path if all_absent else device_path
-            state["usage_pool_guid"] = pool_guid or previous_guid
+            # Only the pool the sample was read from identifies it.
+            if state.get("last_known_pool_guid"):
+                state["usage_pool_guid"] = state["last_known_pool_guid"]
 
     _write_atomically(path, state)
     return state
@@ -177,6 +177,11 @@ def _apply_attempt(
                     "last_known_observed_iso": timestamp,
                 }
             )
+            # The sample is bound to the pool it was read from, or to none.
+            if pool_guid:
+                state["last_known_pool_guid"] = pool_guid
+            else:
+                state.pop("last_known_pool_guid", None)
 
 
 def _write_atomically(path: Path, state: dict[str, Any]) -> None:

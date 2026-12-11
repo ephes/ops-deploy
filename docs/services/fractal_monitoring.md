@@ -130,6 +130,9 @@ is `0`. It never changes `usb_replication.ok`, its `issues` or
 
 The replication summary records the attempt's drive. A live capacity measurement
 identifies its imported pool separately in `usb_replication.usage_pool_guid`.
+A stored sample keeps the GUID of the pool it was read from
+(`last_known_pool_guid`); a sample taken while the GUID was unreadable stays
+unidentified and never adopts a GUID observed later.
 When all drives are away, the last identified capacity remains available. The exporter
 can reuse a live observation after export when its measured pool GUID matches
 the drive's recorded GUID. With legacy state or an unlabelled cache, capacity

@@ -467,3 +467,38 @@ def test_live_capacity_identifies_imported_pool_before_writer_finishes(old_state
     selected = health_module.select_usb_usage(current, old_state, live_observed=True)
     assert selected["last_known_used_ratio"] == 0.6
     assert selected["usage_pool_guid"] == "222"
+
+
+def test_capacity_sample_keeps_only_the_guid_it_was_read_with(tmp_path: Path) -> None:
+    path = tmp_path / "status.json"
+
+    def record(guid: str | None, *, sample: bool) -> dict[str, object]:
+        return state_module.record_state(
+            path,
+            result="success",
+            exit_code=0,
+            device_name="a",
+            device_path="/dev/a",
+            pool="vault",
+            pool_guid=guid,
+            size_bytes=1000 if sample else None,
+            alloc_bytes=700 if sample else None,
+            free_bytes=300 if sample else None,
+        )
+
+    record("111", sample=True)
+    # A sample taken while the pool GUID could not be read is unidentified.
+    state = record(None, sample=True)
+    devices = state["devices"]
+    assert isinstance(devices, dict)
+    assert "last_known_pool_guid" not in devices["a"]
+    assert "usage_pool_guid" not in state
+    # A later GUID without a new sample does not adopt the older sample.
+    state = record("111", sample=False)
+    devices = state["devices"]
+    assert isinstance(devices, dict)
+    assert devices["a"]["pool_guid"] == "111"
+    assert "usage_pool_guid" not in state
+    usage = health_module.select_usb_usage({}, state, live_observed=False)
+    assert usage["last_known_used_ratio"] == 0.7
+    assert usage["usage_pool_guid"] is None
