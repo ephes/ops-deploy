@@ -5,6 +5,7 @@ from __future__ import annotations
 import stat
 import subprocess
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -26,6 +27,8 @@ class Restore:
         r.create_run_dir = lambda prefix: self.work
         r.create_recovery_dir = lambda: Path(tempfile.mkdtemp(prefix="graphyard-recovery-", dir=base))
         self.start_during_snapshot = False
+        self.during_snapshot: Callable[[], None] | None = None
+        self.activations: dict[str, int] = {}
         for name in (
             "validate_config_paths",
             "ensure_binaries",
@@ -51,6 +54,8 @@ class Restore:
         program, action, *rest = args
         assert program == "systemctl"
         unit = rest[-1]
+        if "--property=ActiveEnterTimestampMonotonic" in args:
+            return subprocess.CompletedProcess(args, 0, str(self.activations.get(unit, 0)), "")
         if action in {"show", "is-active"}:
             state = "active" if unit in self.active else "inactive"
             if unit in self.restarting:
@@ -64,6 +69,7 @@ class Restore:
         else:
             assert action == "start"
             self.active.add(unit)
+            self.activations[unit] = self.activations.get(unit, 0) + 1
         return subprocess.CompletedProcess(args, 0, "", "")
 
     def snapshot(self, path: Path) -> None:
@@ -72,6 +78,8 @@ class Restore:
             (path / name).write_text(name)
         if self.start_during_snapshot:
             self.active.add(self.runner.AGENT_SERVICE)  # an operator or timer started it
+        if self.during_snapshot:
+            self.during_snapshot()
 
     def influx(self, path: Path, label: str) -> None:
         assert not self.active
@@ -155,3 +163,30 @@ def test_writer_started_during_the_snapshot_stops_before_any_write(tmp_path: Pat
     assert not run.writes
     assert run.runner.WEB_SERVICE in run.active
     assert not list(tmp_path.iterdir())
+
+
+def test_writer_that_ran_and_stopped_during_the_snapshot_stops_the_restore(tmp_path: Path) -> None:
+    run = Restore(tmp_path)
+    agent = run.runner.AGENT_SERVICE
+
+    def run_briefly() -> None:
+        run.command(["systemctl", "start", agent])
+        run.command(["systemctl", "stop", agent])
+
+    run.during_snapshot = run_briefly
+    assert "changed state during the safety snapshot" in run.failure()
+    assert not run.writes
+
+
+def test_interrupt_before_the_first_write_restarts_the_units(tmp_path: Path) -> None:
+    run = Restore(tmp_path)
+    initial = run.active.copy()
+
+    def interrupt() -> None:
+        raise KeyboardInterrupt
+
+    run.during_snapshot = interrupt
+    with pytest.raises(KeyboardInterrupt):
+        run.runner.restore_flow({"ECHOPORT_KEY": "key", "ECHOPORT_CHECKSUM": "sum"})
+    assert run.active == initial
+    assert not run.writes

@@ -730,6 +730,19 @@ def active_graphyard_services() -> list[str]:
     return active
 
 
+def graphyard_unit_activity() -> dict[str, tuple[str, str]]:
+    """ActiveState and the last activation time of each unit: a unit that
+    started and stopped again between two readings differs in the latter."""
+    states = graphyard_unit_states()
+    return {
+        unit: (
+            state,
+            run_cmd(["systemctl", "show", "--property=ActiveEnterTimestampMonotonic", "--value", unit]).stdout.strip(),
+        )
+        for unit, state in states.items()
+    }
+
+
 def create_recovery_dir() -> Path:
     """A private dir next to the run dirs, with create_run_dir's checks but no
     stale-run pruning (that could remove this restore's own run dir)."""
@@ -955,9 +968,11 @@ def restore_flow(cenv: Dict[str, str]) -> int:
             # A stop can take effect even if systemctl reports an error.
             stops_attempted.append(unit)
             stop_service(unit)
-        if active_graphyard_services():
-            raise RuntimeError("Graphyard services still active after stop")
-        stopped_states = graphyard_unit_states()
+        # One observation is both the check and the baseline for after the snapshot.
+        stopped_states = graphyard_unit_activity()
+        for unit, (state, _since) in stopped_states.items():
+            if state not in {"inactive", "failed"}:
+                raise RuntimeError(f"Graphyard service {unit} is {state} after stop")
         emit_step("stop_services", "success", "Graphyard services stopped")
 
         emit_step("safety_snapshot", "running", "Creating pre-restore safety snapshot")
@@ -969,7 +984,7 @@ def restore_flow(cenv: Dict[str, str]) -> int:
         else:
             emit_step("safety_snapshot", "success", "Safety snapshot skipped")
         # A writer started (or run and failed) during the snapshot makes it mixed.
-        if graphyard_unit_states() != stopped_states:
+        if graphyard_unit_activity() != stopped_states:
             raise RuntimeError("Graphyard services changed state during the safety snapshot")
 
         restore_component = {
@@ -1020,6 +1035,12 @@ def restore_flow(cenv: Dict[str, str]) -> int:
         finish_stdout("success", "Restore completed")
         preserve_snapshot = False
         return 0
+    except KeyboardInterrupt:
+        # Before the first write nothing changed: bring stopped units back.
+        # After it, the units stay down and the snapshot stays (finally).
+        if not pending:
+            best_effort_start_services(stops_attempted)
+        raise
     except Exception as exc:  # noqa: BLE001
         message = safe_error(exc)
         if pending:
