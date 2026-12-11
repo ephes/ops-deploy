@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Homelab and Nyxmon restores now reject overlapping directory copies, including
+  symlink aliases. Both dry runs and live restores name the conflicting archive
+  directories before stopping services or copying live data.
+
 - Echoport local SQLite backups now fail if the source disappears before
   a backup attempt. The shared integrity check also rejects a missing file.
 

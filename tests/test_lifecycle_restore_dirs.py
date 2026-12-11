@@ -99,3 +99,36 @@ def test_the_writers_metadata_decides(tmp_path: Path, included: bool) -> None:
         "include_cache:", f"include_media: {str(included).lower()}\ninclude_cache:"
     )
     assert plan(tmp_path / "nyxmon", nyxmon.encode()) == expected
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "conflict"),
+    [
+        ("tree", "tree", True),
+        ("tree", "tree/child", True),
+        ("tree/child", "tree", True),
+        ("tree", "alias", True),
+        ("tree", "tree-sibling", False),
+    ],
+)
+def test_two_planned_copies(tmp_path: Path, first: str, second: str, conflict: bool) -> None:
+    root = tmp_path / "payload"
+    (root / "media").mkdir(parents=True)
+    (root / "cache").mkdir()
+    (root / "metadata.yml").write_text("include_media: True\ninclude_cache: True\n")
+    (tmp_path / "tree").mkdir()
+    (tmp_path / "alias").symlink_to(tmp_path / "tree")
+    script = 'set -eu\nsource "$1"\nDIRS=("media:$3" "cache:$4")\nplan_dirs "$2"\nprintf "%s\\n" "${planned_dirs[@]}"'
+    done = subprocess.run(
+        ["bash", "-c", script, "plan", RESTORE_DIRS, root, tmp_path / first, tmp_path / second],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if conflict:
+        assert done.returncode != 0
+        assert "media (" in done.stderr
+        assert "cache (" in done.stderr
+    else:
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.splitlines()[-2:] == [f"media:{tmp_path / first}", f"cache:{tmp_path / second}"]
