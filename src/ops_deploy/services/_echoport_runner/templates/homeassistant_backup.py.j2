@@ -675,7 +675,8 @@ def backup(cenv: Dict) -> int:
         make_checksum_manifest(stage_dir, stage_dir / "manifest.sha256")
 
         emit_step("upload", "running", "Creating archive and uploading to MinIO")
-        tarball_path = work_dir / f"{timestamp}.tar.gz"
+        # A fixed name in the private run dir: the timestamp is caller-supplied text.
+        tarball_path = work_dir / "backup.tar.gz"
         create_tarball(stage_dir, tarball_path)
         checksum = calculate_sha256(tarball_path)
         size_bytes = tarball_path.stat().st_size

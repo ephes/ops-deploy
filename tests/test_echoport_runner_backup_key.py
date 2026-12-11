@@ -65,3 +65,8 @@ def test_backup_object_keys(name: str, tmp_path: Path) -> None:
     assert anonymous.startswith("site/backup-")
     assert anonymous.endswith(".tar.gz")
     assert backup(ECHOPORT_TIMESTAMP=stamp, ECHOPORT_RUN_ID="") != anonymous
+    # A slash in the caller's timestamp neither breaks the local archive nor the key.
+    assert backup(ECHOPORT_TIMESTAMP="2026/12/11", ECHOPORT_RUN_ID="7") == "site/at-2026%2F12%2F11/run-7.tar.gz"
+    assert (
+        runner.backup_storage_key({"ECHOPORT_TIMESTAMP": 0, "ECHOPORT_RUN_ID": 7}, "site") == "site/at-0/run-7.tar.gz"
+    )
