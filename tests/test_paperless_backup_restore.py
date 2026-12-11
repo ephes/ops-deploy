@@ -403,7 +403,7 @@ def test_restore_script_dry_run_changes_nothing(tmp_path: Path) -> None:
 # "odd  .": its manifest line ends in "  ./manifest.sha256" like the root entry the
 # restore skips. "bad\xff": invalid UTF-8, which GNU grep treats as binary in a UTF-8 locale.
 @needs_gnu
-@pytest.mark.parametrize("name", ["odd  .", os.fsdecode(b"bad\xff"), "nul"])
+@pytest.mark.parametrize("name", ["odd  .", os.fsdecode(b"bad\xff"), "nul", "malformed"])
 def test_restore_script_checks_every_nested_manifest_entry(tmp_path: Path, name: str) -> None:
     p = tree(tmp_path)
     nested = p["ext"] / "media" / name / "manifest.sha256"
@@ -415,6 +415,11 @@ def test_restore_script_checks_every_nested_manifest_entry(tmp_path: Path, name:
     assert record in (directory / "manifest.sha256").read_bytes()
 
     (directory / "media" / name / "manifest.sha256").write_text("tampered\n")
+    if name == "malformed":
+        # Without --strict, sha256sum skips an improperly formatted record with a warning.
+        manifest = directory / "manifest.sha256"
+        lines = manifest.read_bytes().splitlines(keepends=True)
+        manifest.write_bytes(b"".join(b"g" + line[1:] if line.endswith(record) else line for line in lines))
     if name == "nul":
         # sha256sum would cut this name at the NUL and check the intact media/documents/doc.pdf instead.
         manifest = directory / "manifest.sha256"
