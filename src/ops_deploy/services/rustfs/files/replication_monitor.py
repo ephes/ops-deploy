@@ -28,6 +28,7 @@ from pathlib import Path
 LIBRARY = "/usr/local/lib/rustfs-replication-monitor"
 REGION = "us-east-1"
 PAGE = 1000
+CLOCK_SKEW_SECONDS = 60
 # One run shares one monotonic budget: no attempt starts once it is spent, an
 # attempt gets at most ATTEMPT_SECONDS of wall clock and never more than is
 # left, and a retry pause is taken only when an attempt of MIN_ATTEMPT_SECONDS
@@ -381,9 +382,10 @@ def touch(path, epoch):
 
 
 def marker_age(path, now):
-    """Seconds since ``path`` was modified; zero when it is absent."""
+    """Seconds since ``path`` was modified; zero when absent, None when implausibly far ahead."""
     try:
-        return max(0, int(now - path.stat().st_mtime))
+        age = now - path.stat().st_mtime
+        return None if age < -CLOCK_SKEW_SECONDS else max(0, int(age))
     except FileNotFoundError:
         return 0
 
@@ -493,25 +495,34 @@ def probe(iam, local_endpoint, state_root, jobs, run=None):
                     raise iam.Refused("heartbeat object describes another bucket")
                 payload = fields({key: cast for key, cast in NUMBERS.items() if key in body}, body, "heartbeat field")
             payload["parity_ok"] = body.get("parity_ok")
-            heartbeat_epoch = int(modified.timestamp())
-            now = int(datetime.now(timezone.utc).timestamp())
-            lag_seconds = now - heartbeat_epoch
-            # Time since the last run that saw parity; the marker exists from
-            # the first run on (below), so a new job starts at zero.
-            breach_seconds = marker_age(parity_marker, now)
-            level, reasons, warnings, confirmed = evaluate(job, payload, lag_seconds, breach_seconds)
-            payload["parity_ok"] = confirmed
-            touch(lag_marker, heartbeat_epoch)
-            if confirmed:
-                breach_seconds = 0
-                touch(parity_marker, now)
-            status.update(payload, lag_seconds=lag_seconds, parity_breach_seconds=breach_seconds,
-                          critical_reasons=reasons, warning_reasons=warnings, level=level)  # fmt: skip
+            heartbeat_epoch = modified.timestamp()
+            now = time.time()
+            lag = now - heartbeat_epoch
+            if lag < -CLOCK_SKEW_SECONDS:
+                status.update(
+                    parity_ok=False,
+                    critical_reasons=["heartbeat_in_future"],
+                    error="heartbeat modification time exceeds the replica clock tolerance",
+                )
+            else:
+                lag_seconds = max(0, int(lag))
+                breach_seconds = marker_age(parity_marker, now)
+                level, reasons, warnings, confirmed = evaluate(job, payload, lag_seconds, breach_seconds or 0)
+                touch(lag_marker, min(heartbeat_epoch, now))
+                if confirmed:
+                    breach_seconds = 0
+                    touch(parity_marker, now)
+                elif breach_seconds is None:
+                    level = "critical"
+                    reasons.append("parity_marker_in_future")
+                payload["parity_ok"] = confirmed
+                status.update(payload, lag_seconds=lag_seconds, parity_breach_seconds=breach_seconds,
+                              critical_reasons=reasons, warning_reasons=warnings, level=level)  # fmt: skip
         except Exception as error:  # noqa: BLE001 - the status file records why this run failed
             status.update(parity_ok=False, critical_reasons=["probe_error"], error=safe(iam, error), level="critical")
         # A new job (or a wiped state dir) starts its parity grace at the first
         # run instead of paging at once while existing objects still replicate.
-        if not parity_marker.exists():
+        if "heartbeat_in_future" not in status["critical_reasons"] and not parity_marker.exists():
             parity_marker.parent.mkdir(parents=True, exist_ok=True)
             parity_marker.touch()
         atomic_write_json(status_file, status)

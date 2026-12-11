@@ -27,6 +27,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 PATH = "/.well-known/rustfs-replication"
+CLOCK_SKEW_SECONDS = 60
 MAX_STATUS_BYTES = 1024 * 1024
 STATUS_FIELDS = ("level", "lag_seconds", "parity_ok", "queued_count", "object_delta", "size_diff_bytes", "error")
 
@@ -140,6 +141,8 @@ def marker_age(path, now, critical_hours):
         return None, name + "_unreadable"
     if not stat.S_ISREG(info.st_mode):
         return None, name + "_unreadable"
+    if info.st_mtime - now > CLOCK_SKEW_SECONDS:
+        return None, name + "_in_future"
     age = max(0, int(now - info.st_mtime))
     return age, name + "_stale" if age >= critical_hours * 3600 else None
 
