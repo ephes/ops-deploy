@@ -1,6 +1,6 @@
 # homelab_backup on the host: directories, SQLite copy (hot, or offline with
-# the service stopped and always started again), files, metadata, manifest
-# and archive. The caller prepends the settings (see backup_restore.py).
+# the service stopped and always started again), files, metadata
+# and checksum manifest. The caller supplies settings and packs the snapshot afterward.
 if [ -n "$REQUIRED_MOUNT" ]; then require_mount "$REQUIRED_MOUNT" "$ROOT"; fi
 if [ "$RECORD" = 1 ]; then require_new_snapshot "$ROOT" "${DIR##*/}"; fi
 ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$ROOT"

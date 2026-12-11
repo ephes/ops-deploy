@@ -15,7 +15,9 @@ backup root. Once tar succeeds, a hard link publishes the snapshot under its
 usual `<prefix>-<timestamp>.tar.gz` name with mode `0600`. The backup
 filesystem must support hard links. If packing fails or the archive name is
 already taken, the backup stops before retention and fetch. A restore using
-`latest` sees only published archives.
+`latest` sees only published archives. After a power loss or a forced kill, a hidden
+`.archive.*` file may still occupy space. Once all backup runs using that
+root have stopped, an operator can remove the leftover temporary file.
 
 ## `required_mount`
 
