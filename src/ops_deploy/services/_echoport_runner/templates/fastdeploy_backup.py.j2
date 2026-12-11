@@ -1045,10 +1045,10 @@ def restore(cenv: Dict) -> int:
 
         # systemd or an operator may have started a writer during the snapshot.
         require_writers_still_stopped(states)
+        emit_step("restore_files", "running", "Restoring filesystem data")
         destructive_phase_started = True
         # Kept until a restore or rollback is confirmed (also on KeyboardInterrupt).
         keep_snapshot = safety_snapshot_dir is not None
-        emit_step("restore_files", "running", "Restoring filesystem data")
         files_state = "incomplete"
         restore_files_from_stage(extract_dir)
         files_state = "restored"

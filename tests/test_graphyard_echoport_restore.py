@@ -54,12 +54,15 @@ class Restore:
         program, action, *rest = args
         assert program == "systemctl"
         unit = rest[-1]
-        if "--property=ActiveEnterTimestampMonotonic" in args:
-            return subprocess.CompletedProcess(args, 0, str(self.activations.get(unit, 0)), "")
         if action in {"show", "is-active"}:
             state = "active" if unit in self.active else "inactive"
             if unit in self.restarting:
                 state = "activating"
+            if "--property=ActiveEnterTimestampMonotonic" in args:
+                since = self.activations.get(unit, 0)
+                return subprocess.CompletedProcess(
+                    args, 0, f"ActiveState={state}\nActiveEnterTimestampMonotonic={since}\n", ""
+                )
             return subprocess.CompletedProcess(args, 0, state, "")
         if action == "stop":
             if self.fail_stop and unit == self.runner.WEB_SERVICE:
@@ -190,3 +193,18 @@ def test_interrupt_before_the_first_write_restarts_the_units(tmp_path: Path) -> 
         run.runner.restore_flow({"ECHOPORT_KEY": "key", "ECHOPORT_CHECKSUM": "sum"})
     assert run.active == initial
     assert not run.writes
+
+
+def test_interrupt_after_a_write_leaves_the_units_down(tmp_path: Path) -> None:
+    run = Restore(tmp_path)
+
+    def start_then_interrupt() -> None:
+        run.runner.start_service(run.runner.WEB_SERVICE)
+        raise KeyboardInterrupt
+
+    run.runner.start_graphyard_web = Mock(side_effect=start_then_interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        run.runner.restore_flow({"ECHOPORT_KEY": "key", "ECHOPORT_CHECKSUM": "sum"})
+    assert not run.active
+    (recovery,) = tmp_path.glob("graphyard-recovery-*")
+    assert (recovery / "influx").read_text() == "influx"

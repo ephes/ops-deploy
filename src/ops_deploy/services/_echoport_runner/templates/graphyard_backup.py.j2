@@ -731,16 +731,17 @@ def active_graphyard_services() -> list[str]:
 
 
 def graphyard_unit_activity() -> dict[str, tuple[str, str]]:
-    """ActiveState and the last activation time of each unit: a unit that
-    started and stopped again between two readings differs in the latter."""
-    states = graphyard_unit_states()
-    return {
-        unit: (
-            state,
-            run_cmd(["systemctl", "show", "--property=ActiveEnterTimestampMonotonic", "--value", unit]).stdout.strip(),
-        )
-        for unit, state in states.items()
-    }
+    """ActiveState and the last activation time of each unit, read in one
+    query per unit: a unit that started and stopped again between two
+    readings differs in the latter."""
+    activity = {}
+    for unit in (AGENT_SERVICE, WEB_SERVICE):
+        output = run_cmd(
+            ["systemctl", "show", "--property=ActiveState", "--property=ActiveEnterTimestampMonotonic", unit]
+        ).stdout
+        values = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+        activity[unit] = (values.get("ActiveState", ""), values.get("ActiveEnterTimestampMonotonic", ""))
+    return activity
 
 
 def create_recovery_dir() -> Path:
@@ -1037,9 +1038,16 @@ def restore_flow(cenv: Dict[str, str]) -> int:
         return 0
     except KeyboardInterrupt:
         # Before the first write nothing changed: bring stopped units back.
-        # After it, the units stay down and the snapshot stays (finally).
+        # After it, the units go down (the forward pass may have started them
+        # on unvalidated data) and the snapshot stays (finally).
         if not pending:
             best_effort_start_services(stops_attempted)
+        else:
+            for unit in (AGENT_SERVICE, WEB_SERVICE):
+                try:
+                    stop_service(unit)
+                except Exception:  # noqa: BLE001
+                    pass
         raise
     except Exception as exc:  # noqa: BLE001
         message = safe_error(exc)
