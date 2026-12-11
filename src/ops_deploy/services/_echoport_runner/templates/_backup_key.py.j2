@@ -12,6 +12,6 @@ def backup_storage_key(cenv: Dict, target: str) -> str:
         run_key = f"run-{quote(str(run_id), safe='')}"
         timestamp = cenv.get("ECHOPORT_TIMESTAMP")
         if timestamp:
-            return f"{target}/at-{quote(timestamp, safe='')}/{run_key}.tar.gz"
+            return f"{target}/at-{quote(str(timestamp), safe='')}/{run_key}.tar.gz"
         return f"{target}/{run_key}.tar.gz"
     return f"{target}/backup-{uuid4().hex}.tar.gz"
