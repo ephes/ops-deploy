@@ -932,20 +932,11 @@ def restore_flow(cenv: Dict[str, str]) -> int:
     stops_attempted: list[str] = []
     pending: list[str] = []
     preserve_snapshot = False
-
-    def handle_interrupt() -> None:
-        # Before the first write (or once a rollback restored every component)
-        # the data is the original: bring stopped units back. Otherwise the
-        # units go down (the forward pass or the rollback may have started them
-        # on unvalidated data) and the snapshot stays (finally).
-        if not pending:
-            best_effort_start_services(stops_attempted)
-        else:
-            for unit in (AGENT_SERVICE, WEB_SERVICE):
-                try:
-                    stop_service(unit)
-                except Exception:  # noqa: BLE001
-                    pass
+    wrote = False
+    # Set right before each regular return: anything else that leaves the run
+    # (Ctrl-C/SIGINT anywhere, also during failure handling or rollback)
+    # gets the interrupt handling in finally.
+    finished = False
 
     try:
         emit_step("init", "running", "Validating Graphyard restore configuration")
@@ -1010,7 +1001,7 @@ def restore_flow(cenv: Dict[str, str]) -> int:
         for component, restore in restore_component.items():
             step = f"restore_{component}"
             emit_step(step, "running", f"Restoring {component}")
-            preserve_snapshot = True
+            preserve_snapshot = wrote = True
             pending.append(component)
             restore(extract_dir, "restore")
             emit_step(step, "success", f"Restored {component}")
@@ -1049,10 +1040,8 @@ def restore_flow(cenv: Dict[str, str]) -> int:
         )
         finish_stdout("success", "Restore completed")
         preserve_snapshot = False
+        finished = True
         return 0
-    except KeyboardInterrupt:
-        handle_interrupt()
-        raise
     except Exception as exc:  # noqa: BLE001
         message = safe_error(exc)
         if pending:
@@ -1085,13 +1074,6 @@ def restore_flow(cenv: Dict[str, str]) -> int:
                 preserve_snapshot = False
                 emit_step("rollback", "success", "Rollback completed")
                 message += " (rollback executed)"
-            except KeyboardInterrupt:
-                # The sibling handler above does not cover this except block.
-                # An interrupted run keeps its snapshot, even right after the
-                # rollback itself succeeded.
-                preserve_snapshot = True
-                handle_interrupt()
-                raise
             except Exception as rollback_exc:  # noqa: BLE001
                 detail = safe_error(rollback_exc)
                 emit_step("rollback", "failure", detail)
@@ -1106,8 +1088,24 @@ def restore_flow(cenv: Dict[str, str]) -> int:
         emit_step("error", "failure", message)
         emit_result(success=False, error=message)
         finish_stdout("failure", f"Restore failed: {message}")
+        finished = True
         return 1
     finally:
+        if not finished:
+            # Interrupted. Before the first write (or once a rollback restored
+            # every component) the data is the original: bring stopped units
+            # back. Otherwise the units go down (the forward pass or the
+            # rollback may have started them on unvalidated data). After any
+            # write the snapshot stays.
+            preserve_snapshot = preserve_snapshot or wrote
+            if not pending:
+                best_effort_start_services(stops_attempted)
+            else:
+                for unit in (AGENT_SERVICE, WEB_SERVICE):
+                    try:
+                        stop_service(unit)
+                    except Exception:  # noqa: BLE001
+                        pass
         if safety_snapshot_dir and not preserve_snapshot and CLEANUP_SAFETY_SNAPSHOT:
             shutil.rmtree(safety_snapshot_dir, ignore_errors=True)
         shutil.rmtree(work_dir, ignore_errors=True)

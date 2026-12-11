@@ -215,15 +215,38 @@ def test_interrupt_after_the_writers_restarted_stops_them(tmp_path: Path) -> Non
     assert (restore.snapshot / "database/fastdeploy.dump").read_text() == "original"
 
 
-@pytest.mark.parametrize("moment", ["running", "success"])
-def test_interrupted_rollback_stops_the_writers_and_keeps_the_snapshot(tmp_path: Path, moment: str) -> None:
-    # "running": the writers still run on the replacement the health check rejected.
-    restore = Restore(tmp_path, "health")
+@pytest.mark.parametrize(
+    ("fault", "step", "moment"),
+    [
+        ("health", "error", "failure"),
+        ("health", "rollback", "running"),
+        ("health", "rollback", "success"),
+        ("rollback stop", "rollback", "failure"),
+    ],
+)
+def test_interrupted_failure_handling_stops_the_writers_and_keeps_the_snapshot(
+    tmp_path: Path, fault: str, step: str, moment: str
+) -> None:
+    # Until the rollback stops them, the writers run on the rejected replacement.
+    restore = Restore(tmp_path, fault)
+    command = restore.command
+    stop_failures = [1]
+
+    def flaky_stop(args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+        if fault == "rollback stop" and args[:2] == ["systemctl", "stop"] and restore.rollback:
+            if args[-1] == "worker" and stop_failures:
+                stop_failures.pop()  # a transient failure: the interrupt handler's stop works
+                raise RuntimeError("worker stop failed")
+            restore.state[args[-1]] = "inactive"
+            return subprocess.CompletedProcess(args, 0, "", "")
+        return command(args, check)
 
     def emit(event: dict[str, Any]) -> None:
         restore.events.append(event)
-        if event.get("name") == "rollback" and event.get("state") == moment:
+        if event.get("name") == step and event.get("state") == moment:
             raise KeyboardInterrupt
+
+    restore.runner.run_cmd = flaky_stop
 
     restore.runner._emit = emit
     assert restore.runner.CLEANUP_SAFETY_SNAPSHOT

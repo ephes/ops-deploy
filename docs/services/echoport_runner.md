@@ -179,7 +179,7 @@ dump. A stop or snapshot failure before data changes brings previously active
 writers back. Rollback checks the stop and snapshot again before copying files.
 It restarts previously active writers only after files, ownership and database
 have been restored. An interrupt (Ctrl-C, SIGINT) before the first data change
-starts the previously active writers again; after it (also during rollback),
+starts the previously active writers again; after it (also during failure handling and rollback),
 the runner stops all writers, also those it had already started on the
 restored data, and keeps the snapshot.
 

@@ -1004,6 +1004,10 @@ def restore(cenv: Dict) -> int:
     states: dict[str, str] = {}
     restart = []
     destructive_phase_started = False
+    # Set right before each regular return: anything else that leaves the run
+    # (Ctrl-C/SIGINT anywhere, also during failure handling or rollback)
+    # gets the interrupt handling in finally.
+    finished = False
 
     try:
         emit_step("init", "running", "Validating restore configuration")
@@ -1121,20 +1125,9 @@ def restore(cenv: Dict) -> int:
         )
         finish_stdout("success", "Restore completed successfully")
         keep_snapshot = safety_snapshot_dir is not None and not CLEANUP_SAFETY_SNAPSHOT
+        finished = True
         return 0
 
-    except KeyboardInterrupt:
-        # Before the first data change: bring previously active writers back.
-        # After it, the writers go down (the forward pass may already have
-        # started them on unvalidated data) and the snapshot stays (finally).
-        if not destructive_phase_started and states:
-            try:
-                start_writers(restart, states)
-            except Exception as start_exc:
-                print(f"Writer recovery after interrupt failed: {start_exc}", file=sys.stderr)
-        elif destructive_phase_started:
-            stop_writers_after_interrupt()
-        raise
     except Exception as exc:
         print(f"Restore failed: {exc}", file=sys.stderr)
         message = str(exc)
@@ -1154,13 +1147,6 @@ def restore(cenv: Dict) -> int:
                 keep_snapshot = not CLEANUP_SAFETY_SNAPSHOT
                 emit_step("rollback", "success", outcome)
                 message += f"; rollback completed: {outcome}"
-            except KeyboardInterrupt:
-                # The sibling handler above does not cover this except block:
-                # an interrupted rollback leaves the writers down and keeps
-                # the snapshot, like an interrupt after any data change.
-                keep_snapshot = safety_snapshot_dir is not None
-                stop_writers_after_interrupt()
-                raise
             except Exception as rollback_exc:
                 message += f"; rollback failed: {rollback_exc}"
                 emit_step("rollback", "failure", str(rollback_exc))
@@ -1178,9 +1164,23 @@ def restore(cenv: Dict) -> int:
 
         emit_result(success=False, error=message)
         finish_stdout("failure", f"Restore failed: {message}")
+        finished = True
         return 1
 
     finally:
+        if not finished:
+            # Interrupted. Before the first data change: bring previously
+            # active writers back. After it, the writers go down (the forward
+            # pass or a rollback may have started them on unvalidated data)
+            # and the snapshot stays.
+            if destructive_phase_started:
+                keep_snapshot = safety_snapshot_dir is not None
+                stop_writers_after_interrupt()
+            elif states:
+                try:
+                    start_writers(restart, states)
+                except Exception as start_exc:
+                    print(f"Writer recovery after interrupt failed: {start_exc}", file=sys.stderr)
         emit_step("cleanup", "running", "Cleaning temporary files")
         if safety_snapshot_dir is not None and not keep_snapshot:
             shutil.rmtree(safety_snapshot_dir, ignore_errors=True)

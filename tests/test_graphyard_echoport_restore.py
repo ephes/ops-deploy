@@ -260,3 +260,33 @@ def test_interrupt_right_after_a_successful_rollback_keeps_the_snapshot(tmp_path
         )
     (recovery,) = tmp_path.glob("graphyard-recovery-*")
     assert (recovery / "influx").read_text() == "influx"
+
+
+def test_interrupt_while_reporting_a_failed_rollback_stops_the_units(tmp_path: Path) -> None:
+    run = Restore(tmp_path)
+    web = run.runner.WEB_SERVICE
+    command = run.command
+    stop_failures = [1]
+
+    def flaky_stop(args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+        if args[1] == "stop" and args[-1] == web and run.runner.start_graphyard_web.call_count and stop_failures:
+            stop_failures.pop()
+            raise RuntimeError("web stop failed")
+        return command(args, check)
+
+    emit = run.runner.emit_step
+
+    def interrupt_on_rollback_failure(name: str, state: str, message: str = "") -> None:
+        emit(name, state, message)
+        if (name, state) == ("rollback", "failure"):
+            raise KeyboardInterrupt
+
+    run.runner.run_cmd = flaky_stop
+    run.runner.start_graphyard_web = Mock(side_effect=lambda: run.runner.start_service(web))
+    run.runner.run_health_check = Mock(side_effect=RuntimeError("health failed"))
+    run.runner.emit_step = interrupt_on_rollback_failure
+    with pytest.raises(KeyboardInterrupt):
+        run.runner.restore_flow({"ECHOPORT_KEY": "key", "ECHOPORT_CHECKSUM": "sum"})
+    assert not run.active
+    (recovery,) = tmp_path.glob("graphyard-recovery-*")
+    assert (recovery / "influx").read_text() == "influx"
