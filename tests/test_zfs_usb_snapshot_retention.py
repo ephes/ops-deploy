@@ -202,7 +202,8 @@ def zfs_inventory(monkeypatch: pytest.MonkeyPatch) -> Inventory:
         code, stdout, stderr = replies[argv[-1], query]
         if code and kwargs.get("check"):
             raise subprocess.CalledProcessError(code, argv, stdout, stderr)
-        if kwargs.get("text"):
+        if kwargs.get("text"):  # universal newlines, as a real pipe in text mode
+            stdout, stderr = (v.replace("\r\n", "\n").replace("\r", "\n") for v in (stdout, stderr))
             return subprocess.CompletedProcess(argv, code, stdout, stderr)
         return subprocess.CompletedProcess(argv, code, stdout.encode(), stderr.encode())
 
