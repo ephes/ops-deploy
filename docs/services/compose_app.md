@@ -191,7 +191,8 @@ and the object IDs it matches.
   The login succeeds with 204 (qBittorrent 5.2+) or 200 `Ok.`; when the
   desired credentials fail, the temporary password from `docker compose logs
   --tail=500 <service>` logs in as `admin` and sets them. The preferences
-  must contain each managed key with its configured type and value. Only
+  must contain each managed key with its configured type and value (a
+  configured float also matches an integral JSON number). Only
   `save_path` and `temp_path` tolerate trailing slashes. Apply writes the
   configured preferences on drift and reports any keys that still differ on
   read-back. The probe lists drift (`credentials` when the login fails); after a

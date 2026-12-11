@@ -410,15 +410,17 @@ def test_preference_drift_checks_types_presence_and_only_normalizes_paths(webui:
         current_network_interface="tun0",
         save_path="/downloads",
         temp_path="/incomplete/",
+        max_ratio=2.0,
     )
     ui.prefs = {
+        "max_ratio": 2,
         "listen_port": True,
         "upnp": 0,
         "current_network_interface": "tun0/",
         "save_path": "/downloads/",
         "temp_path": "/incomplete",
     }
-    ui.after_set = {"save_path": "/downloads/", "temp_path": "/incomplete"}
+    ui.after_set = {"save_path": "/downloads/", "temp_path": "/incomplete", "max_ratio": 2}
 
     assert run(QBITTORRENT, "probe", req).stdout == "drift current_network_interface listen_port random_port upnp\n"
     assert run(QBITTORRENT, "apply", req).stdout == "changed\n"

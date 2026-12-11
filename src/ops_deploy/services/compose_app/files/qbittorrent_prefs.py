@@ -80,6 +80,9 @@ class WebUI:
 
 
 def preference_matches(key, expected, actual):
+    # JSON has one number type: Qt writes an integral double such as 2.0 as 2.
+    if type(expected) is float and type(actual) in (int, float):
+        return expected == actual
     if type(actual) is not type(expected):
         return False
     if key in {"save_path", "temp_path"} and isinstance(expected, str) and expected and actual:
