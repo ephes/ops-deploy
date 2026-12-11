@@ -1027,14 +1027,17 @@ def test_probe_requires_evidence_to_refresh_parity(
     assert monitor.probe(*args) == 2
     status_file = marker.with_name("status.json")
     status = json.loads(status_file.read_text())
-    assert status["level"] == "critical" and status["parity_ok"] is False
+    assert status["level"] == "critical"
+    assert status["parity_ok"] is False
     assert reason in status["critical_reasons"]
     assert marker.stat().st_mtime == 100
     FakeApi.objects[key] = (heartbeat_object("backups"), stamp(timedelta()))
     assert monitor.probe(*args) == 0
     status = json.loads(status_file.read_text())
-    assert status["level"] == "ok" and status["parity_ok"] is True
-    assert status["parity_breach_seconds"] == 0 and marker.stat().st_mtime > 100
+    assert status["level"] == "ok"
+    assert status["parity_ok"] is True
+    assert status["parity_breach_seconds"] == 0
+    assert marker.stat().st_mtime > 100
 
 
 def test_probe_tolerates_a_short_replication_queue(
