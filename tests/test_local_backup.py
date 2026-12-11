@@ -201,7 +201,6 @@ def test_nyxmon_backup_writes_nothing_without_the_mount(tmp_path: Path) -> None:
         "SQLITE_RETRY_DELAY": "0",
         "DELETE": "0",
         "STOP_ORDER": ("nyxmon.service",),
-        "START_ORDER": ("nyxmon.service",),
         "DIRS": (),
         "COPIES": (),
     }
