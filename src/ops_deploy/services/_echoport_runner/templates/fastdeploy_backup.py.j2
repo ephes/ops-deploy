@@ -6,7 +6,7 @@ Service-owned same-host script for FastDeploy:
 - Backup: PostgreSQL dump + service/runners/config/system files, manifest,
   tarball upload to MinIO.
 - Restore: Download + checksum verify, safe extract, validation, disk precheck,
-  safety snapshot, stop writers, restore files/db, health check, rollback.
+  stop writers, safety snapshot, restore files/db, health check, rollback.
 """
 
 import glob
@@ -599,14 +599,43 @@ def disk_space_precheck(tarball_path: Path) -> None:
         )
 
 
-def stop_writers() -> None:
+def writer_state(service: str) -> str:
+    return run_cmd(["systemctl", "show", "--property=ActiveState", "--value", service]).stdout.strip()
+
+
+def stop_writers(states: dict[str, str]) -> None:
     for service in WRITER_SERVICES:
+        states[service] = "stop unconfirmed"
         run_cmd(["systemctl", "stop", service])
+        states[service] = "stop completed"
+    # A later unit's stop job can affect a previously stopped unit.
+    confirm_writers_stopped(states)
 
 
-def start_writers() -> None:
+def confirm_writers_stopped(states: dict[str, str]) -> None:
     for service in WRITER_SERVICES:
-        run_cmd(["systemctl", "start", service])
+        states[service] = writer_state(service)
+        if states[service] == "failed":
+            # A stopped, crashed unit can retain its failure latch.
+            run_cmd(["systemctl", "reset-failed", service])
+            states[service] = writer_state(service)
+        if states[service] != "inactive":
+            raise RuntimeError(f"{service}: expected inactive, got {states[service]!r}")
+
+
+def start_writers(services: list[str], states: dict[str, str]) -> None:
+    errors = []
+    for service in services:
+        states[service] = "start unconfirmed"
+        try:
+            run_cmd(["systemctl", "start", service])
+            states[service] = writer_state(service)
+            if states[service] != "active":
+                raise RuntimeError(f"expected active, got {states[service]!r}")
+        except Exception as exc:
+            errors.append(f"{service}: {exc}")
+    if errors:
+        raise RuntimeError(", ".join(errors))
 
 
 def parse_health_headers() -> dict[str, str]:
@@ -707,22 +736,53 @@ def restore_files_from_stage(stage_dir: Path) -> None:
     restore_sudoers_from_stage(stage_dir / "sudoers")
 
 
-def run_rollback(snapshot_dir: Path) -> str | None:
-    try:
-        stop_writers()
-    except Exception:
-        pass
+def validate_safety_snapshot(snapshot_dir: Path) -> None:
+    for name in ("services", "deploy_runners"):
+        if not (snapshot_dir / name).is_dir():
+            raise ValueError(f"Missing safety snapshot directory: {name}")
+    for name in ("config/fastdeploy.env", "database/fastdeploy.dump"):
+        path = snapshot_dir / name
+        if not path.is_file() or (name.endswith(".dump") and path.stat().st_size == 0):
+            raise ValueError(f"Missing or incomplete safety snapshot file: {name}")
 
+
+def create_recovery_dir() -> Path:
+    """A private dir next to the run dirs, with create_run_dir's checks but no
+    stale-run pruning (that could remove this restore's own run dir)."""
+    device = prepare_work_dir()
+    recovery = Path(tempfile.mkdtemp(prefix="fd-recovery-", dir=WORK_DIR))
+    info = os.lstat(recovery)
+    if info.st_dev != device or info.st_uid != WORK_OWNER_UID or os.path.realpath(recovery) != str(recovery):
+        shutil.rmtree(recovery, ignore_errors=True)
+        raise RuntimeError(f"Recovery directory is not a {WORK_OWNER_LABEL}-owned directory on {WORK_MOUNT}: {recovery}")
+    return recovery
+
+
+def require_writers_still_stopped(states: dict[str, str]) -> None:
+    """After the snapshot: any state but inactive (also a new failure) means a
+    writer ran during the copy, so the snapshot may be mixed."""
+    for service in WRITER_SERVICES:
+        states[service] = writer_state(service)
+        if states[service] != "inactive":
+            raise RuntimeError(f"{service} left inactive during the safety snapshot: {states[service]!r}")
+
+
+def run_rollback(snapshot_dir: Path, states: dict[str, str], restart: list[str]) -> str:
+    files = database = "untouched"
     try:
+        stop_writers(states)
+        validate_safety_snapshot(snapshot_dir)
+        files = "incomplete"
         restore_files_from_stage(snapshot_dir)
-        dump = snapshot_dir / "database" / "fastdeploy.dump"
-        if dump.exists():
-            restore_database_from_dump(dump)
         apply_permissions()
-        start_writers()
-        return None
+        files = "restored"
+        database = "incomplete"
+        restore_database_from_dump(snapshot_dir / "database" / "fastdeploy.dump")
+        database = "restored"
+        start_writers(restart, states)
     except Exception as exc:
-        return str(exc)
+        raise RuntimeError(f"{exc}; files={files}; database={database}; writers={states}") from exc
+    return f"files={files}; database={database}; writers={states}"
 
 
 def resolve_backup_key(cenv: Dict, target: str, timestamp: str) -> str:
@@ -903,7 +963,11 @@ def restore(cenv: Dict) -> int:
     extract_dir = work_dir / "extracted"
     extract_dir.mkdir(parents=True, exist_ok=True)
 
-    safety_snapshot_dir = work_dir / "safety"
+    safety_snapshot_dir = None
+    keep_snapshot = False
+    files_state = database_state = "untouched"
+    states: dict[str, str] = {}
+    restart = []
     destructive_phase_started = False
 
     try:
@@ -959,24 +1023,41 @@ def restore(cenv: Dict) -> int:
         disk_space_precheck(tarball_path)
         emit_step("disk_precheck", "success", "Disk space check passed")
 
+        emit_step("stop_writers", "running", "Stopping writer services")
+        for service in WRITER_SERVICES:
+            state = writer_state(service)
+            if state not in ("active", "inactive", "failed"):
+                raise RuntimeError(f"{service}: unexpected initial state {state!r}")
+            if state == "active":
+                restart.append(service)
+        stop_writers(states)
+        emit_step("stop_writers", "success", "Writer services stopped")
+
         emit_step("safety_snapshot", "running", "Creating pre-restore safety snapshot")
         if CREATE_SAFETY_SNAPSHOT:
+            # The prefix is not a run dir prefix: stale-run pruning never removes it.
+            safety_snapshot_dir = create_recovery_dir()
             create_safety_snapshot(safety_snapshot_dir)
-            emit_step("safety_snapshot", "success", "Safety snapshot created")
+            validate_safety_snapshot(safety_snapshot_dir)
+            emit_step("safety_snapshot", "success", f"Safety snapshot created at {safety_snapshot_dir}")
         else:
             emit_step("safety_snapshot", "success", "Safety snapshot skipped")
 
-        emit_step("stop_writers", "running", "Stopping writer services")
-        stop_writers()
+        # systemd or an operator may have started a writer during the snapshot.
+        require_writers_still_stopped(states)
         destructive_phase_started = True
-        emit_step("stop_writers", "success", "Writer services stopped")
-
+        # Kept until a restore or rollback is confirmed (also on KeyboardInterrupt).
+        keep_snapshot = safety_snapshot_dir is not None
         emit_step("restore_files", "running", "Restoring filesystem data")
+        files_state = "incomplete"
         restore_files_from_stage(extract_dir)
+        files_state = "restored"
         emit_step("restore_files", "success", "Filesystem data restored")
 
         emit_step("restore_database", "running", "Restoring PostgreSQL database")
+        database_state = "incomplete"
         restore_database_from_dump(extract_dir / "database" / "fastdeploy.dump")
+        database_state = "restored"
         emit_step("restore_database", "success", "Database restored")
 
         emit_step("set_permissions", "running", "Applying ownership and permissions")
@@ -984,7 +1065,7 @@ def restore(cenv: Dict) -> int:
         emit_step("set_permissions", "success", "Ownership and permissions updated")
 
         emit_step("start_services", "running", "Starting writer services")
-        start_writers()
+        start_writers(WRITER_SERVICES, states)
         emit_step("start_services", "success", "Writer services started")
 
         emit_step("health_check", "running", "Running health check")
@@ -1003,6 +1084,7 @@ def restore(cenv: Dict) -> int:
             file_count=files_restored,
         )
         finish_stdout("success", "Restore completed successfully")
+        keep_snapshot = safety_snapshot_dir is not None and not CLEANUP_SAFETY_SNAPSHOT
         return 0
 
     except Exception as exc:
@@ -1011,21 +1093,33 @@ def restore(cenv: Dict) -> int:
 
         emit_step("error", "failure", message)
 
-        rollback_error = None
-        if destructive_phase_started and ROLLBACK_ON_FAILURE and CREATE_SAFETY_SNAPSHOT and safety_snapshot_dir.exists():
-            emit_step("rollback", "running", "Attempting rollback from safety snapshot")
-            rollback_error = run_rollback(safety_snapshot_dir)
-            if rollback_error:
-                emit_step("rollback", "failure", f"Rollback failed: {rollback_error}")
-            else:
-                emit_step("rollback", "success", "Rollback completed")
-        elif destructive_phase_started:
-            emit_step("rollback", "failure", "Rollback skipped: no safety snapshot available")
-        else:
-            emit_step("rollback", "success", "Rollback not required")
-
-        if rollback_error:
-            message = f"{message}; rollback failed: {rollback_error}"
+        if destructive_phase_started:
+            keep_snapshot = safety_snapshot_dir is not None
+            try:
+                if not ROLLBACK_ON_FAILURE or safety_snapshot_dir is None:
+                    raise RuntimeError(
+                        "automatic rollback disabled or safety snapshot unavailable; "
+                        f"files={files_state}; database={database_state}; writers={states}"
+                    )
+                emit_step("rollback", "running", "Attempting rollback from safety snapshot")
+                outcome = run_rollback(safety_snapshot_dir, states, restart)
+                keep_snapshot = not CLEANUP_SAFETY_SNAPSHOT
+                emit_step("rollback", "success", outcome)
+                message += f"; rollback completed: {outcome}"
+            except Exception as rollback_exc:
+                message += f"; rollback failed: {rollback_exc}"
+                emit_step("rollback", "failure", str(rollback_exc))
+        elif states:
+            # Even a failed stop call may already have stopped the unit, and a
+            # stop can take dependent units (PartOf=, BindsTo=) down with it:
+            # bring every writer that was active before back.
+            try:
+                start_writers(restart, states)
+            except Exception as start_exc:
+                message += f"; service recovery failed: {start_exc}"
+            message += f"; files=untouched; database=untouched; writers={states}"
+        if keep_snapshot:
+            message += f"; safety snapshot retained at {safety_snapshot_dir}"
 
         emit_result(success=False, error=message)
         finish_stdout("failure", f"Restore failed: {message}")
@@ -1033,7 +1127,7 @@ def restore(cenv: Dict) -> int:
 
     finally:
         emit_step("cleanup", "running", "Cleaning temporary files")
-        if CREATE_SAFETY_SNAPSHOT and CLEANUP_SAFETY_SNAPSHOT:
+        if safety_snapshot_dir is not None and not keep_snapshot:
             shutil.rmtree(safety_snapshot_dir, ignore_errors=True)
         shutil.rmtree(work_dir, ignore_errors=True)
         emit_step("cleanup", "success", "Cleanup completed")

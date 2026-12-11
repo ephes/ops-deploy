@@ -54,9 +54,11 @@ mutating operation.
 
 ## Runner templates (`render`)
 
-`templates/` holds the role's `templates/*.py.j2` unchanged, with the
-includes `_work_dir.py.j2` and `_sqlite_backup.py.j2`, except the ones in
-`render.FORKED`: `unifi_backup.py.j2` and `minecraft_java_backup.py.j2`
+`templates/` holds the role's `templates/*.py.j2` with the includes
+`_work_dir.py.j2` and `_sqlite_backup.py.j2`; ops-deploy is their source
+since ops-library was archived (2026-11-17), and later fixes (for example
+the FastDeploy restore recovery below) change them here only. The ones in
+`render.FORKED` had moved on before that: `unifi_backup.py.j2` and `minecraft_java_backup.py.j2`
 moved on here after their registration moved to pyinfra (2026-11-09,
 restores onto a fresh install, below), and
 `villakunterbunt_staging_backup.py.j2` (2026-11-10: the restart of the
@@ -148,6 +150,34 @@ guard policy before re-registering the corresponding backup runner on
 macmini. Keep FastDeploy's existing live restore permissions. Verify a new
 backup with the scratch restore or the read-only production restore check.
 A live production drill requires separate authorization.
+
+### FastDeploy restore recovery
+
+`fastdeploy_backup.py.j2` serves `fastdeploy-backup` and
+`weeknotes-home-backup`. The runner stops the configured writers and checks
+each unit's `ActiveState` before taking the safety snapshot, and again after
+it: a writer that left `inactive` meanwhile (started, or failed after running)
+stops the restore before any data changes. The snapshot must contain
+the services and runner directories, environment file and a nonempty PostgreSQL
+dump. A stop or snapshot failure before data changes brings previously active
+writers back. Rollback checks the stop and snapshot again before copying files.
+It restarts previously active writers only after files, ownership and database
+have been restored.
+
+On failure, the Echoport result includes the original error, rollback progress
+for files and database, and the last known state of each writer (with automatic
+rollback disabled: how far the restore of files and database got). If recovery is
+incomplete, the result gives the private `fd-recovery-*` directory on the
+encrypted work mount (created with the work directory's mount and owner
+checks, kept from the first data change until a restore or rollback is
+confirmed, also when the run is interrupted; an interrupted run emits no
+result, so take the path from its earlier `safety_snapshot` step); with `fastdeploy_echoport_backup_create_safety_snapshot` disabled
+there is none. Check each unit, finish restoring the files and database
+from that directory, then restart the writers and verify application health.
+Remove the retained directory after verification. Normal stale-run cleanup
+does not prune it. With `fastdeploy_echoport_backup_cleanup_safety_snapshot` disabled,
+successful restores and successful rollbacks also leave a snapshot. Its path is in the
+`safety_snapshot` step. Remove these snapshots manually to reclaim disk space.
 
 ## Object-store access (`access.minio_access`)
 

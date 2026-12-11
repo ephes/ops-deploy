@@ -1,0 +1,183 @@
+"""Exercise the rendered Echoport restore with local trees and systemd/Postgres doubles."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import stat
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.test_echoport_runner_fresh_install import CHECKSUM, RESTORE_ENV, load_runner
+
+
+class Restore:
+    def __init__(self, base: Path, fault: str) -> None:
+        self.base = base
+        self.fault = fault
+        self.events: list[dict[str, Any]] = []
+        self.state = {"web": "active", "worker": "active", "idle": "inactive"}
+        self.rollback = False
+        self.runner = r = load_runner("fastdeploy-backup")
+        r.WRITER_SERVICES = list(self.state)
+        r.create_run_dir = lambda prefix: Path(tempfile.mkdtemp(prefix=prefix, dir=base))
+        r.create_recovery_dir = lambda: Path(tempfile.mkdtemp(prefix="fd-recovery-", dir=base))
+        for setting in ("SERVICES_PATH", "RUNNER_ROOT", "ENV_FILE", "TRAEFIK_CONFIG_PATH", "SYSTEMD_UNIT_PATH"):
+            setattr(r, setting, str(base / setting))
+        r.INCLUDE_WORKSPACE = False
+        r.SUDOERS_GLOB = str(base / "no-sudoers-*")
+        for path in (Path(r.SERVICES_PATH), Path(r.RUNNER_ROOT)):
+            path.mkdir()
+            (path / "value").write_text("original")
+        Path(r.ENV_FILE).write_text("original")
+        self.live = Path(r.SERVICES_PATH) / "value"
+        self.db = "original"
+        r._emit = self.events.append
+        r.validate_config_paths = r.ensure_binaries = lambda: None
+        r.disk_space_precheck = r.verify_checksum_manifest = lambda *args: None
+        r.calculate_sha256 = lambda path: CHECKSUM
+        r.safe_extract_tarball = self.extract
+        r.run_cmd = self.command
+        r.rsync_dir = lambda src, dst, **kwargs: shutil.copytree(src, dst, dirs_exist_ok=True)
+        r.run_pg_dump = self.dump
+        r.restore_database_from_dump = self.import_db
+        r.run_health_check = self.health
+
+    def extract(self, archive: Path, stage: Path) -> None:
+        for name in ("database/fastdeploy.dump", "services/value", "deploy_runners/value", "config/fastdeploy.env"):
+            (stage / name).parent.mkdir()
+            (stage / name).write_text("replacement")
+        (stage / "manifest.json").write_text("{}")
+        (stage / "manifest.sha256").touch()
+
+    def dump(self, path: Path) -> None:
+        assert set(self.state.values()) == {"inactive"}
+        if self.fault != "missing initial dump":
+            path.write_text(self.db)
+        if self.fault == "reactivated writer":
+            self.state["web"] = "active"  # started by systemd or an operator meanwhile
+        if self.fault == "writer crashed during snapshot":
+            self.state["worker"] = "failed"  # it ran (and wrote) during the copy
+
+    def import_db(self, path: Path) -> None:
+        if self.fault == "interrupted import":
+            raise KeyboardInterrupt
+        if self.rollback and self.fault == "db import":
+            self.db = "partial import"
+            raise RuntimeError("import interrupted")
+        self.db = path.read_text()
+
+    def health(self) -> None:
+        self.rollback = True
+        if self.fault == "crashed writer":
+            self.state["worker"] = "failed"
+        if self.fault == "missing rollback dump":
+            (self.snapshot / "database/fastdeploy.dump").unlink()
+        raise RuntimeError("health check failed")
+
+    @property
+    def snapshot(self) -> Path:
+        (snapshot,) = self.base.glob("fd-recovery-*")
+        return snapshot
+
+    def command(self, args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+        output = ""
+        if args[:2] == [self.runner.MC_PATH, "cp"]:
+            Path(args[-1]).touch()
+        elif args[0] == "systemctl":
+            action, service = args[1], args[-1]
+            if action == "show":
+                output = self.state[service]
+            elif action == "stop":
+                if service == "worker" and self.fault == ("rollback stop" if self.rollback else "initial stop"):
+                    raise RuntimeError("worker stop failed")
+                if self.state[service] == "failed":
+                    return subprocess.CompletedProcess(args, 0, "", "")
+                if not (self.rollback and service == "worker" and self.fault == "still active"):
+                    self.state[service] = "inactive"
+            elif action == "reset-failed":
+                assert self.state[service] == "failed"
+                self.state[service] = "inactive"
+            else:
+                assert action == "start"
+                self.state[service] = "active"
+        else:
+            assert args[0] == "chown"
+        return subprocess.CompletedProcess(args, 0, output, "")
+
+    def run(self) -> str:
+        assert self.runner.restore(dict(RESTORE_ENV)) == 1
+        (result,) = [event for event in self.events if event.get("name") == "result"]
+        assert result["state"] == "failure"
+        return str(json.loads(result["message"].removeprefix("ECHOPORT_RESULT:"))["error"])
+
+
+@pytest.mark.parametrize("fault", ["rollback stop", "still active", "missing rollback dump", "db import"])
+def test_failed_rollback_retains_snapshot_and_reports_progress(tmp_path: Path, fault: str) -> None:
+    restore = Restore(tmp_path, fault)
+    error = restore.run()
+    assert "health check failed; rollback failed:" in error
+    assert str(restore.snapshot) in error
+    assert stat.S_IMODE(restore.snapshot.stat().st_mode) == 0o700
+    assert not list(tmp_path.glob("fd-restore-*"))
+    assert (restore.snapshot / "services/value").read_text() == "original"
+    assert (restore.snapshot / "deploy_runners/value").read_text() == "original"
+    assert (restore.snapshot / "config/fastdeploy.env").read_text() == "original"
+    if fault != "missing rollback dump":
+        assert (restore.snapshot / "database/fastdeploy.dump").read_text() == "original"
+    if fault == "db import":
+        assert "import interrupted; files=restored; database=incomplete" in error
+        assert restore.live.read_text() == "original"
+        assert restore.db == "partial import"
+        assert set(restore.state.values()) == {"inactive"}
+    else:
+        assert "files=untouched; database=untouched" in error
+        assert restore.live.read_text() == restore.db == "replacement"
+        assert restore.state["web"] == "inactive"
+        if fault == "rollback stop":
+            assert "worker stop failed" in error
+            assert "'web': 'stop completed'" in error
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "initial stop",
+        "missing initial dump",
+        "reactivated writer",
+        "writer crashed during snapshot",
+        "successful rollback",
+        "crashed writer",
+    ],
+)
+def test_original_state_recovered(tmp_path: Path, fault: str) -> None:
+    restore = Restore(tmp_path, fault)
+    error = restore.run()
+    assert restore.live.read_text() == restore.db == "original"
+    assert restore.state == {"web": "active", "worker": "active", "idle": "inactive"}
+    assert not list(tmp_path.glob("fd-recovery-*"))
+    if fault in ("successful rollback", "crashed writer"):
+        assert "rollback completed: files=restored; database=restored" in error
+    else:
+        assert "files=untouched; database=untouched" in error
+
+
+def test_disabled_rollback_reports_writer_state(tmp_path: Path) -> None:
+    restore = Restore(tmp_path, "health")
+    restore.runner.ROLLBACK_ON_FAILURE = False
+    error = restore.run()
+    assert "rollback failed: automatic rollback disabled" in error
+    assert "files=restored; database=restored; writers=" in error
+    assert str(restore.snapshot) in error
+
+
+def test_interrupted_restore_keeps_the_snapshot(tmp_path: Path) -> None:
+    restore = Restore(tmp_path, "interrupted import")
+    with pytest.raises(KeyboardInterrupt):
+        restore.runner.restore(dict(RESTORE_ENV))
+    assert (restore.snapshot / "database/fastdeploy.dump").read_text() == "original"
+    assert (restore.snapshot / "services/value").read_text() == "original"
