@@ -4,8 +4,9 @@
 if [ -n "$REQUIRED_MOUNT" ]; then require_mount "$REQUIRED_MOUNT" "$STAGING_BASE"; fi
 staging="$STAGING_BASE/$STAMP"
 safety=""
-# A trailing slash would put the sibling snapshot inside the site it protects.
-while [[ "$SITE" == */ && "$SITE" != / ]]; do SITE=${SITE%/}; done
+# Resolve "/", "." and links: an unresolved spelling could put the sibling
+# snapshot inside the site it protects, and ownership repair needs the directory.
+SITE=$(realpath "$SITE")
 if [ "$SITE" = / ]; then
     echo "Refusing to restore Nyxmon into the filesystem root." >&2
     exit 1
@@ -107,6 +108,13 @@ fi
 if [ "$DRY_RUN" = 1 ]; then
     echo "Dry run enabled, stopping before changes."
     exit 0
+fi
+# One mutating restore at a time: a concurrent run's rollback would replay its
+# snapshot over this one. The lock is held until this script has exited.
+exec 9>"$STAGING_BASE/.restore.lock"
+if ! flock -n 9; then
+    echo "Another Nyxmon restore is running on $HOST_NAME; nothing was changed." >&2
+    exit 1
 fi
 # An installed digest timer can launch a oneshot writer. Stop the timer
 # before the oneshot, and resume the timer (never replay a delivery).

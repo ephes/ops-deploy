@@ -172,11 +172,11 @@ def test_restore_archive_must_be_a_name_below_the_root() -> None:
         NyxmonRestoreConfig(host_name="m", archive="/etc/shadow.tar.gz")
 
 
-@pytest.mark.parametrize("failure", ["none", "http", "http/", "rollback", "snapshot"])
+@pytest.mark.parametrize("failure", ["none", "http", "http/", "http/./", "rollback", "snapshot", "locked"])
 def test_restore_snapshot_survives_failure(tmp_path: Path, failure: str) -> None:
-    # "http/": a configured site path with a trailing slash keeps the snapshot beside the site.
-    trailing_slash = failure.endswith("/")
-    failure = failure.rstrip("/")
+    # "http/", "http/./": unresolved site spellings keep the snapshot beside the site.
+    suffix = failure[len("http") :] if failure.startswith("http") else ""
+    failure = failure.removesuffix(suffix)
     site = tmp_path / "site"
     site.mkdir()
     db = site / "db.sqlite3"
@@ -192,7 +192,7 @@ def test_restore_snapshot_survives_failure(tmp_path: Path, failure: str) -> None
         host_name="test",
         archive="backup.tar.gz",
         search_root=str(tmp_path),
-        site_path=f"{site}/" if trailing_slash else str(site),
+        site_path=f"{site}{suffix}",
         staging_dir=str(tmp_path / "stage"),
         logs_path=str(tmp_path / "logs"),
         validate_checksums=False,
@@ -206,6 +206,7 @@ def test_restore_snapshot_survives_failure(tmp_path: Path, failure: str) -> None
     # Exercise the generated Bash with real tar/rsync and no host operations.
     doubles = r"""
 ensure_dir() { mkdir -p "$4"; }
+flock() { [ "$FAILURE" != locked ]; }
 copy_file() { cp "$4" "$5"; }
 du() { echo 1; }
 systemctl() {
@@ -249,6 +250,13 @@ curl() {
     )
     snapshot = tmp_path / f"site.pre-restore-{STAMP}"
     assert (result.returncode == 0) == (failure == "none"), result.stderr
+    if failure == "locked":
+        assert "Another Nyxmon restore is running" in result.stderr
+        assert db.read_text() == "before"
+        assert not snapshot.exists()
+        assert not (tmp_path / "probed").exists()
+        assert all((tmp_path / unit).read_text().strip() == "active" for unit in units)
+        return
     if failure != "snapshot":
         assert (tmp_path / "probed").read_text() == "after!"
     assert db.read_text() == ("after!" if failure in ("none", "rollback") else "before")

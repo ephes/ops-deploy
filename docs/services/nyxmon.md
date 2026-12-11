@@ -234,7 +234,10 @@ symlinks or descending into snapshot directories.
    it under `<staging_dir>/<timestamp>` (default `/tmp/nyxmon-restore`),
    check the metadata fields and `manifest.sha256`.
 2. Check disk space (twice the archive size).
-3. With `dry_run`, stop here.
+3. With `dry_run`, stop here. Otherwise take the restore lock
+   (`flock` on `<staging_dir>/.restore.lock`); a second restore that finds it held
+   stops before changing anything. The site path is resolved (`realpath`) first,
+   so the snapshot always lies beside the real site directory.
 4. Stop the optional warning digest timer and its oneshot, then the monitor
    and web service. Take a safety copy of the site directory (`<site>.pre-restore-<timestamp>`).
 5. Put back the database (`nyxmon 0600`) and run its
