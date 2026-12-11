@@ -16,7 +16,9 @@ def has_archive(root: Path) -> bool:
         if root.is_symlink():
             raise
         return False
-    return any(stat.S_ISREG(entry.lstat().st_mode) for entry in entries if entry.name.endswith((".tar.gz", ".tar.zst")))
+    # Read every candidate so an unreadable entry always fails the inventory.
+    kinds = [entry.lstat().st_mode for entry in entries if entry.name.endswith((".tar.gz", ".tar.zst"))]
+    return any(stat.S_ISREG(mode) for mode in kinds)
 
 
 def publish(staging: Path, root: Path) -> None:
@@ -36,6 +38,8 @@ def publish(staging: Path, root: Path) -> None:
     for entry in entries:
         # Prepare a complete private file on the destination filesystem. link()
         # creates exactly the final name or fails, including on dangling links.
+        # The root's owner may rename the working entry, so timestamps go
+        # through the descriptor and link() never follows a substituted symlink.
         with tempfile.NamedTemporaryFile(dir=root, prefix=".restore-upload-") as candidate:
             with entry.open("rb") as source:
                 shutil.copyfileobj(source, candidate)
@@ -43,9 +47,9 @@ def publish(staging: Path, root: Path) -> None:
             os.fchown(candidate.fileno(), owner.st_uid, owner.st_gid)
             os.fchmod(candidate.fileno(), 0o600)
             times = entry.stat()
-            os.utime(candidate.name, ns=(times.st_atime_ns, times.st_mtime_ns))
+            os.utime(candidate.fileno(), ns=(times.st_atime_ns, times.st_mtime_ns))
             os.fsync(candidate.fileno())
-            os.link(candidate.name, root / entry.name)
+            os.link(candidate.name, root / entry.name, follow_symlinks=False)
     for entry in entries:
         entry.unlink()
     staging.rmdir()

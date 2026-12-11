@@ -121,10 +121,10 @@ def test_publish_and_retry(tmp_path: Path, collision: str, monkeypatch: pytest.M
                 # A second process wins the second name at the actual link call.
                 link = os.link
 
-                def racing_link(source: str, destination: Path) -> None:
+                def racing_link(source: str, destination: Path, **kwargs: bool) -> None:
                     if destination.name == "z.tar.zst":
                         subprocess.run(["sh", "-c", 'printf winner > "$1"', "sh", str(destination)], check=True)
-                    link(source, destination)
+                    link(source, destination, **kwargs)
 
                 monkeypatch.setattr(os, "link", racing_link)
                 try:
@@ -163,6 +163,32 @@ def test_publish_and_retry(tmp_path: Path, collision: str, monkeypatch: pytest.M
         assert (root / "a.tar.gz").stat().st_mode & 0o777 == 0o600
     assert upload() == "remote-present"
     assert not list(root.glob(".restore-upload-*"))
+
+
+def test_publish_ignores_substituted_working_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    staging = tmp_path / "staging"
+    root = tmp_path / "root"
+    staging.mkdir()
+    root.mkdir()
+    (staging / "a.tar.gz").write_bytes(b"uploaded")
+    os.utime(staging / "a.tar.gz", (946684800, 946684800))
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"outside")
+    os.utime(outside, (1, 1))
+    fsync = os.fsync
+
+    def swapping_fsync(fd: int) -> None:
+        # The root's owner replaces the working entry with a symlink.
+        fsync(fd)
+        (working,) = root.glob(".restore-upload-*")
+        working.unlink()
+        working.symlink_to(outside)
+
+    monkeypatch.setattr(os, "fsync", swapping_fsync)
+    _restore_upload_remote.publish(staging, root)
+    assert outside.stat().st_mtime == 1
+    assert outside.stat().st_nlink == 1
+    assert (root / "a.tar.gz").is_symlink()
 
 
 def test_all_archives_and_one_inventory_transport(tmp_path: Path) -> None:
