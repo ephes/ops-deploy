@@ -178,6 +178,34 @@ paperless uses `verify_trust`, and homeassistant has its own checks. toyweb rend
 `pyproject.toml` without a lock and is not covered. The former `python_security_floor` role enforced the same floors for
 Ansible deploys.
 
+## Exact CPython releases: `ops_deploy.helpers.python_runtime`
+
+For services that build their venv with `uv sync --python <pin>` (chesslab,
+fastdeploy, work_app). `PYTHON_PIN_PATTERN` accepts a minor series (`3.15`)
+or a release (`3.15.3`), without leading zeros; `is_release(pin)` tells them
+apart.
+
+- `ensure_python(*, user, home, version, cwd, name)`: for a release pin, a
+  plan-time `uv python find --managed-python --system --no-python-downloads
+  --no-cache <version>` as `user` in `cwd` (the site, so the lookup reads the
+  same uv configuration and store as the sync; root never enters it). When uv
+  does not find the release, it queues `uv python install --no-bin <version>`
+  with `UV_PYTHON_DOWNLOADS=manual` and `UV_PYTHON_DOWNLOADS_JSON_URL` set to
+  `ops_deploy.helpers.python.PYTHON_CATALOG_URL`, uv's download catalog at a
+  fixed astral-sh/uv commit: the catalog built into uv 0.13.x ends at CPython
+  3.15.2, so the sync could not download 3.15.3 itself. uv checks each
+  archive against the SHA-256 in that catalog. Returns the operation (callers
+  gate their sync on it) or `None` (release present, or a minor pin, which uv
+  still downloads during the sync as before).
+- `python_present(*, user, home, version, cwd)`: the read-only lookup alone
+  (chesslab's `verify_only` reports a missing release as pending).
+- `venv_python_differs(venv, pin, *, user, home)`: whether `<venv>/bin/python
+  --version`, run as `user`, reports another Python than `pin` (a release pin
+  takes only that final release, a minor pin any interpreter of the series,
+  pre-releases included). False when nothing answers with `Python ...` (no
+  venv yet).
+- `pin_matches(pin, reported)`: the comparison behind it.
+
 ## `django_manage(project_dir, *command, user, home, venv, env_file=None, when_changed=None, name=None)`
 
 Runs `./manage.py <command>` in `project_dir` as `user`, with `venv/bin` first
@@ -557,8 +585,9 @@ account or the destination does not exist). It is not an operation and queues
 nothing, so nothing pyinfra re-evaluates later can become a transfer; a
 verify-only run uses it.
 
-### `uv_sync_as_user(project_dir, *, user, home, venv, python, args, when_changed)`
+### `uv_sync_as_user(project_dir, *, user, home, venv, python, args, when_changed, force=False)`
 
 `uv_sync` with the user entering `project_dir` (`as_user(..., cwd=project_dir)`)
 and the same gate: one of `when_changed` changed, or `<venv>/bin/python` is not
-executable.
+executable. `force=True` runs the sync regardless (chesslab passes
+`venv_python_differs(...)`).

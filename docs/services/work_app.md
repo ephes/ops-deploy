@@ -39,7 +39,7 @@ Defaults follow the role's `defaults/main.yml`.
 | `source_path` | required | work-ledger checkout (`src/`, `ledger/`, `manage.py`, `pyproject.toml`, `uv.lock`) |
 | `user`, `group` | `work` | login shell `/usr/sbin/nologin` |
 | `home`, `site_path`, `database_path` | `/home/work`, `.../site`, `.../site/db.sqlite3` | static files go to `site/staticfiles` |
-| `python_version` | `3.14` | `uv sync --python`; a venv of another Python is removed first |
+| `python_version` | `3.15.3` | `uv sync --python`; a venv of another Python is removed first; a release (`3.15.3`) or a minor series (`3.15`); a release missing from the user's uv store is installed first ([`ensure_python`](../concepts/helpers.md#exact-cpython-releases-ops_deployhelperspython_runtime)) |
 | `app_host`, `app_port`, `workers` | `127.0.0.1`, `10011`, `2` | gunicorn, `wsgi_module` `src.config.wsgi:application` |
 | `django_settings_module`, `django_debug`, `django_admin_url`, `evidence_base_url` | role defaults | `.env` |
 | `django_allowed_hosts`, `django_csrf_trusted_origins` | `127.0.0.1` / none | allowed hosts must not be empty |
@@ -66,9 +66,14 @@ only use `A-Za-z0-9._:/@%+~*-`.
    `.vault_password`, `*.sqlite3`, `*.sqlite3-*`), owned by the service user;
    `manage.py`, `pyproject.toml` and `uv.lock` copied `0644`. The database,
    `.env`, `.venv` and `staticfiles` are never part of a synced tree.
-5. A venv of another Python version than `python_version` is removed.
-6. `uv sync --frozen --no-dev --no-install-project --python 3.14` if a source
-   changed, the venv is missing, or a read-only `uv sync --check` says the
+5. `uv python install --no-bin 3.15.3` runs as the service user when uv does
+   not find that release (`ensure_python`); then a venv of another Python than
+   `python_version` (a release pin compares the whole release: 3.15.2 is
+   another Python than 3.15.3) is removed. A failed download stops the deploy
+   before the running venv is touched.
+6. `uv sync --frozen --no-dev --no-install-project --python 3.15.3` if a source
+   changed, the venv is missing or was removed, the interpreter was just
+   installed, or a read-only `uv sync --check` says the
    venv does not match `uv.lock` (a sync that failed in an earlier run).
    Before any operation, a `uv.lock` in the source that locks certifi or pip
    below the [security floors](../concepts/helpers.md#certifipip-security-floors-ops_deployhelperspython_security)
@@ -119,7 +124,7 @@ Differences:
   nothing.
 - The former role's `synchronize` compared file times. Pyinfra compares file
   contents and skips a sync when only timestamps differ.
-- `uv sync` is given `--python 3.14` and runs only on a change; the former role ran
+- `uv sync` is given `--python 3.15.3` and runs only on a change; the former role ran
   it every time.
 - `apache2-utils` is not installed (the bcrypt hash is computed on the
   controller); the playbook's `uv_install` role is not run (uv must be at

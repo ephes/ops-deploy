@@ -37,7 +37,7 @@ Defaults follow the role's `defaults/main.yml`.
 | `source_path` | required | chess checkout (`pyproject.toml`, `uv.lock`, `src/chesslab`); synced as the site root |
 | `user`, `group` | `chesslab` | login shell `/usr/sbin/nologin` |
 | `home`, `site_path`, `data_path`, `db_path` | `/home/chesslab`, `.../site`, `.../data`, `.../data/chess.db` | |
-| `python_version` | `3.14` | `uv sync --python` |
+| `python_version` | `3.15.3` | `uv sync --python`; a release (`3.15.3`) or a minor series (`3.15`); a release missing from the user's uv store is installed first ([`ensure_python`](../concepts/helpers.md#exact-cpython-releases-ops_deployhelperspython_runtime)) |
 | `app_host`, `app_port`, `workers` | `127.0.0.1`, `10019`, `2` | granian, `wsgi_module` `chesslab.djangoapp.wsgi:application` |
 | `django_settings_module`, `django_debug`, `secure_cookies`, `limit` | role defaults | `.env` |
 | `django_allowed_hosts`, `django_csrf_trusted_origins` | `127.0.0.1, localhost` / none | |
@@ -72,8 +72,12 @@ Defaults follow the role's `defaults/main.yml`.
    rsync runs as the service user (no `--chown`), so the files are the
    service's because it creates them.
 6. Runtime packages (`python3`, `python3-venv`, `sqlite3`, `rsync`).
-7. `uv sync --frozen --no-dev --python 3.14` if the source changed or the venv
-   is missing.
+7. `uv python install --no-bin 3.15.3` as the service user when uv does not
+   find that release (`ensure_python`), then
+   `uv sync --frozen --no-dev --python 3.15.3` if the source changed, the venv
+   is missing, the interpreter was just installed, or the venv runs another
+   Python than `python_version` (uv then replaces it; `verify_only` reports
+   that case and a release missing from the user's uv store as pending).
    Before any operation, a `uv.lock` in the source that locks certifi or pip
    below the [security floors](../concepts/helpers.md#certifipip-security-floors-ops_deployhelperspython_security)
    fails the deploy; after this step `verify_trust` checks the venv read-only
@@ -147,7 +151,10 @@ and decides while planning, with the predicates a normal deploy uses, that
 nothing is pending: `site` and `data` are the service's own directories with
 mode `0755` (a symlink or a foreign owner stops the run as it stops a deploy),
 the sync's dry run (as the service user) itemizes no change, the venv has an
-interpreter, the migrations are current, the users and their stamp match the
+interpreter whose `python --version` does not report another Python than
+`python_version` (output that is not a `Python ...` line is not judged), for
+a release pin uv finds that release in the service user's managed store, the
+migrations are current, the users and their stamp match the
 secrets. The dry run is asked directly, not through the sync operation: no
 operation of such a run can transfer anything, whatever changes on the host
 while it executes. Anything pending, or a failing probe, stops the

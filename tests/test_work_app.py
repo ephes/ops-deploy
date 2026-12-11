@@ -8,6 +8,7 @@ import pytest
 
 from ops_deploy.core import ConfigValidationError, SecretRef, SecretValues
 from ops_deploy.helpers.probes import FAILED
+from ops_deploy.helpers.python import PYTHON_CATALOG_URL
 from ops_deploy.helpers.traefik import hash_password
 from ops_deploy.services.work_app import WorkAppConfig, deploy_work_app
 from ops_deploy.services.work_app.deploy import render, render_env, render_route, traefik_config
@@ -25,9 +26,10 @@ SECRET_KEY = "work-fixture-django-secret-key-" + "0123456789" * 3
 SECRET_VALUES = {"django_secret_key": SECRET_KEY, "basic_auth_password": "work-fixture-basic-pw"}
 UV_SYNC = (
     f"cd {SITE} && runuser -u work -- env HOME={HOME} UV_PROJECT_ENVIRONMENT={SITE}/.venv "
-    "/usr/local/bin/uv sync --frozen --no-dev --no-install-project --python 3.14"
+    "/usr/local/bin/uv sync --frozen --no-dev --no-install-project --python 3.15.3"
 )
 ITEMIZED_CHANGE = [">f.st...... src/config/views.py"]
+PYTHON_FIND = "uv python find --managed-python --system --no-python-downloads --no-cache 3.15.3"
 _HASH = hash_password(SECRET_VALUES["basic_auth_password"])
 READ_ONLY = [
     "Deploy work_app | Port preflight tcp/10011",
@@ -79,7 +81,8 @@ def converged(cfg: WorkAppConfig, secrets: SecretValues, **drift: str) -> dict[s
         "migrate --check": ["current"],
         "sync --frozen --no-dev --no-install-project --check": ["current"],
         "find /home/work/site/staticfiles -mindepth 1": ["present"],
-        "work/site/.venv/bin/python --version": ["Python 3.14.2"],
+        "work/site/.venv/bin/python --version": ["Python 3.15.3"],
+        PYTHON_FIND: ["present"],
     }
     for path in ("", "/site", "/site/staticfiles"):
         responses.update(fakehost.directory(f"{HOME}{path}", user="work", mode="drwxr-x---"))
@@ -286,6 +289,35 @@ def test_outdated_venv_is_removed_and_rebuilt(cfg: WorkAppConfig, secrets: Secre
     assert "Deploy work_app | Remove outdated venv /home/work/site/.venv" in run.mutating_changed_ops
     assert "Deploy work_app | uv sync /home/work/site" in run.mutating_changed_ops
     assert f"rm -rf {SITE}/.venv" in run.executed_commands
+
+
+def test_a_patch_release_counts_for_a_release_pin(cfg: WorkAppConfig, secrets: SecretValues) -> None:
+    # 3.15.2 is the old pin's series but not the pinned release.
+    responses = {
+        **converged(cfg, secrets),
+        **fakehost.directory(f"{SITE}/.venv", user="work"),
+        "work/site/.venv/bin/python --version": ["Python 3.15.2"],
+        PYTHON_FIND: [],
+    }
+
+    run = deploy(cfg, secrets, responses)
+
+    commands = run.executed_commands
+    (install,) = [c for c in commands if "uv python install" in c]
+    assert install.endswith("/usr/local/bin/uv python install --no-bin 3.15.3")
+    assert f"UV_PYTHON_DOWNLOADS=manual UV_PYTHON_DOWNLOADS_JSON_URL={PYTHON_CATALOG_URL}" in install
+    # The interpreter before the removal: a failed download keeps the running venv.
+    assert commands.index(install) < commands.index(f"rm -rf {SITE}/.venv") < commands.index(UV_SYNC)
+
+
+def test_a_minor_pin_takes_any_release_and_installs_nothing(cfg: WorkAppConfig, secrets: SecretValues) -> None:
+    minor = cfg.model_copy(update={"python_version": "3.15"})
+    responses = {**converged(cfg, secrets), "work/site/.venv/bin/python --version": ["Python 3.15.2"]}
+
+    run = deploy(minor, secrets, responses)
+
+    assert run.mutating_changed_ops == []
+    assert not any("uv python" in c for c in run.executed_commands + run.fact_commands)
 
 
 def test_database_permissions_are_restricted(cfg: WorkAppConfig, secrets: SecretValues) -> None:

@@ -41,6 +41,13 @@ from ops_deploy.helpers import (
     traefik_route,
 )
 from ops_deploy.helpers.probes import last_line, migrations_state, probe, when_present
+from ops_deploy.helpers.python_runtime import (
+    PYTHON_PIN_PATTERN,
+    ensure_python,
+    is_release,
+    python_present,
+    venv_python_differs,
+)
 from ops_deploy.helpers.python_security import require_lock_floors, verify_trust
 from ops_deploy.helpers.traefik import _MIDDLEWARE, Hostname
 from ops_deploy.ops import secret_file, secret_stdin
@@ -114,7 +121,8 @@ class ChesslabConfig(BaseServiceConfig):
     db_path: PathValue = PurePosixPath("/home/chesslab/data/chess.db")
     # A chess (chesslab) checkout; synced as the site root.
     source_path: Path
-    python_version: Annotated[str, Field(pattern=r"^3\.[0-9]{1,2}$")] = "3.14"
+    # A release (installed by ensure_python) or a minor series (uv downloads it).
+    python_version: Annotated[str, Field(pattern=PYTHON_PIN_PATTERN)] = "3.15.3"
     app_host: Annotated[str, Field(pattern=r"^[0-9.]+$")] = "127.0.0.1"
     app_port: int = Field(default=10019, ge=1024, le=65535)
     workers: int = Field(default=2, ge=1, le=64)
@@ -672,6 +680,12 @@ def _verify_only(
     # The same test uv_sync uses to decide that a sync is needed.
     if host.get_fact(Command, command=f"test -x {interpreter} && echo present || true") != "present":
         pending.append("the virtual environment has no interpreter")
+    elif venv_python_differs(cfg.venv_path, cfg.python_version, user=cfg.user, home=cfg.home):
+        pending.append(f"the virtual environment does not run Python {cfg.python_version}")
+    if is_release(cfg.python_version) and not python_present(
+        user=cfg.user, home=cfg.home, version=cfg.python_version, cwd=cfg.site_path
+    ):
+        pending.append(f"uv does not find Python {cfg.python_version} for chesslab")
     state = _probe_as_service(cfg, _migrations_probe(cfg), name="chesslab migrations", no_account="pending")
     if state != "current":
         pending.append("migrations are not current")
@@ -703,6 +717,13 @@ def deploy_chesslab(cfg: ChesslabConfig, secrets: SecretValues, rsync: RsyncRunn
     require_lock_floors(cfg.source_path, "chesslab source")
     code = _sync(cfg, rsync)
     apt.packages(name="Install chesslab runtime packages", packages=list(PACKAGES))
+    installed = ensure_python(
+        user=cfg.user,
+        home=cfg.home,
+        version=cfg.python_version,
+        cwd=cfg.site_path,
+        name=f"Install Python {cfg.python_version} for chesslab",
+    )
     deps = uv_sync_as_user(
         cfg.site_path,
         user=cfg.user,
@@ -710,7 +731,9 @@ def deploy_chesslab(cfg: ChesslabConfig, secrets: SecretValues, rsync: RsyncRunn
         venv=cfg.venv_path,
         python=cfg.python_version,
         args=("--frozen", "--no-dev"),
-        when_changed=[code],
+        when_changed=[code, *([installed] if installed else [])],
+        # uv sync --python replaces a venv on another Python.
+        force=venv_python_differs(cfg.venv_path, cfg.python_version, user=cfg.user, home=cfg.home),
     )
     verify_trust(cfg.venv_path / "bin/python", user=cfg.user, home=cfg.home, name="chesslab")
     env = secret_file(

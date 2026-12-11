@@ -47,6 +47,7 @@ from ops_deploy.helpers import (
 )
 from ops_deploy.helpers.probes import probe, uv_sync_state, verify_probe, when_present
 from ops_deploy.helpers.python import DEFAULT_UV, _as_user
+from ops_deploy.helpers.python_runtime import PYTHON_PIN_PATTERN, ensure_python, venv_python_differs
 from ops_deploy.helpers.python_security import require_lock_floors, verify_trust
 from ops_deploy.helpers.traefik import _MIDDLEWARE, DEFAULT_INTERNAL_IP_RANGES, Hostname
 from ops_deploy.ops import secret_file, secret_stdin, sync_tree
@@ -134,7 +135,8 @@ class FastdeployConfig(BaseServiceConfig):
     # above or by sync_tree itself.
     persistent_excludes: tuple[str, ...] = ("/.env.shell", "/bin/", "/logs/", "/services/", "/db.sqlite3")
     environment: Annotated[str, Field(pattern=r"^[a-z]+$")] = "production"
-    python_version: Annotated[str, Field(pattern=r"^3\.[0-9]{1,2}$")] = "3.14"
+    # A release (installed by ensure_python) or a minor series (uv downloads it).
+    python_version: Annotated[str, Field(pattern=PYTHON_PIN_PATTERN)] = "3.15.3"
     nodejs_version: int = Field(default=24, ge=18, le=99)
     app_host: Annotated[str, Field(pattern=r"^[0-9.]+$")] = "127.0.0.1"
     app_port: int = Field(default=9999, ge=1024, le=65535)
@@ -618,14 +620,19 @@ def deploy_fastdeploy(
     # here ``--no-dev``, and only after a source change, when the venv is
     # missing or when a read-only ``--check`` finds it out of step with the
     # lock (dev packages a former sync installed count as that).
-    # A venv on another Python version is synced too; uv recreates it. The
+    # A venv on another Python than the pin is synced too; uv recreates it. The
     # venv belongs to the service user, so its interpreter runs as that user.
-    version = "import sys; print(*sys.version_info[:2], sep='.')"
-    python_probe = _as_user(cfg.user, cfg.home, {}, [str(cfg.venv_bin / "python"), "-c", version])
-    venv_python = host.get_fact(Command, command=f"{python_probe} 2>/dev/null || true") or ""
+    other_python = venv_python_differs(cfg.venv_path, cfg.python_version, user=cfg.user, home=cfg.home)
+    installed = ensure_python(
+        user=cfg.user,
+        home=cfg.home,
+        version=cfg.python_version,
+        cwd=cfg.site_path,
+        name=f"Install Python {cfg.python_version} for FastDeploy",
+    )
     deps_check = _deps_check(cfg)
     deps_state = probe(deps_check, name="FastDeploy dependencies")
-    in_step = venv_python.strip() in ("", cfg.python_version) and deps_state == "current"
+    in_step = not other_python and installed is None and deps_state == "current"
     deps = uv_sync(
         cfg.site_path,
         user=cfg.user,

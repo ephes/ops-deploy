@@ -9,6 +9,7 @@ import pytest
 
 from ops_deploy.core import ConfigValidationError, SecretRef, SecretValues
 from ops_deploy.helpers.probes import FAILED
+from ops_deploy.helpers.python import PYTHON_CATALOG_URL
 from ops_deploy.helpers.traefik import hash_password
 from ops_deploy.services.chesslab import ChesslabConfig, deploy_chesslab
 from ops_deploy.services.chesslab.deploy import (
@@ -44,7 +45,7 @@ SECRET_VALUES = {
 ENTER = """sh -c 'cd "$1" && shift && exec "$@"' sh"""
 UV_SYNC = (
     f"cd / && runuser -u chesslab -- env HOME={HOME} UV_PROJECT_ENVIRONMENT={SITE}/.venv "
-    f"{ENTER} {SITE} /usr/local/bin/uv sync --frozen --no-dev --python 3.14"
+    f"{ENTER} {SITE} /usr/local/bin/uv sync --frozen --no-dev --python 3.15.3"
 )
 # Substrings of the two probes of chesslab's own database, and of the bounded stamp read.
 MIGRATE_PROBE = "check_unapplied=True"
@@ -63,6 +64,9 @@ READ_ONLY = [
     "Deploy chesslab | Verify chesslab certifi/pip trust",
     "Deploy chesslab | Check http://127.0.0.1:10019/healthz",
 ]
+# The interpreter lookup of ensure_python and the venv's own report.
+PYTHON_FIND = "uv python find --managed-python --system --no-python-downloads --no-cache 3.15.3"
+VENV_VERSION = f"{SITE}/.venv/bin/python --version"
 ECHOPORT_PROBE = "if test -e /home/echoport/site/manage.py; then"
 NYXMON_PROBE = "if test -e /home/nyxmon/site/manage.py; then"
 
@@ -113,6 +117,8 @@ def converged(cfg: ChesslabConfig, secrets: SecretValues, **drift: str) -> dict[
         NYXMON_PROBE: ["unchanged"],
         MIGRATE_PROBE: ["current"],
         STAMP_READ: content[STAMP].splitlines(),
+        PYTHON_FIND: ["present"],
+        VENV_VERSION: ["Python 3.15.3"],
     }
     for path in ("", "/site", "/data"):
         responses.update(fakehost.directory(f"{HOME}{path}", user="chesslab"))
@@ -174,6 +180,38 @@ def test_second_run_changes_nothing_mutating(cfg: ChesslabConfig, secrets: Secre
     assert run.changed_ops == READ_ONLY
     assert run.uploads == []
     assert run.stdin == []
+
+
+def test_a_missing_interpreter_is_installed_before_the_sync(cfg: ChesslabConfig, secrets: SecretValues) -> None:
+    responses = {**converged(cfg, secrets), PYTHON_FIND: [], VENV_VERSION: ["Python 3.14.6"]}
+
+    run = deploy(cfg, secrets, responses)
+
+    commands = run.executed_commands
+    (install,) = [c for c in commands if "uv python install" in c]
+    assert install == (
+        f"cd / && runuser -u chesslab -- env HOME={HOME} UV_PYTHON_DOWNLOADS=manual "
+        f"UV_PYTHON_DOWNLOADS_JSON_URL={PYTHON_CATALOG_URL} {ENTER} {SITE} "
+        "/usr/local/bin/uv python install --no-bin 3.15.3"
+    )
+    # Without a source change the venv on 3.14 is still rebuilt on the pin.
+    assert commands.index(install) < commands.index(UV_SYNC)
+    assert "Deploy chesslab | Install Python 3.15.3 for chesslab" in run.mutating_changed_ops
+
+
+def test_a_venv_on_another_python_is_synced_without_a_code_change(cfg: ChesslabConfig, secrets: SecretValues) -> None:
+    run = deploy(cfg, secrets, {**converged(cfg, secrets), VENV_VERSION: ["Python 3.14.6"]})
+
+    assert UV_SYNC in run.executed_commands
+    assert not any("uv python install" in c for c in run.executed_commands)
+
+
+@pytest.mark.parametrize("pin", ["3.15", "3.15.3"])
+def test_python_pins_are_a_series_or_a_release(cfg: ChesslabConfig, pin: str) -> None:
+    assert cfg.model_copy(update={"python_version": pin}).python_version == pin
+    for bad in ("3", "3.15.3.1", "3.15rc1", "cpython@3.15"):
+        with pytest.raises(ValueError, match="python_version"):
+            ChesslabConfig.model_validate({**cfg.model_dump(), "python_version": bad})
 
 
 def test_code_change_syncs_migrates_and_restarts(cfg: ChesslabConfig, secrets: SecretValues) -> None:
@@ -560,6 +598,8 @@ def test_verify_only_queues_nothing_that_changes_a_converged_host(cfg: ChesslabC
         ({STAMP_READ: ["stale"]}, [], "application users"),
         ({STAMP_READ: []}, [], "application users"),
         ({f"test -x {SITE}/.venv/bin/python": []}, [], "no interpreter"),
+        ({VENV_VERSION: ["Python 3.14.6"]}, [], "does not run Python 3.15.3"),
+        ({PYTHON_FIND: []}, [], "uv does not find Python 3.15.3"),
         ({f"test -e {SITE} ||": []}, [], f"{SITE} is missing"),
         (fakehost.directory(f"{HOME}/data", user="chesslab", mode="drwx------"), [], f"{HOME}/data is not 0755"),
         (

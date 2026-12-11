@@ -15,6 +15,7 @@ from ops_deploy.core.rsync import RsyncResult, RsyncRunner, subprocess_rsync_run
 from ops_deploy.core.templates import render
 from ops_deploy.helpers.postgres import scram_verifier, state_command
 from ops_deploy.helpers.probes import FAILED
+from ops_deploy.helpers.python import PYTHON_CATALOG_URL
 from ops_deploy.helpers.traefik import hash_password, render_route
 from ops_deploy.services.fastdeploy import FastdeployConfig, deploy_fastdeploy
 from ops_deploy.services.fastdeploy.deploy import (
@@ -44,8 +45,9 @@ ROUTE = "/etc/traefik/dynamic/fastdeploy.yml"
 SUDOERS = "/etc/sudoers.d/fastdeploy"
 STAMP = f"{SITE}/frontend/dist/{BUILD_STAMP}"
 USERS_FACT = "runuser -u postgres -- psql -XAtq -d fastdeploy -c 'select encode(sha256"
-PYTHON_PROBE = f"runuser -u fastdeploy -- env HOME=/home/fastdeploy {SITE}/.venv/bin/python -c"
-DEPS_CHECK = "/usr/local/bin/uv sync --frozen --no-dev --python 3.14 --no-python-downloads --check"
+PYTHON_PROBE = f"runuser -u fastdeploy -- env HOME=/home/fastdeploy {SITE}/.venv/bin/python --version"
+PYTHON_FIND = "uv python find --managed-python --system --no-python-downloads --no-cache 3.15.3"
+DEPS_CHECK = "/usr/local/bin/uv sync --frozen --no-dev --python 3.15.3 --no-python-downloads --check"
 ITEMIZED_CHANGE = [">f.st...... src/deploy/views.py"]
 SALT = b"fixture-salt-16b"
 _HASH = hash_password(SECRET_VALUES["basic_auth_password"])
@@ -137,7 +139,8 @@ def converged(cfg: FastdeployConfig, secrets: SecretValues, **drift: str) -> dic
     responses.update(fakehost.venv(f"{SITE}/.venv"))
     for unit in ("fastdeploy.service", "traefik.service", "postgresql.service"):
         responses.update(fakehost.service(unit))
-    responses[PYTHON_PROBE] = ["3.14"]
+    responses[PYTHON_PROBE] = ["Python 3.15.3"]
+    responses[PYTHON_FIND] = ["present"]
     return responses
 
 
@@ -168,7 +171,7 @@ def test_first_run_installs_everything(cfg: FastdeployConfig, secrets: SecretVal
     assert "useradd -d /home/deploy -s /bin/bash -g deploy -G fastdeploy -c 'Deployment Service Account' -m deploy" in (
         commands
     )
-    uv = next(c for c in commands if "/usr/local/bin/uv sync --frozen --no-dev --python 3.14" in c)
+    uv = next(c for c in commands if "/usr/local/bin/uv sync --frozen --no-dev --python 3.15.3" in c)
     build = next(c for c in commands if "npm run build" in c)
     createuser = next(c for c in commands if "commands.py createuser" in c)
     start = commands.index("systemctl start fastdeploy.service")
@@ -294,8 +297,10 @@ def test_role_without_login_or_scram_password_is_fixed(cfg: FastdeployConfig, se
         assert run.mutating_changed_ops == ["Deploy fastdeploy | Ensure PostgreSQL role fastdeploy", *ALWAYS]
 
 
-def test_python_version_change_syncs_the_venv(cfg: FastdeployConfig, secrets: SecretValues) -> None:
-    responses = {**converged(cfg, secrets), PYTHON_PROBE: ["3.13"]}
+@pytest.mark.parametrize("reported", ["Python 3.14.3", "Python 3.15.2"])
+def test_python_version_change_syncs_the_venv(cfg: FastdeployConfig, secrets: SecretValues, reported: str) -> None:
+    # 3.15.2 is in the pinned series but not the pinned release.
+    responses = {**converged(cfg, secrets), PYTHON_PROBE: [reported]}
 
     run = deploy(cfg, secrets, responses)
 
@@ -303,6 +308,26 @@ def test_python_version_change_syncs_the_venv(cfg: FastdeployConfig, secrets: Se
         "Deploy fastdeploy | uv sync /home/fastdeploy/site",
         "Deploy fastdeploy | Sync services from filesystem",
         *ALWAYS,
+    ]
+
+
+def test_a_missing_interpreter_is_installed_before_the_sync(cfg: FastdeployConfig, secrets: SecretValues) -> None:
+    responses = {**converged(cfg, secrets), PYTHON_PROBE: ["Python 3.14.3"], PYTHON_FIND: []}
+
+    run = deploy(cfg, secrets, responses)
+
+    commands = run.executed_commands
+    (install,) = [c for c in commands if "uv python install" in c]
+    assert install == (
+        "cd / && runuser -u fastdeploy -- env HOME=/home/fastdeploy UV_PYTHON_DOWNLOADS=manual "
+        f"UV_PYTHON_DOWNLOADS_JSON_URL={PYTHON_CATALOG_URL} "
+        f"""sh -c 'cd "$1" && shift && exec "$@"' sh {SITE} /usr/local/bin/uv python install --no-bin 3.15.3"""
+    )
+    sync = next(c for c in commands if "/usr/local/bin/uv sync --frozen --no-dev --python 3.15.3" in c)
+    assert commands.index(install) < commands.index(sync)
+    assert run.mutating_changed_ops[:2] == [
+        "Deploy fastdeploy | Install Python 3.15.3 for FastDeploy",
+        "Deploy fastdeploy | uv sync /home/fastdeploy/site",
     ]
 
 

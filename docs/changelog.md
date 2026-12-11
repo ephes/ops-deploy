@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- chesslab, fastdeploy and work_app default to CPython 3.15.3 (from 3.14).
+  `python_version` takes a release (`3.15.3`) or a minor series. The new
+  `helpers.python_runtime.ensure_python` installs a missing release for the
+  service user from the pinned uv catalog before the sync, and a venv that
+  runs another Python than the pin is re-synced (work_app removes it first,
+  as before) even without a source change; a release pin compares the whole
+  release. chesslab's `verify_only` reports such a venv as pending.
+  `uv_sync_as_user` takes `force`. Takes effect with
+  `just deploy-one chesslab|fastdeploy|work_app`.
+
 - django_site: `app.install_python` installs the exact `app.python` for the
   service user (`uv python install --no-bin`) before the dependency sync when
   uv's managed store lacks it, also for a sync with `UV_PYTHON_DOWNLOADS=never`.

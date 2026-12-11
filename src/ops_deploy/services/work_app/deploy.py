@@ -43,6 +43,7 @@ from ops_deploy.helpers import (
 )
 from ops_deploy.helpers.probes import last_line, migrations_state, probe, uv_sync_state, verify_probe, when_present
 from ops_deploy.helpers.python import DEFAULT_UV, _as_user
+from ops_deploy.helpers.python_runtime import PYTHON_PIN_PATTERN, ensure_python, venv_python_differs
 from ops_deploy.helpers.python_security import require_lock_floors, verify_trust
 from ops_deploy.helpers.traefik import _MIDDLEWARE, Hostname
 from ops_deploy.ops import secret_file, sync_tree
@@ -98,7 +99,8 @@ class WorkAppConfig(BaseServiceConfig):
     # A work-ledger checkout: ``src/`` and ``ledger/`` are synced into the site
     # directory, ``manage.py``, ``pyproject.toml`` and ``uv.lock`` copied.
     source_path: Path
-    python_version: Annotated[str, Field(pattern=r"^3\.[0-9]{1,2}$")] = "3.14"
+    # A release (installed by ensure_python) or a minor series (uv downloads it).
+    python_version: Annotated[str, Field(pattern=PYTHON_PIN_PATTERN)] = "3.15.3"
     app_host: Annotated[str, Field(pattern=r"^[0-9.]+$")] = "127.0.0.1"
     app_port: int = Field(default=10011, ge=1024, le=65535)
     workers: int = Field(default=2, ge=1, le=64)
@@ -276,10 +278,7 @@ def _stale_venv(cfg: WorkAppConfig) -> OperationMeta | None:
     is not executable).
     """
 
-    probe = _as_user(cfg.user, cfg.home, {}, [str(cfg.venv_bin / "python"), "--version"])
-    version = host.get_fact(Command, command=f"{probe} 2>&1 || true") or ""
-    match = re.match(r"^Python (\d+\.\d+)", version.strip())
-    if match is None or match.group(1) == cfg.python_version:
+    if not venv_python_differs(cfg.venv_path, cfg.python_version, user=cfg.user, home=cfg.home):
         return None
     return files.directory(name=f"Remove outdated venv {cfg.venv_path}", path=str(cfg.venv_path), present=False)
 
@@ -446,6 +445,14 @@ def deploy_work_app(cfg: WorkAppConfig, secrets: SecretValues, rsync: RsyncRunne
         )
         for name in SOURCE_FILES
     ]
+    # The interpreter first: a failed download leaves the running venv in place.
+    installed = ensure_python(
+        user=cfg.user,
+        home=cfg.home,
+        version=cfg.python_version,
+        cwd=cfg.site_path,
+        name=f"Install Python {cfg.python_version} for work_app",
+    )
     stale = _stale_venv(cfg)
     deps_check = _deps_probe(cfg)
     deps_state = probe(deps_check, name="work_app dependencies")
@@ -459,7 +466,7 @@ def deploy_work_app(cfg: WorkAppConfig, secrets: SecretValues, rsync: RsyncRunne
         # --no-install-project: the server only needs the locked dependencies.
         args=UV_SYNC_ARGS,
         # Also while the venv is out of step with the lock file (a failed earlier run).
-        when_changed=None if deps_stale else [*synced, *([stale] if stale else [])],
+        when_changed=None if deps_stale else [*synced, *(op for op in (stale, installed) if op)],
     )
     verify_trust(cfg.venv_path / "bin/python", user=cfg.user, home=cfg.home, name="work_app")
     if deps_state is None:

@@ -276,11 +276,16 @@ def uv_sync_as_user(
     python: str,
     args: Sequence[str],
     when_changed: Sequence[OperationMeta],
+    force: bool = False,
 ) -> OperationMeta:
-    """``uv_sync`` with the user entering ``project_dir`` (same gate: a change, or no interpreter in the venv)."""
+    """``uv_sync`` with the user entering ``project_dir`` (same gate: a change, or no interpreter in the venv).
+
+    ``force`` runs the sync regardless (a venv on another Python than ``python``).
+    """
 
     interpreter = shlex.quote(str(venv / "bin" / "python"))
     missing = host.get_fact(Command, command=f"test -x {interpreter} && echo present || true") != "present"
     argv = [str(DEFAULT_UV), "sync", *args, "--python", python]
     command = as_user(user, home, {"UV_PROJECT_ENVIRONMENT": str(venv)}, argv, cwd=project_dir)
-    return server.shell(name=f"uv sync {project_dir}", commands=[command], _if=_gate(when_changed, force=missing))
+    gate = _gate(when_changed, force=force or missing)
+    return server.shell(name=f"uv sync {project_dir}", commands=[command], _if=gate)

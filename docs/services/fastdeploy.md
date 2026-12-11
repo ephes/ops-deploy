@@ -44,7 +44,7 @@ Defaults follow the role's `defaults/main.yml`.
 | `source_excludes` | the role's `fastdeploy_rsync_excludes` plus `/notebooks/` and `/tests/` | rsync skips matching source paths |
 | `persistent_excludes` | see below | host-side state the sync never deletes |
 | `environment` | `production` | `DEPLOY_ENV` |
-| `python_version` | `3.14` | `uv sync --frozen --no-dev --python` |
+| `python_version` | `3.15.3` | `uv sync --frozen --no-dev --python`; a release (`3.15.3`) or a minor series (`3.15`); a release missing from the user's uv store is installed first ([`ensure_python`](../concepts/helpers.md#exact-cpython-releases-ops_deployhelperspython_runtime)) |
 | `nodejs_version` | `24` | NodeSource major installed when `node` is missing or older |
 | `app_host`, `app_port` | `127.0.0.1`, `9999` | uvicorn |
 | `forwarded_allow_ips` | `("127.0.0.1",)` | literal addresses only |
@@ -119,8 +119,11 @@ are removed from the host.
 4. `sync_tree`: the checkout to `site/`, owned by the service user.
 5. `.env` (systemd format) and `.env.shell` (double-quoted for `sh`) through
    `secret_file`, `0600`.
-6. `uv sync --frozen --no-dev --python 3.14` if the source changed, the venv
-   is missing, its interpreter is another Python version, or
+6. `uv python install --no-bin 3.15.3` as the service user when uv does not
+   find that release (`ensure_python`), then
+   `uv sync --frozen --no-dev --python 3.15.3` if the source changed, the venv
+   is missing, the interpreter was just installed, the venv runs another
+   Python than `python_version` (3.15.2 counts as another Python than 3.15.3), or
    `uv sync --frozen --no-dev --check` finds the venv out of step with the lock
    (all probed as the service user while planning; the check installs or
    removes no package and never downloads a Python, but uv may write
