@@ -485,19 +485,19 @@ def probe(iam, local_endpoint, state_root, jobs, run=None):
         }
         try:
             key, heartbeat_bucket = job["heartbeat_key"], job["heartbeat_bucket"]
-            found = [row for rows in replica.pages(heartbeat_bucket, key) for row in rows if row[0] == key]
-            if not found:
-                raise iam.Refused(f"replica list {heartbeat_bucket}: heartbeat object is absent on the replica")
-            modified = found[0][2]
-            with replica.step(f"GET {heartbeat_bucket}"):
-                body = iam.parse_json(replica.get(f"/{heartbeat_bucket}/{key}"), "heartbeat object is malformed")
-                if body.get("bucket") != job["bucket"]:
-                    raise iam.Refused("heartbeat object describes another bucket")
-                payload = fields({key: cast for key, cast in NUMBERS.items() if key in body}, body, "heartbeat field")
-            payload["parity_ok"] = body.get("parity_ok")
-            heartbeat_epoch = modified.timestamp()
+
+            def listed():
+                found = [row for rows in replica.pages(heartbeat_bucket, key) for row in rows if row[0] == key]
+                if not found:
+                    raise iam.Refused(f"replica list {heartbeat_bucket}: heartbeat object is absent on the replica")
+                return found[0]
+
+            heartbeat = listed()
+            heartbeat_epoch = heartbeat[2].timestamp()
             now = time.time()
             lag = now - heartbeat_epoch
+            # Judged on the listing before the body is read, so a failing GET
+            # cannot turn a far-future heartbeat into a plain probe error.
             if lag < -CLOCK_SKEW_SECONDS:
                 status.update(
                     parity_ok=False,
@@ -505,6 +505,17 @@ def probe(iam, local_endpoint, state_root, jobs, run=None):
                     error="heartbeat modification time exceeds the replica clock tolerance",
                 )
             else:
+                with replica.step(f"GET {heartbeat_bucket}"):
+                    body = iam.parse_json(replica.get(f"/{heartbeat_bucket}/{key}"), "heartbeat object is malformed")
+                    if body.get("bucket") != job["bucket"]:
+                        raise iam.Refused("heartbeat object describes another bucket")
+                    payload = fields({key: cast for key, cast in NUMBERS.items() if key in body}, body, "heartbeat field")
+                payload["parity_ok"] = body.get("parity_ok")
+                # The body must belong to the listed version: a heartbeat
+                # replaced between LIST and GET would otherwise be judged by
+                # its predecessor's timestamp.
+                if listed() != heartbeat:
+                    raise iam.Refused(f"replica list {heartbeat_bucket}: heartbeat object changed while it was read")
                 lag_seconds = max(0, int(lag))
                 breach_seconds = marker_age(parity_marker, now)
                 level, reasons, warnings, confirmed = evaluate(job, payload, lag_seconds, breach_seconds or 0)

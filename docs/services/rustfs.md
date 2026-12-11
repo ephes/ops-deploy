@@ -227,7 +227,10 @@ as its library in `/usr/local/lib/rustfs-replication-monitor`), the jobs file
   allows up to 60 seconds of clock skew between hosts. Within that tolerance
   a future heartbeat has zero lag and its lag marker is capped at replica time.
   A larger lead records `heartbeat_in_future` as critical and leaves both
-  markers untouched, including on the first run. The status endpoint flags an
+  markers untouched, including on the first run. The probe judges the listed
+  modification time before it reads the heartbeat body, and lists the object
+  again afterwards: a heartbeat replaced in between is a `probe_error` for
+  that run instead of a body judged by its predecessor's timestamp. The status endpoint flags an
   existing marker over 60 seconds ahead as `lag_marker_in_future` or
   `parity_marker_in_future` with unknown age. A plausible heartbeat replaces
   the lag marker and, when parity is confirmed, the parity marker.

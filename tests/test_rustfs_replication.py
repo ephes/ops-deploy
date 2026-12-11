@@ -1088,6 +1088,46 @@ def test_probe_and_status_recover_from_clock_skew(
     assert [path.stat().st_mtime for path in markers] == [now, now]
 
 
+def test_probe_binds_the_heartbeat_body_to_the_listed_version(
+    monitor: types.ModuleType, status: types.ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = int(datetime.now(UTC).timestamp())
+    monkeypatch.setattr(monitor.time, "time", lambda: now)
+    job = rows()[0]
+    state = tmp_path / job["name"]
+    markers = [state / "lag.marker", state / "parity.marker"]
+    key = (job["heartbeat_bucket"], job["heartbeat_key"])
+    path = "/{}/{}".format(*key)
+
+    def at(offset: float) -> tuple[bytes, str]:
+        return heartbeat_object(job["bucket"]), datetime.fromtimestamp(now + offset, UTC).isoformat()
+
+    def probe() -> dict[str, Any]:
+        assert monitor.probe(monitor.library(), "http://replica:9020", str(tmp_path), [job]) == 2
+        return dict(json.loads((state / "status.json").read_text()))
+
+    # A far-future listing is judged before the body: a failing GET cannot
+    # hide it behind a probe error that starts the parity grace.
+    FakeApi.objects = {key: at(86400)}
+    FakeApi.fault = lambda endpoint, method, p, query: "lost" if method == "GET" and p == path else None
+    assert probe()["critical_reasons"] == ["heartbeat_in_future"]
+    assert not any(marker.exists() for marker in markers)
+
+    # A future-dated version replacing the listed one before the GET is not
+    # judged by its predecessor's timestamp.
+    FakeApi.objects = {key: at(-300)}
+
+    def replace(endpoint: str, method: str, p: str, query: Any) -> None:
+        if method == "GET" and p == path:
+            FakeApi.objects[key] = at(86400)
+
+    FakeApi.fault = replace
+    report = probe()
+    assert report["critical_reasons"] == ["probe_error"]
+    assert "changed while it was read" in report["error"]
+    assert not (state / "lag.marker").exists()
+
+
 def test_probe_tolerates_a_short_replication_queue(
     monitor: types.ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
