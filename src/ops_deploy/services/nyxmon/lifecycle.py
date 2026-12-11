@@ -42,7 +42,7 @@ from ops_deploy.services._lifecycle import (
     script,
     stop_disable,
 )
-from ops_deploy.services._lifecycle.local_backup import MountGuard, SnapshotRetention, retention
+from ops_deploy.services._lifecycle.local_backup import MountGuard, SnapshotRetention, pack_snapshot, retention
 
 FILES = Path(__file__).parent / "files"
 Prefix = Annotated[str, Field(pattern=r"^[A-Za-z0-9._-]+$")]
@@ -226,13 +226,7 @@ def deploy_nyxmon_backup(cfg: NyxmonBackupConfig) -> None:
         )
     archive = f"{backup_dir}.tar.gz"
     if cfg.create_archive:
-        server.shell(
-            name=f"Create {archive}",
-            commands=[
-                f"(umask 077; cd {shlex.quote(cfg.root)} && tar -C {shlex.quote(cfg.root)} -czf {name}.tar.gz {name})"
-                f" && chmod 0600 {shlex.quote(archive)}"
-            ],
-        )
+        server.shell(name=f"Create {archive}", commands=[pack_snapshot(cfg.root, name)])
     if cfg.retention:
         server.shell(
             name="Prune local snapshots",

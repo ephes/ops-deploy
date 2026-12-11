@@ -103,6 +103,19 @@ def backup_preflight(cfg: SnapshotRetention, root: str, name: str) -> str | None
     return _bash(*calls) if calls else None
 
 
+def pack_snapshot(root: str, name: str) -> str:
+    """Pack in private, then hard-link the finished file to its exact, unused archive name."""
+    return f"""set -eu
+cd {shlex.quote(root)}
+name={shlex.quote(name)}
+umask 077
+tmp=$(mktemp .archive.XXXXXXXXXX)
+trap 'rm -f "$tmp"' EXIT
+tar -czf "$tmp" -- "$name"
+link "$tmp" "./$name.tar.gz"
+"""
+
+
 def retention(cfg: SnapshotRetention, root: str, name: str, stamp: str) -> str:
     """bash: record snapshot ``name`` below ``root`` and prune the recorded ones by ``cfg``'s limits."""
 
@@ -112,4 +125,12 @@ def retention(cfg: SnapshotRetention, root: str, name: str, stamp: str) -> str:
     )
 
 
-__all__ = ["STAMP_FORMAT", "MountGuard", "SnapshotRetention", "backup_preflight", "mount_check", "retention"]
+__all__ = [
+    "STAMP_FORMAT",
+    "MountGuard",
+    "SnapshotRetention",
+    "backup_preflight",
+    "mount_check",
+    "pack_snapshot",
+    "retention",
+]

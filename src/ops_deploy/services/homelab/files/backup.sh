@@ -58,8 +58,3 @@ rm -f "$metadata.new"
 if [ "$MANIFEST" = 1 ]; then
     (cd "$DIR" && find . -type f ! -name manifest.sha256 -print0 | sort -z | xargs -0 sha256sum >manifest.sha256)
 fi
-if [ "$ARCHIVE" = 1 ]; then
-    name=${DIR##*/}
-    (cd "$ROOT" && tar -C "$ROOT" -czf "$name.tar.gz" "$name")
-    chmod 0600 "$ROOT/$name.tar.gz"
-fi

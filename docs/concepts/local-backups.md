@@ -10,6 +10,13 @@ shared by these ports (`ops_deploy.services._lifecycle.local_backup`),
 keep them off the root filesystem and bound how many stay. The MeTube, Jellyfin,
 Navidrome and Wagtail backups use `required_mount` only.
 
+Homelab, Nyxmon and Home Assistant pack into a private temporary file in the
+backup root. Once tar succeeds, a hard link publishes the snapshot under its
+usual `<prefix>-<timestamp>.tar.gz` name with mode `0600`. The backup
+filesystem must support hard links. If packing fails or the archive name is
+already taken, the backup stops before retention and fetch. A restore using
+`latest` sees only published archives.
+
 ## `required_mount`
 
 The mount point that the backup `root` (and, for a restore, its work

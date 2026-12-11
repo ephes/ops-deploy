@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import subprocess
 import tarfile
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,7 @@ from ops_deploy.services.homelab import (
 )
 from ops_deploy.services.homelab.backup_restore import FILES, backup_metadata
 from ops_deploy.testing import FakeRun, run_deploy_fake
-from tests.lifecycle_scripts import assignments, calls, needs_gnu, repack, run_script
+from tests.lifecycle_scripts import assignments, calls, check_archive_publication, needs_gnu, repack, run_script
 
 STAMP = "20261104T120000"
 LATER = "20261104T130000"
@@ -42,6 +43,13 @@ def restore(cfg: HomelabRestoreConfig) -> FakeRun:
 
 
 # -- planned operations ---------------------------------------------------------
+
+
+def test_archive_publication(tmp_path: Path) -> None:
+    cfg = HomelabBackupConfig(host_name="macmini", root=str(tmp_path), fetch_local=False)
+    result = backup(cfg)
+    assert result.succeeded, result.error
+    check_archive_publication(result.executed_commands[-1], tmp_path, f"manual-{STAMP}")
 
 
 def test_backup_plans_the_role_steps(tmp_path: Path) -> None:
@@ -201,6 +209,10 @@ def take_backup(p: dict[str, Path], tmp_path: Path, *, stubs: str = "", stamp: s
     assert result.succeeded, result.error
     done = run_script(result.executed_commands[0], FILES / "backup.sh", tmp_path, stubs=stubs)
     assert done.returncode == 0, done.stderr
+    if cfg.create_archive:
+        subprocess.run(
+            ["sh", "-c", result.executed_commands[1]], check=True, env={**os.environ, "COPYFILE_DISABLE": "1"}
+        )
     return p["backups"] / f"manual-{stamp}"
 
 

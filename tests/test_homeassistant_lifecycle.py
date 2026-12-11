@@ -30,6 +30,7 @@ from ops_deploy.services.homeassistant import (
 )
 from ops_deploy.services.homeassistant.lifecycle import FILES, backup_metadata
 from ops_deploy.testing import FakeRun, run_deploy_fake
+from tests.lifecycle_scripts import check_archive_publication
 
 STAMP = "20261103T120000"
 LATER = "20261103T130000"
@@ -61,7 +62,7 @@ def split(result: FakeRun) -> tuple[str, str, str]:
     commands = result.executed_commands
     script = next(c for c in commands if c.startswith("set -euo pipefail"))
     manifest = next(c for c in commands if "manifest.sha256" in c and "sha256sum" in c)
-    archive = next(c for c in commands if "tar -C" in c)
+    archive = next(c for c in commands if "tar -czf" in c)
     return script, manifest, archive
 
 
@@ -79,13 +80,20 @@ def restore(cfg: HomeAssistantRestoreConfig, stamp: str = LATER) -> FakeRun:
 # -- planned operations ---------------------------------------------------------
 
 
+def test_archive_publication(tmp_path: Path) -> None:
+    cfg = HomeAssistantBackupConfig(host_name="macmini", root=str(tmp_path), fetch_local=False)
+    result = backup(cfg)
+    assert result.succeeded, result.error
+    check_archive_publication(result.executed_commands[-1], tmp_path, f"manual-{STAMP}")
+
+
 def test_backup_plans_the_role_steps(tmp_path: Path) -> None:
     cfg = HomeAssistantBackupConfig(host_name="macmini", local_dir=tmp_path / "local")
 
     result = backup(cfg)
 
     assert result.succeeded, result.error
-    script, manifest, archive = split(result)
+    script, manifest, _ = split(result)
     values = assignments(script)
     assert values["DIR"] == f"/opt/backups/homeassistant/manual-{STAMP}"
     assert values["DB"] == f"{CONFIG}/home-assistant_v2.db"
@@ -96,7 +104,6 @@ def test_backup_plans_the_role_steps(tmp_path: Path) -> None:
         "/etc/traefik/dynamic/homeassistant.yml:homeassistant.traefik.yml)"
     )
     assert "sha256sum > manifest.sha256" in manifest
-    assert f"-czf manual-{STAMP}.tar.gz manual-{STAMP})" in archive
     assert "Home Assistant backup | Fetch the backup archive" in result.changed_ops
     assert (tmp_path / "local").stat().st_mode & 0o777 == 0o700
 

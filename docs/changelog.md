@@ -13,6 +13,9 @@
   rollback copies no state back while a unit refuses to stop, and compares
   file contents, so a same-size file with an unchanged mtime is restored too.
 
+- Homelab, Nyxmon and Home Assistant backups publish the archive only after tar
+  succeeds. A name collision preserves the existing archive and fails the backup.
+
 - qBittorrent preferences retain their configured scalar types, including
   integer 0 and 1. Probe and apply now flag unexpected types. Only
   `save_path` and `temp_path` tolerate trailing slashes.

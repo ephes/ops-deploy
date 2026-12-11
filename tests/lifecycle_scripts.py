@@ -12,6 +12,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -88,6 +89,42 @@ def run_script(
     )
 
 
+def check_archive_publication(command: str, root: Path, name: str) -> None:
+    """Exercise the planned pack step with a short write, a successful retry and a name collision."""
+    directory = root / name
+    directory.mkdir(parents=True)
+    (directory / "payload").write_text("first")
+    old = root / "manual-20000101T000000.tar.gz"
+    old.write_bytes(b"previous")
+    archive = root / f"{name}.tar.gz"
+
+    # Write a few bytes to tar's actual output, then simulate a full disk.
+    short_write = """
+tar() {
+    while [ "$1" != -czf ]; do shift; done
+    printf partial > "$2"
+    return 17
+}
+"""
+    failed = subprocess.run(["sh", "-c", short_write + command], capture_output=True)
+    assert failed.returncode == 17, failed.stderr
+    assert list(root.glob("*.tar.gz")) == [old]
+    assert old.read_bytes() == b"previous"
+    assert set(root.iterdir()) == {old, directory}
+
+    env = {**os.environ, "COPYFILE_DISABLE": "1"}
+    subprocess.run(["sh", "-c", command], check=True, env=env)
+    assert archive.stat().st_mode & 0o777 == 0o600
+    with tarfile.open(archive) as packed:
+        assert set(packed.getnames()) == {name, f"{name}/payload"}
+    original = archive.read_bytes()
+    (directory / "payload").write_text("second")
+    collision = subprocess.run(["sh", "-c", command], capture_output=True, env=env)
+    assert collision.returncode != 0
+    assert archive.read_bytes() == original
+    assert set(root.iterdir()) == {old, directory, archive}
+
+
 def repack(directory: Path) -> Path:
     """Pack an edited backup directory again as ``<directory>.tar.gz`` (the only top-level entry)."""
 
@@ -106,4 +143,4 @@ def calls(tmp_path: Path) -> list[str]:
     return log.read_text().splitlines() if log.exists() else []
 
 
-__all__ = ["STUBS", "assignments", "calls", "needs_gnu", "repack", "run_script"]
+__all__ = ["STUBS", "assignments", "calls", "check_archive_publication", "needs_gnu", "repack", "run_script"]

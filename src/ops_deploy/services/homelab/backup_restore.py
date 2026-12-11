@@ -7,8 +7,8 @@ A backup is ``<root>/<prefix>-<timestamp>`` with ``database/db.sqlite3``,
 archive's only top-level entry, exactly as the role writes it. Either tool
 restores the other's archives.
 
-Backup and restore run on the host as one bash script each (``files/``), so
-the role's ``block``/``always`` structure keeps its meaning: an offline
+The host scripts in ``files/`` copy and restore the snapshot. A separate
+pack step publishes the archive. As in the role, an offline
 SQLite copy starts homelab again whatever the copy did, and the restore's
 staging directory always goes. As with the role, a failed restore leaves the
 pre-restore copy of the site (``<site>.pre-restore-<timestamp>``) in place and
@@ -66,7 +66,7 @@ from ops_deploy.services._lifecycle.canonical import (
     Prefix,
     Url,
 )
-from ops_deploy.services._lifecycle.local_backup import MountGuard, SnapshotRetention, retention
+from ops_deploy.services._lifecycle.local_backup import MountGuard, SnapshotRetention, pack_snapshot, retention
 
 FILES = Path(__file__).parent / "files"
 SLUG = "homelab"
@@ -294,12 +294,13 @@ def deploy_homelab_backup(cfg: HomelabBackupConfig) -> None:
                     ),
                     "METADATA": backup_metadata(cfg, stamp=stamp, commit=commit, sqlite_mode="@SQLITE_MODE@"),
                     "MANIFEST": flag(cfg.manifest_enabled),
-                    "ARCHIVE": flag(cfg.create_archive),
                 },
             )
         ],
         _shell_executable="bash",
     )
+    if cfg.create_archive:
+        server.shell(name=f"Create {backup_dir}.tar.gz", commands=[pack_snapshot(cfg.root, name)])
     if cfg.retention:
         server.shell(
             name="Prune local snapshots",

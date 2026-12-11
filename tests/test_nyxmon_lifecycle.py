@@ -23,6 +23,7 @@ from ops_deploy.services.nyxmon import (
     deploy_nyxmon_restore,
 )
 from ops_deploy.testing import FakeRun, run_deploy_fake
+from tests.lifecycle_scripts import check_archive_publication
 
 STAMP = "20261014T120000"
 SITE = "/home/nyxmon/site"
@@ -51,6 +52,13 @@ def assignments(command: str) -> dict[str, str]:
         if sep and name.isidentifier() and name.isupper():
             values[name] = value if value.startswith("(") else shlex.split(value)[0] if value else ""
     return values
+
+
+def test_archive_publication(tmp_path: Path) -> None:
+    cfg = NyxmonBackupConfig(host_name="macmini", root=str(tmp_path), fetch_local=False)
+    result = backup(cfg, deployed())
+    assert result.succeeded, result.error
+    check_archive_publication(result.executed_commands[-1], tmp_path, f"manual-{STAMP}")
 
 
 def test_backup_copies_state_writes_metadata_and_fetches(tmp_path: Path) -> None:
@@ -82,10 +90,6 @@ def test_backup_copies_state_writes_metadata_and_fetches(tmp_path: Path) -> None
         "include_static": True,
         "services": ["nyxmon-monitor.service", "nyxmon.service"],
     }
-    assert (
-        f"(umask 077; cd /opt/backups/nyxmon && tar -C /opt/backups/nyxmon -czf manual-{STAMP}.tar.gz manual-{STAMP})"
-        f" && chmod 0600 {DIR}.tar.gz" in result.executed_commands
-    )
     assert "nyxmon backup | Fetch the backup archive" in result.changed_ops
     assert local.stat().st_mode & 0o777 == 0o700
 
@@ -118,7 +122,7 @@ def test_backup_without_archive_stops_after_the_manifest() -> None:
     result = backup(cfg, deployed())
 
     assert result.succeeded, result.error
-    assert not any("tar -C" in c for c in result.executed_commands)
+    assert not any("tar -czf" in c for c in result.executed_commands)
     assert not any("sha256sum" in c for c in result.executed_commands)
     assert "nyxmon backup | Fetch the backup archive" not in result.changed_ops
 
