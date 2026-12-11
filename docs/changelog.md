@@ -15,6 +15,8 @@
 
 - Homelab, Nyxmon and Home Assistant backups publish the archive only after tar
   succeeds. A name collision preserves the existing archive and fails the backup.
+  Each run claims its snapshot directory atomically, so a second run with the
+  same timestamp stops before writing into it.
 
 - qBittorrent preferences retain their configured scalar types, including
   integer 0 and 1. Probe and apply now flag unexpected types. Only

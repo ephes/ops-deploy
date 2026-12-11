@@ -99,15 +99,24 @@ def check_archive_publication(command: str, root: Path, name: str) -> None:
     archive = root / f"{name}.tar.gz"
 
     # Write a few bytes to tar's actual output, then simulate a full disk.
+    # While the partial file exists, record what a concurrent restore would see.
     short_write = """
 tar() {
     while [ "$1" != -czf ]; do shift; done
     printf partial > "$2"
+    ls -l "$2" > "$PROBE.mode"
+    ls -A > "$PROBE.listing"
     return 17
 }
 """
-    failed = subprocess.run(["sh", "-c", short_write + command], capture_output=True)
+    probe = root.parent / f"{root.name}-probe"
+    failed = subprocess.run(
+        ["sh", "-c", short_write + command], capture_output=True, env={**os.environ, "PROBE": str(probe)}
+    )
     assert failed.returncode == 17, failed.stderr
+    visible = Path(f"{probe}.listing").read_text().split()
+    assert [entry for entry in visible if entry.endswith(".tar.gz")] == [old.name]
+    assert Path(f"{probe}.mode").read_text().startswith("-rw-------")
     assert list(root.glob("*.tar.gz")) == [old]
     assert old.read_bytes() == b"previous"
     assert set(root.iterdir()) == {old, directory}

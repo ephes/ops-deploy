@@ -5,6 +5,9 @@ if [ -n "$REQUIRED_MOUNT" ]; then require_mount "$REQUIRED_MOUNT" "$ROOT"; fi
 if [ "$RECORD" = 1 ]; then require_new_snapshot "$ROOT" "${DIR##*/}"; fi
 ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$ROOT"
 restrict_archives "$ROOT" 0600
+# Claim the snapshot directory atomically: a second run with the same
+# timestamp stops here instead of writing into this run's snapshot.
+mkdir -m 0700 "$DIR"
 ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$DIR"
 for sub in database static media cache configs env; do ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$DIR/$sub"; done
 

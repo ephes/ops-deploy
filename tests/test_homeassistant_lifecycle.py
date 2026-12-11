@@ -314,6 +314,28 @@ def take_backup(p: dict[str, Path], tmp_path: Path) -> Path:
     return directory
 
 
+def test_backup_script_refuses_a_snapshot_directory_of_another_run(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    cfg = HomeAssistantBackupConfig(host_name="macmini", root=str(p["backups"]), fetch_local=False, **path_settings(p))
+    result = run_deploy_fake(
+        deploy_homeassistant_backup,
+        cfg,
+        responses={"date +%Y%m%dT%H%M%S": [STAMP], f"test -e {cfg.config_path} &&": ["yes"]},
+    )
+    assert result.succeeded, result.error
+    script, _, _ = split(result)
+    # Another run with the same timestamp already owns this directory.
+    other = p["backups"] / f"manual-{STAMP}"
+    other.mkdir(parents=True)
+    (other / "marker").write_text("other run\n")
+
+    done = run_script(script, "backup.sh", tmp_path)
+
+    assert done.returncode != 0
+    assert [entry.name for entry in other.iterdir()] == ["marker"]
+    assert (other / "marker").read_text() == "other run\n"
+
+
 def restore_command(p: dict[str, Path], **extra: Any) -> str:
     cfg = HomeAssistantRestoreConfig(
         host_name="macmini",
