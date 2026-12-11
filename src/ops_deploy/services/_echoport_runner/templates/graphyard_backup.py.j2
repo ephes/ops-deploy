@@ -1003,8 +1003,15 @@ def restore_flow(cenv: Dict[str, str]) -> int:
         if pending:
             try:
                 # The forward pass may already have restarted one or both writers.
-                for unit in active_graphyard_services():
-                    stop_service(unit)
+                # Stop also cancels a pending automatic restart after a failed start.
+                stop_errors = []
+                for unit in (AGENT_SERVICE, WEB_SERVICE):
+                    try:
+                        stop_service(unit)
+                    except Exception as stop_exc:  # noqa: BLE001
+                        stop_errors.append(f"{unit}: {safe_error(stop_exc)}")
+                if stop_errors:
+                    raise RuntimeError("Could not stop Graphyard services: " + "; ".join(stop_errors))
                 if active_graphyard_services():
                     raise RuntimeError("Graphyard services still active before rollback")
                 if safety_snapshot_dir is None or not ROLLBACK_ON_FAILURE:

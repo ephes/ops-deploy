@@ -18,6 +18,7 @@ class Restore:
         self.work = base / "graphyard-restore-test"
         self.work.mkdir(mode=0o700)
         self.active = {r.AGENT_SERVICE, r.WEB_SERVICE}
+        self.restarting: set[str] = set()
         self.fail_stop = False
         self.fail_influx: set[str] = set()
         self.writes: list[tuple[str, str]] = []
@@ -49,11 +50,14 @@ class Restore:
         unit = rest[-1]
         if action in {"show", "is-active"}:
             state = "active" if unit in self.active else "inactive"
+            if unit in self.restarting:
+                state = "activating"
             return subprocess.CompletedProcess(args, 0, state, "")
         if action == "stop":
             if self.fail_stop and unit == self.runner.WEB_SERVICE:
                 raise RuntimeError("web stop failed")
             self.active.discard(unit)
+            self.restarting.discard(unit)
         else:
             assert action == "start"
             self.active.add(unit)
@@ -66,6 +70,7 @@ class Restore:
 
     def influx(self, path: Path, label: str) -> None:
         assert not self.active
+        assert not self.restarting
         self.writes.append(("influx", label))
         if label in self.fail_influx:
             raise RuntimeError(f"{label} influx failed")
@@ -116,3 +121,22 @@ def test_failed_rollback_retains_private_inputs_and_reports_outstanding_work(tmp
     assert not recovery.name.startswith(run.runner.RUN_DIR_PREFIXES)
     assert all((recovery / name).read_text() == name for name in ("influx", "sqlite", "config"))
     assert not run.active
+
+
+def test_rollback_stops_a_unit_awaiting_automatic_restart(tmp_path: Path) -> None:
+    run = Restore(tmp_path)
+    unit = run.runner.WEB_SERVICE
+
+    def start_web() -> None:
+        if run.runner.start_graphyard_web.call_count == 1:
+            run.restarting.add(unit)
+            raise RuntimeError("web start failed")
+        run.runner.start_service(unit)
+
+    run.runner.start_graphyard_web = Mock(side_effect=start_web)
+    message = run.failure()
+    assert "web start failed (rollback executed)" in message
+    assert not run.restarting
+    assert run.active == {unit, run.runner.AGENT_SERVICE}
+    assert [component for component, _ in run.writes] == ["influx", "sqlite", "config"] * 2
+    assert not list(tmp_path.iterdir())
