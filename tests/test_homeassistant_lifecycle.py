@@ -563,11 +563,13 @@ def test_rollback_leaves_the_state_of_a_unit_that_refused_to_stop(tmp_path: Path
     assert starts == ["systemctl start otbr-agent", "systemctl start matter-server", "systemctl start homeassistant"]
 
 
-@pytest.mark.parametrize("held", ["otbr-agent", "matter-server"])
-def test_rollback_skips_the_site_while_an_auxiliary_unit_runs(tmp_path: Path, held: str) -> None:
+@pytest.mark.parametrize("held", ["homeassistant", "otbr-agent", "matter-server"])
+def test_rollback_copies_no_state_back_while_any_unit_runs(tmp_path: Path, held: str) -> None:
     p = tree(tmp_path)
     snapshot = tmp_path / "snapshot"
     make_site(snapshot, "archived-from-backup")
+    (snapshot / "thread").mkdir()
+    (snapshot / "thread" / "settings").write_text("thread-from-backup\n")
     (snapshot / "metadata.yml").write_text("timestamp: backup\nhost: macmini\nconfig_path: config\ndata_path: data\n")
     p["backups"].mkdir()
     with tarfile.open(p["backups"] / "snapshot.tar.gz", "w:gz") as archive:
@@ -593,6 +595,9 @@ def test_rollback_skips_the_site_while_an_auxiliary_unit_runs(tmp_path: Path, he
     assert f"Rollback incomplete: stop {held}" in done.stderr
     assert f"Rollback incomplete: restore {p['site']} skipped" in done.stderr
     assert (p["site"] / "config" / "configuration.yaml").read_text() == "name: archived-from-backup\n"
+    # The Thread directory may hold (or lie in) the running unit's state too.
+    assert f"Rollback incomplete: restore {p['thread']} skipped" in done.stderr
+    assert (p["thread"] / "settings").read_text() == "thread-from-backup\n"
 
 
 @needs_gnu
