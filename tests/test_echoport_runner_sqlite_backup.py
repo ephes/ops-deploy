@@ -23,7 +23,7 @@ def test_disappearing_source_fails_backup(tmp_path: Path, vanish_on: int) -> Non
     runner.SQLITE_BUSY_TIMEOUT_MS = runner.SQLITE_BACKUP_RETRY_DELAY_SECONDS = 0
     runner.upload_to_minio = Mock()
     runner.emit_result = Mock()
-    errors = []
+    errors: list[str | None] = []
     attempt = runner._sqlite_backup_attempt
 
     with closing(sqlite3.connect(source)) as writer:
