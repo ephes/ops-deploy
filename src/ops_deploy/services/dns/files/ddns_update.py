@@ -108,8 +108,6 @@ def parse_dig(output: str, rtype: str, authoritative: bool) -> list[str]:
         flags = re.findall(r"^;; flags: ([a-z ]*);", output, re.MULTILINE)
         if not flags or "aa" not in flags[-1].split():
             raise DdnsError("answer is not authoritative")
-    if status == "NXDOMAIN":
-        return []
     values = []
     for line in output.splitlines():
         parts = line.split()
@@ -124,7 +122,7 @@ def parse_dig(output: str, rtype: str, authoritative: bool) -> list[str]:
         if answer_type == rtype.upper():
             value = " ".join(parts[4:])
             values.append(value if answer_type in RECORD_TYPES else value.rstrip("."))
-    return sorted(values)
+    return [] if status == "NXDOMAIN" else sorted(values)  # the family check above also covers NXDOMAIN
 
 
 class Backend:

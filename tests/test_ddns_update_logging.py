@@ -204,3 +204,7 @@ def test_dig_distinguishes_empty_wrong_family_and_ns_answers() -> None:
     with pytest.raises(ddns.DdnsError, match="received A in AAAA answer"):
         ddns.parse_dig(f"{header}\nhome.example. 60 IN A {NEW4}", "AAAA", True)
     assert ddns.parse_dig(f"{header}\nhome.example. 60 IN NS ns.example.", "NS", True) == ["ns.example"]
+    nxdomain = header.replace("NOERROR", "NXDOMAIN")
+    assert ddns.parse_dig(nxdomain, "AAAA", True) == []
+    with pytest.raises(ddns.DdnsError, match="received A in AAAA answer"):
+        ddns.parse_dig(f"{nxdomain}\nhome.example. 60 IN A {NEW4}", "AAAA", True)
