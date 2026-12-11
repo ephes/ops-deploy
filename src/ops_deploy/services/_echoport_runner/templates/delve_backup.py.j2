@@ -24,7 +24,7 @@ import tarfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Dict, Optional
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
@@ -435,28 +435,34 @@ def start_service() -> None:
 
 
 def final_stop_service() -> None:
-    """Stop the unit with SIGINT and SIGTERM ignored, so one signal cannot skip the
-    stop that keeps unconfirmed data offline. A handler that already ran or was
-    pending while the handlers change interrupts one attempt; with both ignored no
-    further one can, so the third attempt is the last."""
-    signals = (signal.SIGINT, signal.SIGTERM)
-    previous: Dict[int, Any] = {}
+    """Stop the unit with SIGINT and SIGTERM blocked, so no signal can skip the stop
+    that keeps unconfirmed data offline. Blocking is one idempotent call, retried
+    until it holds; after it only a handler that was already pending can raise, at
+    most once per signal, so the third stop attempt is the last. Signals that
+    arrive meanwhile are discarded: the runner is finishing anyway."""
+    signals = {signal.SIGINT, signal.SIGTERM}
+    blocked = False
     try:
+        while not blocked:
+            try:
+                signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+                blocked = True
+            except KeyboardInterrupt:
+                continue
         for attempt in (1, 2, 3):
             try:
-                for sig in signals:
-                    if sig not in previous:
-                        previous[sig] = signal.getsignal(sig)
-                    signal.signal(sig, signal.SIG_IGN)
                 stop_service()
                 return
             except KeyboardInterrupt:
                 if attempt == 3:
                     raise
     finally:
-        for sig, handler in previous.items():
-            if handler is not None:
-                signal.signal(sig, handler)
+        if blocked:
+            previous = {sig: signal.signal(sig, signal.SIG_IGN) for sig in signals}
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, signals)
+            for sig, handler in previous.items():
+                if handler is not None:
+                    signal.signal(sig, handler)
 
 
 def wait_service_active(timeout_seconds: int = 90) -> None:

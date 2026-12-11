@@ -174,3 +174,8 @@ Check SQLite integrity and ownership, reload systemd after restoring a unit,
 then start Delve and verify its HTTP health endpoint and the recovered data.
 Only then remove that run's retained directory manually. A successful restore
 or verified automatic rollback cleans up its own copy.
+
+SIGTERM or Ctrl-C ends a running restore through the same failure path. When
+Delve may be running on unconfirmed data, the runner's final stop blocks both
+signals until `systemctl stop` returns; if that stop still fails, stderr names
+the unit to stop by hand.

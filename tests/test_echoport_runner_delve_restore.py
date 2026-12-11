@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 import signal
 import sqlite3
+import threading
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock
@@ -141,27 +142,75 @@ def test_interrupt_during_final_stop_reports_manual_recovery(
     assert read_db(saved / "data/delve.sqlite") == "original"
 
 
-def test_final_stop_ignores_signals_and_retries_one_interrupt(
+def blocked() -> set[int]:
+    return set(signal.pthread_sigmask(signal.SIG_BLOCK, []))
+
+
+def test_final_stop_blocks_signals_and_retries_a_pending_interrupt(
     delve: Restore, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     r = delve.runner
-    seen: list[object] = []
+    seen: list[set[int]] = []
 
     def stop() -> None:
-        seen.append((signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)))
+        seen.append(blocked())
         if len(seen) == 2:
-            raise KeyboardInterrupt  # a signal pending as the handlers changed
+            raise KeyboardInterrupt  # a handler that was pending before the block
 
-    before = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
+    before = blocked()
     r.run_health_check = Mock(side_effect=KeyboardInterrupt)
     r.stop_service = stop
     with pytest.raises(KeyboardInterrupt):
         delve.run()
-    assert seen[1:] == [(signal.SIG_IGN, signal.SIG_IGN)] * 2
-    assert (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)) == before
+    assert len(seen) == 3
+    assert all({signal.SIGINT, signal.SIGTERM} <= mask for mask in seen[1:])
+    assert blocked() == before
     assert "Manual stop required" not in capsys.readouterr().err
     (saved,) = (tmp_path / "work").iterdir()
     assert read_db(saved / "data/delve.sqlite") == "original"
+
+
+def test_repeated_signals_cannot_skip_the_final_stop(delve: Restore, capsys: pytest.CaptureFixture[str]) -> None:
+    def interrupt(signum: int, frame: object) -> None:
+        raise KeyboardInterrupt
+
+    r = delve.runner
+    sigmask = signal.pthread_sigmask
+    storms = 0
+    stops = 0
+
+    def stormy_sigmask(how: int, mask: object) -> object:
+        nonlocal storms
+        if how == signal.SIG_BLOCK and mask and storms < 5:
+            storms += 1
+            signal.pthread_kill(threading.get_ident(), signal.SIGTERM)  # arrives before the block holds
+        return sigmask(how, mask)  # type: ignore[arg-type]
+
+    def stop() -> None:
+        nonlocal stops
+        stops += 1
+        if stops == 3:  # the final stop: both signals are blocked and must not interrupt it
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                # The runner is single-threaded; pytest may not be, so target this thread.
+                signal.pthread_kill(threading.get_ident(), sig)
+
+    r.run_health_check = Mock(side_effect=RuntimeError("unhealthy"))  # restore and rollback
+    r.stop_service = stop
+    previous = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        signal.pthread_sigmask = stormy_sigmask  # type: ignore[assignment]
+        try:
+            assert delve.run() == 1
+        finally:
+            signal.pthread_sigmask = sigmask
+        assert (storms, stops) == (5, 3)
+        assert signal.getsignal(signal.SIGTERM) is interrupt
+        assert signal.getsignal(signal.SIGINT) is interrupt
+        assert not {signal.SIGINT, signal.SIGTERM} & set(sigmask(signal.SIG_BLOCK, []))
+        assert "Manual stop required" not in capsys.readouterr().err
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 def test_failed_publish_keeps_an_existing_recovery_directory(delve: Restore, tmp_path: Path) -> None:
@@ -182,31 +231,3 @@ def test_failed_publish_keeps_an_existing_recovery_directory(delve: Restore, tmp
     assert (earlier / "data/delve.sqlite").read_text() == "earlier run"
     assert read_db(Path(r.DB_PATH)) == "original"
     assert sorted(work.iterdir()) == [earlier]
-
-
-def test_interrupt_while_handlers_change_still_stops(
-    delve: Restore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    r = delve.runner
-    install = signal.signal
-    stops: list[object] = []
-    ignored: list[int] = []
-
-    def flaky_install(sig: int, handler: object) -> object:
-        previous = install(sig, handler)  # type: ignore[arg-type]
-        if handler == signal.SIG_IGN:
-            ignored.append(sig)
-            if len(ignored) in (1, 2):  # pending SIGTERM, then SIGINT, as each handler changes
-                raise KeyboardInterrupt
-        return previous
-
-    before = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
-    r.run_health_check = Mock(side_effect=KeyboardInterrupt)
-    r.stop_service = lambda: stops.append(signal.getsignal(signal.SIGTERM))
-    monkeypatch.setattr(signal, "signal", flaky_install)
-    with pytest.raises(KeyboardInterrupt):
-        delve.run()
-    monkeypatch.undo()
-    assert stops[1:] == [signal.SIG_IGN]
-    assert (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)) == before
-    assert "Manual stop required" not in capsys.readouterr().err
