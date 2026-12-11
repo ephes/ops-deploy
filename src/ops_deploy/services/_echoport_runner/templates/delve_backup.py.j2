@@ -718,8 +718,12 @@ def restore_flow(cenv: Dict) -> int:
             emit_step("restore_db", "running", "Restoring SQLite database")
             Path(DATA_DIR).mkdir(parents=True, exist_ok=True)
             Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+            # The first write to the live database follows right after this block;
+            # a signal after this line but before it keeps the snapshot (finally).
+            destructive_started = True
         except BaseException as exc:
             # Nothing was replaced yet: put the units back as they were.
+            destructive_started = False
             resume_errors = []
             if resume_main:
                 try:
@@ -737,8 +741,6 @@ def restore_flow(cenv: Dict) -> int:
                 raise RuntimeError(f"{exc}; " + "; ".join(resume_errors)) from exc
             raise
 
-        # The first write to the live database follows.
-        destructive_started = True
         remove_sqlite_wal_shm(DB_PATH)
         shutil.copy2(restored_db, DB_PATH)
         remove_sqlite_wal_shm(DB_PATH)
