@@ -52,6 +52,8 @@ metapackages do not contribute a version. A newer installed image adds
 running release, its version and the newest installed version. The
 `/var/run/reboot-required` marker independently adds `reboot_required_flag`.
 Either reason sets both `reboot_required` and `summary.reboot_required`.
+If a package update replaces the kernel image under the same release name,
+the release comparison cannot detect that update.
 
 On a host pinned to an older boot entry, `stale_kernel` persists while that
 kernel runs. Follow the host's supervised kernel trial procedure. Automatic
