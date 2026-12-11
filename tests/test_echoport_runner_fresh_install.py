@@ -854,3 +854,33 @@ def test_minecraft_an_interrupted_recovery_stop_is_retried(minecraft: Minecraft)
         minecraft.run()
     assert len(stops) == 3
     assert minecraft.commands[-1][:2] == ["systemctl", "stop"]
+
+
+@pytest.mark.parametrize("stop_fails", [False, True])
+def test_unifi_a_failed_health_check_stops_unifi_before_the_rollback(unifi: Unifi, stop_fails: bool) -> None:
+    unifi.count = 3
+    unifi.runner.service_is_active = lambda: True
+    unifi.runner.run_health_check = _fail("controller unhealthy")
+    run_cmd = unifi.runner.run_cmd
+    order: list[str] = []
+
+    def command(args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+        result: subprocess.CompletedProcess[str] = run_cmd(args, check)
+        if args[:2] == ["systemctl", "stop"]:
+            order.append("stop")
+            if stop_fails and order.count("stop") == 2:
+                raise subprocess.CalledProcessError(1, args, "", "stop timed out")
+        if args[:2] == ["systemctl", "start"]:
+            order.append("start")
+        return result
+
+    unifi.runner.run_cmd = command
+    unifi.runner.mongo_drop_database = lambda creds: order.append("drop")
+    assert unifi.run() == 1
+    if stop_fails:
+        assert order == ["stop", "drop", "start", "stop"]
+        assert "MongoDB rollback failed" in unifi.error()
+        assert "recover MongoDB manually from the safety dump" in unifi.error()
+    else:
+        assert order == ["stop", "drop", "start", "stop", "drop", "start"]
+        assert "MongoDB rollback completed from safety snapshot" in unifi.error()

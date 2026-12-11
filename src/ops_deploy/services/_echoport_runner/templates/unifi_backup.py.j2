@@ -255,6 +255,14 @@ def read_mongo_credentials() -> Dict[str, str]:
     }
 
 
+def _is_dir(path: Path) -> bool:
+    """is_dir() that reports an unreadable path as missing instead of raising."""
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
 def service_is_active() -> bool:
     result = run_cmd(["systemctl", "is-active", SERVICE_NAME], check=False)
     return result.stdout.strip() == "active"
@@ -745,6 +753,8 @@ def restore_flow(cenv: Dict) -> int:
     destructive_started = False
     data_started = False
     config_started = False
+    initially_active = False
+    service_started = False
     safety_snapshot_dir = None
     keep_work_dir = False
 
@@ -774,7 +784,8 @@ def restore_flow(cenv: Dict) -> int:
         emit_step("extract", "success", "Archive extracted and validated")
 
         emit_step("stop_service", "running", f"Stopping {SERVICE_NAME}")
-        if service_is_active():
+        initially_active = service_is_active()
+        if initially_active:
             run_cmd(["systemctl", "stop", SERVICE_NAME])
             service_stopped = True
             emit_step("stop_service", "success", f"Stopped {SERVICE_NAME}")
@@ -826,6 +837,7 @@ def restore_flow(cenv: Dict) -> int:
         emit_step("restore_config", "success", "Config/system files restored")
 
         emit_step("start_service", "running", f"Starting {SERVICE_NAME}")
+        service_started = True
         run_cmd(["systemctl", "start", SERVICE_NAME])
         wait_service_active(START_TIMEOUT)
         service_stopped = False
@@ -860,6 +872,11 @@ def restore_flow(cenv: Dict) -> int:
                 action = "attempting MongoDB rollback from safety snapshot"
             emit_step("rollback", "running", f"Restore failed; {action}")
             try:
+                if service_started:
+                    # UniFi must not write while its database is replaced again;
+                    # a failing stop fails the rollback and keeps the dump.
+                    run_cmd(["systemctl", "stop", SERVICE_NAME])
+                    service_stopped = initially_active
                 if safety_snapshot_dir is not None and not snapshot_dump_dir.is_dir():
                     raise RuntimeError(f"Safety snapshot dump missing: {snapshot_dump_dir}")
                 mongo_drop_database(creds)
@@ -872,7 +889,7 @@ def restore_flow(cenv: Dict) -> int:
                 db_status = f"MongoDB rollback failed: {safe_error(rollback_exc)}"
                 if safety_snapshot_dir is None:
                     db_status += "; manually return the database to its previous empty state (no dump)"
-                elif not snapshot_dump_dir.is_dir():
+                elif not _is_dir(snapshot_dump_dir):
                     db_status += f"; recover MongoDB from another pre-restore backup (dump missing at {snapshot_dump_dir})"
                 else:
                     recovery_dir = work_dir.with_name(f"unifi-recovery-{work_dir.name}")

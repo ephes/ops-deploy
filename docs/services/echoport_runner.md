@@ -322,12 +322,15 @@ MongoDB credentials to drop the partial database and restore the dump with
 empty database, confirm the target and drop the partial database to recover
 the empty state. There is no dump in that case. After reconciling the files,
 reload systemd if the unit changed, start UniFi and verify controller health.
+If the restore had already started UniFi (a failed health check), the rollback
+stops it first; a failing stop counts as a failed rollback and keeps the dump.
 Remove the retained recovery directory after verification to reclaim its disk
 space. Automatic cleanup skips it. If moving the dump fails, the result gives
 the original scratch path and its retention period. Copy that dump to a private
 directory on the encrypted mount immediately, before the next stale-run cleanup.
 If the restore process was interrupted after it began replacing MongoDB, look
-for `unifi_restore_*/safety_db/<database>` in the work directory and secure the
+for `unifi_restore_*/safety_db/<database>` (or, if the rollback had already
+moved it, `unifi-recovery-*/<database>`) in the work directory and secure the
 dump from the interrupted run before starting another run.
 
 ### Restores onto a fresh install (unifi, minecraft-java)
