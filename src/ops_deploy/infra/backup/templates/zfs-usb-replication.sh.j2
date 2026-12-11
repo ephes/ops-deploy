@@ -130,31 +130,51 @@ destroy_retired_targets() {
 }
 
 {% endif %}
-# Inspect successful queries only. A partial listing can contain a matching
-# name or vdev even when zpool exits with an error.
+# Inspect successful, diagnostic-free queries only. A partial listing can
+# contain a matching name or vdev even when zpool exits with an error, and only
+# ZFS's own "no such pool" answer proves absence. Every return names its
+# status: called from the EXIT trap, a bare return would yield the status the
+# trap started with.
 pool_state() {
-  local device="$1" names vdevs device_real vdev vdev_real parent
-  local state=unknown
-  names=$(zpool list -H -o name) || { echo unknown; return; }
-  if ! grep -Fxq -- "${pool}" <<< "${names}"; then
-    echo absent
-    return
+  local device="$1" err names vdevs device_real line vdev vdev_real parent
+  local state=unknown status=0
+  err=$(mktemp) || { echo unknown; return 0; }
+  names=$(LC_ALL=C zpool list -H -o name "${pool}" 2>"${err}") || status=$?
+  if (( status != 0 )); then
+    if [[ -z "${names}" && "$(<"${err}")" == "cannot open '${pool}': no such pool" ]]; then
+      state=absent
+    fi
+    rm -f "${err}"
+    echo "${state}"
+    return 0
   fi
-  vdevs=$(zpool list -v -H -P "${pool}") || { echo unknown; return; }
-  device_real=$(readlink -f "${device}") || { echo unknown; return; }
-  while IFS= read -r vdev; do
+  if [[ -s "${err}" || "${names}" != "${pool}" ]] ||
+    ! vdevs=$(zpool list -v -H -P "${pool}" 2>"${err}") || [[ -s "${err}" ]]; then
+    rm -f "${err}"
+    echo unknown
+    return 0
+  fi
+  rm -f "${err}"
+  device_real=$(readlink -f "${device}") || { echo unknown; return 0; }
+  # The vdev name is the second tab-separated column.
+  while IFS= read -r line; do
+    [[ "${line}" == *$'\t'* ]] || continue
+    vdev=${line#*$'\t'}
+    vdev=${vdev%%$'\t'*}
+    # A member shown by its numeric GUID has no device path to check.
+    [[ ! "${vdev}" =~ ^[0-9]+$ ]] || { echo unknown; return 0; }
     [[ "${vdev}" == /* ]] || continue
-    [[ -e "${vdev}" ]] || { echo unknown; return; }
-    vdev_real=$(readlink -f "${vdev}") || { echo unknown; return; }
+    [[ -e "${vdev}" ]] || { echo unknown; return 0; }
+    vdev_real=$(readlink -f "${vdev}") || { echo unknown; return 0; }
     if [[ "${vdev_real}" != "${device_real}" ]]; then
-      parent=$(lsblk -pdnro PKNAME "${vdev_real}") || { echo unknown; return; }
+      parent=$(lsblk -pdnro PKNAME "${vdev_real}") || { echo unknown; return 0; }
       if [[ "${parent}" != "${device_real}" ]]; then
         echo foreign
-        return
+        return 0
       fi
     fi
     state=owned
-  done < <(awk -F'\t' '{print $2}' <<< "${vdevs}")
+  done <<< "${vdevs}"
   echo "${state}"
 }
 
@@ -264,7 +284,11 @@ replicate_device() {
     exit 1
   fi
 
-  observed_guid=$(zpool get -H -o value guid "${pool}" 2>/dev/null || echo "")
+  if ! observed_guid=$(zpool get -H -o value guid "${pool}") || [[ ! "${observed_guid}" =~ ^[0-9]+$ ]]; then
+    observed_guid=""
+    logger -t "${log_tag}" "Cannot read the guid of pool ${pool} on ${label}; refusing to replicate"
+    exit 1
+  fi
   if [[ -n "${expected_guid}" && "${observed_guid}" != "${expected_guid}" ]]; then
     logger -t "${log_tag}" "Pool ${pool} on ${label} has guid ${observed_guid}, expected ${expected_guid}; refusing to replicate"
     exit 1

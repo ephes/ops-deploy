@@ -114,14 +114,17 @@ BASH = shutil.which("bash")
 ZPOOL = """#!/bin/sh
 echo "zpool $*" >> "$FAKE_LOG"
 case "$*" in
-  "list -H -o name")
+  "list -H -o name vault")
     if [ -e "$FAKE_DEVICE.synced" ]; then
       case "$FAKE_FINISH" in
-        absent) exit 0 ;;
+        absent) echo "cannot open 'vault': no such pool" >&2; exit 1 ;;
         list-error) echo vault; exit 7 ;;
+        list-diagnostic) echo vault; echo "cannot read pool configuration" >&2; exit 0 ;;
+        absent-other-error) echo "cannot open 'vault': I/O error" >&2; exit 1 ;;
       esac
     elif [ -n "$FAKE_NEEDS_IMPORT" ] && [ ! -e "$FAKE_DEVICE.imported" ]; then
-      exit 0
+      echo "cannot open 'vault': no such pool" >&2
+      exit 1
     fi
     echo vault ;;
   "import "*) touch "$FAKE_DEVICE.imported"; exit "${FAKE_IMPORT_RC:-0}" ;;
@@ -130,6 +133,8 @@ case "$*" in
     if [ -e "$FAKE_DEVICE.synced" ]; then
       case "$FAKE_FINISH" in
         vdev-error) printf 'vault\\t%s\\n' "$device"; exit 7 ;;
+        vdev-diagnostic) printf 'vault\\t%s\\n' "$device"; echo "I/O error" >&2; exit 0 ;;
+        missing-member) printf 'vault\\t%s\\n' "$device"; printf '\\t1234567890\\n'; exit 0 ;;
         empty-vdevs) exit 0 ;;
         partition) device="$FAKE_DEVICE.part"; touch "$device" ;;
         mixed) printf 'vault\\t%s\\n' "$device"; device="$FAKE_DEVICE.other"; touch "$device" ;;
@@ -138,6 +143,7 @@ case "$*" in
     fi
     printf 'vault\\t%s\\n' "$device" ;;
   "get -H -o value guid vault")
+    [ -z "$FAKE_GUID_FAILS" ] || exit 1
     if [ -e "$FAKE_DEVICE.synced" ] && [ "$FAKE_FINISH" = guid-change ]; then echo 99; else echo 42; fi ;;
   "export vault") exit "${FAKE_EXPORT_RC:-0}" ;;
   "list -Hp -o size,alloc,free vault") printf '100\\t10\\t90\\n' ;;
@@ -275,6 +281,10 @@ def test_an_unreadable_dataset_state_fails_without_destroying(tmp_path: Path) ->
     [
         ("vdev-error", "unknown"),
         ("list-error", "unknown"),
+        ("list-diagnostic", "unknown"),
+        ("absent-other-error", "unknown"),
+        ("vdev-diagnostic", "unknown"),
+        ("missing-member", "unknown"),
         ("empty-vdevs", "unknown"),
         ("foreign", "foreign"),
         ("mixed", "foreign"),
@@ -320,6 +330,18 @@ def test_finish_failure_preserves_the_syncoid_error(tmp_path: Path) -> None:
 
     assert rc == 23
     assert any("--result failed --exit-code 23" in line for line in log)
+
+
+@needs_bash4
+def test_unreadable_guid_stops_before_replication(tmp_path: Path) -> None:
+    rc, log = run_script(tmp_path, "", FAKE_NEEDS_IMPORT="1", FAKE_GUID_FAILS="1")
+
+    assert rc != 0
+    assert not any(line.startswith("syncoid ") for line in log)
+    assert any("Cannot read the guid" in line for line in log)
+    # Without any known guid the path check still cleans up the import.
+    assert "zpool export vault" in log
+    assert any("--result failed" in line for line in log)
 
 
 @needs_bash4
