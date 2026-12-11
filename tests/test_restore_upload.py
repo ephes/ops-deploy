@@ -188,6 +188,7 @@ def test_publish_rejects_substituted_working_entry(tmp_path: Path, monkeypatch: 
         _restore_upload_remote.publish(staging, root)
     assert outside.stat().st_mtime == 1
     assert outside.stat().st_nlink == 1
+    assert not (root / "a.tar.gz").exists(follow_symlinks=False)
     assert (staging / "a.tar.gz").read_bytes() == b"uploaded"
 
 

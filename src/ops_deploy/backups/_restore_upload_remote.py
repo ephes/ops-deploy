@@ -36,24 +36,28 @@ def publish(staging: Path, root: Path) -> None:
 
     owner = root.stat()
     for entry in entries:
-        # Prepare a complete private file on the destination filesystem. link()
-        # creates exactly the final name or fails, including on dangling links.
-        # The root's owner may rename the working entry, so timestamps go
-        # through the descriptor and link() never follows a substituted symlink.
+        # Prepare a complete root-only file on the destination filesystem.
+        # link() creates exactly the final name or fails, including on dangling
+        # links. The root's owner may rename the working entry, so timestamps
+        # go through the descriptor, link() never follows a substituted
+        # symlink, and the owner receives the file only once it is published.
         with tempfile.NamedTemporaryFile(dir=root, prefix=".restore-upload-") as candidate:
             with entry.open("rb") as source:
                 shutil.copyfileobj(source, candidate)
             candidate.flush()
-            os.fchown(candidate.fileno(), owner.st_uid, owner.st_gid)
             os.fchmod(candidate.fileno(), 0o600)
             times = entry.stat()
             os.utime(candidate.fileno(), ns=(times.st_atime_ns, times.st_mtime_ns))
             os.fsync(candidate.fileno())
-            os.link(candidate.name, root / entry.name, follow_symlinks=False)
+            final = root / entry.name
+            os.link(candidate.name, final, follow_symlinks=False)
             prepared = os.fstat(candidate.fileno())
-            published = (root / entry.name).lstat()
+            published = final.lstat()
             if (published.st_dev, published.st_ino) != (prepared.st_dev, prepared.st_ino):
+                # The name is ours from link(); withdraw the wrong entry.
+                final.unlink()
                 raise FileExistsError("published entry is not the prepared archive")
+            os.fchown(candidate.fileno(), owner.st_uid, owner.st_gid)
     for entry in entries:
         entry.unlink()
     staging.rmdir()
