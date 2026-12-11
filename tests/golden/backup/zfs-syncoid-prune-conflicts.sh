@@ -37,7 +37,7 @@ _process_dataset() {
         logger -t "${log_tag}" "Source child ${ds} no longer exists; skipping ${tgt_ds}."
         return
       fi
-      fail "Cannot list snapshots of ${ds}"
+      fail "Cannot list snapshots of ${ds}: ${rows}"
     fi
     [[ -n "${rows}" ]] || continue
 

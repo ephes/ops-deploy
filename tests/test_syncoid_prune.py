@@ -36,7 +36,10 @@ case "$*" in
           exit 1
         fi
         printf '%s\n' "$ds@common"$'\t42' "$ds@fork"$'\t123'
-        [[ "$SCENARIO" != partial-source ]] || exit 1
+        if [[ "$SCENARIO" == partial-source ]]; then
+          echo "I/O error reading snapshots" >&2
+          exit 1
+        fi
         [[ "$SCENARIO" != bad-source ]] || printf '%s\n' "$ds@extra"$'\t-' ;;
       tank/data/child)
         printf '%s\n' "$ds@offsite"$'\t99' "$ds@fork"$'\t321'
@@ -64,7 +67,7 @@ esac
         ("unreadable", True, False, [], "permission denied"),
         ("retired", True, True, [], "Source child fast/data/child no longer exists"),
         ("partial-tree", True, False, [], "Cannot enumerate"),
-        ("partial-source", True, False, [], "Cannot list snapshots of fast/data/child"),
+        ("partial-source", True, False, [], "I/O error reading snapshots"),
         ("partial-target", True, False, [], "Cannot list snapshots of tank/data/child"),
         ("bad-source", True, False, [], "Invalid snapshot name or GUID"),
         ("bad-target", True, False, [], "Invalid snapshot name or GUID"),
