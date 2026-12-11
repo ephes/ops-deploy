@@ -231,6 +231,10 @@ as its library in `/usr/local/lib/rustfs-replication-monitor`), the jobs file
   existing marker over 60 seconds ahead as `lag_marker_in_future` or
   `parity_marker_in_future` with unknown age. A plausible heartbeat replaces
   the lag marker and, when parity is confirmed, the parity marker.
+  If parity is unconfirmed and its marker exceeds the clock tolerance, the
+  probe records `parity_marker_in_future` in `critical_reasons` and sets
+  `parity_breach_seconds` to null. The job is immediately critical because
+  the probe cannot establish how long parity has been missing.
   In normal operation the probe sets `lag.marker` to the object's modification time and touches
   `parity.marker` whenever parity holds (created on the first run, so a new
   job starts its parity grace). Levels follow the MinIO probe: warning and
