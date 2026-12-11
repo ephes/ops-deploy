@@ -141,11 +141,13 @@ def reboot_required_details() -> dict[str, Any]:
         details.update(kernel)
     return details
 
+APT_UPDATE_ARGS = ["-o", "APT::Update::Error-Mode=any", "update"]
+
 STEPS = [
     {
         "id": "update_cache",
         "enabled": True,
-        "argv": [APT_GET, "-o", "Dpkg::Lock::Timeout=300", "update"],
+        "argv": [APT_GET, "-o", "Dpkg::Lock::Timeout=300", *APT_UPDATE_ARGS],
     },
     {
         "id": "dist_upgrade",
@@ -453,7 +455,7 @@ def run_refresh() -> int:
                 file=sys.stderr,
             )
             return 0
-        result = run_command([APT_GET, "update"], timeout=REFRESH_COMMAND_TIMEOUT)
+        result = run_command([APT_GET, *APT_UPDATE_ARGS], timeout=REFRESH_COMMAND_TIMEOUT)
 
     if result["status"] == "success":
         print(f"apt-get update succeeded in {result['duration_seconds']}s")
