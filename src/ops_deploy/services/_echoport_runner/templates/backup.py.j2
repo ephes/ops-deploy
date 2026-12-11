@@ -615,11 +615,18 @@ def extract_tarball(tarball_path: Path, dest_dir: Path) -> bool:
         with tarfile.open(tarball_path, "r:gz") as tar:
             # First pass: validate all members
             members = tar.getmembers()
-            if not all(_is_safe_tar_member(member, dest_dir) for member in members):
-                return False
-            tar.extractall(path=dest_dir, members=members)
+            safe_members = []
+            for member in members:
+                if _is_safe_tar_member(member, dest_dir):
+                    safe_members.append(member)
+                elif Path(member.name) == Path("manifest.json"):
+                    # An invalid manifest must not turn this into a manifestless restore.
+                    return False
+                else:
+                    print(f"Skipping unsafe tar member: {member.name}", file=sys.stderr)
+            tar.extractall(path=dest_dir, members=safe_members)
 
-        print(f"Tarball extracted successfully ({len(members)} members)", file=sys.stderr)
+        print(f"Tarball extracted successfully ({len(safe_members)} members)", file=sys.stderr)
         return True
 
     except Exception as e:

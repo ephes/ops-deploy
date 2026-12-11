@@ -82,6 +82,7 @@ def restore(tmp_path: Path) -> Any:
         "missing-db",
         "corrupt-db",
         "empty-db",
+        "file-is-directory",
         "missing-file",
         "unlisted-file",
         "wrong-target",
@@ -103,6 +104,9 @@ def test_invalid_archive_preserves_live_files(restore: Any, defect: str) -> None
         (stage / db.name).write_bytes(b"broken image" if defect == "corrupt-db" else b"")
     elif defect in ("missing-file", "legacy-missing-file"):
         (stage / file.name).unlink()
+    elif defect == "file-is-directory":
+        (stage / file.name).unlink()
+        (stage / file.name).mkdir()
     elif defect == "unlisted-file":
         manifest["files"] = []
     elif defect == "wrong-target":
@@ -163,3 +167,19 @@ def test_valid_archive_restores_registered_payload(restore: Any, layout: str) ->
     else:
         with closing(sqlite3.connect(db)) as conn:
             assert conn.execute("select count(*) from restored").fetchone() == (0,)
+
+
+def test_directory_restore_skips_an_absolute_link_inside_the_directory(restore: Any) -> None:
+    runner, _, target, stage, _, _, run = restore
+    source = stage / target.name
+    source.unlink()
+    source.mkdir()
+    (source / "config").write_bytes(b"archived")
+    (source / "current").symlink_to(target / "config")
+    target.unlink()
+    target.mkdir()
+    (target / "obsolete").touch()
+    assert run() == 0
+    runner.stop_service.assert_called_once_with("app")
+    assert list(target.iterdir()) == [target / "config"]
+    assert (target / "config").read_bytes() == b"archived"
