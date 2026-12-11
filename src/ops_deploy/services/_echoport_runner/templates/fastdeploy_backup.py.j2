@@ -793,6 +793,15 @@ def require_writers_still_stopped(states: dict[str, str], baseline: dict[str, tu
             raise RuntimeError(f"{service} started and stopped again during the safety snapshot")
 
 
+def stop_writers_after_interrupt() -> None:
+    """Best effort: every writer goes down, whatever stopping another one did."""
+    for service in WRITER_SERVICES:
+        try:
+            run_cmd(["systemctl", "stop", service])
+        except Exception as stop_exc:
+            print(f"Writer stop after interrupt failed: {service}: {stop_exc}", file=sys.stderr)
+
+
 def run_rollback(snapshot_dir: Path, states: dict[str, str], restart: list[str]) -> str:
     files = database = "untouched"
     try:
@@ -1124,11 +1133,7 @@ def restore(cenv: Dict) -> int:
             except Exception as start_exc:
                 print(f"Writer recovery after interrupt failed: {start_exc}", file=sys.stderr)
         elif destructive_phase_started:
-            for service in WRITER_SERVICES:
-                try:
-                    run_cmd(["systemctl", "stop", service])
-                except Exception as stop_exc:
-                    print(f"Writer stop after interrupt failed: {service}: {stop_exc}", file=sys.stderr)
+            stop_writers_after_interrupt()
         raise
     except Exception as exc:
         print(f"Restore failed: {exc}", file=sys.stderr)
@@ -1149,6 +1154,13 @@ def restore(cenv: Dict) -> int:
                 keep_snapshot = not CLEANUP_SAFETY_SNAPSHOT
                 emit_step("rollback", "success", outcome)
                 message += f"; rollback completed: {outcome}"
+            except KeyboardInterrupt:
+                # The sibling handler above does not cover this except block:
+                # an interrupted rollback leaves the writers down and keeps
+                # the snapshot, like an interrupt after any data change.
+                keep_snapshot = safety_snapshot_dir is not None
+                stop_writers_after_interrupt()
+                raise
             except Exception as rollback_exc:
                 message += f"; rollback failed: {rollback_exc}"
                 emit_step("rollback", "failure", str(rollback_exc))

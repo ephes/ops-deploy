@@ -213,3 +213,21 @@ def test_interrupt_after_the_writers_restarted_stops_them(tmp_path: Path) -> Non
     assert set(restore.state.values()) == {"inactive"}
     assert restore.live.read_text() == restore.db == "replacement"
     assert (restore.snapshot / "database/fastdeploy.dump").read_text() == "original"
+
+
+@pytest.mark.parametrize("moment", ["running", "success"])
+def test_interrupted_rollback_stops_the_writers_and_keeps_the_snapshot(tmp_path: Path, moment: str) -> None:
+    # "running": the writers still run on the replacement the health check rejected.
+    restore = Restore(tmp_path, "health")
+
+    def emit(event: dict[str, Any]) -> None:
+        restore.events.append(event)
+        if event.get("name") == "rollback" and event.get("state") == moment:
+            raise KeyboardInterrupt
+
+    restore.runner._emit = emit
+    assert restore.runner.CLEANUP_SAFETY_SNAPSHOT
+    with pytest.raises(KeyboardInterrupt):
+        restore.runner.restore(dict(RESTORE_ENV))
+    assert set(restore.state.values()) == {"inactive"}
+    assert (restore.snapshot / "database/fastdeploy.dump").read_text() == "original"

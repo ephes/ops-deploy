@@ -241,3 +241,22 @@ def test_interrupt_during_the_rollback_keeps_the_interrupt_handling(tmp_path: Pa
         assert run.active == initial
     (recovery,) = tmp_path.glob("graphyard-recovery-*")
     assert (recovery / "influx").read_text() == "influx"
+
+
+def test_interrupt_right_after_a_successful_rollback_keeps_the_snapshot(tmp_path: Path) -> None:
+    run = Restore(tmp_path)
+    run.runner.CLEANUP_SAFETY_SNAPSHOT = True
+    emit = run.runner.emit_step
+
+    def interrupt_on_rollback_success(name: str, state: str, message: str = "") -> None:
+        emit(name, state, message)
+        if (name, state) == ("rollback", "success") and message == "Rollback completed":
+            raise KeyboardInterrupt
+
+    run.runner.emit_step = interrupt_on_rollback_success
+    with pytest.raises(KeyboardInterrupt):
+        run.runner.restore_flow(
+            {"ECHOPORT_KEY": "key", "ECHOPORT_CHECKSUM": "sum", "GRAPHYARD_RESTORE_FAILPOINT": "after_restore_config"}
+        )
+    (recovery,) = tmp_path.glob("graphyard-recovery-*")
+    assert (recovery / "influx").read_text() == "influx"

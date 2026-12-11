@@ -1087,6 +1087,9 @@ def restore_flow(cenv: Dict[str, str]) -> int:
                 message += " (rollback executed)"
             except KeyboardInterrupt:
                 # The sibling handler above does not cover this except block.
+                # An interrupted run keeps its snapshot, even right after the
+                # rollback itself succeeded.
+                preserve_snapshot = True
                 handle_interrupt()
                 raise
             except Exception as rollback_exc:  # noqa: BLE001
