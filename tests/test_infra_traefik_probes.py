@@ -106,6 +106,37 @@ def test_capture_and_installed_health_refuse_unusable_https_digest(tmp_path: Pat
     assert "Missing captured TLS fingerprint baseline" in result.stderr
 
 
+@pytest.mark.parametrize("digest", [None, "a" * 64])
+def test_program_capture_refuses_a_failed_fingerprint_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], digest: str | None
+) -> None:
+    data = baseline_input()
+    spec = {k: data[k] for k in ("probes", "entrypoints", "tls_fingerprints")}
+    checks = tmp_path / "checks.json"
+    checks.write_text(json.dumps(spec))
+    by_host_scheme = {
+        (p["host"], p["scheme"]): obs for p, obs in zip(data["probes"], data["observations"], strict=True)
+    }
+
+    def observe(probe: dict[str, Any]) -> dict[str, Any]:
+        before = by_host_scheme[(probe["host"], probe["scheme"])]
+        if before["status"] == "200":  # curl succeeded; only the fingerprint read differs
+            return {**before, "tls_sha256": digest, "tls_error": None if digest else "TimeoutError"}
+        return dict(before)
+
+    namespace: dict[str, Any] = {"__name__": "probe_test"}
+    exec(compile(PROGRAM, "capture.py", "exec"), namespace)
+    namespace.update(observe_with_fingerprint=observe, tree=lambda _: data["dynamic"])
+    monkeypatch.setattr(sys, "argv", ["capture.py", "capture", str(checks)])
+    if digest is None:
+        with pytest.raises(ValueError, match="Missing captured TLS fingerprint baseline"):
+            namespace["main"]()
+        assert capsys.readouterr().out == ""
+    else:
+        namespace["main"]()
+        assert digest in [o.get("tls_sha256") for o in json.loads(capsys.readouterr().out)["observations"]]
+
+
 @pytest.mark.parametrize("readings", [["a"], [None, "a"], ["b"] * 5, [None] * 5])
 def test_health_compares_digests_across_attempts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, readings: list[str | None]
