@@ -32,7 +32,9 @@
   ignores `~/.sqliterc`). Both restores now copy the archived database beside
   the live one first and only then remove the replaced database's
   `-wal`/`-shm`/`-journal` files and rename the copy into place, so a failed
-  copy leaves the live database and its WAL untouched.
+  copy leaves the live database and its WAL untouched. A symlink or other
+  non-regular file at the database path or one of those companion names
+  stops the restore before anything is replaced.
 
 - qBittorrent preferences retain their configured scalar types, including
   integer 0 and 1. Probe and apply now flag unexpected types. Only

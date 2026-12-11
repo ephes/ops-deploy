@@ -100,7 +100,15 @@ verify_sqlite_database() {
 # copy is renamed over DB, so a failed copy leaves the live database and its
 # companion files as they were.
 install_sqlite_database() {
-    local owner=$1 group=$2 mode=$3 src=$4 db=$5 next
+    local owner=$1 group=$2 mode=$3 src=$4 db=$5 next path
+    # Only plain files (or nothing) may sit at these names; anything else
+    # stops before the live database or its WAL is touched.
+    for path in "$db" "$db-wal" "$db-shm" "$db-journal"; do
+        if [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; }; then
+            echo "$path is not a regular file; not replacing $db" >&2
+            return 1
+        fi
+    done
     next=$(mktemp "$db.restore.XXXXXX") || return 1
     if ! copy_file "$owner" "$group" "$mode" "$src" "$next"; then
         rm -f -- "$next"

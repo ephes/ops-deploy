@@ -437,6 +437,39 @@ def test_a_failed_database_copy_keeps_the_live_wal(tmp_path: Path) -> None:
         assert conn.execute("SELECT v FROM replaced").fetchall() == [("from the WAL",)]
 
 
+def test_restore_refuses_a_non_file_at_a_database_companion_name(tmp_path: Path) -> None:
+    archive = make_archive(tmp_path / "backups", "valid")
+    site = tmp_path / "site"
+    site.mkdir()
+    live = site / "db.sqlite3"
+    live.write_bytes(b"original")
+    (site / "db.sqlite3-wal").write_bytes(b"live wal")
+    (site / "db.sqlite3-journal").mkdir()
+    cfg = NyxmonRestoreConfig(
+        host_name="m",
+        site_path=str(site),
+        logs_path=str(tmp_path / "logs"),
+        search_root=str(archive.parent),
+        archive=archive.name,
+        staging_dir=str(tmp_path / "staging"),
+        check_disk_space=False,
+        create_safety_backup=False,
+        verify_sqlite=False,
+    )
+    done = run_script(
+        restore(cfg).executed_commands[0],
+        FILES / "restore.sh",
+        tmp_path,
+        stubs="du() { echo 4096; }\nflock() { :; }\n",
+        NYXMON_RESTORE_LOCK=str(tmp_path / "restore.lock"),
+    )
+    assert done.returncode != 0
+    assert "is not a regular file" in done.stderr
+    assert live.read_bytes() == b"original"
+    assert (site / "db.sqlite3-wal").read_bytes() == b"live wal"
+    assert not list(site.glob("db.sqlite3.restore.*"))
+
+
 def test_restore_archive_must_be_a_name_below_the_root() -> None:
     import pytest
     from pydantic import ValidationError
