@@ -21,6 +21,10 @@
 - USB replication rejects retired targets that nested recursive jobs map to
   different source datasets. The inventory error identifies the conflicting jobs.
 
+- A failed UniFi Echoport restore reports the MongoDB rollback outcome and which
+  files need manual recovery. If MongoDB rollback fails, the runner keeps the
+  pre-restore dump on the encrypted work mount and reports its path.
+
 - Nyxmon restore stops writers before taking its site snapshot and keeps the
   copy on failure, including when Django or HTTP verification fails. Restores
   of one host are serialized by a root-only lock in `/run`, each run unpacks

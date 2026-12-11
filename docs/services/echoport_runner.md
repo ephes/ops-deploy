@@ -304,6 +304,27 @@ run dirs) and removes it when the call returns:
 
 Tool output in an error is reported with the password replaced by `********`.
 
+### Recovering a partial UniFi restore
+
+A failed restore reports the MongoDB rollback outcome in the Echoport result.
+Once data sync starts, rsync may have replaced or deleted files under the data
+directory, including the keystore and `system.properties`. Once the separate
+config/system copy starts, its destinations may also have changed. Stop UniFi
+before manual repairs. Reconcile the reported components with a known-good
+pre-restore filesystem backup, including files deleted by rsync. Exclude the
+MongoDB data files from this filesystem repair.
+
+If MongoDB rollback also failed, the result gives the database dump directory
+inside a root-only `unifi-recovery-*` directory on the encrypted work mount.
+With UniFi stopped, verify the dump and database name, then use the runner's
+MongoDB credentials to drop the partial database and restore the dump with
+`mongorestore --db=<database> --dir=<reported-directory>`. For a previously
+empty database, confirm the target and drop the partial database to recover
+the empty state. There is no dump in that case. After reconciling the files,
+reload systemd if the unit changed, start UniFi and verify controller health.
+Remove the retained recovery directory after verification to reclaim its disk
+space. Automatic cleanup skips it.
+
 ### Restores onto a fresh install (unifi, minecraft-java)
 
 Both runners take a safety snapshot before a restore changes anything. On a

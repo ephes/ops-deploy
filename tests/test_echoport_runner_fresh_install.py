@@ -126,7 +126,9 @@ class Unifi(Restore):
 
         def dump(creds: dict[str, Any], out: Path) -> None:
             self.mongo.append("dump")
-            (out / creds["database"]).mkdir(parents=True)
+            db = out / creds["database"]
+            db.mkdir(parents=True)
+            (db / "devices.bson").write_bytes(b"before restore")
 
         runner.safe_extract_tarball = extract
         runner.mongo_collection_count = lambda creds: self.count
@@ -157,7 +159,17 @@ def test_unifi_an_empty_database_is_not_snapshotted_and_the_restore_goes_on(unif
     assert unifi.steps("rollback") == [("success", "Rollback not required")]
 
 
-def test_unifi_a_failing_fresh_restore_drops_the_restored_database(unifi: Unifi) -> None:
+def test_unifi_a_failing_fresh_restore_drops_the_restored_database(unifi: Unifi, tmp_path: Path) -> None:
+    config = tmp_path / "system.properties"
+    unifi.runner.SYSTEM_PROPERTIES = str(config)
+
+    def copy_config(src: Path, dst: Path) -> bool:
+        if dst == config:
+            dst.write_text("restored config")
+            return True
+        return False
+
+    unifi.runner.copy_file_optional = copy_config
     unifi.runner.run_health_check = _fail("controller not healthy")
 
     assert unifi.run() == 1
@@ -166,7 +178,10 @@ def test_unifi_a_failing_fresh_restore_drops_the_restored_database(unifi: Unifi)
         ("running", "Restore failed; dropping the restored database (fresh install, no snapshot)"),
         ("success", "MongoDB rollback completed: empty database restored"),
     ]
-    assert unifi.error() == "controller not healthy (rollback executed)"
+    assert config.read_text() == "restored config"
+    assert f"reconcile {unifi.runner.DATA_DIR}" in unifi.error()
+    assert "empty database restored" in unifi.error()
+    assert "reconcile config/system files" in unifi.error()
 
 
 def test_unifi_a_failing_drop_in_the_fresh_rollback_is_reported(unifi: Unifi) -> None:
@@ -181,18 +196,64 @@ def test_unifi_a_failing_drop_in_the_fresh_rollback_is_reported(unifi: Unifi) ->
     unifi.runner.mongo_restore = _fail("restore failed")
 
     assert unifi.run() == 1
-    assert unifi.steps("rollback")[-1] == ("failure", "MongoDB rollback failed: drop refused")
-    assert unifi.error() == "restore failed; rollback failed: drop refused"
+    assert unifi.steps("rollback")[-1][0] == "failure"
+    assert "restore failed; MongoDB rollback failed: drop refused" in unifi.error()
+    assert "previous empty state (no dump)" in unifi.error()
+    assert "data sync did not start" in unifi.error()
 
 
-def test_unifi_a_database_with_collections_is_snapshotted_and_rolled_back(unifi: Unifi) -> None:
+def test_unifi_a_database_with_collections_is_snapshotted_and_rolled_back(unifi: Unifi, tmp_path: Path) -> None:
     unifi.count = 3
     unifi.runner.run_health_check = _fail("unhealthy")
 
     assert unifi.run() == 1
-    assert unifi.mongo == ["dump", "drop", ("restore", "database"), "drop", ("restore", "safety_db")]
+    assert unifi.mongo[:4] == ["dump", "drop", ("restore", "database"), "drop"]
+    assert unifi.mongo[4][0] == "restore"
+    assert unifi.mongo[4][1].startswith("unifi-recovery-")
+    assert list((tmp_path / "work").iterdir()) == []
     assert unifi.steps("safety_snapshot")[-1] == ("success", "MongoDB safety snapshot created")
-    assert unifi.steps("rollback")[-1] == ("success", "MongoDB rollback completed")
+    assert unifi.steps("rollback")[-1] == ("success", "MongoDB rollback completed from safety snapshot")
+
+
+@pytest.mark.parametrize("rollback_fails", [False, True])
+def test_unifi_partial_data_sync_reports_recovery(unifi: Unifi, tmp_path: Path, rollback_fails: bool) -> None:
+    unifi.count = 1
+
+    def partial_sync(src: Path, dst: Path, **kwargs: Any) -> None:
+        (dst / "keystore").write_bytes(b"partially applied")
+        raise RuntimeError("rsync interrupted")
+
+    unifi.runner.DATA_DIR = str(tmp_path)
+    unifi.runner.rsync_dir = partial_sync
+    if rollback_fails:
+
+        def restore(creds: dict[str, Any], path: Path) -> None:
+            if path.parent.name != "database":
+                raise RuntimeError("rollback interrupted")
+
+        unifi.runner.mongo_restore = restore
+
+    assert unifi.run() == 1
+    assert (tmp_path / "keystore").read_bytes() == b"partially applied"
+    message = unifi.error()
+    assert "rsync interrupted" in message
+    assert f"reconcile {tmp_path}" in message
+    assert "separate config/system copy did not start" in message
+    assert unifi.events[-1]["status"] == "failure"
+    state, result = unifi.steps("result")[-1]
+    assert state == "failure"
+    assert json.loads(result.removeprefix("ECHOPORT_RESULT:"))["error"] == message
+    work = tmp_path / "work"
+    if rollback_fails:
+        (saved,) = work.iterdir()
+        assert saved.stat().st_mode & 0o777 == 0o700
+        assert not saved.name.startswith(unifi.runner.RUN_DIR_PREFIXES)
+        assert f"safety dump at {saved / 'unifi'}" in message
+        assert "MongoDB rollback failed: rollback interrupted" in message
+        assert (saved / "unifi/devices.bson").read_bytes() == b"before restore"
+    else:
+        assert "MongoDB rollback completed from safety snapshot" in message
+        assert list(work.iterdir()) == []
 
 
 def test_unifi_a_failing_snapshot_of_a_present_database_fails_before_any_change(unifi: Unifi) -> None:
