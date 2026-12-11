@@ -267,6 +267,20 @@ def test_unifi_interrupted_dump_uses_prunable_scratch(unifi: Unifi) -> None:
         unifi.run()
 
 
+def test_unifi_interrupted_database_restore_keeps_dump(unifi: Unifi, tmp_path: Path) -> None:
+    unifi.count = 1
+
+    def interrupt(creds: dict[str, Any], path: Path) -> None:
+        raise KeyboardInterrupt
+
+    unifi.runner.mongo_restore = interrupt
+    with pytest.raises(KeyboardInterrupt):
+        unifi.run()
+    (scratch,) = (tmp_path / "work").iterdir()
+    (dump,) = scratch.iterdir()
+    assert (dump / "unifi/devices.bson").read_bytes() == b"before restore"
+
+
 def test_unifi_failed_dump_move_preserves_original(
     unifi: Unifi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

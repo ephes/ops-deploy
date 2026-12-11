@@ -326,6 +326,9 @@ Remove the retained recovery directory after verification to reclaim its disk
 space. Automatic cleanup skips it. If moving the dump fails, the result gives
 the original scratch path and its retention period. Copy that dump to a private
 directory on the encrypted mount immediately, before the next stale-run cleanup.
+If the restore process was interrupted after it began replacing MongoDB, look
+for `unifi_restore_*/safety_db/<database>` in the work directory and secure the
+dump from the interrupted run before starting another run.
 
 ### Restores onto a fresh install (unifi, minecraft-java)
 
