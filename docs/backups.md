@@ -181,7 +181,8 @@ ordinary restore wrapper's upload prelude. This is managed controller work befor
 restore, not a pyinfra dry operation. The private wrapper supplies a single
 inventory-resolved `SshTarget` for both upload and the subsequent restore.
 
-An immediate local `.tar.gz` or `.tar.zst` entry triggers a remote check. Any
+The target needs `python3` in the SSH user's PATH for the inventory check and
+publication. An immediate local `.tar.gz` or `.tar.zst` entry triggers a remote check. Any
 regular file with either suffix directly in the backup root satisfies the
 check, including hidden files. A missing root allows upload. An inventory
 error stops the restore. If upload is needed, rsync transfers all non-hidden
@@ -192,16 +193,20 @@ A missing backup root is created root-owned with mode 0700. Existing entries
 keep their contents, owner and mode. Before publishing, the helper checks every
 staged name for collisions. It copies each archive into a private file on the
 target filesystem, assigns the root's owner/group and mode 0600, then creates
-the final name with a hard link. A concurrent writer that claims the name first
+the final name with a hard link. The published file keeps the archive's
+modification time for restores that select the latest backup. A concurrent writer that claims the name first
 keeps it. Allow space for the staged batch in `/tmp` and the new archives in
-the backup root. The target filesystem must support hard links.
+the backup root. Finish copies the full batch within the configured timeout,
+even when staging and the backup root share a filesystem. The target filesystem must support hard links.
 
 Check, prepare, transfer and finish failures stop the current restore. After a
 publication failure the staging directory remains for diagnosis. Earlier
 archives in the same batch can already be visible as complete files. A lost
 SSH result leaves the remote outcome uncertain. Confirm the remote writer has
 stopped, inspect staging and compare the target files with the intended batch
-before retrying or cleaning up. A retry skips upload if even one supported
+before retrying or cleaning up. An interrupted writer may leave a hidden
+`.restore-upload-*` working file in the backup root. Once the writer has
+stopped, inspect and remove its abandoned working file. A retry skips upload if even one supported
 archive is now present. After success the helper removes staging and the
 restore wrapper selects the requested archive as usual.
 

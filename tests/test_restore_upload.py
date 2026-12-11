@@ -138,6 +138,7 @@ def test_publish_and_retry(tmp_path: Path, collision: str, monkeypatch: pytest.M
     def transfer(script: str, args: object, timeout: float) -> CommandResult:
         for path in local.iterdir():
             shutil.copyfile(path, temporary / path.name)
+            os.utime(temporary / path.name, (946684800, 946684800))
         if collision == "preflight":
             (root / "z.tar.zst").write_bytes(b"winner")
         return CommandResult(0, "", "")
@@ -158,6 +159,7 @@ def test_publish_and_retry(tmp_path: Path, collision: str, monkeypatch: pytest.M
         assert not (root / "a.tar.gz").exists()
     else:
         assert (root / "a.tar.gz").read_bytes() == b"uploaded"
+        assert (root / "a.tar.gz").stat().st_mtime == 946684800
         assert (root / "a.tar.gz").stat().st_mode & 0o777 == 0o600
     assert upload() == "remote-present"
     assert not list(root.glob(".restore-upload-*"))

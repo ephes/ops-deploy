@@ -42,6 +42,9 @@ def publish(staging: Path, root: Path) -> None:
             candidate.flush()
             os.fchown(candidate.fileno(), owner.st_uid, owner.st_gid)
             os.fchmod(candidate.fileno(), 0o600)
+            times = entry.stat()
+            os.utime(candidate.name, ns=(times.st_atime_ns, times.st_mtime_ns))
+            os.fsync(candidate.fileno())
             os.link(candidate.name, root / entry.name)
     for entry in entries:
         entry.unlink()

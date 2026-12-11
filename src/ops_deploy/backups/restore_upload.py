@@ -25,8 +25,8 @@ from ops_deploy.backups.remote import (
     ssh_runner,
 )
 
-# The target already runs Python 3 for pyinfra. Send the standalone helper on
-# stdin so the controller and target use the same publication protocol.
+# Send the standalone helper on stdin so the target needs only python3,
+# without a separate installation of this package.
 _REMOTE_SOURCE = Path(__file__).with_name("_restore_upload_remote.py").read_text(encoding="utf-8")
 REMOTE_PRESENT = f"python3 - check \"$@\" <<'PYTHON'\n{_REMOTE_SOURCE}\nPYTHON\n"
 FINISH = f"python3 - publish \"$@\" <<'PYTHON'\n{_REMOTE_SOURCE}\nPYTHON\n"
