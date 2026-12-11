@@ -72,16 +72,19 @@ def list_snapshots(dataset: str, kind: str = "snapshot") -> list[Snapshot]:
         ],
         check=False,
         capture_output=True,
-        text=True,
-        errors="backslashreplace",
     )
+    # Bytes, not text mode: universal newlines would turn a stray "\r" into a
+    # line end before the checks below.
+    stdout = result.stdout.decode("utf-8", "backslashreplace")
+    stderr = result.stderr.decode("utf-8", "backslashreplace")
     query = f"{kind} inventory for {dataset}"
-    if result.returncode or result.stderr:
-        raise RuntimeError(f"{query} failed (exit {result.returncode}): {result.stderr.strip()}")
-    if result.stdout and not result.stdout.endswith("\n"):
+    if result.returncode or stderr:
+        raise RuntimeError(f"{query} failed (exit {result.returncode}): {stderr.strip()}")
+    if stdout and not stdout.endswith("\n"):
         raise RuntimeError(f"{query} is truncated: its last line has no newline")
     snapshots: list[Snapshot] = []
-    for number, line in enumerate(result.stdout.split("\n")[:-1], 1):
+    names: set[str] = set()
+    for number, line in enumerate(stdout.split("\n")[:-1], 1):
         fields = line.split("\t")
         full_name = fields[0]
         owner, marker, name = full_name.partition(separator)
@@ -101,6 +104,9 @@ def list_snapshots(dataset: str, kind: str = "snapshot") -> list[Snapshot]:
             or not 0 < int(fields[2]) < 2**64
         ):
             raise RuntimeError(f"invalid {query} at line {number}")
+        if name in names:  # zfs destroy goes by name: a second row would make the GUID ambiguous
+            raise RuntimeError(f"duplicate name in {query} at line {number}")
+        names.add(name)
         snapshots.append(Snapshot(name=name, creation_epoch=int(fields[1]), guid=str(int(fields[2]))))
     return snapshots
 

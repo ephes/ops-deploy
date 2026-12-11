@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+from typing import Any
 
 import pytest
 
@@ -193,7 +194,7 @@ def zfs_inventory(monkeypatch: pytest.MonkeyPatch) -> Inventory:
     }
     destroyed: list[str] = []
 
-    def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+    def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[Any]:
         if argv[1] == "destroy":
             destroyed.append(argv[-1])
             return subprocess.CompletedProcess(argv, 0)
@@ -201,7 +202,9 @@ def zfs_inventory(monkeypatch: pytest.MonkeyPatch) -> Inventory:
         code, stdout, stderr = replies[argv[-1], query]
         if code and kwargs.get("check"):
             raise subprocess.CalledProcessError(code, argv, stdout, stderr)
-        return subprocess.CompletedProcess(argv, code, stdout, stderr)
+        if kwargs.get("text"):
+            return subprocess.CompletedProcess(argv, code, stdout, stderr)
+        return subprocess.CompletedProcess(argv, code, stdout.encode(), stderr.encode())
 
     monkeypatch.setattr(subprocess, "run", run)
     return replies, destroyed
@@ -234,6 +237,7 @@ def rotate(dry_run: bool) -> list[str]:
         ("vault/data", "snapshot", "vault/data@autosnap_a%autosnap_z\t10\t5"),  # a zfs destroy range
         ("tank/data", "bookmark", "tank/data/held\t30\t8"),  # no separator: not a child entry
         ("tank/data", "bookmark", f"tank/data#held\t{2**64}\t8"),
+        ("vault/data", "snapshot", "vault/data@autosnap_anchor\t30\t6"),  # the protected name again
     ],
 )
 def test_incomplete_inventory_stops_rotation(
@@ -278,5 +282,14 @@ def test_truncated_inventory_stops_rotation(zfs_inventory: Inventory, dry_run: b
     # Cut inside the last GUID: "8" would still parse, as another bookmark's GUID.
     replies["tank/data", "bookmark"] = (0, "tank/data#held\t30\t8", "")
     with pytest.raises(RuntimeError, match="bookmark inventory for tank/data is truncated"):
+        rotate(dry_run)
+    assert destroyed == []
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_carriage_return_does_not_end_an_inventory_line(zfs_inventory: Inventory, dry_run: bool) -> None:
+    replies, destroyed = zfs_inventory
+    replies["tank/data", "bookmark"] = (0, "tank/data#held\t30\t8\r", "")
+    with pytest.raises(RuntimeError, match="bookmark inventory for tank/data"):
         rotate(dry_run)
     assert destroyed == []
