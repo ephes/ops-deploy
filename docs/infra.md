@@ -707,7 +707,8 @@ same-name conflicts. Optional target-only pruning starts after the newest
 same-name, same-GUID snapshot, preserving older offsite anchors. A confirmed
 missing target skips pruning on the first run. A recursive job also skips a
 target child when ZFS confirms its source child is absent. If enumeration, a GUID read
-or a deletion fails, systemd stops before replication. Check the unit journal,
+or a deletion fails, or a listing prints a ZFS diagnostic or a snapshot name
+outside letters, digits and `_.: -`, systemd stops before replication. Check the unit journal,
 resolve the reported ZFS error and retry. Earlier deletions can already have
 completed.
 

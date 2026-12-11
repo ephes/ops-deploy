@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Restore uploads check the whole backup directory for supported archives. A
+- Restore uploads check the whole backup directory for supported, non-hidden
+  archives. A
   name collision stops publication and preserves the existing file. Failed
   publication keeps staging for inspection before retry.
 
