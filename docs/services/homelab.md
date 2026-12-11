@@ -319,7 +319,8 @@ The plan restores static, media and cache only when the corresponding
 `include_*` value is explicitly true and the archive contains a real
 directory. This includes an empty tree, which clears the destination when
 `use_rsync_delete` is enabled (static only without `rebuild_static`, which
-runs `collectstatic` instead and leaves files it does not manage). False, missing, duplicate or unrecognized
+runs `collectstatic` instead, only when the site has an `.env` after the
+restore, and leaves files it does not manage). False, missing, duplicate or unrecognized
 flags (also a second spelling such as `include_media : false`) skip the
 tree, including ownership repair and static rebuilding; a skipped destination
 that does not exist is created empty (the unit names it), an existing one keeps

@@ -136,3 +136,15 @@ def test_resume_failure_keeps_the_copy_failure_in_its_message(backup: Backup) ->
     runner.rsync_dir = fail_copy
     with pytest.raises(RuntimeError, match=r"Auto-save unconfirmed.*already failed: copy failed"):
         runner.backup_flow({})
+
+
+def test_resume_failure_names_an_interruption_without_a_message(backup: Backup) -> None:
+    runner, _events, replies = backup
+    replies["save-on"] = 124
+
+    def interrupt(src: Path, dst: Path, delete: bool) -> None:
+        raise KeyboardInterrupt
+
+    runner.rsync_dir = interrupt
+    with pytest.raises(RuntimeError, match="already failed: KeyboardInterrupt"):
+        runner.backup_flow({})
