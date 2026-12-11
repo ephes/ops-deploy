@@ -600,6 +600,46 @@ def test_rollback_copies_no_state_back_while_any_unit_runs(tmp_path: Path, held:
     assert (p["thread"] / "settings").read_text() == "thread-from-backup\n"
 
 
+def test_rollback_keeps_thread_state_nested_in_separate_matter_storage(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    aux = tmp_path / "aux"
+    p["thread"] = aux / "thread"
+    p["thread"].mkdir(parents=True)
+    (p["thread"] / "settings").write_text("thread-original\n")
+    snapshot = tmp_path / "snapshot"
+    make_site(snapshot, "archived-from-backup")
+    (snapshot / "metadata.yml").write_text("timestamp: backup\nhost: macmini\nconfig_path: config\ndata_path: data\n")
+    p["backups"].mkdir()
+    with tarfile.open(p["backups"] / "snapshot.tar.gz", "w:gz") as archive:
+        archive.add(snapshot, arcname="snapshot")
+    live = p["thread"] / "written-during-verification"
+
+    done = run_script(
+        restore_command(
+            p,
+            archive="snapshot.tar.gz",
+            validate_checksums=False,
+            verify_http=True,
+            health_forwarded_for="",
+            health_retries=0,
+            matter_server_storage_path=str(aux),
+        ),
+        "restore.sh",
+        tmp_path,
+        LOAD_STATE="loaded",
+        HTTP_STATUS="503",
+        FAIL_ROLLBACK_STOP="otbr-agent",
+        TAMPER=str(live),
+        TAMPER_REF=str(p["thread"] / "settings"),
+    )
+
+    assert done.returncode == 1
+    assert "Rollback incomplete: stop otbr-agent" in done.stderr
+    assert f"Rollback incomplete: restore {aux} skipped" in done.stderr
+    # The running Thread agent's new file, absent from the safety snapshot, survives.
+    assert live.read_text() == "name: TAMPERED\n"
+
+
 @needs_gnu
 def test_restore_script_rolls_back_everything_it_overwrote(tmp_path: Path) -> None:
     p = tree(tmp_path)
