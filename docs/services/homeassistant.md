@@ -1183,8 +1183,8 @@ to `0600`. Home Assistant keeps running, as with the role. `required_mount`,
 With checksums enabled, the backup hashes every regular payload file, including
 nested files named `manifest.sha256`. A listing, sort or checksum failure stops
 the backup before packing. Restore checks the entries recorded in the archive's
-root manifest and refuses a malformed manifest line. Older archives can omit
-nested files of that name.
+root manifest and refuses a malformed line or a NUL byte in it. Older archives
+can omit nested files of that name.
 
 A restore picks `latest` (the newest `*.tar.gz` in the search root) or a named
 archive. With `check_disk_space` enabled (default), it checks that staging has

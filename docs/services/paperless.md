@@ -418,8 +418,8 @@ private temp file and renamed into place. The archive is fetched into
 With checksums enabled, the backup hashes every regular payload file, including
 nested files named `manifest.sha256`. A listing, sort or checksum failure stops
 the backup before packing. Restore checks the entries recorded in the archive's
-root manifest and refuses a malformed manifest line. Older archives can omit
-nested files of that name.
+root manifest and refuses a malformed line or a NUL byte in it. Older archives
+can omit nested files of that name.
 
 **Restore.** One host script in the role's phases:
 

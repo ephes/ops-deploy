@@ -943,10 +943,12 @@ def test_restore_checks_every_nested_manifest_entry(tmp_path: Path, name: str) -
 
     (directory / "data" / name / "manifest.sha256").write_text("tampered\n")
     if name == "nul":
-        # A malformed record must fail the check, not be skipped with a warning.
+        # sha256sum would cut this name at the NUL and check the intact data/state.json instead.
         manifest = directory / "manifest.sha256"
         lines = manifest.read_bytes().splitlines(keepends=True)
-        manifest.write_bytes(b"".join(b"\0" + line if line.endswith(record) else line for line in lines))
+        intact = next(line for line in lines if line.endswith(b"  ./data/state.json\n"))
+        forged = intact[:-1] + b"\0" + record[2:]
+        manifest.write_bytes(b"".join(forged if line.endswith(record) else line for line in lines))
     (p["backups"] / f"manual-{STAMP}.tar.gz").unlink()
     subprocess.run(["tar", "-C", str(p["backups"]), "-czf", f"{directory}.tar.gz", directory.name], check=True)
     done = run_script(restore_command(p), "restore.sh", tmp_path, LC_ALL="C.UTF-8")

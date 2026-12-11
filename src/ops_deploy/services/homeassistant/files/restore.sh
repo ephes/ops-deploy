@@ -144,7 +144,15 @@ if [ "$VALIDATE" = 1 ]; then
         echo "manifest.sha256 is missing from $snapshot" >&2
         exit 1
     fi
-    (cd "$snapshot" && grep -avE '^[0-9a-f]{64}  \./manifest\.sha256$' manifest.sha256 | sha256sum --quiet --strict -c -)
+    (
+        cd "$snapshot"
+        # sha256sum cuts a file name at a NUL byte, so such a record could check another file.
+        if ! tr -d '\000' <manifest.sha256 | cmp -s - manifest.sha256; then
+            echo "manifest.sha256 in $snapshot contains a NUL byte" >&2
+            exit 1
+        fi
+        grep -avE '^[0-9a-f]{64}  \./manifest\.sha256$' manifest.sha256 | sha256sum --quiet --strict -c -
+    )
 fi
 
 # A present entry must be a real directory: rsync would follow a symlink out
