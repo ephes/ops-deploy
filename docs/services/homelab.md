@@ -314,16 +314,22 @@ owned by root or the restore user and be writable by others only when sticky
 refuses before it unpacks anything. The same refusal follows when another user created the base
 first (for example the default `/tmp/homelab-restore`); remove it or set
 `staging_dir` to a root-controlled path. Keep it
-outside the site and restored paths. It must not contain those paths or the search root. As in
-the role, an archived directory that is empty (the cache by default, static or
-media when not included) empties the live one (`rsync --delete`); the
-pre-restore copy still has it. As with the role, a failed restore does not roll
-back: the pre-restore copy stays and is reported; it is removed only after a
-successful restore with `safe_snapshot_delete`. `archive` is a name below the
-search root, never an absolute path, and `static`, `media` and `cache` get
-their modes back after the copy (`rsync -a` would leave the archived
-directory's mode, `0700` for one that was empty at backup time; that pass also
-gives the three directories back to `homelab`). The systemd and Traefik
+outside the site and restored paths. It must not contain those paths or the search root.
+The plan restores static, media and cache only when the corresponding
+`include_*` value is explicitly true and the archive contains a real
+directory. This includes an empty tree, which clears the destination when
+`use_rsync_delete` is enabled. False, missing, duplicate or unrecognized
+flags (also a second spelling such as `include_media : false`) skip the
+tree, including ownership repair and static rebuilding; a skipped destination
+that does not exist is created empty (the unit names it), an existing one keeps
+its contents, owner and mode. A planned destination below or behind a
+symlink to a skipped one, or a skipped destination that is a dangling
+symlink, stops the restore before homelab is stopped.
+For a legacy archive, extract any skipped files separately and reconcile
+them by hand. New backups omit an included source that was absent.
+The safety copy covers only the site. A failed restore keeps and reports it.
+A successful restore removes it only with `safe_snapshot_delete`.
+Restored directories receive their configured modes after copying. The systemd and Traefik
 reloads follow content changes only. `sqlite3`, the controller directory's
 `0700` and the `*.tar.gz` pattern of `latest` are fixed, not configurable.
 

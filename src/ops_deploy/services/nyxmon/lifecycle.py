@@ -1,10 +1,12 @@
 """nyxmon backup, restore and removal (the ``nyxmon_backup``, ``nyxmon_restore`` and ``nyxmon_remove`` roles).
 
 A backup is ``<root>/<prefix>-<timestamp>`` with ``database/``, ``media/``,
-``static/``, ``logs/``, ``config/``, ``systemd/``, ``traefik/``,
+``static/``, ``cache/``, ``logs/``, ``config/``, ``systemd/``, ``traefik/``,
 ``metadata.yml`` and ``manifest.sha256``, packed as ``<dir>.tar.gz`` with the
 directory as the archive's only top-level entry, exactly as the role writes
-it. Either tool restores the other's archives.
+it. Included directories with missing sources are omitted. Only explicitly
+included optional trees are restored. Unlike the role, recursive ownership
+repair covers only the directory payloads this run copied.
 
 Backup and restore run on the host as one bash script each (``files/``), so
 backup restarts services after copying, and restore can roll the site back
@@ -96,6 +98,7 @@ class NyxmonRestoreConfig(MountGuard):
     disk_space_multiplier: float = Field(default=2.0, gt=0)
     site_path: AbsolutePath = "/home/nyxmon/site"
     logs_path: AbsolutePath = "/home/nyxmon/logs"
+    # Repair ownership recursively within the copied directory payloads.
     fix_ownership: bool = True
     site_owner: UnixUser = "nyxmon"
     site_group: UnixUser = "nyxmon"
@@ -250,7 +253,7 @@ def deploy_nyxmon_restore(cfg: NyxmonRestoreConfig) -> None:
         name="Restore nyxmon" + (" (dry run)" if cfg.dry_run else ""),
         commands=[
             script(
-                FILES / "restore.sh",
+                FILES.parents[1] / "_lifecycle" / "restore_dirs.sh",
                 {
                     "REQUIRED_MOUNT": cfg.required_mount or "",
                     "HOST_NAME": cfg.host_name,
@@ -264,7 +267,6 @@ def deploy_nyxmon_restore(cfg: NyxmonRestoreConfig) -> None:
                     "MULTIPLIER": str(cfg.disk_space_multiplier),
                     "DRY_RUN": flag(cfg.dry_run),
                     "SITE": site,
-                    "LOGS": cfg.logs_path,
                     "DB": f"{site}/db.sqlite3",
                     "OWNER": owner,
                     "GROUP": cfg.site_group,
@@ -301,6 +303,7 @@ def deploy_nyxmon_restore(cfg: NyxmonRestoreConfig) -> None:
                     "HEALTH_RETRIES": str(cfg.health_retries),
                     "HEALTH_DELAY": str(cfg.health_delay),
                 },
+                call=(FILES / "restore.sh").read_text(),
             )
         ],
         _shell_executable="bash",

@@ -33,6 +33,7 @@ from tests.lifecycle_scripts import (
     check_archive_publication,
     committed_wal,
     needs_sqlite,
+    repack,
     run_script,
 )
 from tests.sqlite_restore_archive import ERROR_ROWS, NO_SQLITE, committed_wal_bytes, make_archive
@@ -151,7 +152,9 @@ def test_backup_archives_the_last_committed_wal_value(
         with closing(sqlite3.connect(db)) as restarted:
             restarted.execute("INSERT INTO backup_probe VALUES ('after restart')")
             restarted.commit()
-    assert_archived_commit(Path(cfg.root) / f"manual-{STAMP}", tmp_path)
+    directory = Path(cfg.root) / f"manual-{STAMP}"
+    assert not (directory / "media").exists()  # The included source was absent.
+    assert_archived_commit(directory, tmp_path)
 
 
 @needs_sqlite
@@ -741,3 +744,90 @@ def test_remove_directory_after_its_only_owned_dropin() -> None:
     assert run.succeeded, run.error
     commands = run.executed_commands
     assert commands.index(f"rm -rf {directory}/sqlite-privacy.conf") < commands.index(f"rmdir -- {directory}")
+
+
+@pytest.mark.parametrize(
+    "flag_value",
+    [
+        "false",
+        "true",
+        "",
+        "true\ninclude_cache: false",
+        "true\ninclude_cache : false",
+        "true\n'include_cache': false",
+    ],
+)
+def test_restore_optional_cache(tmp_path: Path, flag_value: str) -> None:
+    archive = make_archive(tmp_path / "backups", "valid")
+    payload = archive.parent / "snapshot"
+    (payload / "cache").mkdir()
+    if flag_value:
+        with (payload / "metadata.yml").open("a") as metadata:
+            metadata.write(f"include_cache: {flag_value}\n")
+    else:
+        (payload / "cache/legacy").touch()
+    repack(payload)
+    site = tmp_path / "site"
+    cache = site / "cache"
+    cache.mkdir(parents=True, mode=0o700)
+    live = cache / "live"
+    live.write_text("keep")
+    for dry_run in (True, False):
+        cfg = NyxmonRestoreConfig(
+            host_name="m",
+            site_path=str(site),
+            logs_path=str(tmp_path / "logs"),
+            archive=archive.name,
+            search_root=str(archive.parent),
+            staging_dir=str(tmp_path / "stage"),
+            dry_run=dry_run,
+            validate_checksums=False,
+            check_disk_space=False,
+            create_safety_backup=False,
+        )
+        done = run_script(
+            restore(cfg).executed_commands[0],
+            FILES / "restore.sh",
+            tmp_path,
+            stubs="du() { echo 4096; }\nflock() { :; }\n",
+            NYXMON_RESTORE_LOCK=str(tmp_path / "restore.lock"),
+        )
+        assert done.returncode == 0, done.stderr
+        included = flag_value == "true"
+        assert ("cache: restore" if included else "cache: skipped") in done.stdout
+        if dry_run or not included:
+            assert live.read_text() == "keep"
+            assert cache.stat().st_mode & 0o777 == 0o700
+            assert not (cache / "legacy").exists()
+            assert not any(line.startswith("chown_tree") for line in calls(tmp_path))
+        else:
+            assert list(cache.iterdir()) == []
+            assert cache.stat().st_mode & 0o777 == 0o755
+
+
+def test_restore_refuses_a_dangling_skipped_logs_link_with_a_trailing_slash(tmp_path: Path) -> None:
+    archive = make_archive(tmp_path / "backups", "valid")
+    logs = tmp_path / "logs-link"
+    logs.symlink_to(tmp_path / "gone")
+    (tmp_path / "site").mkdir()
+    cfg = NyxmonRestoreConfig(
+        host_name="m",
+        site_path=str(tmp_path / "site"),
+        logs_path=f"{logs}/",
+        archive=archive.name,
+        search_root=str(archive.parent),
+        staging_dir=str(tmp_path / "stage"),
+        validate_checksums=False,
+        check_disk_space=False,
+        create_safety_backup=False,
+    )
+    done = run_script(
+        restore(cfg).executed_commands[0],
+        FILES / "restore.sh",
+        tmp_path,
+        stubs="du() { echo 4096; }\nflock() { :; }\n",
+        NYXMON_RESTORE_LOCK=str(tmp_path / "restore.lock"),
+    )
+    assert done.returncode != 0
+    assert "dangling symlink" in done.stderr
+    assert not any(line.startswith("systemctl") for line in calls(tmp_path))

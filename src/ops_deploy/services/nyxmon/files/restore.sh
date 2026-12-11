@@ -108,6 +108,7 @@ else
 fi
 
 # -- prepare ----------------------------------------------------------------
+plan_dirs "$content" media
 size=$(du -sb "$content" | awk '{print $1}')
 if [ "$CHECK_DISK" = 1 ]; then
     free=$(df -B1 --output=avail "$SITE" | tail -1)
@@ -162,19 +163,14 @@ phase=restore
 restore() {
     install_sqlite_database "$OWNER" "$GROUP" 0600 "$database" "$DB"
     if [ "$VERIFY_SQLITE" = 1 ]; then verify_sqlite_database "$DB"; fi
-    for spec in "${DIRS[@]}"; do
+    for spec in ${planned_dirs[@]+"${planned_dirs[@]}"}; do
         dest=${spec#*:}
         ensure_dir "$OWNER" "$GROUP" 0755 "$dest"
+        rsync -a --delete "$content/${spec%%:*}/" "$dest/"
+        ensure_dir "$OWNER" "$GROUP" 0755 "$dest"
+        if [ "$FIX_OWNERSHIP" = 1 ]; then chown_tree "$OWNER" "$GROUP" "$dest"; fi
     done
-    for spec in "${DIRS[@]}"; do
-        src="$content/${spec%%:*}"
-        dest=${spec#*:}
-        if [ -d "$src" ]; then rsync -a --delete "$src/" "$dest/"; fi
-    done
-    # rsync -a also copies the archived directory's 0700 mode onto its destination.
-    for spec in "${DIRS[@]}"; do
-        ensure_dir "$OWNER" "$GROUP" 0755 "${spec#*:}"
-    done
+    ensure_missing_dirs "$OWNER" "$GROUP" 0755
     for spec in "${CONFIGS[@]}"; do
         IFS=: read -r mode name dest <<<"$spec"
         if [ -e "$content/config/$name" ]; then
@@ -187,7 +183,6 @@ restore() {
             if [ -e "$src" ]; then copy_file root root 0644 "$src" "$unit"; fi
         done
     fi
-    if [ "$FIX_OWNERSHIP" = 1 ]; then chown_tree "$OWNER" "$GROUP" "$SITE" "$LOGS"; fi
     start_services "${START_ORDER[@]}"
 }
 restore

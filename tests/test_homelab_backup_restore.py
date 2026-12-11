@@ -449,7 +449,8 @@ def test_restore_staged_database_must_stay_inside_its_own_run(tmp_path: Path) ->
 def test_backup_script_writes_the_role_layout(tmp_path: Path) -> None:
     p = tree(tmp_path)
 
-    directory = take_backup(p, tmp_path)
+    missing_cache = tmp_path / "absent-cache"
+    directory = take_backup(p, tmp_path, cache_dir=str(missing_cache), include_cache=True)
 
     copy = sqlite3.connect(directory / "database" / "db.sqlite3")
     assert copy.execute("SELECT v FROM t").fetchall() == [("original",)]
@@ -457,7 +458,7 @@ def test_backup_script_writes_the_role_layout(tmp_path: Path) -> None:
     assert (directory / "env" / ".env").read_text() == "MARKER=original\n"
     assert (directory / "static" / "app.css").exists()
     assert (directory / "media" / "services" / "logos" / "logo.png").exists()
-    assert list((directory / "cache").iterdir()) == []
+    assert not (directory / "cache").exists()
     assert (directory / "configs" / "homelab.service").read_text() == "[Service]\n"
     assert (directory / "configs" / "traefik.yml").read_text() == "http: {}\n"
     metadata = yaml.safe_load((directory / "metadata.yml").read_text())
@@ -767,3 +768,143 @@ def test_restore_staging_must_lie_apart_from_relocated_data() -> None:
     for staging in ("/etc/systemd/system", "/etc/traefik/dynamic", "/etc"):
         with pytest.raises(ValidationError):
             HomelabRestoreConfig(host_name="m", staging_dir=staging)
+
+
+@needs_rsync
+@pytest.mark.parametrize(
+    "flag_value",
+    [
+        "False",
+        "True",
+        "",
+        "True\ninclude_media: False",
+        "True\ninclude_media : False",
+        'True\n"include_media": False',
+    ],
+)
+def test_restore_optional_media(tmp_path: Path, flag_value: str) -> None:
+    p = tree(tmp_path)
+    archive = minimal_archive(p)
+    payload = archive.parent / "manual"
+    (payload / "media").mkdir()
+    if flag_value:
+        with (payload / "metadata.yml").open("a") as metadata:
+            metadata.write(f"include_media: {flag_value}\n")
+    else:
+        (payload / "media/legacy").touch()
+    repack(payload)
+    dest = tmp_path / "external-media"
+    dest.mkdir(mode=0o700)
+    live = dest / "live"
+    live.write_text("keep")
+    for dry_run in (True, False):
+        command = restore_command(
+            p, media_root=str(dest), archive=archive.name, dry_run=dry_run, create_safe_snapshot=False
+        )
+        done = run_restore(command, tmp_path)
+        assert done.returncode == 0, done.stderr
+        included = flag_value == "True"
+        assert ("media: restore" if included else "media: skipped") in done.stdout
+        if dry_run or not included:
+            assert live.read_text() == "keep"
+            assert dest.stat().st_mode & 0o777 == 0o700
+            assert not (dest / "legacy").exists()
+            assert not any(str(dest) in line for line in calls(tmp_path))
+        else:
+            assert list(dest.iterdir()) == []
+            assert dest.stat().st_mode & 0o777 == 0o755
+
+
+def test_restore_refuses_media_inside_skipped_cache(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    archive = minimal_archive(p)
+    payload = archive.parent / "manual"
+    (payload / "media").mkdir()
+    with (payload / "metadata.yml").open("a") as metadata:
+        metadata.write("include_media: True\n")
+    repack(payload)
+    cache = p["site"] / "cache"
+    media = cache / "uploads"
+    media.mkdir()
+    (media / "live").touch()
+    done = run_restore(restore_command(p, media_root=str(media), archive=archive.name), tmp_path)
+    assert done.returncode != 0
+    assert "overlaps skipped directory" in done.stderr
+    assert (media / "live").exists()
+    assert calls(tmp_path) == []
+
+
+@needs_rsync
+def test_restore_creates_a_missing_skipped_directory(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    archive = minimal_archive(p)
+    payload = archive.parent / "manual"
+    (payload / "media").mkdir()
+    with (payload / "metadata.yml").open("a") as metadata:
+        metadata.write("include_media: False\n")
+    repack(payload)
+    dest = tmp_path / "absent-media"
+    done = run_restore(
+        restore_command(p, media_root=str(dest), archive=archive.name, create_safe_snapshot=False), tmp_path
+    )
+    assert done.returncode == 0, done.stderr
+    assert "media: skipped (excluded)" in done.stdout
+    assert dest.is_dir()
+    assert list(dest.iterdir()) == []
+
+
+def test_restore_refuses_media_reached_through_a_skipped_cache_link(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    archive = minimal_archive(p)
+    payload = archive.parent / "manual"
+    (payload / "media").mkdir()
+    with (payload / "metadata.yml").open("a") as metadata:
+        metadata.write("include_media: True\n")
+    repack(payload)
+    outside = tmp_path / "outside-cache"
+    outside.mkdir()
+    media = tmp_path / "media"
+    media.mkdir()
+    (media / "cache").symlink_to(outside)
+    done = run_restore(
+        restore_command(p, media_root=str(media), cache_dir=str(media / "cache"), archive=archive.name), tmp_path
+    )
+    assert done.returncode != 0
+    assert "overlaps skipped directory" in done.stderr
+    assert (media / "cache").is_symlink()
+    assert calls(tmp_path) == []
+
+
+def test_restore_refuses_a_skipped_cache_link_reached_through_a_parent_link(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    archive = minimal_archive(p)
+    payload = archive.parent / "manual"
+    (payload / "media").mkdir()
+    with (payload / "metadata.yml").open("a") as metadata:
+        metadata.write("include_media: True\n")
+    repack(payload)
+    outside = tmp_path / "outside-cache"
+    outside.mkdir()
+    live = tmp_path / "live"
+    live.mkdir()
+    (live / "cache").symlink_to(outside)
+    (tmp_path / "current").symlink_to(live)
+    done = run_restore(
+        restore_command(p, media_root=str(live), cache_dir=str(tmp_path / "current" / "cache"), archive=archive.name),
+        tmp_path,
+    )
+    assert done.returncode != 0
+    assert "overlaps skipped directory" in done.stderr
+    assert (live / "cache").is_symlink()
+    assert calls(tmp_path) == []
+
+
+def test_restore_refuses_a_dangling_skipped_directory_link(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    archive = minimal_archive(p)
+    cache = tmp_path / "cache-link"
+    cache.symlink_to(tmp_path / "gone")
+    done = run_restore(restore_command(p, cache_dir=str(cache), archive=archive.name), tmp_path)
+    assert done.returncode != 0
+    assert "dangling symlink" in done.stderr
+    assert calls(tmp_path) == []

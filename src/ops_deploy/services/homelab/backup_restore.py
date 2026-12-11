@@ -1,7 +1,7 @@
 """homelab backup and restore (the ``homelab_backup`` and ``homelab_restore`` roles).
 
 A backup is ``<root>/<prefix>-<timestamp>`` with ``database/db.sqlite3``,
-``static/``, ``media/``, ``cache/`` (empty unless included), ``env/.env``,
+optional ``static/``, ``media/``, ``cache/``, ``env/.env``,
 ``configs/homelab.service``, ``configs/traefik.yml``, ``metadata.yml`` and
 ``manifest.sha256``, packed as ``<dir>.tar.gz`` with the directory as the
 archive's only top-level entry, exactly as the role writes it. Either tool
@@ -18,12 +18,11 @@ Deliberate differences from the roles:
 
 - ``archive`` is ``latest`` or a name directly below the search root, never
   an absolute path (ops-control's restore prelude uploads archives there).
-- After the restored directories are copied, ``static``, ``media`` and
-  ``cache`` get the modes the restore created them with again: ``rsync -a``
-  copies the archived directory's mode onto them (``0700`` for a directory
-  that was empty or missing at backup time, such as the cache). That pass
-  also owns the three top-level directories by homelab again, also without
-  ``fix_permissions``.
+- Only an explicitly included, present directory is restored. A backup
+  omits an included directory if its source is absent. Excluded and
+  ambiguous legacy trees keep their live contents, ownership and mode.
+- After rsync, copied directories get their configured mode and top-level
+  owner back even when recursive ``fix_permissions`` is disabled.
 - A route that differs from the live one is written only while no Traefik
   transaction holds its lock, like every route writer on the host. A lock
   held at the start stops the restore before homelab is stopped; a lock
@@ -325,7 +324,7 @@ def deploy_homelab_restore(cfg: HomelabRestoreConfig) -> None:
         name="Restore homelab" + (" (dry run)" if cfg.dry_run else ""),
         commands=[
             script(
-                FILES / "restore.sh",
+                FILES.parents[1] / "_lifecycle" / "restore_dirs.sh",
                 {
                     "REQUIRED_MOUNT": cfg.required_mount or "",
                     "STAMP": stamp,
@@ -346,9 +345,7 @@ def deploy_homelab_restore(cfg: HomelabRestoreConfig) -> None:
                     "GROUP_NAME": cfg.group,
                     "SERVICE": cfg.service_name,
                     "DB": cfg.database,
-                    "STATIC": cfg.static,
-                    "MEDIA": cfg.media,
-                    "CACHE": cfg.cache,
+                    "DIRS": (f"static:{cfg.static}", f"media:{cfg.media}", f"cache:{cfg.cache}"),
                     "ENV_FILE": cfg.env,
                     "UNIT": cfg.systemd_unit_path,
                     "TRAEFIK": cfg.traefik_config_path,
@@ -373,6 +370,7 @@ def deploy_homelab_restore(cfg: HomelabRestoreConfig) -> None:
                     "HEALTH_DELAY": str(cfg.healthcheck_delay),
                     "EXPECTED": cfg.expected_content,
                 },
+                call=(FILES / "restore.sh").read_text(),
             )
         ],
         _shell_executable="bash",

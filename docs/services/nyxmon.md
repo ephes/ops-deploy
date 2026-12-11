@@ -246,7 +246,17 @@ symlinks or descending into snapshot directories.
    enabled (the default), it must also carry the SQLite file header, the
    target needs `sqlite3`, and the integrity check must return `ok` for the
    staged database and again after copying it.
-2. Check disk space (twice the archive size).
+2. Check disk space (twice the archive size) and report the directory plan.
+   Media is unconditional. Static, cache and logs require exactly one true
+   `include_*` flag and a real archive directory. An included empty directory
+   clears its destination. Missing directories and false, missing, duplicate
+   or unrecognized flags skip the optional tree and its ownership repair; a
+   skipped destination that does not exist is created empty for the units'
+   `ReadWritePaths`, an existing one is left as it is. A planned destination
+   that overlaps a skipped one (also through symlinks) or a dangling symlink
+   at a skipped destination stops the restore before the services stop.
+   To recover skipped legacy content, extract it separately and reconcile it
+   by hand. New backups omit included source directories that were absent.
 3. With `dry_run`, stop here. Otherwise take the host-wide restore lock
    (`flock` on `/run/nyxmon-restore.lock`, mode `0600`, whatever the staging
    directory); a second restore that finds it held stops before changing
@@ -258,7 +268,7 @@ symlinks or descending into snapshot directories.
    (the safety copy keeps them) and rename the copy into place. Run its
    integrity check, then the directories (`rsync --delete`), config files and
    units. Restore destination directory modes to `0755` after rsync, fix
-   ownership and start both services.
+   ownership of the copied directories and start both services.
 6. Enable and start `nyxmon.service`, run the Django checks when `manage.py`
    exists, and run the configured HTTP probe. Resume a previously active digest timer.
 
