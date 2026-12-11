@@ -264,6 +264,21 @@ def service_is_active() -> bool:
     return result.stdout.strip() == "active"
 
 
+def stop_service_unit() -> None:
+    """Stop the unit; this also waits for a stopping unit and cancels a pending restart.
+
+    Only a unit systemd confirms as not installed counts as stopped; any other
+    stop failure is an error.
+    """
+    result = run_cmd(["systemctl", "stop", SERVICE_NAME], check=False)
+    if result.returncode == 0:
+        return
+    load = run_cmd(["systemctl", "show", "-p", "LoadState", "--value", SERVICE_NAME], check=False)
+    if load.returncode == 0 and load.stdout.strip() == "not-found":
+        return
+    raise RuntimeError(f"systemctl stop {SERVICE_NAME} failed: {(result.stderr or '').strip()}")
+
+
 def rcon_cmd(port: int, password: str, command: str, timeout_seconds: int = 30) -> str:
     args = [
         "timeout",
@@ -765,6 +780,7 @@ def restore_flow(cenv: Dict) -> int:
     # Once replacement starts, the safety copy is removed only after a confirmed
     # restore or rollback; an interrupt or unexpected error keeps it.
     recovered = False
+    stopped_for_recovery = False
     # False on a fresh install: no world to snapshot, the rollback removes the restored one.
     world_present = True
 
@@ -816,11 +832,9 @@ def restore_flow(cenv: Dict) -> int:
 
         emit_step("stop_service", "running", f"Stopping {SERVICE_NAME}")
         was_active = service_is_active()
-        # Always stop: this also waits for a deactivating unit and cancels a
-        # pending automatic restart before the world is copied or replaced.
-        # Unchecked for an inactive unit, which may not be installed yet (the
-        # archive can bring it).
-        run_cmd(["systemctl", "stop", SERVICE_NAME], check=was_active)
+        # Always stop before the world is copied or replaced; a unit that is
+        # not installed yet is no error (the archive can bring it).
+        stop_service_unit()
         service_stopped = was_active
         emit_step(
             "stop_service",
@@ -914,7 +928,7 @@ def restore_flow(cenv: Dict) -> int:
                     " and restoring the snapshotted config",
                 )
             try:
-                run_cmd(["systemctl", "stop", SERVICE_NAME])
+                stop_service_unit()
                 restore_from_safety_snapshot(safety_snapshot_dir, world_name, world_target, world_present)
                 run_cmd(["systemctl", "start", SERVICE_NAME])
                 wait_service_active(START_TIMEOUT)
@@ -941,8 +955,9 @@ def restore_flow(cenv: Dict) -> int:
             # Replaced files without a confirmed rollback need manual recovery,
             # which starts from a stopped server (also when a start succeeded
             # but its port or RCON check failed). Stop before any report.
+            stopped_for_recovery = True
             try:
-                run_cmd(["systemctl", "stop", SERVICE_NAME])
+                stop_service_unit()
             except Exception as stop_exc:
                 stop_error = f"; stop for manual recovery failed: {stop_exc}"
         if rollback_error:
@@ -962,6 +977,13 @@ def restore_flow(cenv: Dict) -> int:
         finish_stdout("failure", f"Restore failed: {error_message}")
         return 1
     finally:
+        if destructive_started and not recovered and not stopped_for_recovery:
+            # An interrupt or a failing report left the replacement unconfirmed:
+            # stop the server for manual recovery; the safety copy stays.
+            try:
+                stop_service_unit()
+            except Exception:
+                pass
         if safety_snapshot_dir is not None and (recovered or not destructive_started):
             shutil.rmtree(safety_snapshot_dir, ignore_errors=True)
         shutil.rmtree(work_dir, ignore_errors=True)
