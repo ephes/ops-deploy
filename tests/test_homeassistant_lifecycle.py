@@ -94,6 +94,7 @@ def test_archive_publication(tmp_path: Path) -> None:
     check_archive_publication(result.executed_commands[-1], tmp_path, f"manual-{STAMP}")
 
 
+@pytest.mark.skipif(shutil.which("sha256sum") is None, reason="needs sha256sum")
 def test_archive_checks_nested_manifest(tmp_path: Path) -> None:
     cfg = HomeAssistantBackupConfig(host_name="macmini", root=str(tmp_path), fetch_local=False)
     _, manifest, archive = split(backup(cfg))
@@ -114,6 +115,7 @@ def test_archive_checks_nested_manifest(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("stage", ["find", "sort", "sha256sum"])
+@pytest.mark.skipif(shutil.which("sha256sum") is None, reason="needs sha256sum")
 def test_failed_checksum_stage_stops_archive(tmp_path: Path, stage: str) -> None:
     cfg = HomeAssistantBackupConfig(host_name="macmini", root=str(tmp_path), fetch_local=False)
     _, manifest, archive = split(backup(cfg))

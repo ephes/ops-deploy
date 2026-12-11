@@ -758,6 +758,7 @@ def deploy_paperless_restore(cfg: PaperlessRestoreConfig) -> None:
     }
     server.shell(
         name="Restore Paperless" + (" (dry run)" if cfg.dry_run else ""),
+        # The pre-restore safety snapshot runs BACKUP_BODY, including its checksum step.
         commands=[script(FILES / "restore.sh", settings, helpers=(CHECKSUM_MANIFEST,))],
         _shell_executable="bash",
         **_stdin(cfg.importer_passphrase, cfg.postgres_password, cfg.postgres_admin_password),
