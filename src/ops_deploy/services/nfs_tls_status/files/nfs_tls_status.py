@@ -13,9 +13,9 @@ atomically (temporary file and rename, ``<owner>:<state_group> 0640``):
   process); ``ok`` when it is mounted with the expected file system type and
   source, carries every required option (mount and superblock options) and,
   with a ``unit``, that unit is active;
-- ``certificates.<id>``: ``openssl x509 -noout -enddate`` of the first
+- ``certificates.<id>``: ``openssl x509 -noout -dates`` of the first
   certificate in the file; ``days_left`` are whole days, rounded down
-  (negative once expired); ``ok`` when ``days_left >= warn_days``;
+  (negative once expired); validity must have begun and enough whole days must remain;
 - ``tlshd_trust`` (only with a ``tlshd_trust`` config entry, else ``null``):
   the CA bundle as the running ``tlshd`` sees it, read through
   ``/proc/<MainPID>/root`` (its mount namespace); ``ok`` when its directory is
@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import calendar
 import grp
 import json
 import math
@@ -148,28 +147,41 @@ def mount_status(spec: dict[str, Any], mounts: list[dict[str, Any]] | None, tabl
 
 
 def certificate_status(path: str, warn_days: int, now: float) -> dict[str, Any]:
-    entry: dict[str, Any] = {"path": path, "not_after": None, "not_after_epoch": None, "days_left": None}
+    entry: dict[str, Any] = {
+        "path": path,
+        "not_before": None,
+        "not_before_epoch": None,
+        "not_after": None,
+        "not_after_epoch": None,
+        "days_left": None,
+    }
     problems = []
     if not os.path.isfile(path):
         problems.append("missing")
     else:
-        code, out, err = run(["openssl", "x509", "-noout", "-enddate", "-in", path])
-        key, _, value = out.strip().partition("=")
-        try:
-            if code != 0 or key != "notAfter":
-                raise ValueError
-            epoch = calendar.timegm(time.strptime(" ".join(value.split()), "%b %d %H:%M:%S %Y GMT"))
-        except ValueError:
-            problems.append(f"openssl could not read the end date: {err or f'exit status {code}'}")
+        code, out, err = run(["openssl", "x509", "-noout", "-dates", "-in", path])
+        if code:
+            problems.append(f"openssl could not read certificate dates: {err or code}")
         else:
-            days = math.floor((epoch - now) / 86400)
-            entry.update(
-                not_after=datetime.fromtimestamp(epoch, timezone.utc).isoformat(), not_after_epoch=epoch, days_left=days
-            )
-            if days <= 0:
-                problems.append("expired" if epoch <= now else "expires within a day")
-            elif days < warn_days:
-                problems.append(f"expires in {days} days (warning below {warn_days})")
+            dates = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+            for key, field in (("notBefore", "not_before"), ("notAfter", "not_after")):
+                try:
+                    date = datetime.strptime(dates[key], "%b %d %H:%M:%S %Y GMT").replace(tzinfo=timezone.utc)
+                except (KeyError, ValueError):
+                    problems.append(f"cannot read {key}")
+                    continue
+                entry[field] = date.isoformat()
+                entry[field + "_epoch"] = int(date.timestamp())
+            start, end = entry["not_before_epoch"], entry["not_after_epoch"]
+            if start is not None and now < start:
+                problems.append("not yet valid")
+            if end is not None:
+                days = math.floor((end - now) / 86400)
+                entry["days_left"] = days
+                if days <= 0:
+                    problems.append("expired" if end <= now else "expires within a day")
+                elif days < warn_days:
+                    problems.append(f"expires in {days} days (warning below {warn_days})")
     return {**entry, "ok": not problems, "problems": problems}
 
 

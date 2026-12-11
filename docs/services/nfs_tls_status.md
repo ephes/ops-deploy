@@ -135,7 +135,8 @@ endpoint (`age_seconds` is the file's age):
                             "ok": true, "problems": []}
   },
   "certificates": {
-    "etc_tlshd_client_pem": {"path": "/etc/tlshd/client.pem", "not_after": "2027-11-12T10:00:00+00:00",
+    "etc_tlshd_client_pem": {"path": "/etc/tlshd/client.pem", "not_before": "2026-11-12T10:00:00+00:00",
+                             "not_before_epoch": 1794477600, "not_after": "2027-11-12T10:00:00+00:00",
                              "not_after_epoch": 1826013600, "days_left": 365, "ok": true, "problems": []}
   },
   "tlshd_trust": {"unit": "tlshd.service", "ca_path": "/etc/tlshd/nfs-ca.pem",
@@ -152,11 +153,12 @@ endpoint (`age_seconds` is the file's age):
   (the host's mount table; the collector's own is a read-only sandbox copy)
   has the expected type and source, every required option and, with `unit`,
   that unit is active. An automount trigger alone (`autofs`) is not enough.
-- A certificate's `days_left` are whole days until `notAfter`
-  (`openssl x509 -noout -enddate`), rounded down, negative once expired; it is
-  `ok` when `days_left >= warn_days`. A missing or unreadable file has
-  `days_left: null`. Error texts never include the file's content.
-
+- For each certificate, `openssl x509 -noout -dates` reads both validity bounds.
+  The entry and overall report have `ok: false` before `not_before` or if
+  either date is unreadable. At the start time the certificate can be healthy.
+  `days_left` counts whole days until `not_after`, rounded down, even before
+  validity starts. It is null if the end date is unavailable. Fewer than
+  `warn_days` remaining, the final partial day and expiry all raise problems.
 - `tlshd_trust` (with `tlshd_ca`, else `null`) is `ok` when, read through
   `/proc/<MainPID>/root` (the running `tlshd`'s mount namespace), its
   `/etc/ssl/certs` is `/etc/tlshd/trust` itself (`dir_bound`: same device
@@ -188,7 +190,7 @@ tool, is `ok: false` with a reason in `problems`, never a missing report.
 | `$.meta.age_seconds` | `< 3 * timer_interval` (900 s by default) | warning |
 | `$.units.<key>.ok` | `== true` | critical |
 | `$.mounts.<key>.ok` | `== true` | critical |
-| `$.certificates.<key>.ok` | `== true` (at least `warn_days` left) | warning |
+| `$.certificates.<key>.ok` | `== true` (validity has begun and enough whole days remain) | warning |
 | `$.certificates.<key>.days_left` | `> 0` (null fails) | critical |
 | `$.tlshd_trust.ok` | `== true` (only with `tlshd_ca`) | critical |
 
