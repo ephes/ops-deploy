@@ -135,6 +135,17 @@ name the template reads with `default(...)` may be left out.
 `render.render_text` renders a playbook's inline text (a task's `content:`)
 the same way, including the old `quote` filter's behavior (`shlex.quote`).
 
+### Generic SQLite and file restore
+
+After download and checksum verification, `echoport-backup` extracts the
+archive on its work mount. A manifest must match the requested target,
+database source and filename, and set of registered additional paths.
+Each registered path needs its own top-level archive name. Older archives
+without a manifest use the registered basenames directly. Both formats
+require all requested copies. A database image must be nonempty and pass
+SQLite's read-only, immutable integrity check. If verification fails, the
+runner leaves the service, live data and SQLite sidecars untouched.
+
 ### Live SQLite restore in the marina template
 
 The runner checks the archived SQLite file on macmini with
