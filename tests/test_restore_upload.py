@@ -220,6 +220,9 @@ def test_publish_refuses_replaced_working_directory(tmp_path: Path, monkeypatch:
     with pytest.raises(OSError, match=r"symbolic links|Not a directory|not private"):
         _restore_upload_remote.publish(staging, root)
     assert not (root / "a.tar.gz").exists()
+    # The replacement is not ours: it stays as it was.
+    (replacement,) = root.glob(".restore-upload-*")
+    assert replacement.is_symlink() if swap == "symlink" else replacement.is_dir()
     assert (staging / "a.tar.gz").read_bytes() == b"uploaded"
 
 

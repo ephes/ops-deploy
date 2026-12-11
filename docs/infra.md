@@ -702,7 +702,9 @@ original `Persistent=true` behavior, so normal scheduling or a missed scheduled
 job can run independently of deployment.
 
 For Syncoid jobs with conflict pruning enabled, the pre-start helper lists the
-target and then the source snapshots and their GUIDs for each dataset pair. It removes
+target and then the source snapshots and their GUIDs for each dataset pair.
+It relies on the unit's own Syncoid run being the only writer to the target,
+which starts only after the pre-start step. It removes
 same-name conflicts. Optional target-only pruning starts after the newest
 same-name, same-GUID snapshot, preserving older offsite anchors. A confirmed
 missing target skips pruning on the first run. A recursive job also skips a

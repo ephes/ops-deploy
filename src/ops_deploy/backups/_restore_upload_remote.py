@@ -49,6 +49,7 @@ def publish(staging: Path, root: Path) -> None:
     # dangling links; the owner receives the file only once it is published.
     private = tempfile.mkdtemp(dir=root, prefix=".restore-upload-")
     private_fd = os.open(private, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    acquired_private = False
     try:
         # Only this user can have created a directory it owns that nobody else
         # can even enter; the descriptor then holds a private directory, empty
@@ -56,6 +57,7 @@ def publish(staging: Path, root: Path) -> None:
         acquired = os.fstat(private_fd)
         if acquired.st_uid != os.geteuid() or acquired.st_mode & 0o077 or os.listdir(private_fd):
             raise PermissionError("working directory is not private")
+        acquired_private = True
         os.fchmod(private_fd, 0o700)
         for entry in entries:
             fd = os.open("archive", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=private_fd)
@@ -72,12 +74,14 @@ def publish(staging: Path, root: Path) -> None:
             finally:
                 os.unlink("archive", dir_fd=private_fd)
     finally:
-        # rmdir only removes an empty directory, and only while the name is ours.
-        with contextlib.suppress(OSError):
-            current = os.lstat(private)
-            acquired = os.fstat(private_fd)
-            if (current.st_dev, current.st_ino) == (acquired.st_dev, acquired.st_ino):
-                os.rmdir(private)
+        # rmdir only removes an empty directory, and only one we acquired while
+        # the name is still ours.
+        if acquired_private:
+            with contextlib.suppress(OSError):
+                current = os.lstat(private)
+                acquired = os.fstat(private_fd)
+                if (current.st_dev, current.st_ino) == (acquired.st_dev, acquired.st_ino):
+                    os.rmdir(private)
         os.close(private_fd)
     for entry in entries:
         entry.unlink()
