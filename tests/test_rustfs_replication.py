@@ -1131,6 +1131,29 @@ def test_probe_binds_the_heartbeat_body_to_the_listed_version(
         assert (state / "parity.marker").exists() == (reason == "probe_error")
 
 
+def test_probe_judges_the_heartbeat_at_the_time_it_was_listed(
+    monitor: types.ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [float(int(datetime.now(UTC).timestamp()))]
+    start = clock[0]
+    monkeypatch.setattr(monitor.time, "time", lambda: clock[0])
+    job = rows()[0]
+    key = (job["heartbeat_bucket"], job["heartbeat_key"])
+    FakeApi.objects = {key: (heartbeat_object(job["bucket"]), datetime.fromtimestamp(start + 75, UTC).isoformat())}
+
+    def slow_list(endpoint: str, method: str, path: str, query: Any) -> None:
+        if "list-type" in query:
+            clock[0] += 30
+
+    # Each listing takes 30 s: the heartbeat is 45 s and then 15 s ahead when
+    # it is seen, within the tolerance, though 75 s ahead of the run's start.
+    FakeApi.fault = slow_list
+    assert monitor.probe(monitor.library(), "http://replica:9020", str(tmp_path), [job]) == 0
+    report = json.loads((tmp_path / job["name"] / "status.json").read_text())
+    assert report["critical_reasons"] == []
+    assert report["lag_seconds"] == 0
+
+
 def test_probe_tolerates_a_short_replication_queue(
     monitor: types.ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

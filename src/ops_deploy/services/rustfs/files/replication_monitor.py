@@ -489,18 +489,20 @@ def probe(iam, local_endpoint, state_root, jobs, run=None):
         }
         try:
             key, heartbeat_bucket = job["heartbeat_key"], job["heartbeat_bucket"]
-            now = time.time()
 
             def listed():
-                """The heartbeat's listing row; a far-future one is judged before anything else."""
+                """The heartbeat's listing row and the replica time it was seen at; a far-future one is judged first."""
                 found = [row for rows in replica.pages(heartbeat_bucket, key) for row in rows if row[0] == key]
                 if not found:
                     raise iam.Refused(f"replica list {heartbeat_bucket}: heartbeat object is absent on the replica")
-                if now - found[0][2].timestamp() < -CLOCK_SKEW_SECONDS:
+                # Sampled once the listing is in, so a slow or retried LIST
+                # does not make the heartbeat look further ahead than it was.
+                seen = time.time()
+                if seen - found[0][2].timestamp() < -CLOCK_SKEW_SECONDS:
                     raise FutureHeartbeat
-                return found[0]
+                return found[0], seen
 
-            heartbeat = listed()
+            heartbeat, now = listed()
             heartbeat_epoch = heartbeat[2].timestamp()
             lag = now - heartbeat_epoch
             with replica.step(f"GET {heartbeat_bucket}"):
@@ -512,7 +514,7 @@ def probe(iam, local_endpoint, state_root, jobs, run=None):
             # The body must belong to the listed version: a heartbeat replaced
             # between LIST and GET would otherwise be judged by its
             # predecessor's timestamp.
-            if listed() != heartbeat:
+            if listed()[0] != heartbeat:
                 raise iam.Refused(f"replica list {heartbeat_bucket}: heartbeat object changed while it was read")
             lag_seconds = max(0, int(lag))
             breach_seconds = marker_age(parity_marker, now)
