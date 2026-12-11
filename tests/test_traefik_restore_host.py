@@ -346,7 +346,7 @@ def test_unsuitable_staging_base_is_preserved(tmp_path: Path, kind: str) -> None
         base.chmod(0o777)
     before = base.lstat()
     for action in ("validate", "apply"):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="staging"):
             HOST.restore(cfg, action)
         assert base.lstat() == before
         assert not Path(cfg["acme_path"]).exists()

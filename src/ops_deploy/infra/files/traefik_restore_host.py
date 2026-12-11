@@ -40,10 +40,12 @@ def paths(request, archive):
     if ".." in staging.parts or str(staging) in {"/", "/tmp", "/etc", "/var", "/var/lib"}:
         raise ValueError("Invalid restore staging path")
     physical = staging.parent.resolve() / staging.name
-    destination = Path(request["acme_path"]).resolve()
-    if request["include_acme"] and archive.resolve() == destination:
-        raise ValueError("Archive and publication must differ")
-    targets = [archive.resolve(), destination, Path(request["acme_dir"] or str(destination.parent)).resolve()]
+    targets = [archive.resolve()]
+    if request["include_acme"]:
+        destination = Path(request["acme_path"]).resolve()
+        if archive.resolve() == destination:
+            raise ValueError("Archive and publication must differ")
+        targets.extend([destination, Path(request["acme_dir"] or str(destination.parent)).resolve()])
     for target in targets:
         if target == physical or target.is_relative_to(physical) or physical.is_relative_to(target):
             raise ValueError("Restore staging overlaps archive/publication")
