@@ -13,6 +13,8 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -268,14 +270,14 @@ def base_state(previous: dict[str, Any]) -> dict[str, Any]:
 
 
 def init_state() -> int:
-    previous = read_previous_state()
-    if STATE_FILE.exists():
-        return 0
-    state = base_state(previous)
-    state["last_status"] = "never_run"
-    state["last_error"] = "apt maintenance has not run yet"
-    state["steps"] = {step["id"]: {"enabled": step["enabled"], "attempted": False} for step in STEPS}
-    atomic_write_json(STATE_FILE, state)
+    with maintenance_lock(blocking=True):
+        if STATE_FILE.exists():
+            return 0
+        state = base_state({})
+        state["last_status"] = "never_run"
+        state["last_error"] = "apt maintenance has not run yet"
+        state["steps"] = {step["id"]: {"enabled": step["enabled"], "attempted": False} for step in STEPS}
+        atomic_write_json(STATE_FILE, state)
     return 0
 
 
@@ -335,39 +337,30 @@ def run_command(argv: list[str], timeout: int | None = None) -> dict[str, Any]:
     return result
 
 
-def acquire_lock() -> Any:
+@contextmanager
+def maintenance_lock(*, blocking: bool = False) -> Iterator[bool]:
     LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
-    handle = LOCK_FILE.open("w", encoding="utf-8")
-    try:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        handle.close()
-        return None
-    handle.write(str(os.getpid()))
-    handle.flush()
-    return handle
+    with LOCK_FILE.open("a", encoding="utf-8") as handle:
+        flags = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+        try:
+            fcntl.flock(handle.fileno(), flags)
+        except BlockingIOError:
+            if blocking:
+                raise
+            yield False
+            return
+        handle.truncate(0)
+        handle.write(str(os.getpid()))
+        handle.flush()
+        yield True
 
 
 def run_maintenance() -> int:
-    previous = read_previous_state()
-    lock_handle = acquire_lock()
-    if lock_handle is None:
-        state = base_state(previous)
-        now = iso_now()
-        now_epoch = epoch_now()
-        state.update(
-            {
-                "generated_at": now,
-                "generated_epoch": now_epoch,
-                "last_skipped_at": now,
-                "last_skipped_epoch": now_epoch,
-                "last_skipped_reason": "another os apt maintenance run is already active",
-            }
-        )
-        atomic_write_json(STATE_FILE, state)
-        return 75
-
-    try:
+    with maintenance_lock() as acquired:
+        if not acquired:
+            print("os-apt-maintenance lock is busy; skipping maintenance", file=sys.stderr)
+            return 75
+        previous = read_previous_state()
         run_started_at = iso_now()
         run_started_epoch = epoch_now()
         state = base_state(previous)
@@ -441,11 +434,6 @@ def run_maintenance() -> int:
 
         atomic_write_json(STATE_FILE, state)
         return exit_code
-    finally:
-        try:
-            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
-        finally:
-            lock_handle.close()
 
 
 def run_refresh() -> int:
@@ -458,23 +446,14 @@ def run_refresh() -> int:
     through the apt index age that software_live already reports, and through
     this unit's own systemd result.
     """
-    lock_handle = acquire_lock()
-    if lock_handle is None:
-        # A maintenance run holds the lock and refreshes the indexes itself as
-        # its first step, so stepping aside is the correct outcome here, not a
-        # failure worth waking anyone for.
-        print(
-            "os-apt-maintenance holds the lock; skipping index refresh",
-            file=sys.stderr,
-        )
-        return 0
-    try:
+    with maintenance_lock() as acquired:
+        if not acquired:
+            print(
+                "os-apt-maintenance holds the lock; skipping index refresh",
+                file=sys.stderr,
+            )
+            return 0
         result = run_command([APT_GET, "update"], timeout=REFRESH_COMMAND_TIMEOUT)
-    finally:
-        try:
-            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
-        finally:
-            lock_handle.close()
 
     if result["status"] == "success":
         print(f"apt-get update succeeded in {result['duration_seconds']}s")

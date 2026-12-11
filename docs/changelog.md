@@ -6,6 +6,10 @@
   `+deb13` kernel images, including cloud kernels, even when the reboot
   marker is absent. Each status snapshot uses one reboot observation.
 
+- A competing APT maintenance start now reports the skip on stderr and exits
+  with 75. The endpoint keeps the lock holder's result. First-deploy state
+  initialization uses the same lock.
+
 - chesslab, fastdeploy and work_app default to CPython 3.15.3 (from 3.14).
   `python_version` takes a release (`3.15.3`) or a minor series. The new
   `helpers.python_runtime.ensure_python` installs a missing release for the
