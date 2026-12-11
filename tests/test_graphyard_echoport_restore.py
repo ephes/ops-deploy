@@ -1,0 +1,118 @@
+"""Graphyard restore recovery through the rendered runner, with local command doubles."""
+
+from __future__ import annotations
+
+import stat
+import subprocess
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from tests.test_echoport_runner_fresh_install import load_runner
+
+
+class Restore:
+    def __init__(self, base: Path) -> None:
+        r = self.runner = load_runner("graphyard-backup")
+        self.work = base / "graphyard-restore-test"
+        self.work.mkdir(mode=0o700)
+        self.active = {r.AGENT_SERVICE, r.WEB_SERVICE}
+        self.fail_stop = False
+        self.fail_influx: set[str] = set()
+        self.writes: list[tuple[str, str]] = []
+        r.create_run_dir = lambda prefix: self.work
+        for name in (
+            "validate_config_paths",
+            "ensure_binaries",
+            "assert_influx_container_running",
+            "download_from_minio",
+            "safe_extract_tarball",
+            "verify_checksum_manifest",
+            "validate_archive",
+            "disk_space_precheck",
+            "validate_graphyard_agent_once",
+            "run_health_check",
+        ):
+            setattr(r, name, Mock())
+        r.calculate_sha256 = lambda path: "sum"
+        r.emit_result = Mock()
+        r.run_cmd = self.command
+        r.create_safety_snapshot = self.snapshot
+        r.run_influx_restore = self.influx
+        r.restore_sqlite_from_stage = lambda stage: self.writes.append(("sqlite", stage.name))
+        r.restore_config_from_stage = lambda stage: self.writes.append(("config", stage.name))
+
+    def command(self, args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+        program, action, *rest = args
+        assert program == "systemctl"
+        unit = rest[-1]
+        if action in {"show", "is-active"}:
+            state = "active" if unit in self.active else "inactive"
+            return subprocess.CompletedProcess(args, 0, state, "")
+        if action == "stop":
+            if self.fail_stop and unit == self.runner.WEB_SERVICE:
+                raise RuntimeError("web stop failed")
+            self.active.discard(unit)
+        else:
+            assert action == "start"
+            self.active.add(unit)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    def snapshot(self, path: Path) -> None:
+        assert not self.active
+        for name in ("influx", "sqlite", "config"):
+            (path / name).write_text(name)
+
+    def influx(self, path: Path, label: str) -> None:
+        assert not self.active
+        self.writes.append(("influx", label))
+        if label in self.fail_influx:
+            raise RuntimeError(f"{label} influx failed")
+
+    def failure(self, failpoint: str = "") -> str:
+        env = {"ECHOPORT_KEY": "key", "ECHOPORT_CHECKSUM": "sum", "GRAPHYARD_RESTORE_FAILPOINT": failpoint}
+        assert self.runner.restore_flow(env) == 1
+        result = self.runner.emit_result.call_args.kwargs
+        assert result["success"] is False
+        assert not self.work.exists()
+        return str(result["error"])
+
+
+@pytest.mark.parametrize("agent_active", [True, False])
+def test_second_stop_failure_restores_original_units(tmp_path: Path, agent_active: bool) -> None:
+    run = Restore(tmp_path)
+    if not agent_active:
+        run.active.remove(run.runner.AGENT_SERVICE)
+    initial = run.active.copy()
+    run.fail_stop = True
+    assert "web stop failed" in run.failure()
+    assert run.active == initial
+    assert not run.writes
+
+
+@pytest.mark.parametrize("influx_raised", [True, False])
+def test_failed_takeover_rolls_back_even_an_unconfirmed_influx_write(tmp_path: Path, influx_raised: bool) -> None:
+    run = Restore(tmp_path)
+    run.active.remove(run.runner.WEB_SERVICE)
+    if influx_raised:
+        run.fail_influx.add("restore")
+    assert "rollback executed" in run.failure("after_restore_influx")
+    assert run.writes == [("influx", "restore"), ("influx", "rollback")]
+    assert run.active == {run.runner.AGENT_SERVICE}
+    assert not list(tmp_path.iterdir())
+
+
+def test_failed_rollback_retains_private_inputs_and_reports_outstanding_work(tmp_path: Path) -> None:
+    run = Restore(tmp_path)
+    run.fail_influx.add("rollback")
+    message = run.failure("after_restore_sqlite")
+    (recovery,) = tmp_path.iterdir()
+    assert str(recovery) in message
+    assert "after_restore_sqlite" in message
+    assert "rollback influx failed" in message
+    assert "unresolved: influx, sqlite;" in message
+    assert stat.S_IMODE(recovery.stat().st_mode) == 0o700
+    assert not recovery.name.startswith(run.runner.RUN_DIR_PREFIXES)
+    assert all((recovery / name).read_text() == name for name in ("influx", "sqlite", "config"))
+    assert not run.active

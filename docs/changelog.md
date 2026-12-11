@@ -34,6 +34,10 @@
   database and writer status and keeps the private snapshot on the encrypted
   work mount for manual recovery (`fastdeploy-backup`, `weeknotes-home-backup`).
 
+- Graphyard Echoport restores recover previously active units after a partial
+  stop and retain the private safety snapshot when rollback is unconfirmed.
+  The failure result reports the recovery path and unresolved components.
+
 - Restore uploads check the whole backup directory for supported, non-hidden
   archives. A name collision stops publication and preserves the existing file.
   Failed publication keeps staging for inspection before retry.
