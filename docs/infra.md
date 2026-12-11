@@ -705,7 +705,8 @@ For Syncoid jobs with conflict pruning enabled, the pre-start helper lists the
 source and target snapshots and their GUIDs for each dataset pair. It removes
 same-name conflicts. Optional target-only pruning starts after the newest
 same-name, same-GUID snapshot, preserving older offsite anchors. A confirmed
-missing target skips pruning on the first run. If enumeration, a GUID read
+missing target skips pruning on the first run. A recursive job also skips a
+target child when ZFS confirms its source child is absent. If enumeration, a GUID read
 or a deletion fails, systemd stops before replication. Check the unit journal,
 resolve the reported ZFS error and retry. Earlier deletions can already have
 completed.

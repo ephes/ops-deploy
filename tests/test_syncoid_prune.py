@@ -8,6 +8,11 @@ import pytest
 
 from ops_deploy.infra.backup.render import ENV
 
+pytestmark = pytest.mark.skipif(
+    subprocess.run(["bash", "-c", "((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404))"]).returncode != 0,
+    reason="the Linux prune helper uses empty arrays under nounset (bash 4.4+)",
+)
+
 ZFS = r"""#!/usr/bin/env bash
 set -eu
 case "$*" in
@@ -26,6 +31,10 @@ case "$*" in
     case "$ds" in
       fast/data|tank/data) exit 0 ;;
       fast/data/child)
+        if [[ "$SCENARIO" == retired ]]; then
+          echo "cannot open '$ds': dataset does not exist" >&2
+          exit 1
+        fi
         printf '%s\n' "$ds@common"$'\t42' "$ds@fork"$'\t123'
         [[ "$SCENARIO" != partial-source ]] || exit 1
         [[ "$SCENARIO" != bad-source ]] || printf '%s\n' "$ds@extra"$'\t-' ;;
@@ -53,6 +62,7 @@ esac
         ("no-anchor", True, True, ["fork"], "No common snapshot"),
         ("missing", True, True, [], "not found"),
         ("unreadable", True, False, [], "permission denied"),
+        ("retired", True, True, [], "Source child fast/data/child no longer exists"),
         ("partial-tree", True, False, [], "Cannot enumerate"),
         ("partial-source", True, False, [], "Cannot list snapshots of fast/data/child"),
         ("partial-target", True, False, [], "Cannot list snapshots of tank/data/child"),

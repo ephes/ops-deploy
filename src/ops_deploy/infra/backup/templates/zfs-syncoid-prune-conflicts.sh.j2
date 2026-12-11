@@ -31,8 +31,14 @@ _process_dataset() {
   local -a target_names=() conflicts=()
 
   for ds in "${src_ds}" "${tgt_ds}"; do
-    rows=$(zfs list -H -p -d 1 -t snapshot -o name,guid -s creation "${ds}") ||
+    if ! rows=$(LC_ALL=C zfs list -H -p -d 1 -t snapshot -o name,guid -s creation "${ds}" 2>&1); then
+      if [[ "${ds}" == "${src_ds}" && "${ds}" != "${source_dataset}" &&
+            "${rows}" == "cannot open '${ds}': dataset does not exist" ]]; then
+        logger -t "${log_tag}" "Source child ${ds} no longer exists; skipping ${tgt_ds}."
+        return
+      fi
       fail "Cannot list snapshots of ${ds}"
+    fi
     [[ -n "${rows}" ]] || continue
 
     while IFS= read -r row; do
