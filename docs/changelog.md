@@ -19,6 +19,10 @@
   breaks), now skips the directory instead of restoring it with
   `rsync --delete`.
 
+- Each Traefik restore extracts into a private directory below `staging_dir`
+  and cleans up its own files. Concurrent ACME publications in the same
+  destination directory report a busy lock and can be retried.
+
 - DDNS compares A and AAAA records by address at the provider, on read-back
   and at each authoritative nameserver. Equivalent IPv6 spellings no longer
   trigger updates or public mismatch alerts.

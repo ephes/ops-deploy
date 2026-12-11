@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import grp
 import json
 import os
@@ -39,16 +40,33 @@ def paths(request, archive):
     if ".." in staging.parts or str(staging) in {"/", "/tmp", "/etc", "/var", "/var/lib"}:
         raise ValueError("Invalid restore staging path")
     physical = staging.parent.resolve() / staging.name
-    targets = [archive.resolve()]
-    if request["include_acme"]:
-        destination = Path(request["acme_path"]).resolve()
-        if archive.resolve() == destination:
-            raise ValueError("Archive and publication must differ")
-        targets.extend([destination, Path(request["acme_dir"] or str(destination.parent)).resolve()])
+    destination = Path(request["acme_path"]).resolve()
+    if request["include_acme"] and archive.resolve() == destination:
+        raise ValueError("Archive and publication must differ")
+    targets = [archive.resolve(), destination, Path(request["acme_dir"] or str(destination.parent)).resolve()]
     for target in targets:
         if target == physical or target.is_relative_to(physical) or physical.is_relative_to(target):
             raise ValueError("Restore staging overlaps archive/publication")
     return staging
+
+
+def staging_base(base, mode, *, create):
+    if mode & 0o022:
+        raise ValueError("Restore staging must not be group- or world-writable")
+    # Check top down so a writable parent cannot substitute the work tree.
+    # A trusted sticky ancestor such as /tmp protects its owned children.
+    for path in [*reversed(base.parents), base]:
+        try:
+            details = path.lstat()
+        except FileNotFoundError:
+            if not create:
+                return
+            path.mkdir(mode=mode if path == base else 0o700, exist_ok=True)
+            details = path.lstat()
+        if not stat.S_ISDIR(details.st_mode) or details.st_uid not in {0, os.geteuid()}:
+            raise ValueError("Restore staging requires an owned real directory")
+        if details.st_mode & 0o022 and (path == base or not details.st_mode & stat.S_ISVTX):
+            raise ValueError("Unsafe writable restore staging directory")
 
 
 def directory(member):
@@ -153,8 +171,18 @@ def publication_policy(request):
 
 
 def publish(source, request):
-    destination, directory, uid, gid, mode = publication_policy(request)
+    destination, directory, *_ = publication_policy(request)
     directory.mkdir(parents=True, exist_ok=True, mode=int(request["acme_dir_mode"], 8))
+    descriptor = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        # The parent inode survives atomic replacement of the destination.
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        publish_locked(source, request, *publication_policy(request))
+    finally:
+        os.close(descriptor)
+
+
+def publish_locked(source, request, destination, directory, uid, gid, mode):
     details = directory.stat()
     if details.st_uid != uid or details.st_gid != gid:
         os.chown(directory, uid, gid)
@@ -186,6 +214,8 @@ def publish(source, request):
 def restore(request, action):
     archive = selected(request)
     staging = paths(request, archive)
+    mode = int(request["staging_mode"], 8)
+    staging_base(staging, mode, create=False)
     descriptor = os.open(archive, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, "rb") as source:
         initial = os.fstat(source.fileno())
@@ -202,15 +232,11 @@ def restore(request, action):
             if action != "apply":
                 raise ValueError("Unknown restore action")
             # All archive/path/type checks precede the first staging mutation.
-            if staging.is_symlink() or staging.is_file():
-                staging.unlink()
-            elif staging.exists():
-                shutil.rmtree(staging)
-            staging.mkdir(parents=True, mode=int(request["staging_mode"], 8))
-            staging.chmod(int(request["staging_mode"], 8))
-            try:
+            staging_base(staging, mode, create=True)
+            with tempfile.TemporaryDirectory(prefix="restore-", dir=staging) as work_dir:
+                work = Path(work_dir)
                 for member, path in entries:
-                    target = staging.joinpath(*path.parts)
+                    target = work.joinpath(*path.parts)
                     if directory(member):
                         target.mkdir(parents=True, exist_ok=True, mode=0o700)
                     else:
@@ -223,9 +249,7 @@ def restore(request, action):
                 if identity(os.fstat(source.fileno())) != identity(initial):
                     raise ValueError("Archive changed before publication")
                 if request["include_acme"]:
-                    publish(staging.joinpath(*acme.parts), request)
-            finally:
-                shutil.rmtree(staging)
+                    publish(work.joinpath(*acme.parts), request)
     return {"staged": True, "acme_published": request["include_acme"]}
 
 

@@ -43,18 +43,18 @@ def request(tmp_path: Path, **values: Any) -> dict[str, Any]:
     return TraefikRestoreConfig(**inputs).model_dump(mode="json")
 
 
-def archive(tmp_path: Path, mode: TarWriteMode = "w:gz", suffix: str = "tar.gz") -> Path:
+def archive(tmp_path: Path, mode: TarWriteMode = "w:gz", suffix: str = "tar.gz", body: bytes = BODY) -> Path:
     root = tmp_path / "archives"
     root.mkdir(exist_ok=True)
     path = root / ("manual-fixture." + suffix)
     if suffix == "zip":
         with zipfile.ZipFile(path, "w") as handle:
-            handle.writestr("manual-fixture/acme/acme.json", BODY)
+            handle.writestr("manual-fixture/acme/acme.json", body)
             handle.writestr("manual-fixture/dynamic/unowned-route.yml", b"synthetic route\n")
     else:
         with tarfile.open(path, mode) as handle:
             for name, content in [
-                ("manual-fixture/acme/acme.json", BODY),
+                ("manual-fixture/acme/acme.json", body),
                 ("manual-fixture/dynamic/unowned-route.yml", b"synthetic route\n"),
             ]:
                 member = tarfile.TarInfo(name)
@@ -103,14 +103,14 @@ def test_apply_is_acme_only_and_repeat_keeps_published_inode_and_metadata(tmp_pa
     HOST.restore(cfg, "apply")
     assert (identity(destination), identity(live), identity(route)) == before
     assert identity(route) == original_route
-    assert not Path(cfg["staging_dir"]).exists()
+    assert list(Path(cfg["staging_dir"]).iterdir()) == []
 
 
 def test_default_disabled_acme_stages_then_cleans_without_looking_up_unused_owner(tmp_path: Path) -> None:
     archive(tmp_path)
     cfg = request(tmp_path, include_acme=False, acme_owner="unused-missing-user")
     assert HOST.restore(cfg, "apply") == {"staged": True, "acme_published": False}
-    assert not Path(cfg["staging_dir"]).exists()
+    assert list(Path(cfg["staging_dir"]).iterdir()) == []
     assert not Path(cfg["acme_path"]).exists()
 
 
@@ -265,4 +265,88 @@ def test_spaced_archive_staging_and_acme_paths_use_literal_filesystem_names(tmp_
     assert destination.read_bytes() == BODY
     HOST.restore(cfg, "apply")
     assert identity(destination) == before
-    assert not Path(cfg["staging_dir"]).exists()
+    assert list(Path(cfg["staging_dir"]).iterdir()) == []
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_overlapping_extractions_preserve_each_others_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupt: bool
+) -> None:
+    first = archive(tmp_path)
+    second = archive(tmp_path, suffix="zip", body=b"second archive")
+    cfg = request(tmp_path, archive=str(first))
+    base = Path(cfg["staging_dir"])
+    base.mkdir()
+    marker = base / "keep"
+    marker.touch()
+    publish = HOST.publish
+
+    def nested_publish(source: Path, config: dict[str, Any]) -> None:
+        work = source.parents[2]
+        assert work.parent == base
+        assert stat.S_IMODE(work.stat().st_mode) == 0o700
+        if config["archive"] == str(second):
+            assert source.read_bytes() == b"second archive"
+            if interrupt:
+                raise InterruptedError
+        else:
+            second_config = {**cfg, "archive": str(second)}
+            if interrupt:
+                with pytest.raises(InterruptedError):
+                    HOST.restore(second_config, "apply")
+            else:
+                HOST.restore(second_config, "apply")
+                assert Path(cfg["acme_path"]).read_bytes() == b"second archive"
+            assert set(base.iterdir()) == {work, marker}
+            assert source.read_bytes() == BODY
+        publish(source, config)
+
+    monkeypatch.setattr(HOST, "publish", nested_publish)
+    HOST.restore(cfg, "apply")
+    assert Path(cfg["acme_path"]).read_bytes() == BODY
+    assert list(base.iterdir()) == [marker]
+
+
+def test_busy_publication_refuses_before_changing_live_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = archive(tmp_path)
+    second = archive(tmp_path, suffix="zip", body=b"second archive")
+    cfg = request(tmp_path, archive=str(first))
+    rival = {**cfg, "archive": str(second), "staging_dir": str(tmp_path / "other-stage")}
+    destination = Path(cfg["acme_path"])
+    destination.parent.mkdir()
+    destination.write_bytes(b"previous")
+    replace = os.replace
+
+    def while_locked(temporary: str, target: Path) -> None:
+        with pytest.raises(BlockingIOError):
+            HOST.restore(rival, "apply")
+        assert destination.read_bytes() == b"previous"
+        assert not list(Path(rival["staging_dir"]).iterdir())
+        replace(temporary, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(HOST.os, "replace", while_locked)
+        HOST.restore(cfg, "apply")
+    assert destination.read_bytes() == BODY
+    HOST.restore(rival, "apply")
+    assert destination.read_bytes() == b"second archive"
+
+
+@pytest.mark.parametrize("kind", ["file", "link", "writable"])
+def test_unsuitable_staging_base_is_preserved(tmp_path: Path, kind: str) -> None:
+    archive(tmp_path)
+    cfg = request(tmp_path)
+    base = Path(cfg["staging_dir"])
+    if kind == "file":
+        base.touch()
+    elif kind == "link":
+        base.symlink_to(tmp_path)
+    else:
+        base.mkdir()
+        base.chmod(0o777)
+    before = base.lstat()
+    for action in ("validate", "apply"):
+        with pytest.raises(ValueError):
+            HOST.restore(cfg, action)
+        assert base.lstat() == before
+        assert not Path(cfg["acme_path"]).exists()
