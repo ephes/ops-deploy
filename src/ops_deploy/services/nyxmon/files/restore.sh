@@ -131,7 +131,7 @@ lock=${NYXMON_RESTORE_LOCK:-/run/nyxmon-restore.lock}
 chmod 0600 "$lock"
 exec 9>>"$lock"
 if ! flock -n 9; then
-    echo "Another Nyxmon restore is running on $HOST_NAME; nothing was changed." >&2
+    echo "Could not acquire the Nyxmon backup/restore lock: $lock" >&2
     exit 1
 fi
 # An installed digest timer can launch a oneshot writer. Stop the timer

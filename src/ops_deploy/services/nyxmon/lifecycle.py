@@ -196,7 +196,6 @@ def deploy_nyxmon_backup(cfg: NyxmonBackupConfig) -> None:
                     **SQLITE_BACKUP_SETTINGS,
                     "DELETE": flag(cfg.use_delete),
                     "STOP_ORDER": STOP_ORDER,
-                    "START_ORDER": START_ORDER,
                     "DIRS": (
                         f"1:{site}/media:media",
                         f"{flag(cfg.include_static)}:{site}/staticfiles:static",
