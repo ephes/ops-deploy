@@ -39,12 +39,13 @@ snap_re='^[A-Za-z0-9_.: -]+$'
 
 # Only an exact missing-dataset diagnostic permits skipping a pair.
 _dataset_exists() {
-  local ds="$1" probe
-  if probe=$(LC_ALL=C _zfs_read list -H -o name "${ds}"); then
+  local ds="$1" probe status=0
+  probe=$(LC_ALL=C zfs list -H -o name "${ds}" 2>"${zfs_err}") || status=$?
+  if (( status == 0 )) && [[ ! -s "${zfs_err}" ]]; then
     [[ "${probe}" == "${ds}" ]] || fail "Unexpected dataset inventory for ${ds}"
     return 0
   fi
-  if [[ -z "${probe}" && "$(<"${zfs_err}")" == "cannot open '${ds}': dataset does not exist" ]]; then
+  if (( status != 0 )) && [[ -z "${probe}" && "$(<"${zfs_err}")" == "cannot open '${ds}': dataset does not exist" ]]; then
     logger -t "${log_tag}" "Dataset ${ds} not found; skipping."
     return 1
   fi
