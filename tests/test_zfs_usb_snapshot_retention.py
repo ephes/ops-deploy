@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+from typing import Any
 
 import pytest
 
@@ -173,3 +174,123 @@ def test_prune_skips_a_target_that_does_not_exist_yet(monkeypatch: pytest.Monkey
     monkeypatch.setattr(retention, "list_snapshots", fail_list)
 
     assert retention.prune(source="source", target="target", keep_days=60, prefixes=("autosnap_",), now_epoch=10) == []
+
+
+Inventory = tuple[dict[tuple[str, str], tuple[int, str, str]], list[str]]
+
+
+@pytest.fixture
+def zfs_inventory(monkeypatch: pytest.MonkeyPatch) -> Inventory:
+    replies = {
+        ("vault/data", "name"): (0, "vault/data\n", ""),
+        ("vault", "name"): (0, "vault\n", ""),
+        ("tank/data", "snapshot"): (0, "tank/data@common\t20\t7\n", ""),
+        ("tank/data", "bookmark"): (0, "tank/data#held\t30\t8\ntank/data/child#other\t5\t9\n", ""),
+        ("vault/data", "snapshot"): (
+            0,
+            "vault/data@autosnap_old\t10\t9\nvault/data@common\t20\t7\nvault/data@autosnap_anchor\t30\t8\n",
+            "",
+        ),
+    }
+    destroyed: list[str] = []
+
+    def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[Any]:
+        if argv[1] == "destroy":
+            destroyed.append(argv[-1])
+            return subprocess.CompletedProcess(argv, 0)
+        query = argv[argv.index("-t") + 1] if "-t" in argv else "name"
+        code, stdout, stderr = replies[argv[-1], query]
+        if code and kwargs.get("check"):
+            raise subprocess.CalledProcessError(code, argv, stdout, stderr)
+        if kwargs.get("text"):  # universal newlines, as a real pipe in text mode
+            stdout, stderr = (v.replace("\r\n", "\n").replace("\r", "\n") for v in (stdout, stderr))
+            return subprocess.CompletedProcess(argv, code, stdout, stderr)
+        return subprocess.CompletedProcess(argv, code, stdout.encode(), stderr.encode())
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return replies, destroyed
+
+
+def rotate(dry_run: bool) -> list[str]:
+    return [
+        snapshot.name
+        for snapshot in retention.prune(
+            source="tank/data",
+            target="vault/data",
+            keep_days=1,
+            prefixes=("autosnap_",),
+            now_epoch=200_000,
+            dry_run=dry_run,
+        )
+    ]
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize(
+    ("dataset", "kind", "line"),
+    [
+        ("tank/data", "bookmark", "tank/data#held\tunreadable\t8"),
+        ("tank/data", "bookmark", "tank/data#held\t30\t-"),
+        ("tank/data", "bookmark", "tank/data#held\t30\t8\textra"),
+        ("tank/data", "snapshot", "tank/data@broken\t20"),
+        ("vault/data", "snapshot", "vault/data@\t30\t8"),
+        ("vault/data", "snapshot", "other@foreign\t30\t8"),
+        ("vault/data", "snapshot", "vault/data@autosnap_a%autosnap_z\t10\t5"),  # a zfs destroy range
+        ("tank/data", "bookmark", "tank/data/held\t30\t8"),  # no separator: not a child entry
+        ("tank/data", "bookmark", f"tank/data#held\t{2**64}\t8"),
+        ("vault/data", "snapshot", "vault/data@autosnap_anchor\t30\t6"),  # the protected name again
+    ],
+)
+def test_incomplete_inventory_stops_rotation(
+    zfs_inventory: Inventory,
+    dataset: str,
+    kind: str,
+    line: str,
+    dry_run: bool,
+) -> None:
+    replies, destroyed = zfs_inventory
+    valid = "" if kind == "bookmark" else replies[dataset, kind][1]
+    replies[dataset, kind] = (0, valid + line + "\n", "")
+    with pytest.raises(RuntimeError, match=rf"{kind}.*{dataset}"):
+        rotate(dry_run)
+    assert destroyed == []
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("error", ["permission denied", "pool I/O error", "missing pool", "first seed"])
+def test_target_probe(zfs_inventory: Inventory, error: str, dry_run: bool) -> None:
+    replies, destroyed = zfs_inventory
+    reason = "dataset does not exist" if error in {"missing pool", "first seed"} else error
+    replies["vault/data", "name"] = (1, "", f"cannot open 'vault/data': {reason}\n")
+    replies["vault", "name"] = (1, "", "pool unavailable") if error == "missing pool" else (0, "vault\n", "")
+    if error == "first seed":
+        assert rotate(dry_run) == []
+    else:
+        with pytest.raises(RuntimeError, match="vault/data"):
+            rotate(dry_run)
+    assert destroyed == []
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_readable_rotation_preserves_bookmark_target(zfs_inventory: Inventory, dry_run: bool) -> None:
+    assert rotate(dry_run) == ["autosnap_old"]
+    assert zfs_inventory[1] == ([] if dry_run else ["vault/data@autosnap_old"])
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_truncated_inventory_stops_rotation(zfs_inventory: Inventory, dry_run: bool) -> None:
+    replies, destroyed = zfs_inventory
+    # Cut inside the last GUID: "8" would still parse, as another bookmark's GUID.
+    replies["tank/data", "bookmark"] = (0, "tank/data#held\t30\t8", "")
+    with pytest.raises(RuntimeError, match="bookmark inventory for tank/data is truncated"):
+        rotate(dry_run)
+    assert destroyed == []
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_carriage_return_does_not_end_an_inventory_line(zfs_inventory: Inventory, dry_run: bool) -> None:
+    replies, destroyed = zfs_inventory
+    replies["tank/data", "bookmark"] = (0, "tank/data#held\t30\t8\r", "")
+    with pytest.raises(RuntimeError, match="bookmark inventory for tank/data"):
+        rotate(dry_run)
+    assert destroyed == []

@@ -8,6 +8,8 @@ incremental anchors (for example of a rotated drive) and are never pruned.
 from __future__ import annotations
 
 import argparse
+import os
+import re
 from dataclasses import dataclass
 import subprocess
 import time
@@ -21,19 +23,33 @@ class Snapshot:
     guid: str
 
 
-def _snapshot_name(dataset: str, full_name: str, separator: str = "@") -> str | None:
-    prefix = f"{dataset}{separator}"
-    return full_name[len(prefix) :] if full_name.startswith(prefix) else None
-
-
-def dataset_exists(dataset: str) -> bool:
-    result = subprocess.run(
+def _dataset_probe(dataset: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
         ["zfs", "list", "-H", "-o", "name", dataset],
         check=False,
         capture_output=True,
         text=True,
+        errors="backslashreplace",
+        env={**os.environ, "LC_ALL": "C"},
     )
-    return result.returncode == 0
+
+
+def dataset_exists(dataset: str) -> bool:
+    result = _dataset_probe(dataset)
+    if result.returncode == 0 and result.stdout.splitlines() == [dataset] and not result.stderr:
+        return True
+    pool = dataset.partition("/")[0]
+    if (
+        pool != dataset
+        and result.returncode == 1
+        and not result.stdout
+        and result.stderr.rstrip("\n") == f"cannot open '{dataset}': dataset does not exist"
+    ):
+        pool_result = _dataset_probe(pool)
+        if pool_result.returncode == 0 and pool_result.stdout.splitlines() == [pool] and not pool_result.stderr:
+            return False
+        raise RuntimeError(f"target lookup for {dataset}: cannot confirm pool {pool}: {pool_result.stderr.strip()}")
+    raise RuntimeError(f"target lookup for {dataset} failed: {result.stderr.strip() or 'unexpected zfs list output'}")
 
 
 def list_snapshots(dataset: str, kind: str = "snapshot") -> list[Snapshot]:
@@ -54,21 +70,44 @@ def list_snapshots(dataset: str, kind: str = "snapshot") -> list[Snapshot]:
             "1",
             dataset,
         ],
-        check=True,
+        check=False,
         capture_output=True,
-        text=True,
     )
+    # Bytes, not text mode: universal newlines would turn a stray "\r" into a
+    # line end before the checks below.
+    stdout = result.stdout.decode("utf-8", "backslashreplace")
+    stderr = result.stderr.decode("utf-8", "backslashreplace")
+    query = f"{kind} inventory for {dataset}"
+    if result.returncode or stderr:
+        raise RuntimeError(f"{query} failed (exit {result.returncode}): {stderr.strip()}")
+    if stdout and not stdout.endswith("\n"):
+        raise RuntimeError(f"{query} is truncated: its last line has no newline")
     snapshots: list[Snapshot] = []
-    for line in result.stdout.splitlines():
-        try:
-            full_name, creation_raw, guid = line.split("\t", 2)
-            name = _snapshot_name(dataset, full_name, separator)
-            if name is not None:
-                snapshots.append(
-                    Snapshot(name=name, creation_epoch=int(creation_raw), guid=guid)
-                )
-        except (TypeError, ValueError):
-            continue
+    names: set[str] = set()
+    for number, line in enumerate(stdout.split("\n")[:-1], 1):
+        fields = line.split("\t")
+        full_name = fields[0]
+        owner, marker, name = full_name.partition(separator)
+        if marker and owner.startswith(f"{dataset}/"):
+            continue  # an entry of a child dataset
+        # No "%": zfs destroy reads it as a snapshot range.
+        if (
+            owner != dataset
+            or not marker
+            or len(full_name) >= 256
+            or name in {".", ".."}
+            or not re.fullmatch(r"[a-zA-Z0-9_.: -]+", name)
+            or len(fields) != 3
+            or not re.fullmatch(r"[0-9]{1,20}", fields[1])
+            or not int(fields[1]) < 2**64
+            or not re.fullmatch(r"[0-9]{1,20}", fields[2])
+            or not 0 < int(fields[2]) < 2**64
+        ):
+            raise RuntimeError(f"invalid {query} at line {number}")
+        if name in names:  # zfs destroy goes by name: a second row would make the GUID ambiguous
+            raise RuntimeError(f"duplicate name in {query} at line {number}")
+        names.add(name)
+        snapshots.append(Snapshot(name=name, creation_epoch=int(fields[1]), guid=str(int(fields[2]))))
     return snapshots
 
 
