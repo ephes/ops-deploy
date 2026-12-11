@@ -63,6 +63,11 @@ def _gnu_realpath() -> str | None:
 
 REALPATH = _gnu_realpath()
 needs_gnu = pytest.mark.skipif(REALPATH is None, reason="needs GNU realpath (-e/-m), as on the Linux targets")
+_BASH = shutil.which("bash")
+needs_bash4 = pytest.mark.skipif(
+    _BASH is None or subprocess.run([_BASH, "-c", "((BASH_VERSINFO[0] >= 4))"], check=False).returncode != 0,
+    reason="common.sh needs bash 4 (associative arrays), as on the Linux targets",
+)
 
 
 def shell_env(tmp_path: Path, *, mounted: bool) -> dict[str, str]:
@@ -243,6 +248,7 @@ def remaining(root: Path) -> set[str]:
     return {p.name for p in root.iterdir()} - {".ops-deploy-snapshots"}
 
 
+@needs_bash4
 @pytest.mark.parametrize(
     ("tool", "partial_output"),
     [
