@@ -13,8 +13,8 @@ dry_run path validates without staging or publication. It never publishes archiv
 ``required_mount`` keeps the backup root (and the restore's staging
 directory) on an external disk and ``retain_count``/``retain_days`` limit the
 snapshots a backup keeps (:mod:`ops_deploy.services._lifecycle.local_backup`).
-The restore's staging directory is removed whether the restore succeeds or
-fails.
+The restore removes its private child directory on success or failure and
+preserves the staging base.
 """
 
 from __future__ import annotations

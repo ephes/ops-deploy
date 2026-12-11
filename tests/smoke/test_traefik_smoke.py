@@ -141,7 +141,7 @@ def test_traefik_lifecycle(smoke_host: SmokeHost, provisioned_traefik: None) -> 
     deploy(smoke_host, "traefik restore", deploy_traefik_restore, TraefikRestoreConfig(root=BACKUPS, include_acme=True))
     assert smoke_host.out("cat /etc/traefik/acme/acme.json") == '{"smoke": true}'
     assert smoke_host.out("stat -c '%U %a' /etc/traefik/acme/acme.json") == "root 600"
-    assert smoke_host.out("test -e /tmp/traefik-restore && echo left || echo gone") == "gone"
+    assert smoke_host.out("find /tmp/traefik-restore -mindepth 1 -maxdepth 1 -print -quit") == ""
 
     # Removal keeps routes and certificates; a second removal changes nothing.
     smoke_host.run("echo 'http: {}' > /etc/traefik/dynamic/smoke-route.yml")

@@ -939,9 +939,11 @@ absolute path), `root` (`/opt/backups/traefik`), `staging_dir`
 `acme_path`, optional `acme_dir`, `include_acme` (`False`), `acme_owner` and
 `acme_group` (`root`), `acme_dir_mode` (`0700`), `acme_mode` (`0600`), `dry_run`
 (`False`), `transaction_required` and optional `required_mount` (`None`).
-The ordinary restore retains its original temporary staging policy. A caller
-that explicitly supplies `required_mount` must put staging below that mount;
-this is separate from the backup route's external-mount policy.
+Apply creates `staging_dir` with `staging_mode` if needed and preserves an
+existing base and its contents. Use a real directory owned by root or the
+restore user. The base must disallow group and other writes. Its ancestors
+must have trusted ownership and may be writable by others only with the
+sticky bit (as on `/tmp`). With `required_mount`, put the base below that mount.
 
 `latest` selects the newest regular file with the configured extension. The
 reader supports the original archive producer's `tar`, `gz`, `bz2`, `xz` and
@@ -952,8 +954,13 @@ parent traversal, duplicates and damaged archives refuse before writes.
 normal restore creates and removes temporary staging even when `include_acme`
 is false, so it is managed work. With `include_acme`, only the payload's
 `acme/<acme_path basename>` is published using the declared ownership/modes.
-Already-equal ACME bytes/metadata are retained. Staging is removed after an
-extraction/publication attempt, including failure; Traefik is not restarted.
+Each apply extracts in a fresh mode-0700 child. It removes that child on
+success or exception. A killed process may leave a private child behind;
+later runs leave it alone. Remove it manually after confirming the run ended.
+A publisher takes a nonblocking exclusive lock on the destination's parent
+directory. If another publisher holds it, retry the failed restore after it
+finishes. Publication replaces changed bytes atomically and preserves an
+already-equal file and its metadata. Traefik keeps running.
 No dynamic route or general configuration restore is implied.
 
 Both the Boolean transaction setting and the existence of

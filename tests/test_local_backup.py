@@ -636,7 +636,7 @@ def test_a_failed_mount_check_stops_the_traefik_restore() -> None:
 
 
 @pytest.mark.parametrize("payload", [True, False])
-def test_traefik_restore_removes_the_staging_directory_on_success_and_failure(tmp_path: Path, payload: bool) -> None:
+def test_traefik_restore_preserves_the_staging_base_on_success_and_failure(tmp_path: Path, payload: bool) -> None:
     content = tmp_path / "content"
     (content / f"manual-{STAMP}").mkdir(parents=True)
     archive = tmp_path / f"manual-{STAMP}.tar.gz"
@@ -647,6 +647,9 @@ def test_traefik_restore_removes_the_staging_directory_on_success_and_failure(tm
             (content / "loose").write_text("x\n")
             tar.add(content / "loose", arcname="loose")
     staging = tmp_path / "staging"
+    staging.mkdir()
+    marker = staging / "keep"
+    marker.touch()
     cfg = TraefikRestoreConfig(archive=str(archive), staging_dir=str(staging))
     from tests.test_infra_traefik_lifecycle import restore
 
@@ -657,7 +660,7 @@ def test_traefik_restore_removes_the_staging_directory_on_success_and_failure(tm
     result = subprocess.run(["sh", "-c", command], input=run.stdin[-1][1], capture_output=True, text=True)
 
     assert (result.returncode == 0) is payload, result.stderr
-    assert not staging.exists()
+    assert list(staging.iterdir()) == [marker]
 
 
 @needs_gnu

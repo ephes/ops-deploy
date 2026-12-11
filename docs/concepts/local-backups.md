@@ -92,10 +92,11 @@ passfile directory below `temp_dir` instead of `/tmp`.
 Each restore removes its work directory whether it succeeds or fails:
 nyxmon and FastDeploy run as one bash script with an `EXIT` trap (nyxmon
 checks the mount before it sets the trap, so a rejected path is never
-removed), the
-Traefik restore's shell command traps `EXIT`, and the work_app restore
+removed), and the work_app restore
 removes the staging directory as soon as the last file has been taken from
 it, and on a failure of any step before that (with `cleanup`, the default).
+Traefik extracts in a private child of `staging_dir`, removes its child on
+success or exception, and preserves the base and any interrupted runs.
 The homelab restore is one bash script with an `EXIT` trap set after the
 mount check (with `cleanup`, the default); so is the Vaultwarden restore,
 which creates its staging directory fresh. The SnappyMail restore stages in a
@@ -132,6 +133,6 @@ not mounted, missing mount point, a link out of the mount) and retention
 kept, a record name with a newline ignored, the current snapshot kept, a
 taken name refused) run in bash with a `findmnt` stub; nyxmon's and
 FastDeploy's backups write nothing without the mount; the Traefik restore
-and the work_app restore steps remove the staging directory on success and
-on failure; and what each deploy runs, in order, with and without the
+preserves the staging base and the work_app restore removes its staging
+directory on success and on failure; and what each deploy runs, in order, with and without the
 settings.
