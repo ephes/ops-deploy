@@ -453,7 +453,7 @@ def download_from_minio(bucket: str, key: str, dest_path: Path) -> None:
 # The MongoDB password never reaches argv (visible in ps) or the environment:
 # mongodump/mongorestore read it from a private --config file, mongosh gets
 # it in its script on stdin. Both live in a 0700 directory below WORK_DIR
-# (prefix unifi_backup_, so a directory left by a killed run is pruned with
+# (prefix locked-unifi_backup_, so a directory left by a killed run is pruned with
 # the run dirs) that is removed after every call.
 MONGO_AUTH_PREFIX = "unifi_backup_mongo_auth_"
 MONGO_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -477,7 +477,7 @@ def redact(text: str, creds: Dict[str, str]) -> str:
 
 def mongo_tool(creds: Dict[str, str], binary: str, args: list[str], script: Optional[str] = None) -> subprocess.CompletedProcess:
     """``binary`` with the credentials from a private directory; ``script`` goes to mongosh on stdin."""
-    auth_dir = Path(tempfile.mkdtemp(prefix=MONGO_AUTH_PREFIX, dir=WORK_DIR))
+    auth_dir, auth_fd = _new_locked_work_dir(MONGO_AUTH_PREFIX)
     try:
         home = auth_dir / "home"
         settings = home / ".mongodb" / "mongosh"
@@ -505,7 +505,10 @@ def mongo_tool(creds: Dict[str, str], binary: str, args: list[str], script: Opti
             argv = [binary, "--quiet", "--norc", *common, *args, "--file", "/dev/stdin"]
             result = subprocess.run(argv, input=script, capture_output=True, text=True, env=env)
     finally:
-        shutil.rmtree(auth_dir, ignore_errors=True)
+        try:
+            shutil.rmtree(auth_dir, ignore_errors=True)
+        finally:
+            os.close(auth_fd)
     if result.returncode != 0:
         raise subprocess.CalledProcessError(
             result.returncode, argv, redact(result.stdout or "", creds), redact(result.stderr or "", creds)

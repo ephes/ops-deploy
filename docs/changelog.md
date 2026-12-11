@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Echoport runners using the external work mount now protect active backup,
+  restore and UniFi credential directories from retention cleanup with a
+  process-held lock. Re-register these runners after updating the pin.
+  Legacy directories need manual cleanup once older jobs have finished.
+
 - Homelab and Nyxmon restores now reject overlapping directory copies, including
   symlink aliases. Both dry runs and live restores name the conflicting archive
   directories before stopping services or copying live data.

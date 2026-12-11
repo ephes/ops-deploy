@@ -53,6 +53,11 @@ CREDS: dict[str, Any] = {
 FRESH = "nothing to snapshot (fresh install)"
 
 
+def prunable(runner: Any) -> tuple[str, ...]:
+    """The run dir prefixes prune_stale_run_dirs removes (the lock-aware generation)."""
+    return tuple(runner._LOCKED_PREFIX + prefix for prefix in runner.RUN_DIR_PREFIXES)
+
+
 def load_runner(name: str) -> Any:
     """The rendered runner as a module (``Any``: its names come from the template)."""
 
@@ -87,7 +92,8 @@ class Restore:
 
         runner._emit = self.events.append
         runner.run_cmd = run_cmd
-        runner.create_run_dir = lambda prefix: Path(tempfile.mkdtemp(prefix=prefix, dir=work))
+        # The real run dir name; prune_stale_run_dirs only matches this generation.
+        runner.create_run_dir = lambda prefix: Path(tempfile.mkdtemp(prefix=runner._LOCKED_PREFIX + prefix, dir=work))
         runner.validate_config_paths = lambda: None
         runner.ensure_binaries = lambda: None
         runner.download_from_minio = lambda bucket, key, dest: dest.write_bytes(b"archive")
@@ -246,7 +252,7 @@ def test_unifi_partial_data_sync_reports_recovery(unifi: Unifi, tmp_path: Path, 
     if rollback_fails:
         (saved,) = work.iterdir()
         assert saved.stat().st_mode & 0o777 == 0o700
-        assert not saved.name.startswith(unifi.runner.RUN_DIR_PREFIXES)
+        assert not saved.name.startswith(prunable(unifi.runner))
         assert f"safety dump at {saved / 'unifi'}" in message
         assert "MongoDB rollback failed: rollback interrupted" in message
         assert (saved / "unifi/devices.bson").read_bytes() == b"before restore"
@@ -259,7 +265,7 @@ def test_unifi_interrupted_dump_uses_prunable_scratch(unifi: Unifi) -> None:
     unifi.count = 1
 
     def interrupt(creds: dict[str, Any], out: Path) -> None:
-        assert out.parent.name.startswith(unifi.runner.RUN_DIR_PREFIXES)
+        assert out.parent.name.startswith(prunable(unifi.runner))
         assert out.name == "safety_db"
         raise KeyboardInterrupt
 
@@ -686,7 +692,7 @@ def test_minecraft_failed_rollback_retains_only_the_private_originals(minecraft:
     assert minecraft.run() == 1
     work = minecraft.server.parent / "work"
     (snapshot,) = work.iterdir()
-    assert not snapshot.name.startswith(minecraft.runner.RUN_DIR_PREFIXES)
+    assert not snapshot.name.startswith(prunable(minecraft.runner))
     assert snapshot.stat().st_mode & 0o777 == 0o700
     assert (snapshot / "config/server.properties").read_text() == "level-name=world\n"
     assert (snapshot / "world/mods/live.jar").read_text() == "live"
