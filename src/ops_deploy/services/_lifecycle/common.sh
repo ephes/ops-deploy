@@ -178,14 +178,20 @@ prune_snapshots() {
     local root=$1 keep=$2 cutoff=$3 current=$4 records="$1/$SNAPSHOT_RECORDS" name prefix stamp path
     local -A seen=()
     [ -d "$records" ] || return 0
-    local names=()
-    # find, not a glob: a prefix may start with a dot. NUL-separated, so a
-    # record whose name holds a newline cannot pass for another snapshot.
-    while IFS= read -r -d '' path; do
-        name=${path##*/}
-        if [[ $name =~ ^[A-Za-z0-9._-]+-[0-9]{8}T[0-9]{6}$ ]]; then names+=("${name##*-} $name"); fi
-    done < <(find "$records" -mindepth 1 -maxdepth 1 -type f -print0)
-    [ "${#names[@]}" -gt 0 ] || return 0
+    local sorted
+    # Buffer only validated names. A failed producer can emit usable-looking
+    # rows before it exits; none may reach the deletion loop on failure.
+    sorted=$(
+        set -o pipefail
+        find "$records" -mindepth 1 -maxdepth 1 -type f -print0 |
+            while IFS= read -r -d '' path; do
+                name=${path##*/}
+                if [[ $name =~ ^[A-Za-z0-9._-]+-[0-9]{8}T[0-9]{6}$ ]]; then
+                    printf '%s %s\n' "${name##*-}" "$name"
+                fi
+            done | LC_ALL=C sort -r
+    ) || { echo "Failed to list or sort snapshot records in $records; skipping pruning" >&2; return 1; }
+    [ -n "$sorted" ] || return 0
     while IFS=' ' read -r stamp name; do
         prefix=${name%-*}
         seen[$prefix]=$((${seen[$prefix]:-0} + 1))
@@ -196,7 +202,7 @@ prune_snapshots() {
             rm -rf -- "${root:?}/$name" "$root/$name.tar.gz" "$root/$name.tar.zst"
             rm -f -- "$records/$name"
         fi
-    done < <(printf '%s\n' "${names[@]}" | LC_ALL=C sort -r)
+    done <<< "$sorted"
 }
 
 # The pgpass(5) line for password $1, "\" and ":" escaped. The backslash comes

@@ -63,6 +63,10 @@ Ansible, by hand, or before retention was set) are never removed, nor is
 anything else in the root. `0` turns a limit off; both `0` (the default)
 records and prunes nothing.
 
+If listing or sorting the records fails, the backup reports a retention
+error and leaves all snapshots and records in place. The next backup with
+retention enabled reevaluates them.
+
 The SnappyMail and Mastodon backups do not use these records (nor
 `required_mount`). Mastodon's `retain` (the role's, `7`) keeps the newest N
 archives and payload directories by mtime, of its prefix or, with

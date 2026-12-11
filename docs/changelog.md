@@ -43,6 +43,9 @@
   timestamp, a staging base whose path other users could replace, and a
   group- or other-writable `staging_mode`.
 
+- Local snapshot retention now reports a backup failure and preserves every
+  snapshot if listing or sorting the retention records fails.
+
 - qBittorrent preferences retain their configured scalar types, including
   integer 0 and 1. Probe and apply now flag unexpected types. Only
   `save_path` and `temp_path` tolerate trailing slashes.

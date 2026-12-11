@@ -243,6 +243,46 @@ def remaining(root: Path) -> set[str]:
     return {p.name for p in root.iterdir()} - {".ops-deploy-snapshots"}
 
 
+@pytest.mark.parametrize(
+    ("tool", "partial_output"),
+    [
+        ("find", ""),
+        ("find", 'printf "%s\\0" "$1/manual-20261001T120000"'),
+        ("sort", "cat"),
+    ],
+    ids=["find-empty", "find-partial", "sort-partial"],
+)
+def test_retention_retries_after_inventory_failure(tmp_path: Path, tool: str, partial_output: str) -> None:
+    root = tmp_path / "backups"
+    old = "manual-20261001T120000"
+    current = f"manual-{STAMP}"
+    other = f"nightly-{STAMP}"
+    for name in (old, "nightly-20261001T120000", other):
+        snapshot(root, name)
+    snapshot(root, current, recorded=False)
+    env = shell_env(tmp_path, mounted=True)
+    failing_tool = tmp_path / "bin" / tool
+    stub_files.install(failing_tool, f"#!/bin/sh\n{partial_output}\nexit 7\n")
+    # The partial find output alone qualifies for deletion under the age limit.
+    command = retention(SnapshotRetention(retain_count=1, retain_days=7), str(root), current, STAMP)
+    before = remaining(root)
+
+    failed = run_bash(command, env)
+
+    assert failed.returncode != 0
+    assert "Failed to list or sort snapshot records" in failed.stderr
+    assert remaining(root) == before
+    records = root / ".ops-deploy-snapshots"
+    assert {p.name for p in records.iterdir()} == {old, "nightly-20261001T120000", current, other}
+
+    failing_tool.unlink()
+    retried = run_bash(command, env)
+
+    assert retried.returncode == 0, retried.stderr
+    assert remaining(root) == {current, other, f"{current}.tar.gz", f"{other}.tar.gz"}
+    assert {p.name for p in records.iterdir()} == {current, other}
+
+
 @needs_gnu
 @pytest.mark.parametrize("archive", ["tar.gz", "tar.zst"])
 def test_retention_keeps_the_newest_per_prefix_and_never_unrecorded_snapshots(tmp_path: Path, archive: str) -> None:
