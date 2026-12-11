@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -433,6 +434,18 @@ def start_service() -> None:
     run_cmd(["systemctl", "start", SERVICE_NAME])
 
 
+# SIGINT and SIGTERM end a restore through its failure path (main installs
+# interrupt_restore), except once the final cleanup has begun: there a signal must
+# not skip the stop that keeps unconfirmed data offline, and the runner is
+# finishing anyway.
+_signals_deferred = False
+
+
+def interrupt_restore(signum, frame) -> None:
+    if not _signals_deferred:
+        raise KeyboardInterrupt(f"Restore terminated by signal {signum}")
+
+
 def wait_service_active(timeout_seconds: int = 90) -> None:
     deadline = time.time() + timeout_seconds
     while time.time() < deadline:
@@ -583,6 +596,7 @@ def backup_flow(cenv: Dict) -> int:
 
 
 def restore_flow(cenv: Dict) -> int:
+    global _signals_deferred
     emit_step("init", "running", "Validating restore configuration")
 
     target_name = cenv.get("ECHOPORT_TARGET", "delve")
@@ -602,10 +616,10 @@ def restore_flow(cenv: Dict) -> int:
     emit_step("init", "success", f"Configuration loaded for {target_name} restore {restore_id}")
 
     work_dir = create_run_dir("delve_restore_")
-    service_stopped = False
     destructive_started = False
-    rollback_executed = False
-    safety_snapshot_dir = work_dir / "safety"
+    confirmed = False
+    service_may_be_running = False
+    safety_snapshot_dir = None
     # Record this BEFORE any mkdir below: a fresh-target restore (no existing DB)
     # must not take an empty-DB safety snapshot.
     had_existing_db = Path(DB_PATH).is_file()
@@ -640,14 +654,21 @@ def restore_flow(cenv: Dict) -> int:
 
         emit_step("safety_snapshot", "running", "Creating pre-restore safety snapshot")
         if CREATE_SAFETY_SNAPSHOT and had_existing_db:
-            create_safety_snapshot(safety_snapshot_dir)
-            emit_step("safety_snapshot", "success", "Safety snapshot created")
+            staged = work_dir / "safety"
+            staged.mkdir(mode=0o700)
+            create_safety_snapshot(staged)
+            # Publish only a complete snapshot, on the same encrypted mount.
+            published = work_dir.parent / f"delve-recovery-{work_dir.name}"
+            staged.rename(published)
+            # Own the path only once this run's rename succeeded: a failed rename
+            # must never clean up another run's retained snapshot of that name.
+            safety_snapshot_dir = published
+            emit_step("safety_snapshot", "success", f"Safety snapshot created at {safety_snapshot_dir}")
         else:
             emit_step("safety_snapshot", "success", "Safety snapshot skipped")
 
         emit_step("stop_service", "running", f"Stopping {SERVICE_NAME}")
         stop_service()
-        service_stopped = True
         destructive_started = True
         emit_step("stop_service", "success", f"Stopped {SERVICE_NAME}")
 
@@ -680,13 +701,14 @@ def restore_flow(cenv: Dict) -> int:
         emit_step("restore_config", "success", "Config/system files restored")
 
         emit_step("start_service", "running", f"Starting {SERVICE_NAME}")
+        service_may_be_running = True
         start_service()
         wait_service_active(90)
-        service_stopped = False
         emit_step("start_service", "success", f"Started {SERVICE_NAME}")
 
         emit_step("health_check", "running", "Running HTTP health check")
         run_health_check()
+        confirmed = True
         emit_step("health_check", "success", "Service health check passed")
 
         file_count = sum(1 for p in extract_dir.rglob("*") if p.is_file())
@@ -701,41 +723,53 @@ def restore_flow(cenv: Dict) -> int:
         finish_stdout("success", "Restore completed")
         return 0
     except Exception as exc:
-        rollback_error = None
-        if destructive_started and ROLLBACK_ON_FAILURE and CREATE_SAFETY_SNAPSHOT and safety_snapshot_dir.exists():
-            emit_step("rollback", "running", "Attempting rollback from safety snapshot")
-            try:
-                run_cmd(["systemctl", "stop", SERVICE_NAME], check=False)
-                restore_from_safety_snapshot(safety_snapshot_dir)
-                start_service()
-                wait_service_active(90)
-                run_health_check()
-                service_stopped = False
-                rollback_executed = True
-                emit_step("rollback", "success", "Rollback completed")
-            except Exception as rollback_exc:
-                rollback_error = str(rollback_exc)
-                emit_step("rollback", "failure", f"Rollback failed: {rollback_error}")
-        else:
-            emit_step("rollback", "success", "Rollback skipped")
-
-        if service_stopped and not rollback_executed:
-            try:
-                start_service()
-            except Exception:
-                pass
-
         message = str(exc)
-        if rollback_executed:
-            message = f"{message} (rollback executed)"
-        elif rollback_error:
-            message = f"{message}; rollback failed: {rollback_error}"
+        if destructive_started and not confirmed:
+            try:
+                # A failed start or health check can leave the unit active.
+                stop_service()
+                service_may_be_running = False
+                if ROLLBACK_ON_FAILURE and safety_snapshot_dir is not None:
+                    emit_step("rollback", "running", "Restoring from safety snapshot")
+                    restore_from_safety_snapshot(safety_snapshot_dir)
+                    service_may_be_running = True
+                    start_service()
+                    wait_service_active(90)
+                    run_health_check()
+                    confirmed = True
+                    emit_step("rollback", "success", "Rollback completed")
+                    message += " (rollback executed)"
+            except Exception as rollback_exc:
+                message += f"; rollback failed: {rollback_exc}"
+            if not confirmed:
+                message += f"; verify {SERVICE_NAME} is stopped and recover manually"
+                if safety_snapshot_dir is not None:
+                    message += f" from {safety_snapshot_dir}"
+                else:
+                    message += " from a verified backup (no safety snapshot)"
+                emit_step("rollback", "failure", message)
 
         emit_step("error", "failure", message)
         emit_result(False, error=message)
         finish_stdout("failure", f"Restore failed: {message}")
         return 1
     finally:
+        _signals_deferred = True
+        if destructive_started and not confirmed:
+            if service_may_be_running:
+                try:
+                    # Ignored, not only deferred: systemctl inherits SIG_IGN, so a
+                    # Ctrl-C or a process-group SIGTERM cannot kill it before it
+                    # queues the stop.
+                    signal.signal(signal.SIGINT, signal.SIG_IGN)
+                    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                    stop_service()
+                except (Exception, KeyboardInterrupt) as stop_exc:
+                    print(f"Manual stop required for {SERVICE_NAME}: {stop_exc}", file=sys.stderr)
+            if safety_snapshot_dir is not None:
+                print(f"Verify {SERVICE_NAME} is stopped; recover manually from {safety_snapshot_dir}", file=sys.stderr)
+        elif safety_snapshot_dir is not None:
+            shutil.rmtree(safety_snapshot_dir, ignore_errors=True)
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
@@ -754,6 +788,8 @@ def main() -> int:
     action = cenv.get("ECHOPORT_ACTION", "backup")
 
     if action == "restore":
+        signal.signal(signal.SIGTERM, interrupt_restore)
+        signal.signal(signal.SIGINT, interrupt_restore)
         return restore_flow(cenv)
     return backup_flow(cenv)
 

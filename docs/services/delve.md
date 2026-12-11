@@ -159,3 +159,23 @@ keeps them so. The deploy never touches the database.
   (`DELVE_SOURCE_PATH`, else `$PROJECTS_ROOT/podcast/apps/delve-backend`) and
   Go. Four runs on the smoke VM: first, converged, a rebuilt binary (no-op),
   and a changed binary over the running one (install + restart).
+
+## Recovering an interrupted Echoport restore
+
+Before replacing an existing database, the runner publishes its completed
+safety snapshot in a private `delve-recovery-*` directory under the configured
+work root on the encrypted disk. The safety snapshot step records the exact
+path. Stale-run cleanup leaves these directories in place.
+
+After a failed or interrupted replacement, check the restore result and runner
+stderr. Confirm that Delve is stopped before copying any files. Use the retained
+database and configuration, or a verified backup if the run had no snapshot.
+Check SQLite integrity and ownership, reload systemd after restoring a unit,
+then start Delve and verify its HTTP health endpoint and the recovered data.
+Only then remove that run's retained directory manually. A successful restore
+or verified automatic rollback cleans up its own copy.
+
+SIGTERM or Ctrl-C ends a running restore through the same failure path. Once
+the runner's final cleanup has begun, it ignores both signals, also for the
+`systemctl stop` it starts, so they cannot skip the stop of a Delve that may run
+on unconfirmed data; if that stop fails, stderr names the unit to stop by hand.

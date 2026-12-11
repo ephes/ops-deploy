@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Delve restores retain a private safety snapshot for manual recovery after
+  an interrupted replacement or failed rollback. A failed rollback stop or
+  file copy prevents the runner from starting Delve on that data. SIGTERM and
+  Ctrl-C end a restore through this failure path; the final stop of a Delve on
+  unconfirmed data ignores both signals.
+
 - CPython 3.15.3 for homelab, weeknotes_home (from 3.14), echoport, nyxmon
   (from 3.13), archive, graphyard and toyweb (from 3.12): their
   `python_version` defaults are now `"3.15.3"` (field pattern
