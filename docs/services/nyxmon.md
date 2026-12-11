@@ -229,16 +229,18 @@ symlinks or descending into snapshot directories.
 
 **Restore.** One bash script on the host runs the role's phases in order:
 
-1. Validate. With `required_mount`, check the mount first. Pick `latest`
-   (the newest `*.tar.gz` under the root) or a name below the root, unpack
-   it under `<staging_dir>/<timestamp>` (default `/tmp/nyxmon-restore`),
-   check the metadata fields and `manifest.sha256`.
+1. Validate. With `required_mount`, check the mount first. The site path is
+   resolved (`realpath`), so the snapshot always lies beside the real site
+   directory. Pick `latest` (the newest `*.tar.gz` under the root) or a name
+   below the root, unpack it into this run's own directory
+   `<staging_dir>/<timestamp>.<random suffix>` (`mktemp`; default
+   `staging_dir` is `/tmp/nyxmon-restore`), check the metadata fields and
+   `manifest.sha256`. On exit the run removes only its own directory.
 2. Check disk space (twice the archive size).
 3. With `dry_run`, stop here. Otherwise take the host-wide restore lock
-   (`flock` on `/run/nyxmon-restore.lock`, whatever the staging directory); a
-   second restore that finds it held stops before changing anything. Every run
-   extracts into its own `mktemp` directory below `staging_dir` and removes only that. The site path is resolved (`realpath`) first,
-   so the snapshot always lies beside the real site directory.
+   (`flock` on `/run/nyxmon-restore.lock`, mode `0600`, whatever the staging
+   directory); a second restore that finds it held stops before changing
+   anything.
 4. Stop the optional warning digest timer and its oneshot, then the monitor
    and web service. Take a safety copy of the site directory (`<site>.pre-restore-<timestamp>`).
 5. Put back the database (`nyxmon 0600`) and run its

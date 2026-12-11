@@ -115,8 +115,12 @@ fi
 # One mutating restore per host at a time, whatever staging directory each
 # uses: a concurrent run's rollback would replay its snapshot over this one.
 # The lock lives in root-owned /run (no planted links) and is held until this
-# script, including its rollback, has exited.
-exec 9>>"${NYXMON_RESTORE_LOCK:-/run/nyxmon-restore.lock}"
+# script, including its rollback, has exited. It is root-only: any user who can
+# open it could hold the lock and block every restore.
+lock=${NYXMON_RESTORE_LOCK:-/run/nyxmon-restore.lock}
+(umask 077 && : >>"$lock")
+chmod 0600 "$lock"
+exec 9>>"$lock"
 if ! flock -n 9; then
     echo "Another Nyxmon restore is running on $HOST_NAME; nothing was changed." >&2
     exit 1

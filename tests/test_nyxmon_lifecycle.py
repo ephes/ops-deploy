@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import stat
 import subprocess
 import tarfile
 from pathlib import Path
@@ -206,7 +207,11 @@ def test_restore_snapshot_survives_failure(tmp_path: Path, failure: str) -> None
     # Exercise the generated Bash with real tar/rsync and no host operations.
     doubles = r"""
 ensure_dir() { mkdir -p "$4"; }
-flock() { [ "$FAILURE" != locked ]; }
+flock() {
+    # Fail the run unless fd 9 is the host-wide lock, whatever the staging directory.
+    echo probe >&9 && [ "$*" = "-n 9" ] && grep -q probe "$NYXMON_RESTORE_LOCK" || exit 99
+    [ "$FAILURE" != locked ]
+}
 copy_file() { cp "$4" "$5"; }
 du() { echo 1; }
 systemctl() {
@@ -245,17 +250,27 @@ curl() {
     for unit in (*units, "nyxmon-warning-digest.service"):
         (tmp_path / unit).write_text("active\n")
     script = script.replace("# nyxmon_restore:", doubles + "\n# nyxmon_restore:", 1)
+    # A concurrent run with the same timestamp, and a lock left readable by an earlier version.
+    other_run = tmp_path / "stage" / STAMP / "backup"
+    other_run.mkdir(parents=True)
+    (other_run / "metadata.yml").write_text("other run\n")
+    lock = tmp_path / "run" / "restore.lock"
+    lock.parent.mkdir()
+    lock.write_text("")
+    lock.chmod(0o644)
     result = subprocess.run(
         ["bash", "-c", script],
         capture_output=True,
         text=True,
         timeout=15,
-        env={**os.environ, "FAILURE": failure, "NYXMON_RESTORE_LOCK": str(tmp_path / "restore.lock")},
+        env={**os.environ, "FAILURE": failure, "NYXMON_RESTORE_LOCK": str(lock)},
     )
     snapshot = tmp_path / f"site.pre-restore-{STAMP}"
     assert (result.returncode == 0) == (failure == "none"), result.stderr
     # Each run extracts into its own staging directory and removes only that one.
-    assert list((tmp_path / "stage").iterdir()) == []
+    assert list((tmp_path / "stage").iterdir()) == [tmp_path / "stage" / STAMP]
+    assert (other_run / "metadata.yml").read_text() == "other run\n"
+    assert stat.S_IMODE(lock.stat().st_mode) == 0o600
     if failure == "locked":
         assert "Another Nyxmon restore is running" in result.stderr
         assert db.read_text() == "before"

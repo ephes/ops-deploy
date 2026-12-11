@@ -4,7 +4,8 @@
 
 - Nyxmon restore stops writers before taking its site snapshot and keeps the
   copy on failure, including when Django or HTTP verification fails. Restores
-  of one host are serialized by a lock, and the snapshot is placed beside the
+  of one host are serialized by a root-only lock in `/run`, each run unpacks
+  into its own staging directory, and the snapshot is placed beside the
   resolved site directory.
 
 - qBittorrent preferences retain their configured scalar types, including
