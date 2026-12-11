@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- The qBittorrent probe and apply now flag unexpected preference types. Only
+- qBittorrent preferences retain their configured scalar types, including
+  integer 0 and 1. Probe and apply now flag unexpected types. Only
   `save_path` and `temp_path` tolerate trailing slashes.
 
 - Compose app Servarr item steps now report the object IDs when a requested

@@ -29,7 +29,9 @@ from ops_deploy.services.compose_app import (
     deploy_compose_app,
     remove_compose_app,
 )
+from ops_deploy.services.compose_app.config import QbittorrentPreferences
 from ops_deploy.services.compose_app.render import MANAGED, render_compose, render_env, render_unit
+from ops_deploy.services.compose_app.steps import _qbittorrent_request
 from ops_deploy.testing import FakeRun, run_deploy_fake
 from tests import fakehost
 from tests.compose_app_fixtures import (
@@ -193,6 +195,26 @@ def test_secret_forms(cfg: ComposeAppConfig, secrets: SecretValues) -> None:
         render_env(cfg, cfg.env_files[1], values(cfg, vpn_forwarded_port="40000a"))
     with pytest.raises(ValueError, match="secret vpn_addresses has no IPv4 address"):
         render_env(cfg, cfg.env_files[0], values(cfg, vpn_addresses="fd00::2/128"))
+
+
+def test_qbittorrent_request_preserves_configured_types(cfg: ComposeAppConfig, secrets: SecretValues) -> None:
+    preferences: dict[str, Any] = {
+        "listen_port": 1,
+        "encryption": 0,
+        "upnp": False,
+        "max_ratio": 1.0,
+        "current_network_interface": "0",
+    }
+    step = QbittorrentPreferences(
+        service="client",
+        port=18080,
+        username="user",
+        password=Secret(secret="client_password"),
+        preferences=preferences,
+    )
+    request = _qbittorrent_request(cfg, step, secrets)
+
+    assert json.dumps(request["preferences"], sort_keys=True) == json.dumps(preferences, sort_keys=True)
 
 
 def test_unit_reloads_with_up_and_requires_the_mount(cfg: ComposeAppConfig) -> None:

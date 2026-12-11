@@ -426,7 +426,7 @@ class Route(Part):
         return self
 
 
-PrefValue = Annotated[Secret | bool | int | float | str, Field(union_mode="left_to_right")]
+PrefValue = Secret | bool | int | float | str
 
 
 class QbittorrentPreferences(Part):
