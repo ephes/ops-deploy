@@ -130,10 +130,10 @@ def test_interrupt_during_final_stop_reports_manual_recovery(
 ) -> None:
     r = delve.runner
     r.run_health_check = Mock(side_effect=KeyboardInterrupt)
-    r.stop_service = Mock(side_effect=[None, KeyboardInterrupt(), KeyboardInterrupt()])
+    r.stop_service = Mock(side_effect=[None] + [KeyboardInterrupt()] * 3)
     with pytest.raises(KeyboardInterrupt):
         delve.run()
-    assert r.stop_service.call_count == 3
+    assert r.stop_service.call_count == 4
     (saved,) = (tmp_path / "work").iterdir()
     stderr = capsys.readouterr().err
     assert "Manual stop required" in stderr
@@ -182,3 +182,31 @@ def test_failed_publish_keeps_an_existing_recovery_directory(delve: Restore, tmp
     assert (earlier / "data/delve.sqlite").read_text() == "earlier run"
     assert read_db(Path(r.DB_PATH)) == "original"
     assert sorted(work.iterdir()) == [earlier]
+
+
+def test_interrupt_while_handlers_change_still_stops(
+    delve: Restore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    r = delve.runner
+    install = signal.signal
+    stops: list[object] = []
+    ignored: list[int] = []
+
+    def flaky_install(sig: int, handler: object) -> object:
+        previous = install(sig, handler)  # type: ignore[arg-type]
+        if handler == signal.SIG_IGN:
+            ignored.append(sig)
+            if len(ignored) in (1, 2):  # pending SIGTERM, then SIGINT, as each handler changes
+                raise KeyboardInterrupt
+        return previous
+
+    before = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
+    r.run_health_check = Mock(side_effect=KeyboardInterrupt)
+    r.stop_service = lambda: stops.append(signal.getsignal(signal.SIGTERM))
+    monkeypatch.setattr(signal, "signal", flaky_install)
+    with pytest.raises(KeyboardInterrupt):
+        delve.run()
+    monkeypatch.undo()
+    assert stops[1:] == [signal.SIG_IGN]
+    assert (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)) == before
+    assert "Manual stop required" not in capsys.readouterr().err
