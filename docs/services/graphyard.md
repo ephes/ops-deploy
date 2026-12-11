@@ -549,3 +549,27 @@ returned `sha256:b0ae311af06228bcfd4a620504b653db80f5b91e94dc3dc2a5b7dab202bcde2
 the manifest body's SHA-256 matched. No host inspection was performed.
 Keep a stable release tag plus the verified registry digest when updating this
 default, and update the ops-control inventory and rollback fallbacks together.
+
+## Echoport restore recovery
+
+The `graphyard-backup` runner stops active agent and web units before taking
+its safety snapshot (in a private `graphyard-recovery-*` directory created
+with the work directory's mount and owner checks) and checks afterwards that
+neither unit changed state meanwhile. A failure before the first data write
+restores the units that were running. A successful restore starts and validates both services.
+
+After a data write starts, rollback stops the writers and restores each
+attempted component (InfluxDB, SQLite, configuration) from the snapshot.
+Even a failed full InfluxDB restore may have changed data. If rollback or
+service recovery fails, the Echoport failure result lists the unresolved
+components and the private `graphyard-recovery-*` directory on the work
+mount, or reports that no snapshot was available. As root, keep the writers
+stopped while recovering the listed data from that directory. Check service
+state and health before removing the snapshot. Stale-run pruning leaves
+these directories alone. Disabling safety-snapshot cleanup also retains
+snapshots after a successful restore.
+
+An interrupted run (Ctrl-C, SIGINT) emits no failure result. Before the
+first data write it starts the units that were running again; after it, it
+stops both units and keeps the snapshot. Take the directory from the
+earlier `safety_snapshot` step and recover as above.

@@ -713,11 +713,47 @@ def restore_sqlite_from_stage(stage_dir: Path) -> None:
     sqlite_integrity_check(DB_PATH)
 
 
-def stop_graphyard_services() -> None:
-    if service_is_active(AGENT_SERVICE):
-        stop_service(AGENT_SERVICE)
-    if service_is_active(WEB_SERVICE):
-        stop_service(WEB_SERVICE)
+def graphyard_unit_states() -> dict[str, str]:
+    return {
+        unit: run_cmd(["systemctl", "show", "--property=ActiveState", "--value", unit]).stdout.strip()
+        for unit in (AGENT_SERVICE, WEB_SERVICE)
+    }
+
+
+def active_graphyard_services() -> list[str]:
+    active = []
+    for unit, state in graphyard_unit_states().items():
+        if state == "active":
+            active.append(unit)
+        elif state not in {"inactive", "failed"}:
+            raise RuntimeError(f"Unconfirmed service state for {unit}: {state}")
+    return active
+
+
+def graphyard_unit_activity() -> dict[str, tuple[str, str]]:
+    """ActiveState and the last activation time of each unit, read in one
+    query per unit: a unit that started and stopped again between two
+    readings differs in the latter."""
+    activity = {}
+    for unit in (AGENT_SERVICE, WEB_SERVICE):
+        output = run_cmd(
+            ["systemctl", "show", "--property=ActiveState", "--property=ActiveEnterTimestampMonotonic", unit]
+        ).stdout
+        values = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+        activity[unit] = (values.get("ActiveState", ""), values.get("ActiveEnterTimestampMonotonic", ""))
+    return activity
+
+
+def create_recovery_dir() -> Path:
+    """A private dir next to the run dirs, with create_run_dir's checks but no
+    stale-run pruning (that could remove this restore's own run dir)."""
+    device = prepare_work_dir()
+    recovery = Path(tempfile.mkdtemp(prefix="graphyard-recovery-", dir=WORK_DIR))
+    info = os.lstat(recovery)
+    if info.st_dev != device or info.st_uid != WORK_OWNER_UID or os.path.realpath(recovery) != str(recovery):
+        shutil.rmtree(recovery, ignore_errors=True)
+        raise RuntimeError(f"Recovery directory is not a {WORK_OWNER_LABEL}-owned directory on {WORK_MOUNT}: {recovery}")
+    return recovery
 
 
 def start_graphyard_web() -> None:
@@ -734,36 +770,21 @@ def start_graphyard_agent() -> None:
     wait_service_active(AGENT_SERVICE)
 
 
-def best_effort_start_services() -> list[str]:
+def best_effort_start_services(stops_attempted: list[str]) -> list[str]:
     errors: list[str] = []
-    for service_name in (WEB_SERVICE, AGENT_SERVICE):
+    for service_name in reversed(stops_attempted):
         try:
             if not service_is_active(service_name):
                 start_service(service_name)
                 wait_service_active(service_name)
         except Exception as exc:  # noqa: BLE001
-            errors.append(f"{service_name}: {exc}")
+            errors.append(f"{service_name}: {safe_error(exc)}")
     return errors
 
 
 def maybe_trigger_restore_failpoint(failpoint: str, expected: str) -> None:
     if failpoint == expected:
         raise RuntimeError(f"Injected restore failure at failpoint: {expected}")
-
-
-def restore_stage(stage_dir: Path, label: str) -> None:
-    run_influx_restore(stage_dir / "influx-backup", label)
-    restore_sqlite_from_stage(stage_dir)
-    restore_config_from_stage(stage_dir)
-
-
-def rollback_from_snapshot(snapshot_dir: Path) -> None:
-    stop_graphyard_services()
-    restore_stage(snapshot_dir, "rollback")
-    start_graphyard_web()
-    validate_graphyard_agent_once()
-    start_graphyard_agent()
-    run_health_check()
 
 
 def backup_flow(cenv: Dict[str, str]) -> int:
@@ -907,11 +928,10 @@ def restore_flow(cenv: Dict[str, str]) -> int:
     tarball_path = work_dir / "backup.tar.gz"
     extract_dir = work_dir / "extract"
     extract_dir.mkdir(parents=True, exist_ok=True)
-    safety_snapshot_dir = work_dir / "safety"
-
-    services_stopped = False
-    destructive_started = False
-    rollback_executed = False
+    safety_snapshot_dir: Path | None = None
+    stops_attempted: list[str] = []
+    pending: list[str] = []
+    preserve_snapshot = False
 
     try:
         emit_step("init", "running", "Validating Graphyard restore configuration")
@@ -943,34 +963,44 @@ def restore_flow(cenv: Dict[str, str]) -> int:
         disk_space_precheck(tarball_path)
         emit_step("precheck", "success", "Disk space precheck passed")
 
-        emit_step("safety_snapshot", "running", "Creating pre-restore safety snapshot")
-        if CREATE_SAFETY_SNAPSHOT:
-            create_safety_snapshot(safety_snapshot_dir)
-            emit_step("safety_snapshot", "success", "Safety snapshot created")
-        else:
-            emit_step("safety_snapshot", "success", "Safety snapshot skipped")
-
         emit_step("stop_services", "running", "Stopping Graphyard services")
-        stop_graphyard_services()
-        services_stopped = True
+        initially_active = active_graphyard_services()
+        for unit in initially_active:
+            # A stop can take effect even if systemctl reports an error.
+            stops_attempted.append(unit)
+            stop_service(unit)
+        # One observation is both the check and the baseline for after the snapshot.
+        stopped_states = graphyard_unit_activity()
+        for unit, (state, _since) in stopped_states.items():
+            if state not in {"inactive", "failed"}:
+                raise RuntimeError(f"Graphyard service {unit} is {state} after stop")
         emit_step("stop_services", "success", "Graphyard services stopped")
 
-        destructive_started = True
+        emit_step("safety_snapshot", "running", "Creating pre-restore safety snapshot")
+        if CREATE_SAFETY_SNAPSHOT:
+            # A private sibling survives both run cleanup and later stale-run pruning.
+            safety_snapshot_dir = create_recovery_dir()
+            create_safety_snapshot(safety_snapshot_dir)
+            emit_step("safety_snapshot", "success", f"Safety snapshot created at {safety_snapshot_dir}")
+        else:
+            emit_step("safety_snapshot", "success", "Safety snapshot skipped")
+        # A writer started (or run and failed) during the snapshot makes it mixed.
+        if graphyard_unit_activity() != stopped_states:
+            raise RuntimeError("Graphyard services changed state during the safety snapshot")
 
-        emit_step("restore_influx", "running", "Restoring InfluxDB from native backup")
-        run_influx_restore(extract_dir / "influx-backup", "restore")
-        emit_step("restore_influx", "success", "InfluxDB restore completed")
-        maybe_trigger_restore_failpoint(restore_failpoint, "after_restore_influx")
-
-        emit_step("restore_sqlite", "running", "Restoring Graphyard SQLite database")
-        restore_sqlite_from_stage(extract_dir)
-        emit_step("restore_sqlite", "success", "SQLite restore completed")
-        maybe_trigger_restore_failpoint(restore_failpoint, "after_restore_sqlite")
-
-        emit_step("restore_config", "running", "Restoring Graphyard env and systemd files")
-        restore_config_from_stage(extract_dir)
-        emit_step("restore_config", "success", "Graphyard env and systemd files restored")
-        maybe_trigger_restore_failpoint(restore_failpoint, "after_restore_config")
+        restore_component = {
+            "influx": lambda stage, label: run_influx_restore(stage / "influx-backup", label),
+            "sqlite": lambda stage, label: restore_sqlite_from_stage(stage),
+            "config": lambda stage, label: restore_config_from_stage(stage),
+        }
+        for component, restore in restore_component.items():
+            step = f"restore_{component}"
+            emit_step(step, "running", f"Restoring {component}")
+            preserve_snapshot = True
+            pending.append(component)
+            restore(extract_dir, "restore")
+            emit_step(step, "success", f"Restored {component}")
+            maybe_trigger_restore_failpoint(restore_failpoint, f"after_{step}")
 
         emit_step("start_web", "running", f"Starting {WEB_SERVICE}")
         start_graphyard_web()
@@ -992,8 +1022,6 @@ def restore_flow(cenv: Dict[str, str]) -> int:
         emit_step("rollback", "success", "Rollback not required")
 
         emit_step("cleanup", "running", "Cleaning temporary restore state")
-        if CLEANUP_SAFETY_SNAPSHOT and safety_snapshot_dir.exists():
-            shutil.rmtree(safety_snapshot_dir, ignore_errors=True)
         emit_step("cleanup", "success", "Cleanup complete")
 
         file_count = sum(1 for path in extract_dir.rglob("*") if path.is_file())
@@ -1006,34 +1034,71 @@ def restore_flow(cenv: Dict[str, str]) -> int:
             file_count=file_count,
         )
         finish_stdout("success", "Restore completed")
+        preserve_snapshot = False
         return 0
+    except KeyboardInterrupt:
+        # Before the first write nothing changed: bring stopped units back.
+        # After it, the units go down (the forward pass may have started them
+        # on unvalidated data) and the snapshot stays (finally).
+        if not pending:
+            best_effort_start_services(stops_attempted)
+        else:
+            for unit in (AGENT_SERVICE, WEB_SERVICE):
+                try:
+                    stop_service(unit)
+                except Exception:  # noqa: BLE001
+                    pass
+        raise
     except Exception as exc:  # noqa: BLE001
         message = safe_error(exc)
-        rollback_error = ""
-        if destructive_started and safety_snapshot_dir.exists() and ROLLBACK_ON_FAILURE:
-            emit_step("rollback", "running", "Restore failed; attempting rollback from safety snapshot")
+        if pending:
             try:
-                rollback_from_snapshot(safety_snapshot_dir)
-                rollback_executed = True
+                # The forward pass may already have restarted one or both writers.
+                # Stop also cancels a pending automatic restart after a failed start.
+                stop_errors = []
+                for unit in (AGENT_SERVICE, WEB_SERVICE):
+                    try:
+                        stop_service(unit)
+                    except Exception as stop_exc:  # noqa: BLE001
+                        stop_errors.append(f"{unit}: {safe_error(stop_exc)}")
+                if stop_errors:
+                    raise RuntimeError("Could not stop Graphyard services: " + "; ".join(stop_errors))
+                if active_graphyard_services():
+                    raise RuntimeError("Graphyard services still active before rollback")
+                if safety_snapshot_dir is None or not ROLLBACK_ON_FAILURE:
+                    raise RuntimeError("Automatic rollback unavailable")
+                emit_step("rollback", "running", "Restoring from safety snapshot")
+                for component in pending.copy():
+                    restore_component[component](safety_snapshot_dir, "rollback")
+                    pending.remove(component)
+                if WEB_SERVICE in initially_active:
+                    start_graphyard_web()
+                if AGENT_SERVICE in initially_active:
+                    validate_graphyard_agent_once()
+                    start_graphyard_agent()
+                if WEB_SERVICE in initially_active:
+                    run_health_check()
+                preserve_snapshot = False
                 emit_step("rollback", "success", "Rollback completed")
+                message += " (rollback executed)"
             except Exception as rollback_exc:  # noqa: BLE001
-                rollback_error = safe_error(rollback_exc)
-                emit_step("rollback", "failure", rollback_error)
-        elif services_stopped:
-            restart_errors = best_effort_start_services()
+                detail = safe_error(rollback_exc)
+                emit_step("rollback", "failure", detail)
+                unresolved = ", ".join(pending) or "service recovery"
+                location = str(safety_snapshot_dir) if safety_snapshot_dir else "unavailable"
+                message += f" (rollback failed: {detail}; unresolved: {unresolved}; safety snapshot: {location})"
+        else:
+            restart_errors = best_effort_start_services(stops_attempted)
             if restart_errors:
-                rollback_error = "; ".join(restart_errors)
-
-        if rollback_executed:
-            message = f"{message} (rollback executed)"
-        elif rollback_error:
-            message = f"{message} (rollback failed: {rollback_error})"
+                message += " (service recovery failed: " + "; ".join(restart_errors) + ")"
 
         emit_step("error", "failure", message)
         emit_result(success=False, error=message)
         finish_stdout("failure", f"Restore failed: {message}")
         return 1
     finally:
+        if safety_snapshot_dir and not preserve_snapshot and CLEANUP_SAFETY_SNAPSHOT:
+            shutil.rmtree(safety_snapshot_dir, ignore_errors=True)
         shutil.rmtree(work_dir, ignore_errors=True)
 
 

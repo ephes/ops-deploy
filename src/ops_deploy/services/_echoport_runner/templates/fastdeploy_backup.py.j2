@@ -1045,10 +1045,10 @@ def restore(cenv: Dict) -> int:
 
         # systemd or an operator may have started a writer during the snapshot.
         require_writers_still_stopped(states)
+        emit_step("restore_files", "running", "Restoring filesystem data")
         destructive_phase_started = True
         # Kept until a restore or rollback is confirmed (also on KeyboardInterrupt).
         keep_snapshot = safety_snapshot_dir is not None
-        emit_step("restore_files", "running", "Restoring filesystem data")
         files_state = "incomplete"
         restore_files_from_stage(extract_dir)
         files_state = "restored"
@@ -1087,6 +1087,15 @@ def restore(cenv: Dict) -> int:
         keep_snapshot = safety_snapshot_dir is not None and not CLEANUP_SAFETY_SNAPSHOT
         return 0
 
+    except KeyboardInterrupt:
+        # Before the first data change: bring previously active writers back.
+        # After it, the writers stay down and the snapshot stays (finally).
+        if not destructive_phase_started and states:
+            try:
+                start_writers(restart, states)
+            except Exception as start_exc:
+                print(f"Writer recovery after interrupt failed: {start_exc}", file=sys.stderr)
+        raise
     except Exception as exc:
         print(f"Restore failed: {exc}", file=sys.stderr)
         message = str(exc)
