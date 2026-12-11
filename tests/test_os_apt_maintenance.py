@@ -519,3 +519,27 @@ def test_weekly_run_records_noisy_step(tmp_path: Path, timeout: int, exit_code: 
         assert "timed out" in state["last_error"]
     for stream in ("stdout", "stderr"):
         assert step[f"{stream}_tail"] == ("🌐" * 4000 + "�" + stream + "\n")[-4000:]
+
+
+def test_refresh_timeout_logs_captured_diagnostics(tmp_path: Path) -> None:
+    apt = tmp_path / "apt"
+    apt.write_text(
+        f"#!{sys.executable}\n"
+        "import sys, time\n"
+        "print('Err:1 mirror unreachable', flush=True)\n"
+        "print(' ', file=sys.stderr, flush=True)\n"
+        "time.sleep(30)\n"
+    )
+    apt.chmod(0o755)
+    cfg = config(
+        apt_get_path=str(apt), lock_file=str(tmp_path / "lock"), state_dir=str(tmp_path), refresh_command_timeout=1
+    )
+    runner = tmp_path / "maintenance.py"
+    runner.write_text(module.render_role("os_apt_maintenance.py.j2", cfg, BIND))
+    completed = subprocess.run(
+        [sys.executable, str(runner), "--refresh-only"], capture_output=True, text=True, timeout=15, check=False
+    )
+    assert completed.returncode == 1
+    assert "exit 124" in completed.stderr
+    assert "timed out after 1 seconds" in completed.stderr
+    assert "Err:1 mirror unreachable" in completed.stderr

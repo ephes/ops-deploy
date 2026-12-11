@@ -472,7 +472,8 @@ def run_refresh() -> int:
         print(f"apt-get update succeeded in {result['duration_seconds']}s")
         return 0
 
-    detail = (result.get("error") or result["stderr_tail"] or result["stdout_tail"]).strip()
+    tail = result["stderr_tail"].strip() or result["stdout_tail"].strip()
+    detail = ": ".join(part for part in (result.get("error"), tail) if part)
     print(
         f"apt-get update failed (exit {result['exit_code']}): {detail}",
         file=sys.stderr,

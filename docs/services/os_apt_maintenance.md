@@ -79,7 +79,9 @@ Both index updates use `APT::Update::Error-Mode=any`. If a mirror is unavailable
 the weekly run records a failed `update_cache` step, preserves the last successful
 maintenance time and stops before upgrading packages. With `update_cache=false`
 the weekly run skips that check. The daily refresh reports failure through its
-own systemd unit and leaves the weekly state file untouched.
+own systemd unit and leaves the weekly state file untouched. Its journal line
+names the exit code (124 on timeout), the timeout reason if any and the last
+captured stderr output, or stdout when stderr is empty.
 
 After the mirror recovers, wait for the corresponding timer or retry the failed
 unit with `systemctl start os-apt-maintenance.service` (full weekly maintenance)
