@@ -21,6 +21,10 @@
   included empty directory still follows the configured deletion policy. A
   missing skipped directory is created empty so the units still start.
 
+- Minecraft Java Echoport backups confirm the world was flushed and resume
+  automatic saving after copying world and runtime data. An unconfirmed
+  resume fails the backup before archiving or uploading.
+
 - Restore uploads check the whole backup directory for supported, non-hidden
   archives. A name collision stops publication and preserves the existing file.
   Failed publication keeps staging for inspection before retry.
