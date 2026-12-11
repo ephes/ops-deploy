@@ -56,14 +56,10 @@ if [ "$STOP" = 1 ]; then
     resume_units=()
     trap start_services EXIT
     for unit in ${active_units[@]+"${active_units[@]}"}; do
-        # A failed stop may still have taken effect. Restore that unit too.
-        if ! systemctl stop "$unit"; then
-            if [ "$(systemctl show -p ActiveState --value "$unit")" != active ]; then
-                resume_units=("$unit" ${resume_units[@]+"${resume_units[@]}"})
-            fi
-            exit 1
-        fi
+        # Register before stopping: a failed or interrupted stop may still
+        # have taken effect, and starting a unit that is still active is a no-op.
         resume_units=("$unit" ${resume_units[@]+"${resume_units[@]}"})
+        systemctl stop "$unit" || exit 1
     done
 fi
 

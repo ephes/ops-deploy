@@ -179,12 +179,10 @@ verified_sqlite_backup() {
         if scenario != "mixed":
             expected.append(f"stop {monitor}")
         expected.append(f"stop {web}")
-        if scenario in ("stop-error", "lost-stop"):
-            expected.append(f"show -p ActiveState --value {web}")
-        else:
+        if scenario not in ("stop-error", "lost-stop"):
             expected.append("copy")
-        if scenario != "stop-error":
-            expected.append(f"start {web}")
+        # Registered before its stop: a unit whose stop failed is started again (a no-op if still active).
+        expected.append(f"start {web}")
         if scenario != "mixed":
             expected.append(f"start {monitor}")
         assert log == expected
