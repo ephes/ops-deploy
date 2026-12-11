@@ -211,16 +211,18 @@ systemctl() {
     printf 'systemctl %s\n' "$*" >>"$LOG"
     case $1 in
         is-active) printf '%s\n' "$ACTIVE"; [ "$ACTIVE" = active ] ;;
+        start) [ "$2" != "${FAIL_ROLLBACK_START:-}" ] || ! grep -q "^curl " "$LOG" ;;
         stop) [ -z "${SYSTEMCTL_STOP_FAILS:-}" ] ;;
         show) printf '%s\n' "${LOAD_STATE:-not-found}" ;;
         *) return 0 ;;
     esac
 }
-curl() { printf 'curl %s\n' "$*" >>"$LOG"; printf 200; }
+curl() { printf 'curl %s\n' "$*" >>"$LOG"; printf %s "${HTTP_STATUS:-200}"; }
 getent() { return 0; }
 groupadd() { printf 'groupadd %s\n' "$*" >>"$LOG"; }
 useradd() { printf 'useradd %s\n' "$*" >>"$LOG"; }
-ROUTE_GUARD=(true)
+route_guard() { [ -z "${LOCK_ROLLBACK_ROUTE:-}" ] || ! grep -q "^curl " "$LOG"; }
+ROUTE_GUARD=(route_guard)
 """
 
 
@@ -446,6 +448,60 @@ def test_restore_script_reads_an_archive_whose_metadata_the_role_wrote(tmp_path:
     assert done.returncode == 0, done.stderr
 
 
+@pytest.mark.parametrize("failure", ["route", "otbr-agent", "none"])
+def test_rollback_cleanup_requires_every_step(tmp_path: Path, failure: str) -> None:
+    p = tree(tmp_path)
+    snapshot = tmp_path / "snapshot"
+    make_site(snapshot, "archived")
+    (snapshot / "metadata.yml").write_text("timestamp: backup\nhost: macmini\nconfig_path: config\ndata_path: data\n")
+    (snapshot / "homeassistant.service").write_text("[Service]\n# archived\n")
+    (snapshot / "homeassistant.traefik.yml").write_text("http: {routers: {}}\n")
+    p["backups"].mkdir()
+    with tarfile.open(p["backups"] / "snapshot.tar.gz", "w:gz") as archive:
+        archive.add(snapshot, arcname="snapshot")
+
+    done = run_script(
+        restore_command(
+            p,
+            archive="snapshot.tar.gz",
+            validate_checksums=False,
+            cleanup_after_rollback=True,
+            restore_system_files=True,
+            verify_http=True,
+            health_forwarded_for="",
+            health_retries=0,
+        ),
+        "restore.sh",
+        tmp_path,
+        LOAD_STATE="loaded",
+        HTTP_STATUS="503",
+        LOCK_ROLLBACK_ROUTE="1" if failure == "route" else "",
+        FAIL_ROLLBACK_START=failure if failure == "otbr-agent" else "",
+    )
+
+    assert done.returncode == 1
+    assert "answered 503" in done.stderr
+    assert (p["site"] / "config" / "configuration.yaml").read_text() == "name: original\n"
+    assert calls(tmp_path)[-4:] == [
+        "systemctl start matter-server",
+        "systemctl is-active matter-server",
+        "systemctl start homeassistant",
+        "systemctl is-active homeassistant",
+    ]
+    route = p["etc"] / "homeassistant.yml"
+    assert route.read_text() == ("http: {routers: {}}\n" if failure == "route" else "http: {}\n")
+    if failure == "none":
+        assert "rollback: complete." in done.stdout
+        assert not list(tmp_path.glob("site.pre-restore-*"))
+    else:
+        step = f"restore {route}" if failure == "route" else "start otbr-agent"
+        assert f"Rollback incomplete: {step}" in done.stderr
+        assert "rollback: incomplete." in done.stdout
+        safety = tmp_path / f"site.pre-restore-{LATER}"
+        assert (safety / "config" / "configuration.yaml").read_text() == "name: original\n"
+        assert (tmp_path / f"{safety.name}.extra" / "system" / route.name).read_text() == "http: {}\n"
+
+
 @needs_gnu
 def test_restore_script_rolls_back_everything_it_overwrote(tmp_path: Path) -> None:
     p = tree(tmp_path)
@@ -457,9 +513,13 @@ def test_restore_script_rolls_back_everything_it_overwrote(tmp_path: Path) -> No
     (p["etc"] / "homeassistant.service").chmod(0o600)
     (tmp_path / "calls.log").unlink(missing_ok=True)
 
-    # Home Assistant never becomes active: verification fails after the copy.
+    # HTTP verification fails after the copy.
     done = run_script(
-        restore_command(p, restore_system_files=True), "restore.sh", tmp_path, ACTIVE="failed", LOAD_STATE="loaded"
+        restore_command(p, restore_system_files=True, verify_http=True, health_retries=0, health_forwarded_for=""),
+        "restore.sh",
+        tmp_path,
+        HTTP_STATUS="503",
+        LOAD_STATE="loaded",
     )
 
     assert done.returncode == 1
@@ -470,7 +530,11 @@ def test_restore_script_rolls_back_everything_it_overwrote(tmp_path: Path) -> No
     # The route did not exist before the restore, so the rollback removes it again.
     assert not (p["etc"] / "homeassistant.yml").exists()
     log = calls(tmp_path)
-    assert log[-3:] == ["systemctl start otbr-agent", "systemctl start matter-server", "systemctl start homeassistant"]
+    assert [line for line in log if line.startswith("systemctl start ")][-3:] == [
+        "systemctl start otbr-agent",
+        "systemctl start matter-server",
+        "systemctl start homeassistant",
+    ]
     # The role keeps the safety snapshot after a rollback (cleanup_after_rollback false).
     assert sorted(path.name.endswith(".extra") for path in tmp_path.glob("site.pre-restore-*")) == [False, True]
     assert list(p["staging"].iterdir()) == []

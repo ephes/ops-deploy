@@ -9,14 +9,14 @@ safety=""
 # directories and, with SYSTEM_FILES, the unit and the route.
 safety_extra=""
 successful=0
-rolled_back=0
+rollback_status="not attempted"
 
 cleanup() {
     local rc=$?
     if [ -n "$staging" ]; then rm -rf -- "$staging"; fi
     if [ -n "$safety" ]; then
-        if { [ "$successful" = 1 ] && [ "$rolled_back" = 0 ] && [ "$CLEANUP_SAFETY" = 1 ]; } ||
-            { [ "$rolled_back" = 1 ] && [ "$CLEANUP_AFTER_ROLLBACK" = 1 ]; }; then
+        if { [ "$successful" = 1 ] && [ "$CLEANUP_SAFETY" = 1 ]; } ||
+            { [ "$rollback_status" = complete ] && [ "$CLEANUP_AFTER_ROLLBACK" = 1 ]; }; then
             rm -rf -- "$safety" "$safety_extra"
         else
             echo "Safety snapshot kept at $safety (and $safety_extra)"
@@ -26,7 +26,7 @@ cleanup() {
         echo "Home Assistant restore validation (dry-run only) of ${archive:-unknown} finished (exit $rc)."
     else
         echo "Home Assistant restore of ${archive:-unknown}: $([ "$successful" = 1 ] && echo completed || echo failed);" \
-            "rollback executed: $([ "$rolled_back" = 1 ] && echo true || echo false)."
+            "rollback: $rollback_status."
     fi
 }
 trap cleanup EXIT
@@ -193,64 +193,80 @@ if [ "$MANAGE_OTBR" = 1 ] && known "$OTBR_SERVICE.service"; then otbr_available=
 matter_available=0
 if [ "$MANAGE_MATTER" = 1 ] && known "$MATTER_SERVICE.service"; then matter_available=1; fi
 
+rollback_failed() {
+    failures=1
+    echo "Rollback incomplete: $1" >&2
+}
+
 rollback() {
     if [ "$ROLLBACK" != 1 ]; then return 0; fi
     if [ -z "$safety_extra" ] || [ ! -d "$safety_extra" ]; then
         echo "Rollback requested but no safety snapshot is available; skipping automatic rollback." >&2
         return 0
     fi
-    # Stop what may run on restored state; an absent unit must not stop the recovery.
-    systemctl stop "$SERVICE" 2>/dev/null || true
-    if [ "$matter_available" = 1 ]; then systemctl stop "$MATTER_SERVICE" || true; fi
-    if [ "$otbr_available" = 1 ]; then systemctl stop "$OTBR_SERVICE" || true; fi
-    if [ -d "$safety" ]; then
-        ensure_dir "$OWNER" "$GROUP" 0750 "$SITE"
-        rsync -a --delete "$safety/" "$SITE/"
-        if [ "$FIX_OWNERSHIP" = 1 ]; then chown_tree "$OWNER" "$GROUP" "$SITE"; fi
+    rollback_status=incomplete
+    local failures=0
+    local spec name dest path saved reload=0 unit
+    local units=()
+    if [ "$otbr_available" = 1 ]; then units+=("$OTBR_SERVICE"); fi
+    if [ "$matter_available" = 1 ]; then units+=("$MATTER_SERVICE"); fi
+    if [ "$service_available" = 1 ]; then units+=("$SERVICE"); fi
+
+    # A restore can introduce a unit that also needs stopping before recovery.
+    if [ "$service_available" = 1 ] || [ -e "$UNIT_PATH" ]; then
+        systemctl stop "$SERVICE" || rollback_failed "stop $SERVICE"
     fi
-    local spec name dest
+    if [ "$matter_available" = 1 ]; then systemctl stop "$MATTER_SERVICE" || rollback_failed "stop $MATTER_SERVICE"; fi
+    if [ "$otbr_available" = 1 ]; then systemctl stop "$OTBR_SERVICE" || rollback_failed "stop $OTBR_SERVICE"; fi
+    if [ -d "$safety" ]; then
+        ensure_dir "$OWNER" "$GROUP" 0750 "$SITE" && rsync -a --delete "$safety/" "$SITE/" || rollback_failed "restore $SITE"
+        if [ "$FIX_OWNERSHIP" = 1 ]; then chown_tree "$OWNER" "$GROUP" "$SITE" || rollback_failed "ownership of $SITE"; fi
+    elif [ -e "$SITE" ]; then
+        rollback_failed "inspect newly created $SITE (no prior site snapshot)"
+    fi
+    for spec in "${DIRS[@]}"; do
+        IFS=: read -r name dest _ <<<"$spec"
+        case "$dest/" in "$SITE/"*) ;; *) rollback_failed "inspect $dest (outside site snapshot)" ;; esac
+    done
     for spec in "${EXTRAS[@]}"; do
         IFS=: read -r name dest _ <<<"$spec"
         if [ -d "$safety_extra/dirs/$name" ]; then
-            rsync -a --delete "$safety_extra/dirs/$name/" "$dest/"
+            rsync -a --delete "$safety_extra/dirs/$name/" "$dest/" || rollback_failed "restore $dest"
         elif [ -e "$safety_extra/absent/$name" ]; then
-            rm -rf -- "$dest"
+            rm -rf -- "$dest" || rollback_failed "remove $dest"
+        else
+            rollback_failed "missing snapshot for $dest"
         fi
     done
     if [ "$SYSTEM_FILES" = 1 ]; then
-        local path saved reload=0
         for path in "$UNIT_PATH" "$TRAEFIK_PATH"; do
             saved="$safety_extra/system/$(basename "$path")"
-            if [ -e "$saved" ]; then
-                if cmp -s "$saved" "$path"; then
-                    # Same bytes: the restore may still have changed owner or mode.
-                    chown --reference="$saved" -- "$path"
-                    chmod --reference="$saved" -- "$path"
-                    continue
-                fi
-                if [ "$path" = "$TRAEFIK_PATH" ] && ! "${ROUTE_GUARD[@]}"; then
-                    echo "$path not rolled back: a Traefik transaction is active" >&2
-                    continue
-                fi
-                cp -p -- "$saved" "$path"
-            elif [ -e "$path" ]; then
-                if [ "$path" = "$TRAEFIK_PATH" ] && ! "${ROUTE_GUARD[@]}"; then
-                    echo "$path not rolled back: a Traefik transaction is active" >&2
-                    continue
-                fi
-                rm -f -- "$path"
-            else
+            if [ -e "$saved" ] && cmp -s "$saved" "$path"; then
+                chown --reference="$saved" -- "$path" || rollback_failed "ownership of $path"
+                chmod --reference="$saved" -- "$path" || rollback_failed "mode of $path"
                 continue
+            fi
+            if [ ! -e "$saved" ] && [ ! -e "$path" ]; then continue; fi
+            if [ "$path" = "$TRAEFIK_PATH" ] && ! "${ROUTE_GUARD[@]}"; then
+                rollback_failed "restore $path (a Traefik transaction is active)"
+                continue
+            fi
+            if [ -e "$saved" ]; then
+                cp -p -- "$saved" "$path" || rollback_failed "restore $path"
+            else
+                rm -f -- "$path" || rollback_failed "remove $path"
             fi
             [ "$path" = "$UNIT_PATH" ] && reload=1
         done
-        if [ "$reload" = 1 ]; then systemctl daemon-reload; fi
+        if [ "$reload" = 1 ]; then systemctl daemon-reload || rollback_failed "systemctl daemon-reload"; fi
     fi
-    if [ "$otbr_available" = 1 ]; then systemctl start "$OTBR_SERVICE" || true; fi
-    if [ "$matter_available" = 1 ]; then systemctl start "$MATTER_SERVICE" || true; fi
-    if [ -e "$UNIT_PATH" ]; then systemctl start "$SERVICE"; fi
-    rolled_back=1
-    echo "Rollback completed using snapshot $safety"
+    for unit in "${units[@]}"; do
+        systemctl start "$unit" && wait_active "$unit" || rollback_failed "start $unit"
+    done
+    if [ "$failures" = 0 ]; then
+        rollback_status=complete
+        echo "Rollback completed using snapshot $safety"
+    fi
 }
 
 restore_files() {

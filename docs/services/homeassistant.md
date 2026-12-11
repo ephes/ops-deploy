@@ -1211,7 +1211,11 @@ Deliberate differences from the roles:
   failure while the files are copied rolls back too, the rollback also puts back
   the Thread/Matter directories, unit and route the restore overwrote (removing
   what did not exist before), works without the unit, and starts the Thread and
-  Matter services the restore stopped as well as Home Assistant.
+  Matter services the restore stopped as well as Home Assistant. If a rollback step
+  fails, recovery continues and the output identifies the path or service to repair.
+  Both safety snapshot paths are printed and retained. With `cleanup_after_rollback`
+  enabled they are removed only after file recovery and confirmation that each
+  required unit is active.
 - The backup leaves the live database's `-wal`/`-shm`/`-journal` files out next
   to the `.backup` copy (the role copies them, which can pair the copy with a
   newer write-ahead log).
