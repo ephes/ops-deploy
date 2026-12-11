@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import pwd
+import subprocess
 import sys
 import tarfile
 from pathlib import Path
@@ -260,13 +261,15 @@ def restore_cfg(p: dict[str, Path], **extra: Any) -> PaperlessRestoreConfig:
     return PaperlessRestoreConfig.model_validate(values)
 
 
-def run_restore(p: dict[str, Path], tmp_path: Path, extra_stubs: str = "", **settings: Any) -> Any:
+def run_restore(
+    p: dict[str, Path], tmp_path: Path, extra_stubs: str = "", *, env: dict[str, str] | None = None, **settings: Any
+) -> Any:
     result = restore(restore_cfg(p, **settings))
     assert result.succeeded, result.error
     command = body(result)
     stdin = next(data for text, data in result.stdin if text == command)
     (tmp_path / "calls.log").unlink(missing_ok=True)
-    return run_script(command, FILES / "restore.sh", tmp_path, stubs=STUBS + extra_stubs, stdin=stdin)
+    return run_script(command, FILES / "restore.sh", tmp_path, stubs=STUBS + extra_stubs, stdin=stdin, **(env or {}))
 
 
 def manage_calls(p: dict[str, Path]) -> list[dict[str, Any]]:
@@ -394,6 +397,42 @@ def test_restore_script_dry_run_changes_nothing(tmp_path: Path) -> None:
     assert [line for line in calls(tmp_path) if line.startswith("systemctl")] == []
     assert not (p["bin"] / "psql.sql").exists()
     assert (p["site"] / ".env").read_text() == "PAPERLESS_SECRET_KEY=changed\n"
+    assert not list(p["backups"].glob("pre-restore-*"))
+
+
+# "odd  .": its manifest line ends in "  ./manifest.sha256" like the root entry the
+# restore skips. "bad\xff": invalid UTF-8, which GNU grep treats as binary in a UTF-8 locale.
+@needs_gnu
+@pytest.mark.parametrize("name", ["odd  .", os.fsdecode(b"bad\xff"), "nul", "malformed"])
+def test_restore_script_checks_every_nested_manifest_entry(tmp_path: Path, name: str) -> None:
+    p = tree(tmp_path)
+    nested = p["ext"] / "media" / name / "manifest.sha256"
+    nested.parent.mkdir()
+    nested.write_text("original\n")
+    take_backup(p, tmp_path)
+    directory = p["backups"] / f"manual-{STAMP}"
+    record = b"  ./media/" + os.fsencode(name) + b"/manifest.sha256\n"
+    assert record in (directory / "manifest.sha256").read_bytes()
+
+    (directory / "media" / name / "manifest.sha256").write_text("tampered\n")
+    if name == "malformed":
+        # Without --strict, sha256sum skips an improperly formatted record with a warning.
+        manifest = directory / "manifest.sha256"
+        lines = manifest.read_bytes().splitlines(keepends=True)
+        manifest.write_bytes(b"".join(b"g" + line[1:] if line.endswith(record) else line for line in lines))
+    if name == "nul":
+        # sha256sum would cut this name at the NUL and check the intact media/documents/doc.pdf instead.
+        manifest = directory / "manifest.sha256"
+        lines = manifest.read_bytes().splitlines(keepends=True)
+        intact = next(line for line in lines if line.endswith(b"  ./media/documents/doc.pdf\n"))
+        forged = intact[:-1] + b"\0" + record[2:]
+        manifest.write_bytes(b"".join(forged if line.endswith(record) else line for line in lines))
+    (p["backups"] / f"manual-{STAMP}.tar.gz").unlink()
+    subprocess.run(["tar", "-C", str(p["backups"]), "-czf", f"{directory}.tar.gz", directory.name], check=True)
+    done = run_restore(p, tmp_path, env={"LC_ALL": "C.UTF-8"})
+
+    assert done.returncode == 1
+    assert [line for line in calls(tmp_path) if line.startswith("systemctl")] == []
     assert not list(p["backups"].glob("pre-restore-*"))
 
 

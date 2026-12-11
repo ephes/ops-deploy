@@ -52,7 +52,7 @@ from pyinfra.operations import files, python, server
 from ops_deploy.base._common import AbsolutePath, output
 from ops_deploy.core.config import ServiceName, UnixUser
 from ops_deploy.helpers.traefik import route_guard_command
-from ops_deploy.services._lifecycle import exists, flag, private_local_dir, script
+from ops_deploy.services._lifecycle import CHECKSUM_MANIFEST, exists, flag, private_local_dir, script
 from ops_deploy.services._lifecycle.local_backup import MountGuard, SnapshotRetention, pack_snapshot, retention
 
 FILES = Path(__file__).parent / "files"
@@ -293,10 +293,7 @@ def deploy_homeassistant_backup(cfg: HomeAssistantBackupConfig) -> None:
     if cfg.generate_checksums:
         server.shell(
             name="Generate the checksum manifest",
-            commands=[
-                f"cd {shlex.quote(backup_dir)} && find . -type f ! -name manifest.sha256 -print0 "
-                "| sort -z | xargs -0 sha256sum > manifest.sha256"
-            ],
+            commands=[CHECKSUM_MANIFEST.read_text() + f"\nwrite_checksum_manifest {shlex.quote(backup_dir)}"],
             _shell_executable="bash",
         )
     archive = f"{backup_dir}.tar.gz"

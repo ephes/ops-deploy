@@ -1180,6 +1180,12 @@ to `0600`. Home Assistant keeps running, as with the role. `required_mount`,
 `retain_count` and `retain_days` work as for the other lifecycle ports
 ([local backups](../concepts/local-backups.md)).
 
+With checksums enabled, the backup hashes every regular payload file, including
+nested files named `manifest.sha256`. A listing, sort or checksum failure stops
+the backup before packing. Restore checks the entries recorded in the archive's
+root manifest and refuses a malformed line or a NUL byte in it. Older archives
+can omit nested files of that name.
+
 A restore picks `latest` (the newest `*.tar.gz` in the search root) or a named
 archive. With `check_disk_space` enabled (default), it checks that staging has
 room for the uncompressed archive contents before extracting into

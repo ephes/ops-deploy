@@ -415,6 +415,12 @@ and SSH files, `metadata.yml`, `manifest.sha256` and the archive, written to a
 private temp file and renamed into place. The archive is fetched into
 `~/backups/paperless` (`0700`, the copy `0600`).
 
+With checksums enabled, the backup hashes every regular payload file, including
+nested files named `manifest.sha256`. A listing, sort or checksum failure stops
+the backup before packing. Restore checks the entries recorded in the archive's
+root manifest and refuses a malformed line or a NUL byte in it. Older archives
+can omit nested files of that name.
+
 **Restore.** One host script in the role's phases:
 
 1. Validate: pick `latest` (the newest `*.tar.*` in the search root) or a

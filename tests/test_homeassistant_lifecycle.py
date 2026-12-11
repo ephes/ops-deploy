@@ -94,6 +94,45 @@ def test_archive_publication(tmp_path: Path) -> None:
     check_archive_publication(result.executed_commands[-1], tmp_path, f"manual-{STAMP}")
 
 
+@pytest.mark.skipif(shutil.which("sha256sum") is None, reason="needs sha256sum")
+def test_archive_checks_nested_manifest(tmp_path: Path) -> None:
+    cfg = HomeAssistantBackupConfig(host_name="macmini", root=str(tmp_path), fetch_local=False)
+    _, manifest, archive = split(backup(cfg))
+    directory = tmp_path / f"manual-{STAMP}"
+    payload = directory / "nested space\ttab" / "manifest.sha256"
+    payload.parent.mkdir(parents=True)
+    payload.write_text("original")
+    (directory / "manifest.sha256").write_text("previous manifest")
+
+    subprocess.run(["bash", "-ec", manifest + "\n" + archive], check=True)
+    with tarfile.open(tmp_path / f"{directory.name}.tar.gz") as packed:
+        packed.extractall(tmp_path / "restore", filter="data")
+    restored = tmp_path / "restore" / directory.name
+    check = ["sha256sum", "-c", "manifest.sha256"]
+    subprocess.run(check, cwd=restored, check=True)
+    (restored / payload.relative_to(directory)).write_text("changed")
+    assert subprocess.run(check, cwd=restored).returncode != 0
+
+
+@pytest.mark.parametrize("stage", ["find", "sort", "sha256sum"])
+@pytest.mark.skipif(shutil.which("sha256sum") is None, reason="needs sha256sum")
+def test_failed_checksum_stage_stops_archive(tmp_path: Path, stage: str) -> None:
+    cfg = HomeAssistantBackupConfig(host_name="macmini", root=str(tmp_path), fetch_local=False)
+    _, manifest, archive = split(backup(cfg))
+    directory = tmp_path / f"manual-{STAMP}"
+    directory.mkdir()
+    (directory / "payload").write_text("data")
+    # Emit real output before failing, so a partial listing could pass a downstream stage.
+    stub = tmp_path / stage
+    stub.write_text(f'#!/bin/sh\n"{shutil.which(stage)}" "$@"\nexit 1\n')
+    stub.chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    result = subprocess.run(["bash", "-ec", manifest + "\n" + archive], env=env)
+    assert result.returncode != 0
+    assert list(directory.iterdir()) == [directory / "payload"]
+    assert not (tmp_path / f"{directory.name}.tar.gz").exists()
+
+
 def test_backup_plans_the_role_steps(tmp_path: Path) -> None:
     cfg = HomeAssistantBackupConfig(host_name="macmini", local_dir=tmp_path / "local")
 
@@ -110,7 +149,7 @@ def test_backup_plans_the_role_steps(tmp_path: Path) -> None:
         "(/etc/systemd/system/homeassistant.service:homeassistant.service "
         "/etc/traefik/dynamic/homeassistant.yml:homeassistant.traefik.yml)"
     )
-    assert "sha256sum > manifest.sha256" in manifest
+    assert f"write_checksum_manifest {cfg.root}/manual-{STAMP}" in manifest
     assert "Home Assistant backup | Fetch the backup archive" in result.changed_ops
     assert (tmp_path / "local").stat().st_mode & 0o777 == 0o700
 
@@ -258,6 +297,8 @@ def run_script(command: str, body: str, tmp_path: Path, **env: str) -> subproces
         ["bash", "-c", head + STUBS + sep + tail],
         capture_output=True,
         text=True,
+        # A test file name may be invalid UTF-8 and appear in an error message.
+        errors="surrogateescape",
         env={"PATH": os.environ["PATH"], "LOG": str(tmp_path / "calls.log"), "ACTIVE": "active", **env},
     )
 
@@ -885,6 +926,39 @@ def test_restore_dry_run_validates_and_changes_nothing(tmp_path: Path) -> None:
     assert calls(tmp_path) == []
     assert not list(tmp_path.glob("site.pre-restore-*"))
     assert list(p["staging"].iterdir()) == []
+
+
+# "odd  .": its manifest line ends in "  ./manifest.sha256" like the root entry the
+# restore skips. "bad\xff": invalid UTF-8, which GNU grep treats as binary in a UTF-8 locale.
+@needs_gnu
+@pytest.mark.parametrize("name", ["odd  .", os.fsdecode(b"bad\xff"), "nul", "malformed"])
+def test_restore_checks_every_nested_manifest_entry(tmp_path: Path, name: str) -> None:
+    p = tree(tmp_path)
+    nested = p["site"] / "data" / name / "manifest.sha256"
+    nested.parent.mkdir()
+    nested.write_text("original\n")
+    directory = take_backup(p, tmp_path)
+    record = b"  ./data/" + os.fsencode(name) + b"/manifest.sha256\n"
+    assert record in (directory / "manifest.sha256").read_bytes()
+
+    (directory / "data" / name / "manifest.sha256").write_text("tampered\n")
+    if name == "malformed":
+        # Without --strict, sha256sum skips an improperly formatted record with a warning.
+        manifest = directory / "manifest.sha256"
+        lines = manifest.read_bytes().splitlines(keepends=True)
+        manifest.write_bytes(b"".join(b"g" + line[1:] if line.endswith(record) else line for line in lines))
+    if name == "nul":
+        # sha256sum would cut this name at the NUL and check the intact data/state.json instead.
+        manifest = directory / "manifest.sha256"
+        lines = manifest.read_bytes().splitlines(keepends=True)
+        intact = next(line for line in lines if line.endswith(b"  ./data/state.json\n"))
+        forged = intact[:-1] + b"\0" + record[2:]
+        manifest.write_bytes(b"".join(forged if line.endswith(record) else line for line in lines))
+    (p["backups"] / f"manual-{STAMP}.tar.gz").unlink()
+    subprocess.run(["tar", "-C", str(p["backups"]), "-czf", f"{directory}.tar.gz", directory.name], check=True)
+    done = run_script(restore_command(p), "restore.sh", tmp_path, LC_ALL="C.UTF-8")
+    assert done.returncode == 1
+    assert calls(tmp_path) == []
 
 
 @needs_gnu

@@ -227,6 +227,11 @@ backup writes the role's `metadata.yml` (`to_nice_yaml`) and
 checks the mount and stops before creating anything otherwise; with
 retention, the recorded snapshots are pruned after packing, before the fetch.
 
+With checksums enabled, the backup hashes every regular payload file, including
+nested files named `manifest.sha256`. A listing, sort or checksum failure stops
+the backup before packing. Restore checks the entries recorded in the archive's
+root manifest. Older archives can omit nested files of that name.
+
 New archives use `umask 077` and finish at `0600`. Every backup also restricts
 existing regular archives directly in the root to `0600`, without following
 symlinks or descending into snapshot directories.
