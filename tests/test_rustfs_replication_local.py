@@ -22,6 +22,7 @@ import runpy
 import socket
 import subprocess
 import sys
+import threading
 import time
 import types
 from collections.abc import Iterator
@@ -394,8 +395,8 @@ def test_status_isolates_file_errors_and_recovers(tmp_path: Path, filename: str,
     assert summary(tmp_path, manifest, 960, now) == healthy
 
 
-@pytest.mark.parametrize("broken", ["fifo", "nan"])
-def test_status_rejects_fifo_and_non_finite_numbers(tmp_path: Path, broken: str) -> None:
+@pytest.mark.parametrize("broken", ["fifo", "directory", "nan", "overflow", "deep"])
+def test_status_rejects_odd_files_and_non_finite_numbers(tmp_path: Path, broken: str) -> None:
     summary = runpy.run_path(str(FILES / "replication_status.py"))["summary"]
     now = int(time.time())
     jobs = [dict(name="backups", required=True, critical_hours=2, parity_critical_hours=2, warning_hours=1)]
@@ -405,11 +406,25 @@ def test_status_rejects_fifo_and_non_finite_numbers(tmp_path: Path, broken: str)
     state.mkdir()
     for name in ("lag.marker", "parity.marker"):
         (state / name).touch()
+    status = state / "status.json"
     if broken == "fifo":
-        os.mkfifo(state / "status.json")  # no writer: a blocking open would hang the request
+        os.mkfifo(status)  # no writer: a blocking open would hang the request
+    elif broken == "directory":
+        status.mkdir()
+    elif broken == "nan":
+        status.write_text('{"level": "ok", "lag_seconds": NaN}')
+    elif broken == "overflow":
+        status.write_text('{"level": "ok", "lag_seconds": 1e400}')
     else:
-        (state / "status.json").write_text('{"level": "ok", "lag_seconds": NaN}')
-    result = summary(tmp_path, manifest, 960, now)
+        status.write_text('{"level": "ok", "error": ' + "[" * 100_000 + "]" * 100_000 + "}")
+    fds = len(os.listdir("/dev/fd"))
+    results: list[dict[str, Any]] = []
+    worker = threading.Thread(target=lambda: results.append(summary(tmp_path, manifest, 960, now)), daemon=True)
+    worker.start()
+    worker.join(10)
+    assert results, "summary did not return within 10 s"
+    result = results[0]
+    assert len(os.listdir("/dev/fd")) == fds  # every descriptor was closed
     assert result["critical_jobs"] == ["backups"]
     assert result["jobs"]["backups"]["reasons"] == ["status_unreadable"]
     assert result["jobs"]["backups"]["lag_seconds"] is None

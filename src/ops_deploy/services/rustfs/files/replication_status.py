@@ -18,6 +18,7 @@ access and no other path.
 from __future__ import annotations
 
 import json
+import math
 import os
 import stat
 import sys
@@ -143,6 +144,13 @@ def marker_age(path, now, critical_hours):
     return age, name + "_stale" if age >= critical_hours * 3600 else None
 
 
+def finite(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"non-finite number {text}")
+    return value
+
+
 def reject_constant(name):
     raise ValueError(f"non-finite number {name}")
 
@@ -156,19 +164,27 @@ def read_status(path, now):
     except OSError:
         return None, None, "status_unreadable"
     try:
-        with os.fdopen(fd, "rb") as handle:
-            info = os.fstat(handle.fileno())
-            if not stat.S_ISREG(info.st_mode):
-                return None, None, "status_unreadable"
-            age = max(0, int(now - info.st_mtime))
-            raw = handle.read(MAX_STATUS_BYTES + 1)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None, None, "status_unreadable"
+        age = max(0, int(now - info.st_mtime))
+        chunks, size = [], 0
+        while size <= MAX_STATUS_BYTES:
+            chunk = os.read(fd, MAX_STATUS_BYTES + 1 - size)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
     except OSError:
         return None, None, "status_unreadable"
+    finally:
+        os.close(fd)
+    raw = b"".join(chunks)
     if len(raw) > MAX_STATUS_BYTES:
         return None, age, "status_unreadable"
     try:
-        value = json.loads(raw, parse_constant=reject_constant)
-    except ValueError:
+        value = json.loads(raw, parse_float=finite, parse_constant=reject_constant)
+    except (ValueError, RecursionError):
         return None, age, "status_unreadable"
     return (value, age, None) if isinstance(value, dict) else (None, age, "status_unreadable")
 
