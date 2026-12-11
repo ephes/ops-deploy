@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Nyxmon restore stops writers before taking its site snapshot and keeps the
+  copy on failure, including when Django or HTTP verification fails.
+
 - qBittorrent preferences retain their configured scalar types, including
   integer 0 and 1. Probe and apply now flag unexpected types. Only
   `save_path` and `temp_path` tolerate trailing slashes.

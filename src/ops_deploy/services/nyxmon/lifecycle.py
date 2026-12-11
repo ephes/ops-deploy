@@ -7,9 +7,8 @@ directory as the archive's only top-level entry, exactly as the role writes
 it. Either tool restores the other's archives.
 
 Backup and restore run on the host as one bash script each (``files/``), so
-the role's ``block``/``always``/``rescue`` structure keeps its meaning: the
-services start again whatever the copy did, a failed restore puts the safety
-snapshot back and starts them, and the staging directory always goes. Like the
+backup restarts services after copying, and restore can roll the site back
+from its stopped-writer snapshot if copying or verification fails. Like the
 roles, every backup and restore reports a change. Removal is planned from what
 the host has, so a second run changes nothing.
 

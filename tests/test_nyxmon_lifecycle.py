@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import shlex
+import subprocess
+import tarfile
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 from ops_deploy.helpers.traefik import route_guard_command
@@ -166,6 +170,92 @@ def test_restore_archive_must_be_a_name_below_the_root() -> None:
 
     with pytest.raises(ValidationError):
         NyxmonRestoreConfig(host_name="m", archive="/etc/shadow.tar.gz")
+
+
+@pytest.mark.parametrize("failure", ["none", "http", "rollback", "snapshot"])
+def test_restore_snapshot_survives_failure(tmp_path: Path, failure: str) -> None:
+    site = tmp_path / "site"
+    site.mkdir()
+    db = site / "db.sqlite3"
+    db.write_text("before")
+    archive_root = tmp_path / "backup"
+    (archive_root / "database").mkdir(parents=True)
+    (archive_root / "database/db.sqlite3").write_text("after!")
+    (archive_root / "metadata.yml").write_text("timestamp: now\nhost: test\nsite_path: site\n")
+    with tarfile.open(tmp_path / "backup.tar.gz", "w:gz") as archive:
+        archive.add(archive_root, arcname="backup")
+
+    cfg = NyxmonRestoreConfig(
+        host_name="test",
+        archive="backup.tar.gz",
+        search_root=str(tmp_path),
+        site_path=str(site),
+        staging_dir=str(tmp_path / "stage"),
+        logs_path=str(tmp_path / "logs"),
+        validate_checksums=False,
+        check_disk_space=False,
+        verify_sqlite=False,
+        fix_ownership=False,
+        restore_system_files=False,
+        health_retries=0,
+    )
+    (script,) = restore(cfg).executed_commands
+    # Exercise the generated Bash with real tar/rsync and no host operations.
+    doubles = r"""
+ensure_dir() { mkdir -p "$4"; }
+copy_file() { cp "$4" "$5"; }
+du() { echo 1; }
+systemctl() {
+    case "$1" in
+        show)
+            if [ "$3" = LoadState ]; then echo loaded; else cat "$SEARCH_ROOT/$5"; fi ;;
+        is-active) cat "$SEARCH_ROOT/$2" ;;
+        stop) echo inactive > "$SEARCH_ROOT/$2" ;;
+        start) echo active > "$SEARCH_ROOT/$2" ;;
+        enable|daemon-reload) true ;;
+        *) return 1 ;;
+    esac
+}
+rsync() {
+    local unit
+    for unit in nyxmon.service nyxmon-monitor.service nyxmon-warning-digest.{timer,service}; do
+        [ "$(cat "$SEARCH_ROOT/$unit")" = inactive ] || return 1
+    done
+    if [ "$FAILURE" = snapshot ] || { [ "$FAILURE" = rollback ] && [ "${!#}" = "$SITE/" ]; }; then
+        return 1
+    fi
+    command rsync "$@"
+}
+curl() {
+    cat "$DB" > "$SEARCH_ROOT/probed"
+    if [ "$FAILURE" = none ]; then echo 200; else echo 503; fi
+}
+"""
+    units = ("nyxmon.service", "nyxmon-monitor.service", "nyxmon-warning-digest.timer")
+    for unit in (*units, "nyxmon-warning-digest.service"):
+        (tmp_path / unit).write_text("active\n")
+    script = script.replace("# nyxmon_restore:", doubles + "\n# nyxmon_restore:", 1)
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, timeout=15, env={**os.environ, "FAILURE": failure}
+    )
+    snapshot = tmp_path / f"site.pre-restore-{STAMP}"
+    assert (result.returncode == 0) == (failure == "none"), result.stderr
+    if failure != "snapshot":
+        assert (tmp_path / "probed").read_text() == "after!"
+    assert db.read_text() == ("after!" if failure in ("none", "rollback") else "before")
+    if failure == "none":
+        assert not snapshot.exists()
+    else:
+        assert str(snapshot) in result.stderr
+        assert "external units and logs" in result.stderr
+        if failure == "snapshot":
+            assert "Snapshot incomplete" in result.stderr
+        else:
+            assert (snapshot / db.name).read_text() == "before"
+        for unit in units:
+            state = "inactive" if failure == "rollback" else "active"
+            assert (tmp_path / unit).read_text().strip() == state
+            assert f"{unit}: {state}" in result.stderr
 
 
 def installed() -> dict[str, Any]:

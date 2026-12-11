@@ -235,17 +235,23 @@ symlinks or descending into snapshot directories.
    check the metadata fields and `manifest.sha256`.
 2. Check disk space (twice the archive size).
 3. With `dry_run`, stop here.
-4. Take a safety copy of the site directory (`<site>.pre-restore-<timestamp>`).
-5. Stop both services. Put back the database (`nyxmon 0600`) and run its
+4. Stop the optional warning digest timer and its oneshot, then the monitor
+   and web service. Take a safety copy of the site directory (`<site>.pre-restore-<timestamp>`).
+5. Put back the database (`nyxmon 0600`) and run its
    integrity check, then the directories (`rsync --delete`), config files and
    units. Restore destination directory modes to `0755` after rsync, fix
    ownership and start both services.
-6. Verify: `nyxmon.service` enabled and started, then the HTTP probe on
-   `/admin/login/` with `X-Forwarded-Proto: https`.
+6. Enable and start `nyxmon.service`, run the Django checks when `manage.py`
+   exists, and run the configured HTTP probe. Resume a previously active digest timer.
 
-If step 5 fails, the safety copy is synced back, the services are started
-and the run fails (the role's `rescue`). The staging directory and the
-safety copy are always removed.
+A copy, start or verification failure stops the writers again before syncing
+the complete safety snapshot back. After the site is recovered, previously
+active services and timer are restarted. If the rollback copy fails or the
+snapshot was disabled, writers stay stopped for manual recovery. A failed
+snapshot is never applied. The failure output reports the retained snapshot
+path and current unit states. External systemd files and external logs are
+outside the snapshot and may need manual repair. Staging is cleaned on exit.
+Only a verified restore removes its snapshot when `cleanup_safety_backup` is enabled.
 
 Like the role, the restore does not put the Traefik route back. The role's
 condition (`is exists`) was evaluated on the Ansible controller, where the
