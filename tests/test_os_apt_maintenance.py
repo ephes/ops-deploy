@@ -480,3 +480,66 @@ exit 0
     assert run().returncode == 0
     assert json.loads(state.read_bytes())["steps"]["update_cache"]["status"] == "skipped"
     assert calls.read_text().splitlines() == ["dist-upgrade", "autoremove", "autoclean"]
+
+
+@pytest.mark.parametrize(("timeout", "exit_code"), [(10, 23), (1, 124)])
+def test_weekly_run_records_noisy_step(tmp_path: Path, timeout: int, exit_code: int) -> None:
+    apt = tmp_path / "apt"
+    apt.write_text(
+        f"#!{sys.executable}\n"
+        "import os, threading, time\n"
+        "def emit(fd, label):\n"
+        "    for _ in range(64):\n"
+        "        os.write(fd, b'x' * 8192)\n"
+        "    os.write(fd, '🌐'.encode() * 4000 + b'\\xff' + label + b'\\r\\n')\n"
+        "writer = threading.Thread(target=emit, args=(2, b'stderr'))\n"
+        "writer.start()\n"
+        "emit(1, b'stdout')\n"
+        "writer.join()\n" + ("time.sleep(30)\n" if exit_code == 124 else "raise SystemExit(23)\n")
+    )
+    apt.chmod(0o755)
+    state_file = tmp_path / "state.json"
+    cfg = config(
+        apt_get_path=str(apt), lock_file=str(tmp_path / "lock"), state_file=str(state_file), command_timeout=timeout
+    )
+    runner = tmp_path / "maintenance.py"
+    runner.write_text(module.render_role("os_apt_maintenance.py.j2", cfg, BIND))
+    completed = subprocess.run([sys.executable, str(runner)], timeout=15, check=False)
+    assert completed.returncode == exit_code
+    state = json.loads(state_file.read_text())
+    assert state["last_status"] == "failed"
+    assert state["last_run_finished_at"]
+    assert state["last_exit_code"] == exit_code
+    step = state["steps"]["update_cache"]
+    assert step["exit_code"] == exit_code
+    assert step["finished_at"]
+    assert step["duration_seconds"] > 0
+    if exit_code == 124:
+        assert step["duration_seconds"] >= timeout
+        assert "timed out" in state["last_error"]
+    for stream in ("stdout", "stderr"):
+        assert step[f"{stream}_tail"] == ("🌐" * 4000 + "�" + stream + "\n")[-4000:]
+
+
+def test_refresh_timeout_logs_captured_diagnostics(tmp_path: Path) -> None:
+    apt = tmp_path / "apt"
+    apt.write_text(
+        f"#!{sys.executable}\n"
+        "import sys, time\n"
+        "print('Err:1 mirror unreachable', flush=True)\n"
+        "print(' ', file=sys.stderr, flush=True)\n"
+        "time.sleep(30)\n"
+    )
+    apt.chmod(0o755)
+    cfg = config(
+        apt_get_path=str(apt), lock_file=str(tmp_path / "lock"), state_dir=str(tmp_path), refresh_command_timeout=1
+    )
+    runner = tmp_path / "maintenance.py"
+    runner.write_text(module.render_role("os_apt_maintenance.py.j2", cfg, BIND))
+    completed = subprocess.run(
+        [sys.executable, str(runner), "--refresh-only"], capture_output=True, text=True, timeout=15, check=False
+    )
+    assert completed.returncode == 1
+    assert "exit 124" in completed.stderr
+    assert "timed out after 1 seconds" in completed.stderr
+    assert "Err:1 mirror unreachable" in completed.stderr

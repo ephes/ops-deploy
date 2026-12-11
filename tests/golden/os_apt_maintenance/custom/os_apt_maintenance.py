@@ -8,6 +8,7 @@ import grp
 import json
 import os
 import re
+import selectors
 import socket
 import subprocess
 import sys
@@ -308,32 +309,42 @@ def run_command(argv: list[str], timeout: int | None = None) -> dict[str, Any]:
     }
     env = os.environ.copy()
     env["DEBIAN_FRONTEND"] = "noninteractive"
+    tails = {"stdout_tail": b"", "stderr_tail": b""}
     try:
-        completed = subprocess.run(
-            argv,
-            text=True,
-            capture_output=True,
-            timeout=timeout,
-            env=env,
-            check=False,
-        )
-        result["exit_code"] = completed.returncode
-        result["status"] = "success" if completed.returncode == 0 else "failed"
-        result["stdout_tail"] = completed.stdout[-4000:]
-        result["stderr_tail"] = completed.stderr[-4000:]
-    except subprocess.TimeoutExpired as exc:
+        with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as process:
+            deadline = time.monotonic() + timeout
+            try:
+                with selectors.DefaultSelector() as selector:
+                    selector.register(process.stdout, selectors.EVENT_READ, "stdout_tail")
+                    selector.register(process.stderr, selectors.EVENT_READ, "stderr_tail")
+                    while selector.get_map():
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise subprocess.TimeoutExpired(argv, timeout)
+                        for key, _ in selector.select(remaining):
+                            chunk = os.read(key.fd, 65536)
+                            if chunk:
+                                # Four bytes suffice for any UTF-8 character.
+                                tails[key.data] = (tails[key.data] + chunk)[-16000:]
+                            else:
+                                selector.unregister(key.fd)
+                code = process.wait(timeout=max(0, deadline - time.monotonic()))
+            finally:
+                if process.poll() is None:
+                    process.kill()
+        result["exit_code"] = code
+        result["status"] = "success" if code == 0 else "failed"
+    except subprocess.TimeoutExpired:
         result["exit_code"] = 124
-        result["status"] = "failed"
         result["error"] = f"command timed out after {timeout} seconds"
-        stdout = exc.stdout or ""
-        stderr = exc.stderr or ""
-        result["stdout_tail"] = stdout[-4000:] if isinstance(stdout, str) else ""
-        result["stderr_tail"] = stderr[-4000:] if isinstance(stderr, str) else ""
     except OSError as exc:
         result["exit_code"] = 127
         result["status"] = "failed"
         result["error"] = str(exc)
     finally:
+        for name, tail in tails.items():
+            output = tail.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+            result[name] = output[-4000:]
         result["finished_at"] = iso_now()
         result["duration_seconds"] = round(time.monotonic() - started, 3)
     return result
@@ -461,7 +472,8 @@ def run_refresh() -> int:
         print(f"apt-get update succeeded in {result['duration_seconds']}s")
         return 0
 
-    detail = (result.get("error") or result["stderr_tail"] or result["stdout_tail"]).strip()
+    tail = result["stderr_tail"].strip() or result["stdout_tail"].strip()
+    detail = ": ".join(part for part in (result.get("error"), tail) if part)
     print(
         f"apt-get update failed (exit {result['exit_code']}): {detail}",
         file=sys.stderr,
