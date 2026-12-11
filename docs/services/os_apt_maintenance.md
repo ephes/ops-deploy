@@ -34,6 +34,15 @@ when `run_on_first_deploy` is true. `run_on_deploy` explicitly requests a run
 even with existing state. A failure to determine whether state exists fails
 before initialization or a maintenance run. Automatic reboot defaults to false.
 
+The weekly runner takes the maintenance lock before reading or writing state.
+If the lock is busy, the runner skips APT, logs the skip to stderr (the systemd
+journal), and exits with 75. The endpoint continues to show the lock holder's
+result, including its completion time, steps, error and last success. Existing
+`last_skipped_*` fields retain their historical values. A completed weekly run
+returns zero on success or the failed step's exit code on failure. The daily
+refresh skips a busy lock with exit zero and a journal message. Initialization
+waits for the lock and creates the placeholder only if state is still missing.
+
 Unlike the Ansible role's unconditional daemon reloads, systemd reloads only
 when a unit or implementation drop-in changes. A changed timer restarts that
 timer; changed endpoint code, credentials, unit or implementation restarts the
@@ -123,8 +132,8 @@ the units; normal refresh disable and its repeat are qualified separately.
 
 ## Qualification status
 
-Actual `ansible.builtin.template` output from ops-library
-`cf3a0c74b10ed83a43fa79c4d1f3a57fffc89641` originally matched all seven rendered files in
+At initial qualification, actual `ansible.builtin.template` output from ops-library
+`cf3a0c74b10ed83a43fa79c4d1f3a57fffc89641` matched all seven rendered files in
 weekly and custom cases, including timer booleans and newline behavior.
 The weekly and custom runner fixtures now include the Debian 13 reboot check.
 The owned `os-apt-maintenance-integration` workflow exercises real systemd and
