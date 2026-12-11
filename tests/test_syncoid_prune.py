@@ -22,6 +22,12 @@ case "$*" in
       unreadable) echo "permission denied" >&2; exit 1 ;;
     esac
     echo tank/data ;;
+  'list -H -o name fast/data/child')
+    if [[ "$SCENARIO" == retired ]]; then
+      echo "cannot open 'fast/data/child': dataset does not exist" >&2
+      exit 1
+    fi
+    echo fast/data/child ;;
   'list -r -H -t filesystem,volume -o name tank/data')
     echo tank/data
     [[ "$SCENARIO" != partial-tree ]] || exit 1
@@ -31,10 +37,6 @@ case "$*" in
     case "$ds" in
       fast/data|tank/data) exit 0 ;;
       fast/data/child)
-        if [[ "$SCENARIO" == retired ]]; then
-          echo "cannot open '$ds': dataset does not exist" >&2
-          exit 1
-        fi
         printf '%s\n' "$ds@common"$'\t42' "$ds@fork"$'\t123'
         if [[ "$SCENARIO" == partial-source ]]; then
           echo "I/O error reading snapshots" >&2
@@ -65,7 +67,7 @@ esac
         ("no-anchor", True, True, ["fork"], "No common snapshot"),
         ("missing", True, True, [], "not found"),
         ("unreadable", True, False, [], "permission denied"),
-        ("retired", True, True, [], "Source child fast/data/child no longer exists"),
+        ("retired", True, True, [], "Dataset fast/data/child not found"),
         ("partial-tree", True, False, [], "Cannot enumerate"),
         ("partial-source", True, False, [], "I/O error reading snapshots"),
         ("partial-target", True, False, [], "Cannot list snapshots of tank/data/child"),
@@ -95,4 +97,5 @@ def test_prune(
     )
     assert (result.returncode == 0) == success, result.stderr
     assert diagnostic in result.stderr
+    assert "fast/data/child@common" not in result.stderr
     assert (tmp_path / "destroyed").read_text().splitlines() == [f"tank/data/child@{name}" for name in destroyed]

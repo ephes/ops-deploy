@@ -24,21 +24,31 @@ fail() {
   exit 1
 }
 
+# Only an exact missing-dataset diagnostic permits skipping a pair.
+_dataset_exists() {
+  local ds="$1" probe
+  if ! probe=$(LC_ALL=C zfs list -H -o name "${ds}" 2>&1); then
+    if [[ "${probe}" == "cannot open '${ds}': dataset does not exist" ]]; then
+      logger -t "${log_tag}" "Dataset ${ds} not found; skipping."
+      return 1
+    fi
+    fail "Cannot check dataset ${ds}: ${probe}"
+  fi
+  [[ "${probe}" == "${ds}" ]] || fail "Unexpected dataset inventory for ${ds}"
+}
+
 _process_dataset() {
   local src_ds="$1" tgt_ds="$2" ds rows row full_name name guid i
   local last_common_idx=-1
   local -A source_guids=()
   local -a target_names=() conflicts=()
 
+  if [[ "${src_ds}" != "${source_dataset}" ]]; then
+    _dataset_exists "${src_ds}" || return 0
+  fi
   for ds in "${src_ds}" "${tgt_ds}"; do
-    if ! rows=$(LC_ALL=C zfs list -H -p -d 1 -t snapshot -o name,guid -s creation "${ds}" 2>&1); then
-      if [[ "${ds}" == "${src_ds}" && "${ds}" != "${source_dataset}" &&
-            "${rows}" == "cannot open '${ds}': dataset does not exist" ]]; then
-        logger -t "${log_tag}" "Source child ${ds} no longer exists; skipping ${tgt_ds}."
-        return
-      fi
-      fail "Cannot list snapshots of ${ds}: ${rows}"
-    fi
+    rows=$(zfs list -H -p -d 1 -t snapshot -o name,guid -s creation "${ds}") ||
+      fail "Cannot list snapshots of ${ds}"
     [[ -n "${rows}" ]] || continue
 
     while IFS= read -r row; do
@@ -80,15 +90,7 @@ _process_dataset() {
   fi
 }
 
-# ZFS returns the same exit status for an absent target and for read errors.
-if ! probe=$(LC_ALL=C zfs list -H -o name "${target_dataset}" 2>&1); then
-  if [[ "${probe}" == "cannot open '${target_dataset}': dataset does not exist" ]]; then
-    logger -t "${log_tag}" "Target dataset ${target_dataset} not found; skipping."
-    exit 0
-  fi
-  fail "Cannot check target ${target_dataset}: ${probe}"
-fi
-[[ "${probe}" == "${target_dataset}" ]] || fail "Unexpected target inventory for ${target_dataset}"
+_dataset_exists "${target_dataset}" || exit 0
 
 datasets=${target_dataset}
 if _is_true "${recursive}"; then
