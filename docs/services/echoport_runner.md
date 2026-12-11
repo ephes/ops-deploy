@@ -71,9 +71,12 @@ are the ones used for deployment.
 
 A nonempty `ECHOPORT_KEY_PREFIX` still selects `<prefix>.tar.gz` verbatim.
 With an empty or omitted prefix, each runner writes
-`<target>/run-<run-id>.tar.gz` (the run ID is URL-escaped as one path
-component). A retry with that target and run ID replaces the same object,
-even when the timestamp changes. Without a run ID the runner creates a new
+`<target>/at-<timestamp>/run-<run-id>.tar.gz` using the timestamp and run
+ID from Echoport, each URL-escaped as one path component. Replaying the same
+context replaces its object. A different timestamp keeps a separate generation
+if an Echoport database restore reuses the numeric run ID. Callers that omit
+the timestamp get `<target>/run-<run-id>.tar.gz` and must keep run IDs unique
+for that target, including after database recovery. Without a run ID the runner creates a new
 `<target>/backup-<uuid>.tar.gz` on each invocation.
 
 Use the successful backup result's bucket, key and checksum for restore.

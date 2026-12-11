@@ -56,8 +56,10 @@ def test_backup_object_keys(name: str, tmp_path: Path) -> None:
     stamp = "2026-12-11T12-00-00"
     first = backup(ECHOPORT_TIMESTAMP=stamp, ECHOPORT_RUN_ID="42")
     second = backup(ECHOPORT_TIMESTAMP=stamp, ECHOPORT_RUN_ID="43", ECHOPORT_KEY_PREFIX="")
-    assert (first, second) == ("site/run-42.tar.gz", "site/run-43.tar.gz")
-    assert backup(ECHOPORT_TIMESTAMP="2026-12-12", ECHOPORT_RUN_ID="42", ECHOPORT_KEY_PREFIX="") == first
+    assert (first, second) == (f"site/at-{stamp}/run-42.tar.gz", f"site/at-{stamp}/run-43.tar.gz")
+    assert backup(ECHOPORT_TIMESTAMP=stamp, ECHOPORT_RUN_ID="42", ECHOPORT_KEY_PREFIX="") == first
+    assert backup(ECHOPORT_TIMESTAMP="2026-12-12", ECHOPORT_RUN_ID="42") != first
+    assert backup(ECHOPORT_RUN_ID="a/../b") == "site/run-a%2F..%2Fb.tar.gz"
     assert backup(ECHOPORT_KEY_PREFIX="legacy/path", ECHOPORT_RUN_ID="42") == "legacy/path.tar.gz"
     anonymous = backup(ECHOPORT_TIMESTAMP=stamp)
     assert anonymous.startswith("site/backup-")
