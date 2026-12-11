@@ -57,6 +57,8 @@ class Restore:
         assert set(self.state.values()) == {"inactive"}
         if self.fault != "missing initial dump":
             path.write_text(self.db)
+        if self.fault == "reactivated writer":
+            self.state["web"] = "active"  # started by systemd or an operator meanwhile
 
     def import_db(self, path: Path) -> None:
         if self.rollback and self.fault == "db import":
@@ -136,7 +138,9 @@ def test_failed_rollback_retains_snapshot_and_reports_progress(tmp_path: Path, f
             assert "'web': 'stop completed'" in error
 
 
-@pytest.mark.parametrize("fault", ["initial stop", "missing initial dump", "successful rollback", "crashed writer"])
+@pytest.mark.parametrize(
+    "fault", ["initial stop", "missing initial dump", "reactivated writer", "successful rollback", "crashed writer"]
+)
 def test_original_state_recovered(tmp_path: Path, fault: str) -> None:
     restore = Restore(tmp_path, fault)
     error = restore.run()
@@ -147,3 +151,12 @@ def test_original_state_recovered(tmp_path: Path, fault: str) -> None:
         assert "rollback completed: files=restored; database=restored" in error
     else:
         assert "files=untouched; database=untouched" in error
+
+
+def test_disabled_rollback_reports_writer_state(tmp_path: Path) -> None:
+    restore = Restore(tmp_path, "health")
+    restore.runner.ROLLBACK_ON_FAILURE = False
+    error = restore.run()
+    assert "rollback failed: automatic rollback disabled" in error
+    assert "files=partly restored; database=unknown; writers=" in error
+    assert str(restore.snapshot) in error

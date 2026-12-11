@@ -609,6 +609,10 @@ def stop_writers(states: dict[str, str]) -> None:
         run_cmd(["systemctl", "stop", service])
         states[service] = "stop completed"
     # A later unit's stop job can affect a previously stopped unit.
+    confirm_writers_stopped(states)
+
+
+def confirm_writers_stopped(states: dict[str, str]) -> None:
     for service in WRITER_SERVICES:
         states[service] = writer_state(service)
         if states[service] == "failed":
@@ -1009,7 +1013,9 @@ def restore(cenv: Dict) -> int:
 
         emit_step("safety_snapshot", "running", "Creating pre-restore safety snapshot")
         if CREATE_SAFETY_SNAPSHOT:
-            safety_snapshot_dir = Path(tempfile.mkdtemp(prefix="fd-recovery-", dir=work_dir.parent))
+            # Same mount and owner checks as the work dir; the prefix is not
+            # a run dir prefix, so stale-run pruning never removes it.
+            safety_snapshot_dir = create_run_dir("fd-recovery-")
             create_safety_snapshot(safety_snapshot_dir)
             validate_safety_snapshot(safety_snapshot_dir)
             keep_snapshot = not CLEANUP_SAFETY_SNAPSHOT
@@ -1017,6 +1023,8 @@ def restore(cenv: Dict) -> int:
         else:
             emit_step("safety_snapshot", "success", "Safety snapshot skipped")
 
+        # systemd or an operator may have started a writer during the snapshot.
+        confirm_writers_stopped(states)
         destructive_phase_started = True
         emit_step("restore_files", "running", "Restoring filesystem data")
         restore_files_from_stage(extract_dir)
@@ -1063,7 +1071,10 @@ def restore(cenv: Dict) -> int:
                 keep_snapshot = True
             try:
                 if not ROLLBACK_ON_FAILURE or safety_snapshot_dir is None:
-                    raise RuntimeError("automatic rollback disabled or safety snapshot unavailable")
+                    raise RuntimeError(
+                        "automatic rollback disabled or safety snapshot unavailable; "
+                        f"files=partly restored; database=unknown; writers={states}"
+                    )
                 emit_step("rollback", "running", "Attempting rollback from safety snapshot")
                 outcome = run_rollback(safety_snapshot_dir, states, restart)
                 keep_snapshot = not CLEANUP_SAFETY_SNAPSHOT
@@ -1073,9 +1084,11 @@ def restore(cenv: Dict) -> int:
                 message += f"; rollback failed: {rollback_exc}"
                 emit_step("rollback", "failure", str(rollback_exc))
         elif states:
-            # Even a failed stop call may already have stopped the unit.
+            # Even a failed stop call may already have stopped the unit, and a
+            # stop can take dependent units (PartOf=, BindsTo=) down with it:
+            # bring every writer that was active before back.
             try:
-                start_writers([service for service in restart if service in states], states)
+                start_writers(restart, states)
             except Exception as start_exc:
                 message += f"; service recovery failed: {start_exc}"
             message += f"; files=untouched; database=untouched; writers={states}"
