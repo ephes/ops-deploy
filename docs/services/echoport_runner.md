@@ -351,6 +351,12 @@ over RCON and confirm the server replies that automatic saving is enabled or
 already on. If RCON is unavailable, restart the Minecraft service. Retry the
 backup after saving has resumed.
 
+The runner expects the modern vanilla English RCON replies, including “Saved
+the game” for a completed flush. Older or modified servers with different
+feedback fail this check. The flush timeout is 30 seconds, matching the
+manual lifecycle default. A world that takes longer to flush will fail the
+backup even if the server finishes writing afterward.
+
 ### Restores onto a fresh install (unifi, minecraft-java)
 
 Both runners take a safety snapshot before a restore changes anything. On a
