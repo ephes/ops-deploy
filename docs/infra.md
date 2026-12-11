@@ -701,6 +701,12 @@ mail staging, snapshot pruning, attestation or spindown. Timers retain their
 original `Persistent=true` behavior, so normal scheduling or a missed scheduled
 job can run independently of deployment.
 
+Before pruning, USB retention reads the source snapshots and bookmarks and the
+target snapshots. An invalid entry for the requested dataset or a failed lookup
+stops replication before deletion, including in dry-run mode. Check the named
+dataset and query before retrying. On a first seed, retention skips a missing
+target dataset after confirming its pool is readable.
+
 With `abort_partial_receive` enabled, Syncoid and USB jobs need an executable
 cleanup helper at the configured path; both the Syncoid and the USB
 replication deploy install it. It reads the receive-resume tokens of

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- USB snapshot retention now stops before pruning when the source or target
+  inventory is unreadable. A first seed can proceed when ZFS confirms the
+  target dataset is absent on a readable pool.
+
 - Delve restores retain a private safety snapshot for manual recovery after
   an interrupted replacement or failed rollback. A failed rollback stop or
   file copy prevents the runner from starting Delve on that data. SIGTERM and
