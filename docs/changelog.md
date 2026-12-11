@@ -49,7 +49,8 @@
 - Manual Homelab, Nyxmon, Home Assistant and Paperless backups now include
   nested files named `manifest.sha256` in their checksums. A listing, sort or
   checksum error stops the backup before it publishes the manifest or packs the archive.
-  Home Assistant and Paperless restores skip only the root manifest's own entry.
+  Home Assistant and Paperless restores skip only the root manifest's own entry
+  and refuse malformed manifest lines.
 
 - Restore uploads check the whole backup directory for supported, non-hidden
   archives. A name collision stops publication and preserves the existing file.

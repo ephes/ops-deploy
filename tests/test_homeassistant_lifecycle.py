@@ -931,7 +931,7 @@ def test_restore_dry_run_validates_and_changes_nothing(tmp_path: Path) -> None:
 # "odd  .": its manifest line ends in "  ./manifest.sha256" like the root entry the
 # restore skips. "bad\xff": invalid UTF-8, which GNU grep treats as binary in a UTF-8 locale.
 @needs_gnu
-@pytest.mark.parametrize("name", ["odd  .", os.fsdecode(b"bad\xff")])
+@pytest.mark.parametrize("name", ["odd  .", os.fsdecode(b"bad\xff"), "nul"])
 def test_restore_checks_every_nested_manifest_entry(tmp_path: Path, name: str) -> None:
     p = tree(tmp_path)
     nested = p["site"] / "data" / name / "manifest.sha256"
@@ -942,6 +942,11 @@ def test_restore_checks_every_nested_manifest_entry(tmp_path: Path, name: str) -
     assert record in (directory / "manifest.sha256").read_bytes()
 
     (directory / "data" / name / "manifest.sha256").write_text("tampered\n")
+    if name == "nul":
+        # A malformed record must fail the check, not be skipped with a warning.
+        manifest = directory / "manifest.sha256"
+        lines = manifest.read_bytes().splitlines(keepends=True)
+        manifest.write_bytes(b"".join(b"\0" + line if line.endswith(record) else line for line in lines))
     (p["backups"] / f"manual-{STAMP}.tar.gz").unlink()
     subprocess.run(["tar", "-C", str(p["backups"]), "-czf", f"{directory}.tar.gz", directory.name], check=True)
     done = run_script(restore_command(p), "restore.sh", tmp_path, LC_ALL="C.UTF-8")
