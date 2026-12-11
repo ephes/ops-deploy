@@ -6,6 +6,9 @@
   the heartbeat reports different tolerances from the local job. The probe
   reports the policy mismatch through the existing parity grace period.
 
+- A local marker or status write failure on the RustFS replica now fails the
+  probe and identifies the affected job. Later jobs still publish their results.
+
 - The RustFS replication monitor stops a bucket listing on a repeated continuation
   token. It reports the side and page, skips that heartbeat and continues with
   the next job.
