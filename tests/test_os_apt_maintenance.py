@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -362,3 +365,54 @@ def test_no_database_skips_the_upsert() -> None:
 
     assert result.succeeded
     assert result.mutating_changed_ops == []
+
+
+@pytest.mark.parametrize(
+    ("older", "newer", "flavour"),
+    [
+        ("6.12.107+deb13", "6.12.113+deb13", "cloud-amd64"),
+        ("6.1.0-9", "6.1.0-10", "amd64"),
+        ("6.8.0-99", "6.8.0-100", "generic"),
+        ("7.2.9-2", "7.2.11-3", "t2-noble"),
+    ],
+)
+def test_weekly_reboot_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, older: str, newer: str, flavour: str
+) -> None:
+    script = module.render_role("os_apt_maintenance.py.j2", config(state_dir=str(tmp_path)), BIND)
+    runner: dict[str, Any] = {"__name__": "weekly_runner"}
+    exec(compile(script, "os_apt_maintenance.py", "exec"), runner)
+    marker = tmp_path / "reboot-required"
+    runner.update(REBOOT_REQUIRED_FLAG=marker, LOCK_FILE=tmp_path / "maintenance.lock")
+    installed = (
+        f"linux-image-{newer}-{flavour} install ok installed\n"
+        f"linux-image-{older}-{flavour} install ok installed\n"
+        f"linux-image-99.0.0-1-{flavour} deinstall ok config-files\n"
+        f"linux-image-{flavour} install ok installed\n"
+    )
+    query = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=installed))
+    runner["subprocess"] = SimpleNamespace(run=query, SubprocessError=subprocess.SubprocessError)
+    runner["run_command"] = Mock(return_value={"status": "success", "exit_code": 0})
+    monkeypatch.setattr(sys, "argv", ["os-apt-maintenance"])
+    for version, flag, reasons in [
+        (older, False, ["stale_kernel"]),
+        (newer, False, []),
+        (newer, True, ["reboot_required_flag"]),
+    ]:
+        release = f"{version}-{flavour}"
+        monkeypatch.setattr(os, "uname", lambda release=release: SimpleNamespace(release=release))
+        if flag:
+            marker.touch()
+        query.reset_mock()
+        assert runner["main"]() == 0
+        state = json.loads((tmp_path / "state.json").read_text())
+        details = state["reboot_required_details"]
+        assert details["reasons"] == reasons
+        assert details["flag_present"] is flag
+        assert state["reboot_required"] is details["required"] is state["summary"]["reboot_required"] is bool(reasons)
+        if version == older:
+            assert (details["running_kernel"], details["running_kernel_version"]) == (release, older)
+            assert details["newest_installed_kernel"] == newer
+        assert state["auto_reboot_attempted"] is False
+        # One observation for the running snapshot, one after the APT steps.
+        assert query.call_count == 2

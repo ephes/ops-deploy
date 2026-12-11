@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Weekly APT maintenance now reports `stale_kernel` for Debian 13
+  `+deb13` kernel images, including cloud kernels, even when the reboot
+  marker is absent. Each status snapshot uses one reboot observation.
+
 - chesslab, fastdeploy and work_app default to CPython 3.15.3 (from 3.14).
   `python_version` takes a release (`3.15.3`) or a minor series. The new
   `helpers.python_runtime.ensure_python` installs a missing release for the
