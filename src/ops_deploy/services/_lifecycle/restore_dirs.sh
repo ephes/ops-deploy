@@ -34,6 +34,8 @@ plan_dirs() {
             dest=${spec#*:}
             # The unit needs the path (ReadWritePaths); a dangling link cannot be
             # created as a directory, so stop before any writer is stopped.
+            # (test -L does not see the link through a trailing slash.)
+            while [ "${dest%/}" != "$dest" ] && [ "$dest" != / ]; do dest=${dest%/}; done
             if [ -L "$dest" ] && [ ! -e "$dest" ]; then
                 echo "Skipped directory $dest is a dangling symlink; repair it before restoring" >&2
                 return 1

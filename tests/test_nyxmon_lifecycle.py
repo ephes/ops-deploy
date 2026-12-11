@@ -803,3 +803,31 @@ def test_restore_optional_cache(tmp_path: Path, flag_value: str) -> None:
         else:
             assert list(cache.iterdir()) == []
             assert cache.stat().st_mode & 0o777 == 0o755
+
+
+def test_restore_refuses_a_dangling_skipped_logs_link_with_a_trailing_slash(tmp_path: Path) -> None:
+    archive = make_archive(tmp_path / "backups", "valid")
+    logs = tmp_path / "logs-link"
+    logs.symlink_to(tmp_path / "gone")
+    (tmp_path / "site").mkdir()
+    cfg = NyxmonRestoreConfig(
+        host_name="m",
+        site_path=str(tmp_path / "site"),
+        logs_path=f"{logs}/",
+        archive=archive.name,
+        search_root=str(archive.parent),
+        staging_dir=str(tmp_path / "stage"),
+        validate_checksums=False,
+        check_disk_space=False,
+        create_safety_backup=False,
+    )
+    done = run_script(
+        restore(cfg).executed_commands[0],
+        FILES / "restore.sh",
+        tmp_path,
+        stubs="du() { echo 4096; }\nflock() { :; }\n",
+        NYXMON_RESTORE_LOCK=str(tmp_path / "restore.lock"),
+    )
+    assert done.returncode != 0
+    assert "dangling symlink" in done.stderr
+    assert not any(line.startswith("systemctl") for line in calls(tmp_path))
