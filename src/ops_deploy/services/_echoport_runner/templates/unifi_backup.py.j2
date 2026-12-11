@@ -213,6 +213,8 @@ def validate_config_paths() -> None:
 
 {% include '_work_dir.py.j2' %}
 
+{% include '_backup_key.py.j2' %}
+
 
 def ensure_binaries() -> None:
     needed = [
@@ -602,13 +604,9 @@ def run_health_check() -> None:
 
 def backup_flow(cenv: Dict) -> int:
     emit_step("init", "running", "Validating backup configuration")
-    target_name = cenv.get("ECHOPORT_TARGET", "unifi")
+    target_name = cenv.get("ECHOPORT_TARGET") or "unifi"
     run_id = cenv.get("ECHOPORT_RUN_ID", "0")
     bucket = cenv.get("ECHOPORT_BUCKET", DEFAULT_BUCKET)
-    key_prefix = cenv.get(
-        "ECHOPORT_KEY_PREFIX",
-        f"{target_name}/{datetime.now(timezone.utc).strftime('%Y-%m-%dT%H-%M-%S')}",
-    )
 
     # Runner-created files (dumps, manifests, archive) are 0600 in 0700 dirs.
     # Only the backup sets this umask: restore writes into live service paths.
@@ -697,7 +695,7 @@ def backup_flow(cenv: Dict) -> int:
         tarball_path = work_dir / "backup.tar.gz"
         create_tarball(payload, tarball_path)
         checksum = calculate_sha256(tarball_path)
-        storage_key = f"{key_prefix}.tar.gz"
+        storage_key = backup_storage_key(cenv, target_name)
         upload_to_minio(tarball_path, bucket, storage_key)
         emit_step("upload", "success", f"Uploaded {storage_key}")
 

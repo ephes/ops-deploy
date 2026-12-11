@@ -1,7 +1,7 @@
 """The Echoport runner templates (from ops-library's ``echoport_backup`` role), rendered as Ansible rendered them.
 
 ``templates/`` holds the runner templates ``templates/*.py.j2`` (with the
-includes ``_work_dir.py.j2``, ``_sqlite_backup.py.j2`` and ``_restore_scratch.py.j2``),
+shared includes),
 taken over from the role; ops-deploy is now their source. The templates in
 :data:`FORKED` had already moved on from the role's before that.
 
@@ -30,7 +30,7 @@ from jinja2 import meta
 
 PACKAGE = "ops_deploy.services._echoport_runner"
 # The role's templates that are no runner of their own.
-INCLUDES = frozenset({"_work_dir.py.j2", "_sqlite_backup.py.j2", "_restore_scratch.py.j2"})
+INCLUDES = frozenset({"_backup_key.py.j2", "_work_dir.py.j2", "_sqlite_backup.py.j2", "_restore_scratch.py.j2"})
 # Runner templates changed here after the registration moved to pyinfra
 # (2026-11-09: restores onto a fresh install); ops-library's copies are the
 # Ansible rollback's and stay as they were.

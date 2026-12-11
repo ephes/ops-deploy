@@ -67,6 +67,21 @@ so a failed Django stop or start no longer leaves Next.js down), and
 `marina_staging_backup.py.j2` (2026-12-06, below). The copies in ops-deploy
 are the ones used for deployment.
 
+### Backup object keys for Minecraft Java, UniFi and Home Assistant
+
+A nonempty `ECHOPORT_KEY_PREFIX` still selects `<prefix>.tar.gz` verbatim.
+With an empty or omitted prefix, each runner writes
+`<target>/at-<timestamp>/run-<run-id>.tar.gz` using the timestamp and run
+ID from Echoport, each URL-escaped as one path component. Replaying the same
+context replaces its object. A different timestamp keeps a separate generation
+if an Echoport database restore reuses the numeric run ID. Callers that omit
+the timestamp get `<target>/run-<run-id>.tar.gz` and must keep run IDs unique
+for that target, including after database recovery. Without a run ID the runner creates a new
+`<target>/backup-<uuid>.tar.gz` on each invocation.
+
+Use the successful backup result's bucket, key and checksum for restore.
+Restore reads `ECHOPORT_KEY` as supplied, including keys from older backups.
+
 ### A hot rollback journal in the marina template
 
 Every runner on `marina_staging_backup.py.j2` (marina-staging,

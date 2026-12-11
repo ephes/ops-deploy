@@ -191,6 +191,8 @@ def normalize_root(root: str) -> str:
 
 {% include '_work_dir.py.j2' %}
 
+{% include '_backup_key.py.j2' %}
+
 
 def path_in_allowed_roots(path: str) -> bool:
     if not path:
@@ -678,13 +680,9 @@ def quiesce_world(service_active: bool, rcon_enabled: bool, port: int):
 
 def backup_flow(cenv: Dict) -> int:
     emit_step("init", "running", "Validating backup configuration")
-    target_name = cenv.get("ECHOPORT_TARGET", "minecraft_java")
+    target_name = cenv.get("ECHOPORT_TARGET") or "minecraft_java"
     run_id = cenv.get("ECHOPORT_RUN_ID", "0")
     bucket = cenv.get("ECHOPORT_BUCKET", DEFAULT_BUCKET)
-    key_prefix = cenv.get(
-        "ECHOPORT_KEY_PREFIX",
-        f"{target_name}/{datetime.now(timezone.utc).strftime('%Y-%m-%dT%H-%M-%S')}",
-    )
 
     validate_config_paths()
     ensure_binaries()
@@ -750,7 +748,7 @@ def backup_flow(cenv: Dict) -> int:
         tarball_path = work_dir / "backup.tar.gz"
         create_tarball(payload, tarball_path)
         checksum = calculate_sha256(tarball_path)
-        storage_key = f"{key_prefix}.tar.gz"
+        storage_key = backup_storage_key(cenv, target_name)
         upload_to_minio(tarball_path, bucket, storage_key)
         emit_step("upload", "success", f"Uploaded {storage_key}")
 

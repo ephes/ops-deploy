@@ -42,6 +42,10 @@
   unresolved components. FastDeploy restores also restart their writers after
   an interrupt before any data change.
 
+- Minecraft Java, UniFi and Home Assistant Echoport backups now use a
+  target-scoped object key when the key prefix is empty or missing. Separate
+  runs in the same second keep separate archives.
+
 - Restore uploads check the whole backup directory for supported, non-hidden
   archives. A name collision stops publication and preserves the existing file.
   Failed publication keeps staging for inspection before retry.
