@@ -1113,19 +1113,22 @@ def test_probe_binds_the_heartbeat_body_to_the_listed_version(
     assert probe()["critical_reasons"] == ["heartbeat_in_future"]
     assert not any(marker.exists() for marker in markers)
 
-    # A future-dated version replacing the listed one before the GET is not
-    # judged by its predecessor's timestamp.
-    FakeApi.objects = {key: at(-300)}
+    # A version replacing the listed one before the GET is not judged by its
+    # predecessor's timestamp: a far-future one is reported as such, any
+    # other one fails the run; neither touches a marker.
+    for replacement, reason in ((86400, "heartbeat_in_future"), (-100, "probe_error")):
+        FakeApi.objects = {key: at(-300)}
 
-    def replace(endpoint: str, method: str, p: str, query: Any) -> None:
-        if method == "GET" and p == path:
-            FakeApi.objects[key] = at(86400)
+        def replace(endpoint: str, method: str, p: str, query: Any, offset: float = replacement) -> None:
+            if method == "GET" and p == path:
+                FakeApi.objects[key] = at(offset)
 
-    FakeApi.fault = replace
-    report = probe()
-    assert report["critical_reasons"] == ["probe_error"]
-    assert "changed while it was read" in report["error"]
-    assert not (state / "lag.marker").exists()
+        FakeApi.fault = replace
+        report = probe()
+        assert report["critical_reasons"] == [reason]
+        assert reason == "heartbeat_in_future" or "changed while it was read" in report["error"]
+        assert not (state / "lag.marker").exists()
+        assert (state / "parity.marker").exists() == (reason == "probe_error")
 
 
 def test_probe_tolerates_a_short_replication_queue(
