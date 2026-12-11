@@ -267,14 +267,15 @@ def service_is_active() -> bool:
 def stop_service_unit() -> None:
     """Stop the unit; this also waits for a stopping unit and cancels a pending restart.
 
-    Only a unit systemd confirms as not installed counts as stopped; any other
-    stop failure is an error.
+    Only a unit systemd confirms as not installed and not running counts as
+    stopped; any other stop failure is an error.
     """
     result = run_cmd(["systemctl", "stop", SERVICE_NAME], check=False)
     if result.returncode == 0:
         return
-    load = run_cmd(["systemctl", "show", "-p", "LoadState", "--value", SERVICE_NAME], check=False)
-    if load.returncode == 0 and load.stdout.strip() == "not-found":
+    show = run_cmd(["systemctl", "show", "-p", "LoadState", "-p", "ActiveState", SERVICE_NAME], check=False)
+    state = dict(line.partition("=")[::2] for line in show.stdout.splitlines())
+    if show.returncode == 0 and state.get("LoadState") == "not-found" and state.get("ActiveState") == "inactive":
         return
     raise RuntimeError(f"systemctl stop {SERVICE_NAME} failed: {(result.stderr or '').strip()}")
 
@@ -955,9 +956,9 @@ def restore_flow(cenv: Dict) -> int:
             # Replaced files without a confirmed rollback need manual recovery,
             # which starts from a stopped server (also when a start succeeded
             # but its port or RCON check failed). Stop before any report.
-            stopped_for_recovery = True
             try:
                 stop_service_unit()
+                stopped_for_recovery = True
             except Exception as stop_exc:
                 stop_error = f"; stop for manual recovery failed: {stop_exc}"
         if rollback_error:
@@ -982,8 +983,10 @@ def restore_flow(cenv: Dict) -> int:
             # stop the server for manual recovery; the safety copy stays.
             try:
                 stop_service_unit()
-            except Exception:
-                pass
+            except Exception as stop_exc:
+                print(f"stop for manual recovery failed: {stop_exc}", file=sys.stderr)
+            if safety_snapshot_dir is not None:
+                print(f"safety snapshot retained at {safety_snapshot_dir}", file=sys.stderr)
         if safety_snapshot_dir is not None and (recovered or not destructive_started):
             shutil.rmtree(safety_snapshot_dir, ignore_errors=True)
         shutil.rmtree(work_dir, ignore_errors=True)

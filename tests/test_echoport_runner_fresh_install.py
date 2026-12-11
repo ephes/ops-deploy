@@ -682,7 +682,7 @@ def test_minecraft_without_snapshot_or_rollback_a_failed_replacement_stays_stopp
     assert "stop for manual recovery failed" not in minecraft.error()
 
 
-def _stop_fails(minecraft: Minecraft, load_state: str) -> None:
+def _stop_fails(minecraft: Minecraft, load_state: str, active_state: str = "inactive") -> None:
     run_cmd = minecraft.runner.run_cmd
 
     def command(args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -690,7 +690,7 @@ def _stop_fails(minecraft: Minecraft, load_state: str) -> None:
         if args[:2] == ["systemctl", "stop"] and len(minecraft.commands) == 1:
             return subprocess.CompletedProcess(args, 5, "", "stop failed")
         if args[:2] == ["systemctl", "show"]:
-            return subprocess.CompletedProcess(args, 0, f"{load_state}\n", "")
+            return subprocess.CompletedProcess(args, 0, f"LoadState={load_state}\nActiveState={active_state}\n", "")
         return result
 
     minecraft.runner.run_cmd = command
@@ -702,10 +702,13 @@ def test_minecraft_restores_when_the_inactive_unit_is_not_installed(minecraft: M
     assert (minecraft.target / "level.dat").read_text() == "restored"
 
 
-def test_minecraft_a_failing_stop_of_an_installed_unit_aborts_before_the_copy(minecraft: Minecraft) -> None:
+@pytest.mark.parametrize(("load_state", "active_state"), [("loaded", "active"), ("not-found", "active")])
+def test_minecraft_a_failing_stop_of_a_running_or_installed_unit_aborts_before_the_copy(
+    minecraft: Minecraft, load_state: str, active_state: str
+) -> None:
     minecraft.target.mkdir()
     (minecraft.target / "level.dat").write_text("original")
-    _stop_fails(minecraft, "loaded")
+    _stop_fails(minecraft, load_state, active_state)
 
     assert minecraft.run() == 1
     assert "systemctl stop minecraft-java failed" in minecraft.error()
@@ -725,3 +728,25 @@ def test_minecraft_an_interrupt_after_the_start_stops_the_server(minecraft: Mine
         minecraft.run()
     assert minecraft.commands[-1][:2] == ["systemctl", "stop"]
     assert len(list((minecraft.server.parent / "work").iterdir())) == 1
+
+
+def test_minecraft_an_interrupted_recovery_stop_is_retried(minecraft: Minecraft) -> None:
+    minecraft.runner.service_is_active = lambda: True
+    minecraft.runner.ROLLBACK_ON_FAILURE = False
+    minecraft.runner.wait_tcp_port = _fail("port 25565 not reachable")
+    run_cmd = minecraft.runner.run_cmd
+    stops: list[int] = []
+
+    def command(args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+        result: subprocess.CompletedProcess[str] = run_cmd(args, check)
+        if args[:2] == ["systemctl", "stop"]:
+            stops.append(1)
+            if len(stops) == 2:
+                raise KeyboardInterrupt
+        return result
+
+    minecraft.runner.run_cmd = command
+    with pytest.raises(KeyboardInterrupt):
+        minecraft.run()
+    assert len(stops) == 3
+    assert minecraft.commands[-1][:2] == ["systemctl", "stop"]
