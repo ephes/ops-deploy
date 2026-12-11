@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+{% raw %}#!/usr/bin/env bash
 set -euo pipefail
 
 target="${1:?Usage: $0 <target_dataset> [recursive]}"
@@ -50,3 +50,4 @@ for ((i=0; i<${#pending[@]}; i++)); do
   logger -t "${log_tag}" "Aborting partial receive on ${ds}"
   zfs receive -A "${ds}" || fail "Failed to abort partial receive on ${ds}"
 done
+{% endraw %}
