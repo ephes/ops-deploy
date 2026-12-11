@@ -82,6 +82,15 @@ for that target, including after database recovery. Without a run ID the runner 
 Use the successful backup result's bucket, key and checksum for restore.
 Restore reads `ECHOPORT_KEY` as supplied, including keys from older backups.
 
+### Local SQLite online backups
+
+Every local online backup attempt opens the existing source with SQLite
+`mode=rw`. This includes committed WAL data and permits hot-journal recovery.
+If the source disappears after validation or between retries, the runner
+reports failure, removes its partial copy and skips upload. The shared
+integrity check also requires an existing database. Re-register the affected runners
+after updating the ops-deploy pin.
+
 ### A hot rollback journal in the marina template
 
 Every runner on `marina_staging_backup.py.j2` (marina-staging,

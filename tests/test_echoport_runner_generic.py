@@ -1,9 +1,7 @@
 """``_echoport_runner.generic``: the generic runner ``echoport-backup`` and its per-target accesses, on the fake host.
 
-The runner renders, for macmini's sixteen targets (``echoport-backup-macmini``
-in ``tests/echoport_runner_data.py``), byte for byte the script read on
-macmini on 2026-11-10 (sha256 below); ``config.json`` and the sudoers rule are
-what macmini has.
+The script is compared with the recorded render for macmini's sixteen targets.
+The config and sudoers rule are compared with the deployed configuration.
 """
 
 from __future__ import annotations
@@ -29,10 +27,6 @@ from tests import fakehost
 from tests.echoport_runner_data import INPUTS, runner_sha256
 
 CASE = "echoport-backup-macmini"
-# /usr/local/libexec/fastdeploy/echoport-backup/backup.py on macmini as of the
-# 2026-11-16 comment-only change (it was d92c2fc3...860ac745a from 2026-11-10
-# until that deploy).
-LIVE_RUNNER_SHA256 = "1b20fcf1ba25b7409cdcb24e8f536adfca978bed0a039130261cd3f00728367d"
 LIVE_CONFIG = (
     '{\n    "deploy_script": "/usr/local/libexec/fastdeploy/echoport-backup/backup.py",\n'
     '    "description": "Echoport backup service - backs up SQLite databases and files to MinIO",\n'
@@ -135,11 +129,11 @@ def refused(run: Any) -> str:
     return str(run.error)
 
 
-def test_the_runner_config_and_sudoers_are_what_macmini_has() -> None:
+def test_the_runner_config_and_sudoers_match_the_macmini_fixtures() -> None:
     cfg = registration()
     script = runner_script(cfg.runner, cfg.variables)
 
-    assert hashlib.sha256(script.encode()).hexdigest() == LIVE_RUNNER_SHA256 == runner_sha256()[CASE]
+    assert hashlib.sha256(script.encode()).hexdigest() == runner_sha256()[CASE]
     assert service_config(cfg.runner) == LIVE_CONFIG
     assert sudoers_rule(cfg.runner) == LIVE_SUDOERS
     assert cfg.runner.script == "/usr/local/libexec/fastdeploy/echoport-backup/backup.py"

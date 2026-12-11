@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Echoport local SQLite backups now fail if the source disappears before
+  a backup attempt. The shared integrity check also rejects a missing file.
+
 - FastDeploy Echoport restores also stop the restore when a writer started
   and stopped again during the safety snapshot (its last start time changed,
   not only its state). An interrupt after the writers were started again on
