@@ -53,7 +53,7 @@ _dataset_exists() {
 }
 
 _process_dataset() {
-  local src_ds="$1" tgt_ds="$2" ds rows row full_name name guid i
+  local src_ds="$1" tgt_ds="$2" ds rows src_rows tgt_rows row full_name name guid i
   local last_common_idx=-1
   local -A source_guids=()
   local -a target_names=() conflicts=()
@@ -61,9 +61,15 @@ _process_dataset() {
   if [[ "${src_ds}" != "${source_dataset}" ]]; then
     _dataset_exists "${src_ds}" || return 0
   fi
+  # Target first: a snapshot that a concurrent send creates on both sides after
+  # this point is then absent from the target inventory, never target-only.
+  tgt_rows=$(_zfs_read list -H -p -d 1 -t snapshot -o name,guid -s creation "${tgt_ds}") ||
+    fail "Cannot list snapshots of ${tgt_ds}: $(<"${zfs_err}")"
+  src_rows=$(_zfs_read list -H -p -d 1 -t snapshot -o name,guid -s creation "${src_ds}") ||
+    fail "Cannot list snapshots of ${src_ds}: $(<"${zfs_err}")"
   for ds in "${src_ds}" "${tgt_ds}"; do
-    rows=$(_zfs_read list -H -p -d 1 -t snapshot -o name,guid -s creation "${ds}") ||
-      fail "Cannot list snapshots of ${ds}: $(<"${zfs_err}")"
+    rows=${src_rows}
+    [[ "${ds}" == "${src_ds}" ]] || rows=${tgt_rows}
     [[ -n "${rows}" ]] || continue
 
     while IFS= read -r row; do

@@ -51,9 +51,10 @@ def publish(staging: Path, root: Path) -> None:
     private_fd = os.open(private, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         # Only this user can have created a directory it owns that nobody else
-        # can write to, so the descriptor holds a private directory.
+        # can even enter; the descriptor then holds a private directory, empty
+        # like the one mkdtemp() just made.
         acquired = os.fstat(private_fd)
-        if acquired.st_uid != os.geteuid() or acquired.st_mode & 0o022:
+        if acquired.st_uid != os.geteuid() or acquired.st_mode & 0o077 or os.listdir(private_fd):
             raise PermissionError("working directory is not private")
         os.fchmod(private_fd, 0o700)
         for entry in entries:

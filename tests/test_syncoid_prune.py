@@ -40,6 +40,7 @@ case "$*" in
     case "$ds" in
       fast/data|tank/data) exit 0 ;;
       fast/data/child)
+        touch source-listed
         printf '%s\n' "$ds@common"$'\t42' "$ds@fork"$'\t123'
         if [[ "$SCENARIO" == partial-source ]]; then
           echo "I/O error reading snapshots" >&2
@@ -51,6 +52,8 @@ case "$*" in
         printf '%s\n' "$ds@offsite"$'\t99' "$ds@fork"$'\t321'
         [[ "$SCENARIO" == no-anchor ]] || printf '%s\n' "$ds@common"$'\t42'
         printf '%s\n' "$ds@new"$'\t100'
+        # A concurrent send that lands on both sides after the source listing.
+        [[ "$SCENARIO" != race || ! -e source-listed ]] || printf '%s\n' "$ds@race"$'\t555'
         [[ "$SCENARIO" != partial-target ]] || exit 1
         [[ "$SCENARIO" != bad-target ]] || printf '%s\n' "$ds@extra"$'\t'
         [[ "$SCENARIO" != range-target ]] || printf '%s\n' "$ds@fork%new"$'\t7' ;;
@@ -69,6 +72,7 @@ esac
     [
         ("ok", True, True, ["fork", "new"], ""),
         ("ok", False, True, ["fork"], ""),
+        ("race", True, True, ["fork", "new"], ""),
         ("no-anchor", True, True, ["fork"], "No common snapshot"),
         ("missing", True, True, [], "not found"),
         ("unreadable", True, False, [], "permission denied"),

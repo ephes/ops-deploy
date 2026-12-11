@@ -194,7 +194,7 @@ def test_publish_ignores_substituted_working_directory(tmp_path: Path, monkeypat
     assert not list((tmp_path / "moved").iterdir())
 
 
-@pytest.mark.parametrize("swap", ["symlink", "shared"])
+@pytest.mark.parametrize("swap", ["symlink", "shared", "readable"])
 def test_publish_refuses_replaced_working_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, swap: str) -> None:
     staging = tmp_path / "staging"
     root = tmp_path / "root"
@@ -211,8 +211,9 @@ def test_publish_refuses_replaced_working_directory(tmp_path: Path, monkeypatch:
             (tmp_path / "elsewhere").mkdir()
             private.symlink_to(tmp_path / "elsewhere")
         else:
-            private.mkdir(mode=0o777)
-            private.chmod(0o777)
+            mode = 0o777 if swap == "shared" else 0o755
+            private.mkdir()
+            private.chmod(mode)
         return str(private)
 
     monkeypatch.setattr(tempfile, "mkdtemp", swapping_mkdtemp)

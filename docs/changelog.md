@@ -13,7 +13,7 @@
 - USB replication records a drive failure when the final pool or device lookup
   fails or identifies another drive. Only a verified pool is unmounted and exported.
   A freshly imported pool must be on the drive and its GUID readable before
-  replication starts.
+  replication starts; the import mounts nothing before these checks.
 
 - Minecraft Java Echoport restores stop the server before copying its world. A
   failed rollback reports the private recovery directory and keeps its contents.

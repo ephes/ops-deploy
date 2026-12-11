@@ -702,7 +702,7 @@ original `Persistent=true` behavior, so normal scheduling or a missed scheduled
 job can run independently of deployment.
 
 For Syncoid jobs with conflict pruning enabled, the pre-start helper lists the
-source and target snapshots and their GUIDs for each dataset pair. It removes
+target and then the source snapshots and their GUIDs for each dataset pair. It removes
 same-name conflicts. Optional target-only pruning starts after the newest
 same-name, same-GUID snapshot, preserving older offsite anchors. A confirmed
 missing target skips pruning on the first run. A recursive job also skips a
@@ -715,7 +715,8 @@ completed.
 USB replication checks the imported pool name, backing drive and any known pool
 GUID again at completion, including after an unsuccessful import. Every listed
 device path must belong to the drive, and a freshly imported pool must pass
-that check before replication starts. The pool GUID must be readable before
+that check before replication starts. The import mounts nothing (`zpool import
+-N`); datasets are mounted only by the later mount step. The pool GUID must be readable before
 replication, even when the drive has no configured GUID. Only ZFS's own "no
 such pool" answer confirms an absent pool, which needs no export; any other
 diagnostic or a member shown only by its GUID counts as unconfirmed. A pool that

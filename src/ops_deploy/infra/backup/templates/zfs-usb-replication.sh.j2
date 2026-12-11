@@ -274,11 +274,12 @@ replicate_device() {
     check_pool_at_exit=true
     if [[ -n "${expected_guid}" ]]; then
       logger -t "${log_tag}" "Importing pool ${pool} (guid ${expected_guid}) from ${label}"
-      zpool import "${search_args[@]}" -o cachefile=none "${expected_guid}"
+      zpool import -N "${search_args[@]}" -o cachefile=none "${expected_guid}"
     else
       logger -t "${log_tag}" "Importing pool ${pool} from ${label}"
-      zpool import "${search_args[@]}" -o cachefile=none "${pool}"
+      zpool import -N "${search_args[@]}" -o cachefile=none "${pool}"
     fi
+    # -N leaves every dataset unmounted until the checks below and the mount step.
     # The imported pool must sit entirely on this drive before anything changes.
     state=$(pool_state "${device}")
     if [[ "${state}" != owned ]]; then
