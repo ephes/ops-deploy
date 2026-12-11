@@ -252,7 +252,9 @@ symlinks or descending into snapshot directories.
    clears its destination. Missing directories and false, missing, duplicate
    or unrecognized flags skip the optional tree and its ownership repair; a
    skipped destination that does not exist is created empty for the units'
-   `ReadWritePaths`, an existing one is left as it is.
+   `ReadWritePaths`, an existing one is left as it is. A planned destination
+   that overlaps a skipped one (also through symlinks) or a dangling symlink
+   at a skipped destination stops the restore before the services stop.
    To recover skipped legacy content, extract it separately and reconcile it
    by hand. New backups omit included source directories that were absent.
 3. With `dry_run`, stop here. Otherwise take the host-wide restore lock

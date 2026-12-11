@@ -747,7 +747,15 @@ def test_remove_directory_after_its_only_owned_dropin() -> None:
 
 
 @pytest.mark.parametrize(
-    "flag_value", ["false", "true", "", "true\ninclude_cache: false", "true\ninclude_cache : false"]
+    "flag_value",
+    [
+        "false",
+        "true",
+        "",
+        "true\ninclude_cache: false",
+        "true\ninclude_cache : false",
+        "true\n'include_cache': false",
+    ],
 )
 def test_restore_optional_cache(tmp_path: Path, flag_value: str) -> None:
     archive = make_archive(tmp_path / "backups", "valid")

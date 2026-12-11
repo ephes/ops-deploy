@@ -772,7 +772,15 @@ def test_restore_staging_must_lie_apart_from_relocated_data() -> None:
 
 @needs_rsync
 @pytest.mark.parametrize(
-    "flag_value", ["False", "True", "", "True\ninclude_media: False", "True\ninclude_media : False"]
+    "flag_value",
+    [
+        "False",
+        "True",
+        "",
+        "True\ninclude_media: False",
+        "True\ninclude_media : False",
+        'True\n"include_media": False',
+    ],
 )
 def test_restore_optional_media(tmp_path: Path, flag_value: str) -> None:
     p = tree(tmp_path)
@@ -864,4 +872,39 @@ def test_restore_refuses_media_reached_through_a_skipped_cache_link(tmp_path: Pa
     assert done.returncode != 0
     assert "overlaps skipped directory" in done.stderr
     assert (media / "cache").is_symlink()
+    assert calls(tmp_path) == []
+
+
+def test_restore_refuses_a_skipped_cache_link_reached_through_a_parent_link(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    archive = minimal_archive(p)
+    payload = archive.parent / "manual"
+    (payload / "media").mkdir()
+    with (payload / "metadata.yml").open("a") as metadata:
+        metadata.write("include_media: True\n")
+    repack(payload)
+    outside = tmp_path / "outside-cache"
+    outside.mkdir()
+    live = tmp_path / "live"
+    live.mkdir()
+    (live / "cache").symlink_to(outside)
+    (tmp_path / "current").symlink_to(live)
+    done = run_restore(
+        restore_command(p, media_root=str(live), cache_dir=str(tmp_path / "current" / "cache"), archive=archive.name),
+        tmp_path,
+    )
+    assert done.returncode != 0
+    assert "overlaps skipped directory" in done.stderr
+    assert (live / "cache").is_symlink()
+    assert calls(tmp_path) == []
+
+
+def test_restore_refuses_a_dangling_skipped_directory_link(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    archive = minimal_archive(p)
+    cache = tmp_path / "cache-link"
+    cache.symlink_to(tmp_path / "gone")
+    done = run_restore(restore_command(p, cache_dir=str(cache), archive=archive.name), tmp_path)
+    assert done.returncode != 0
+    assert "dangling symlink" in done.stderr
     assert calls(tmp_path) == []
