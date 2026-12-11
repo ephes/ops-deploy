@@ -42,6 +42,23 @@ requests no managed file change, daemon reload or restart. Disabling refresh
 stops/disables its timer and removes its units. Setting `enabled=false` skips
 host resource management while retaining the playbook's endpoint URL pre-task.
 
+## Reboot status
+
+The weekly runner compares the running release with installed kernel images
+after the APT steps. It recognizes Debian and Ubuntu ABI numbers and Debian 13
+releases such as `6.12.113+deb13-cloud-amd64`. Removed images and unversioned
+metapackages do not contribute a version. A newer installed image adds
+`stale_kernel` to `reboot_required_details.reasons`; the details identify the
+running release, its version and the newest installed version. The
+`/var/run/reboot-required` marker independently adds `reboot_required_flag`.
+Either reason sets both `reboot_required` and `summary.reboot_required`.
+If a package update replaces the kernel image under the same release name,
+the release comparison cannot detect that update.
+
+On a host pinned to an older boot entry, `stale_kernel` persists while that
+kernel runs. Follow the host's supervised kernel trial procedure. Automatic
+reboot requires both a successful maintenance run and explicit opt-in.
+
 ## Configuration
 
 The defaults follow the orchestration playbook's weekly policy, rather than
@@ -107,9 +124,9 @@ the units; normal refresh disable and its repeat are qualified separately.
 ## Qualification status
 
 Actual `ansible.builtin.template` output from ops-library
-`cf3a0c74b10ed83a43fa79c4d1f3a57fffc89641` matches all seven rendered files in
+`cf3a0c74b10ed83a43fa79c4d1f3a57fffc89641` originally matched all seven rendered files in
 weekly and custom cases, including timer booleans and newline behavior.
-The immutable source/template hashes are retained with those fixtures.
+The weekly and custom runner fixtures now include the Debian 13 reboot check.
 The owned `os-apt-maintenance-integration` workflow exercises real systemd and
 HTTP on Ubuntu 24 (Python) and Debian 13 userspace (pinned Rust binary, sharing
 the Ubuntu runner kernel). Synthetic apt/reboot executables exercise the

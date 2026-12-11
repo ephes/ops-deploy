@@ -40,6 +40,8 @@ STATE_FILE_MODE = {{ '0o640' if os_apt_maintenance_endpoint_enabled | bool else 
 
 
 REBOOT_REQUIRED_FLAG = Path("/var/run/reboot-required")
+# Keep the release and package comparison in sync with os_lifecycle_status.
+_KERNEL = re.compile(r"(\d+\.\d+\.\d+(?:-\d+|\+deb\d+))")
 
 
 def _installed_kernel_versions() -> list[str]:
@@ -75,14 +77,14 @@ def _parse_installed_kernel_versions(dpkg_output: str) -> list[str]:
         parts = line.split()
         if len(parts) < 4 or parts[-1] != "installed":
             continue
-        match = re.search(r"(\d+\.\d+\.\d+-\d+)", parts[0])
+        match = _KERNEL.search(parts[0])
         if match:
             versions.append(match.group(1))
     return sorted(set(versions), key=_version_key)
 
 
 def _version_key(version: str) -> tuple:
-    return tuple(int(part) for part in re.split(r"[.-]", version) if part.isdigit())
+    return tuple(int(part) for part in re.findall(r"\d+", version))
 
 
 def stale_kernel() -> dict[str, Any] | None:
@@ -102,7 +104,7 @@ def stale_kernel() -> dict[str, Any] | None:
         running_release = os.uname().release
     except Exception:
         return None
-    match = re.search(r"(\d+\.\d+\.\d+-\d+)", running_release)
+    match = _KERNEL.search(running_release)
     if not match:
         return None
     running = match.group(1)
@@ -232,6 +234,7 @@ def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
 
 
 def base_state(previous: dict[str, Any]) -> dict[str, Any]:
+    reboot_details = reboot_required_details()
     return {
         "schema_version": 1,
         "host_id": HOST_ID,
@@ -251,15 +254,15 @@ def base_state(previous: dict[str, Any]) -> dict[str, Any]:
         "last_skipped_at": previous.get("last_skipped_at"),
         "last_skipped_epoch": previous.get("last_skipped_epoch"),
         "last_skipped_reason": previous.get("last_skipped_reason"),
-        "reboot_required": reboot_required_details()["required"],
-        "reboot_required_details": reboot_required_details(),
+        "reboot_required": reboot_details["required"],
+        "reboot_required_details": reboot_details,
         "auto_reboot_enabled": AUTO_REBOOT,
         "auto_reboot_attempted": False,
         "auto_reboot_result": None,
         "steps": previous.get("steps", {}),
         "summary": {
             "last_run_ok": previous.get("last_status") == "success",
-            "reboot_required": reboot_required_details()["required"],
+            "reboot_required": reboot_details["required"],
         },
     }
 
