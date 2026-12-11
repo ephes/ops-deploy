@@ -73,6 +73,8 @@ from ops_deploy.services.django_site.django import (
     manage,
     manage_script,
     migrations_probe,
+    python_install_command,
+    python_present,
     site_shell,
     static_collected,
     stdin_env,
@@ -514,6 +516,10 @@ def _deploy(cfg: DjangoSiteConfig, secrets: SecretValues, rsync: RsyncRunner) ->
     if cfg.source.repair_ownership:
         _site_owned(cfg)
 
+    if cfg.app.install_python and not python_present(cfg):
+        # A missing interpreter fails the dependency probe below while planning;
+        # the sync then runs and finds this one.
+        server.shell(name=f"Install Python {cfg.app.python} for {cfg.user}", commands=[python_install_command(cfg)])
     deps_check = deps_probe(cfg)
     deps_state = probe(deps_check, name=f"{cfg.user} dependencies")
     # A missing or broken venv is "pending" too (uv would create it).

@@ -12,6 +12,7 @@ import pytest
 
 from ops_deploy.core import ConfigValidationError, SecretValues
 from ops_deploy.core.secrets import MissingSecretKeysError
+from ops_deploy.helpers.python import PYTHON_CATALOG_URL
 from ops_deploy.services.django_site import (
     AppSpec,
     DjangoSiteConfig,
@@ -787,3 +788,81 @@ def test_rsync_preserves_existing_venv_alias_and_ignores_ruff_caches(
     assert (dest / "venv/sentinel").read_text() == "existing environment"
     assert not (dest / ".ruff_cache").exists()
     assert not (dest / "nested/.ruff_cache").exists()
+
+
+# -- install_python: the explicit interpreter install ----------------------
+def with_python(cfg: DjangoSiteConfig, python: str = "3.15.3", **app: Any) -> DjangoSiteConfig:
+    spec = cfg.app.model_copy(update={"python": python, "install_python": True, **app})
+    return cfg.model_copy(update={"app": spec})
+
+
+def test_a_missing_interpreter_is_installed_before_the_sync(cfg: DjangoSiteConfig, secrets: SecretValues) -> None:
+    never = (EnvEntry(key="UV_PYTHON_DOWNLOADS", value="never"),)
+    run = deploy(with_python(cfg, uv_env=never), secrets, rsync=changed())
+
+    commands = run.executed_commands
+    install = next(c for c in commands if "uv python install" in c)
+    sync = next(c for c in commands if "uv sync" in c)
+    assert commands.index(install) < commands.index(sync)
+    assert install == (
+        "cd /home/marina && runuser -u marina -- env HOME=/home/marina "
+        "UV_PYTHON_INSTALL_DIR=/home/marina/.local/share/uv/python "
+        f"UV_PYTHON_DOWNLOADS=manual UV_PYTHON_DOWNLOADS_JSON_URL={PYTHON_CATALOG_URL} "
+        "/usr/local/bin/uv python install --no-config --no-bin 3.15.3"
+    )
+    # The sync keeps refusing downloads and asks for the exact interpreter.
+    assert "UV_PYTHON_DOWNLOADS=never" in sync
+    assert "--python 3.15.3" in sync
+    # Install, lookup, sync and its probe name one store.
+    assert "UV_PYTHON_INSTALL_DIR=/home/marina/.local/share/uv/python" in sync
+    probe = next(c for c in run.fact_commands if "--dry-run" in c)
+    assert "UV_PYTHON_INSTALL_DIR=/home/marina/.local/share/uv/python" in probe
+    assert "Deploy marina | Install Python 3.15.3 for marina" in run.mutating_changed_ops
+    # The lookup runs outside the source tree, ignores venvs and writes no cache.
+    (lookup,) = [c for c in run.fact_commands if "uv python find" in c]
+    assert lookup.startswith("{ cd /home/marina && runuser -u marina -- env HOME=/home/marina ")
+    assert "UV_PYTHON_INSTALL_DIR=/home/marina/.local/share/uv/python" in lookup
+    assert "python find --no-config --managed-python --system --no-python-downloads --no-cache 3.15.3" in lookup
+
+
+def test_an_installed_interpreter_is_left_alone(cfg: DjangoSiteConfig, secrets: SecretValues) -> None:
+    site = with_python(cfg)
+    responses = {
+        **converged(cfg, secrets),
+        "python find --no-config --managed-python --system --no-python-downloads --no-cache 3.15.3": ["present"],
+        "--python 3.15.3 --dry-run": ["current"],
+    }
+    run = deploy(site, secrets, responses)
+
+    assert run.mutating_changed_ops == []
+    assert not any("uv python install" in c for c in run.executed_commands)
+
+
+def test_without_install_python_there_is_no_install(cfg: DjangoSiteConfig, secrets: SecretValues) -> None:
+    run = deploy(cfg, secrets, rsync=changed())
+
+    assert not any("uv python" in c for c in run.executed_commands)
+
+
+@pytest.mark.parametrize(
+    "app",
+    [
+        {"python": None},
+        {"python": "3.15"},
+        {"python": "3.15.3", "uv_env": [{"key": "UV_PYTHON_INSTALL_DIR", "value": "/opt/python"}]},
+        {"python": "3.15.3", "uv_env": [{"key": "UV_CONFIG_FILE", "value": "uv.toml"}]},
+        {"python": "3.15.3", "uv_env": [{"key": "XDG_DATA_HOME", "value": "/home/marina/site/share"}]},
+    ],
+)
+def test_install_python_needs_an_exact_version_and_the_default_store(tmp_path: Path, app: dict[str, Any]) -> None:
+    base = site_config(make_source(tmp_path)).model_dump()
+    with pytest.raises(ConfigValidationError, match="install_python"):
+        DjangoSiteConfig.model_validate({**base, "app": {**base["app"], "install_python": True, **app}})
+
+
+@pytest.mark.parametrize("site_path", ["/home/marina", "/home/marina/.local", "/home/marina/.local/share/uv/python/x"])
+def test_install_python_needs_the_store_outside_the_site(tmp_path: Path, site_path: str) -> None:
+    base = site_config(make_source(tmp_path)).model_dump()
+    app = {**base["app"], "python": "3.15.3", "install_python": True}
+    with pytest.raises(ConfigValidationError, match="outside site_path"):
+        DjangoSiteConfig.model_validate({**base, "app": app, "site_path": site_path})

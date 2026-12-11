@@ -161,6 +161,12 @@ class AppSpec(Part):
     uv_args: tuple[Annotated[str, Field(pattern=r"^--[a-z-]+$")], ...] = DEFAULT_UV_ARGS
     uv_env: tuple[EnvLiteral, ...] = ()
     assert_python_version: bool = False
+    # Install ``python`` (an exact version such as 3.15.3) for the service user
+    # with ``uv python install`` before the dependency sync, when uv's managed
+    # store lacks it, from ``helpers.python.PYTHON_CATALOG_URL``. The explicit
+    # runtime step for a sync that refuses downloads (``UV_PYTHON_DOWNLOADS=never``
+    # in ``uv_env``), and the way to an interpreter the shared uv cannot download.
+    install_python: bool = False
     # False: gunicorn runs with ``--forwarder-headers ''`` and so drops a
     # client-sent ``SCRIPT_NAME`` request header instead of taking it as the
     # mount prefix when the peer (the local Traefik) is in forwarded_allow_ips.
@@ -671,6 +677,17 @@ class DjangoSiteConfig(BaseServiceConfig):
             pin = self.source.path / self.app.app_dir / ".python-version"
             if not self.app.python or not pin.is_file() or pin.read_text().strip() != self.app.python:
                 raise ValueError("source .python-version must match app.python")
+        if self.app.install_python and not re.fullmatch(r"3\.[0-9]{1,2}\.[0-9]{1,2}", self.app.python or ""):
+            raise ValueError("install_python needs an exact app.python (3.X.Y)")
+        if self.app.install_python and (
+            any(e.key.startswith(("UV_", "XDG_")) and e.key != "UV_PYTHON_DOWNLOADS" for e in self.app.uv_env)
+            or self.python_store.is_relative_to(self.site_path)
+            or self.site_path.is_relative_to(self.python_store)
+        ):
+            # Install and sync must use uv's default store (no uv or XDG setting
+            # may move it or uv's configuration), and the store must lie outside
+            # the synced, possibly deleting, site tree.
+            raise ValueError("install_python needs uv's default store outside site_path")
         keys = [entry.key for entry in self.env.extra]
         repeated = sorted(
             {
@@ -713,6 +730,12 @@ class DjangoSiteConfig(BaseServiceConfig):
     @classmethod
     def _plain_paths(cls, value: PurePosixPath) -> PurePosixPath:
         return plain_path(value)
+
+    @property
+    def python_store(self) -> PurePosixPath:
+        """The service user's managed-Python store (uv's default path), pinned for ``install_python``."""
+
+        return self.home / ".local/share/uv/python"
 
     # -- derived names and paths ------------------------------------------
 

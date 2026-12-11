@@ -22,6 +22,20 @@ DEFAULT_UV = PurePosixPath("/usr/local/bin/uv")
 # What the Ansible roles run: locked, runtime dependencies only.
 DEFAULT_UV_SYNC_ARGS = ("--frozen", "--no-dev", "--no-default-groups")
 
+# uv's Python download catalog at a fixed commit of astral-sh/uv: d228b22
+# (astral-sh/uv#23535) added CPython 3.15.3 and 3.14.11 after the 0.13.14
+# release, so no released uv can download them yet ("No download found"). uv
+# reads the catalog only when it has to download an interpreter (an installed
+# one is found without it) and checks every archive against the SHA-256 the
+# catalog lists; the commit id fixes the catalog's content. While it is set,
+# uv knows no Python newer than this catalog: drop it (and its users) once the
+# uv the hosts run lists the pinned interpreters itself.
+PYTHON_CATALOG_URL = (
+    "https://raw.githubusercontent.com/astral-sh/uv/"
+    "d228b22887770685ad2c1110e4d07105c0e3026a/crates/uv-python-managed/download-metadata.json"
+)
+PYTHON_CATALOG_ENV = {"UV_PYTHON_DOWNLOADS_JSON_URL": PYTHON_CATALOG_URL}
+
 
 def _as_user(user: str, home: PurePosixPath, env: dict[str, str], argv: Sequence[str]) -> str:
     assignments = [f"{key}={value}" for key, value in {"HOME": str(home), **env}.items()]

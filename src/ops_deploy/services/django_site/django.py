@@ -19,7 +19,7 @@ from pyinfra.operations import server
 
 from ops_deploy.core.secrets import SecretContent, SecretValues
 from ops_deploy.helpers.probes import migrations_state, probe, verify_probe, when_present
-from ops_deploy.helpers.python import DEFAULT_UV, _as_user
+from ops_deploy.helpers.python import DEFAULT_UV, PYTHON_CATALOG_ENV, _as_user
 from ops_deploy.ops import secret_file, secret_stdin
 from ops_deploy.services.django_site.config import BootstrapSuperuser, DjangoSiteConfig, EnsureSuperuser, SqliteDb
 from ops_deploy.services.django_site.render import resolve
@@ -141,7 +141,49 @@ def uv_command(cfg: DjangoSiteConfig, *, dry: bool = False) -> str:
     argv = [str(DEFAULT_UV), "sync", *uv_args(cfg), *(["--dry-run"] if dry else [])]
     env = {e.key: e.value for e in cfg.app.uv_env}
     env["UV_PROJECT_ENVIRONMENT"] = str(cfg.venv_path)
+    if cfg.app.install_python:
+        # The store the explicit install wrote, whatever the environment says.
+        env["UV_PYTHON_INSTALL_DIR"] = str(cfg.python_store)
     return f"cd {shlex.quote(str(cfg.app_path))} && {_as_user(cfg.user, cfg.home, env, argv)}"
+
+
+def _python_env(cfg: DjangoSiteConfig) -> dict[str, str]:
+    # Only what the explicit install needs: the store the sync uses, and
+    # ``manual`` allows exactly this download (the sync's ``uv_env`` may
+    # refuse downloads).
+    return {"UV_PYTHON_INSTALL_DIR": str(cfg.python_store), "UV_PYTHON_DOWNLOADS": "manual", **PYTHON_CATALOG_ENV}
+
+
+def python_present(cfg: DjangoSiteConfig) -> bool:
+    """uv's managed store has the exact ``app.python`` for the service user (read-only).
+
+    Runs in the home with ``--no-config``, none of the site's ``uv_env`` and
+    the store pinned to ``cfg.python_store`` (as for the sync; outside the
+    site tree); ``--system`` keeps an active venv
+    from answering for the store, ``--no-cache`` keeps the lookup from
+    writing interpreter metadata while planning.
+    """
+
+    argv = [
+        str(DEFAULT_UV),
+        "python",
+        "find",
+        "--no-config",
+        "--managed-python",
+        "--system",
+        "--no-python-downloads",
+        "--no-cache",
+        str(cfg.app.python),
+    ]
+    find = f"cd {shlex.quote(str(cfg.home))} && {_as_user(cfg.user, cfg.home, _python_env(cfg), argv)}"
+    return fact(f"{{ {find}; }} >/dev/null 2>&1 && echo present || true") == "present"
+
+
+def python_install_command(cfg: DjangoSiteConfig) -> str:
+    """``uv python install`` of the exact ``app.python`` as the service user, without links in ``~/.local/bin``."""
+
+    argv = [str(DEFAULT_UV), "python", "install", "--no-config", "--no-bin", str(cfg.app.python)]
+    return f"cd {shlex.quote(str(cfg.home))} && {_as_user(cfg.user, cfg.home, _python_env(cfg), argv)}"
 
 
 def deps_probe(cfg: DjangoSiteConfig) -> str:

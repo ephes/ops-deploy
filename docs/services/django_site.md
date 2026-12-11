@@ -266,7 +266,7 @@ reach the host only through `secret_file` (`.env`, the stamp) or stdin.
 | `apt_packages` | `()` | Debian packages installed first, before the user (heis: `fish`, `rsync`, `sqlite3`; no cache update) |
 | `fish` | `false` | fish config and the `<app>/venv` link to `.venv` (excluded from the sync) |
 | `source` | required | `SourceSpec`: `path`, `commit` ([git source](../concepts/git-source.md)), `excludes`, `delete` (default `false`), `required_files` (checked in the app directory), `repair_ownership` (default `true`). The sync always also excludes, anchored at the site root, `.env`, the cache, `staticfiles`, the SQLite database with everything SQLite keeps next to it (`<db>*`: `-wal`, `-shm`, `-journal`), the media root and `media.private_root`, the bootstrap admin's marker, the launchers (including worker launchers), the `venv` link and the frontend's installed middleware, purged public directories, `node_modules` (anywhere) and `<app_dir>/.next` when they are inside the site: rsync neither overwrites nor deletes them |
-| `app` | required | `AppSpec`: `app_dir`, `env_dir` (`.env` and the cache, relative to the site; default the app directory), `settings_module`, `wsgi_app` (`config.wsgi`), `port`, `workers` (4), `timeout` (3600), `python` (`uv sync --python`), `uv_args` (`--frozen --no-dev`), `uv_env` (empty), `assert_python_version` (false), `accept_forwarder_headers` (true; false adds `--forwarder-headers ''`, below) |
+| `app` | required | `AppSpec`: `app_dir`, `env_dir` (`.env` and the cache, relative to the site; default the app directory), `settings_module`, `wsgi_app` (`config.wsgi`), `port`, `workers` (4), `timeout` (3600), `python` (`uv sync --python`), `uv_args` (`--frozen --no-dev`), `uv_env` (empty), `assert_python_version` (false), `install_python` (false; below), `accept_forwarder_headers` (true; false adds `--forwarder-headers ''`, below) |
 | `database` | `SqliteDb()` | `path` (default `<app>/db.sqlite3`) |
 | `media` | `LocalMedia()` | `root` (default `<app>/media`), `private_root` (optional) |
 | `env` | `EnvSpec()` | `secret_key` (`Secret("django_secret_key")`), `admin_url` (literal or `Secret`), `allowed_hosts` (default `<fqdn>,localhost`), `extra` (ordered `EnvEntry(key, value)`), `url_paths` (`PathSecrets`, below) |
@@ -608,6 +608,33 @@ unit repair or leftover worker marker does not restart the web process.
 It cannot override HOME or UV_PROJECT_ENVIRONMENT. `assert_python_version`
 requires the controller source's `.python-version` to match `app.python`
 before connecting. Both options default off/empty for existing sites.
+
+`app.install_python` (needs an exact `app.python` such as `3.15.3`) installs
+that interpreter for the service user with `uv python install --no-bin`
+before the dependency sync, when `uv python find --no-config --managed-python
+--system --no-cache` (no project or user uv.toml, ignoring venvs, without cache
+writes while planning) does not find it in the user's uv store. It is the
+explicit runtime step for a site whose sync refuses downloads
+(`UV_PYTHON_DOWNLOADS=never` in `uv_env`): the install runs with
+`UV_PYTHON_DOWNLOADS=manual` and the catalog, without the site's `uv_env`.
+Install, lookup, sync and the dependency probe all name uv's default store
+explicitly (`UV_PYTHON_INSTALL_DIR=<home>/.local/share/uv/python`):
+`install_python` refuses any `UV_*` or `XDG_*` entry in `uv_env` other than
+`UV_PYTHON_DOWNLOADS`, and a `site_path` that contains the store or lies inside
+it (the source sync could delete it). The path check is lexical: do not
+reach the store through a symlinked `site_path`. The sync must be allowed to
+use managed interpreters (no `python-preference = "only-system"` in the
+project's uv.toml, no `UV_NO_MANAGED_PYTHON` on the host); otherwise the sync
+fails and the deploy stops before the restart. The install uses
+uv's download catalog at a fixed astral-sh/uv commit
+(`ops_deploy.helpers.python.PYTHON_CATALOG_URL`) instead of the catalog built
+into the host's uv: CPython 3.15.3 and 3.14.11 came after uv 0.13.14, the
+latest release as of 2026-12-11. uv checks each archive against the SHA-256 in
+that catalog. Installing a patch release also moves uv's minor-version link
+(`cpython-3.15-...`), so a venv created through that link runs the new
+interpreter from its next start; the sync of the same deploy follows at once.
+While the plan is made the interpreter is still missing, so the dependency
+probe fails with a warning and the sync runs.
 
 `repair_cache_ownership` opt-in repairs recursively owned cache entries when
 needed, without changing their modes. First-only `StepGroup`s can ensure an

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- django_site: `app.install_python` installs the exact `app.python` for the
+  service user (`uv python install --no-bin`) before the dependency sync when
+  uv's managed store lacks it, also for a sync with `UV_PYTHON_DOWNLOADS=never`.
+  The install reads uv's download catalog at astral-sh/uv `d228b22`
+  (`helpers.python.PYTHON_CATALOG_URL`), the first with CPython 3.15.3; no uv
+  release lists it yet (0.13.14 ends at 3.15.2).
+
 - The RustFS replica probe reports incomplete or contradictory positive heartbeats
   as critical and preserves the last confirmed parity marker until recovery.
 
