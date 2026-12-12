@@ -225,8 +225,8 @@ the live media holds files outside the excludes, unless `empty_media_confirmed`.
 
 1. Pick `latest` (the newest `*.tar.gz` by mtime directly in the root) or a
    name below it. A live restore resets its staging directory (default
-   `/var/tmp/mastodon-restore`). A dry run creates a private directory under
-   its configured staging base. Unpack into that workspace (`0700`),
+   `/var/tmp/mastodon-restore`). A dry run creates a private directory of its
+   own next to it (`<staging_dir>.XXXXXXXXXX`). Unpack into that workspace (`0700`),
    find the payload directory, require `database/<db>.dump`, hand the staging
    path and the dump to the Postgres OS user (`postgres`) and validate the
    dump: `pg_restore --list` must list `TABLE DATA`, then a full
@@ -284,12 +284,11 @@ the live media holds files outside the excludes, unless `empty_media_confirmed`.
    copies, then fails naming the step, both rollbacks' results and the safety
    paths, with the services left stopped.
 
-A dry run uses a private child of the configured `staging_dir`. The shared base
-stays root-owned (`0711`) so PostgreSQL can traverse it to read the dump.
-If an earlier check left a postgres-owned directory at the base, move that
-retained directory aside before the first check. With cleanup enabled, each
-check removes its own child on success or failure. With `cleanup=False`, the
-report prints the retained path.
+A dry run unpacks into `<staging_dir>.XXXXXXXXXX` (`mktemp`, `0700`), so
+overlapping checks do not touch each other's files, and it leaves `staging_dir`
+itself alone. With cleanup enabled, each check removes its own directory on
+success or failure; if that fails, it names the path and the check fails. With
+`cleanup=False`, the report prints the retained path.
 
 A live restore removes its staging directory with `cleanup`; the safety copies are
 never pruned. The config refuses a staging directory that holds or lies inside

@@ -148,7 +148,7 @@ roll_back() {
     } >&2
 }
 
-# Only a successfully claimed child may be cleaned up by a dry run.
+# The workspace this dry run claimed; it never removes anything else.
 check_dir=""
 on_exit() {
     local rc=$?
@@ -167,7 +167,12 @@ on_exit() {
     fi
     if [ "$DRY_RUN" = 1 ]; then
         if [ -n "$check_dir" ]; then
-            if [ "$CLEANUP" = 1 ]; then rm -rf -- "$check_dir"; else echo "Retained restore check: $check_dir"; fi
+            if [ "$CLEANUP" != 1 ]; then
+                echo "Retained restore check: $check_dir"
+            elif ! rm -rf -- "$check_dir"; then
+                echo "Could not remove the restore check workspace: $check_dir" >&2
+                if [ "$rc" = 0 ]; then rc=1; fi
+            fi
         fi
     elif [ "$CLEANUP" = 1 ]; then
         rm -rf "$STAGING"
@@ -205,17 +210,13 @@ echo "Restore archive: $archive"
 
 step="Unpack restore archive"
 if [ "$DRY_RUN" = 1 ]; then
-    mkdir -p -m 0711 -- "$STAGING"
-    if [[ -L $STAGING || ! -O $STAGING ]]; then
-        echo "Restore check base must be a root-owned directory: $STAGING" >&2
-        exit 1
-    fi
-    # postgres needs traversal to its private dump; only root may create/remove children.
-    set_mode 0711 "$STAGING"
+    # A private sibling of the configured path, never a child: postgres has to reach
+    # the dump, and no existing directory may be opened up for that.
+    mkdir -p -- "${STAGING%/*}"
     # Let mktemp finish reporting the path before an interruption triggers cleanup.
     interrupted=0
     trap 'interrupted=1' HUP INT TERM
-    check_dir=$(trap '' HUP INT TERM; mktemp -d -- "$STAGING/check.XXXXXXXXXX")
+    check_dir=$(trap '' HUP INT TERM; mktemp -d -- "$STAGING.XXXXXXXXXX")
     trap - HUP INT TERM
     if [ "$interrupted" = 1 ]; then exit 1; fi
     STAGING=$check_dir

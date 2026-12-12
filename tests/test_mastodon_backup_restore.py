@@ -849,11 +849,42 @@ def test_restore_script_dry_run_changes_nothing(tmp_path: Path) -> None:
     log = events(tmp_path)
     listed, checked = [line for line in log if line.startswith("pg_restore")]
     dump = Path(listed.removeprefix("pg_restore --list "))
-    assert dump.relative_to(p["staging"]).parts[1:] == (f"manual-{STAMP}", "database", "mastodon.dump")
+    workspace = dump.parents[2]
+    assert workspace.parent == p["staging"].parent and workspace.name.startswith(p["staging"].name + ".")
+    assert dump == workspace / f"manual-{STAMP}" / "database" / "mastodon.dump"
     assert checked == f"pg_restore --file=/dev/null {dump}"
     assert not any(line.startswith(("systemctl", "psql", "pg_dump", "dropdb", "createdb")) for line in log)
     assert safety_dirs(p) == []
-    assert list(p["staging"].iterdir()) == []
+    assert check_dirs(p) == []
+
+
+def check_dirs(p: dict[str, Path]) -> list[Path]:
+    """The staging directory and every restore check workspace next to it."""
+    return sorted(p["staging"].parent.glob(p["staging"].name + "*"))
+
+
+@needs_tools
+def test_restore_check_leaves_an_existing_staging_directory_alone(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    take_backup(p, tmp_path)
+    p["staging"].mkdir(mode=0o700)
+    (p["staging"] / "mastodon.env").write_text("left by an interrupted restore\n")
+    done = run_restore(p, tmp_path, dry_run=True)
+    assert done.returncode == 0, done.stderr
+    assert p["staging"].stat().st_mode & 0o777 == 0o700
+    assert (p["staging"] / "mastodon.env").read_text() == "left by an interrupted restore\n"
+    assert check_dirs(p) == [p["staging"]]
+
+
+@needs_tools
+def test_restore_check_reports_a_workspace_it_cannot_remove(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    take_backup(p, tmp_path)
+    stuck = 'rm() { if [[ ${!#} == "$STAGING" ]]; then return 1; fi; command rm "$@"; }\n'
+    done = run_restore(p, tmp_path, dry_run=True, stubs=stuck)
+    (left,) = check_dirs(p)
+    assert done.returncode != 0
+    assert f"Could not remove the restore check workspace: {left}" in done.stderr
 
 
 @needs_tools
@@ -871,7 +902,7 @@ mktemp() {
 """
     done = run_restore(p, tmp_path, dry_run=True, stubs=interrupt)
     assert done.returncode != 0
-    assert list(p["staging"].iterdir()) == []
+    assert check_dirs(p) == []
 
 
 @needs_tools
@@ -924,12 +955,12 @@ runuser() {
             assert done.returncode != 0
             assert "PGDMP\nrows second\n" in done.stdout
             assert first_dump.read_text() == "PGDMP\nrows original\n"
-            assert list(p["staging"].iterdir()) == [first_dump.parents[2]]
+            assert check_dirs(p) == [first_dump.parents[2]]
         finally:
             release.touch()
         done = running.result()
     assert done.returncode == 0, done.stderr
-    assert list(p["staging"].iterdir()) == []
+    assert check_dirs(p) == []
 
 
 def empty_media_backup(p: dict[str, Path], tmp_path: Path, *, skeleton: bool = False) -> Path:
@@ -1441,10 +1472,9 @@ def test_restore_script_without_cleanup_keeps_the_staging_directory(tmp_path: Pa
     done = run_restore(p, tmp_path, dry_run=True, cleanup=False)
 
     assert done.returncode == 0, done.stderr
-    (retained,) = p["staging"].iterdir()
+    (retained,) = check_dirs(p)
     assert f"Retained restore check: {retained}" in done.stdout.splitlines()
     assert (retained / f"manual-{STAMP}" / "database" / "mastodon.dump").exists()
-    assert p["staging"].stat().st_mode & 0o777 == 0o711
     assert retained.stat().st_mode & 0o777 == 0o700
 
 
@@ -1524,7 +1554,7 @@ def test_restore_script_refuses_while_live_files_outside_the_excludes_would_go(t
     assert not any(line.startswith(("systemctl", "psql", "pg_dump", "dropdb", "createdb")) for line in events(tmp_path))
     assert live_files(p)["accounts/avatars/me.png"] == "uploaded\n"
     assert (p["pgdata"] / "mastodon.db").read_text() == "rows changed\n"
-    assert not list(p["staging"].glob("*"))
+    assert check_dirs(p) == []
 
 
 @needs_tools
@@ -1620,7 +1650,7 @@ def test_restore_script_stops_on_unreadable_excludes(tmp_path: Path, line: str) 
         assert "Components:" not in done.stdout
         assert not any(line.startswith(("systemctl", "psql", "pg_dump", "dropdb")) for line in events(tmp_path))
         assert set(live_files(p)) == {"cache/remote/x.png", "cache/remote/y.png"}
-        assert not list(p["staging"].glob("*"))
+        assert check_dirs(p) == []
 
 
 @needs_tools

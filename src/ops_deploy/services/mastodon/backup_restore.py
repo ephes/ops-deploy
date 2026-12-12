@@ -24,9 +24,9 @@ Deliberate differences from the roles:
 - ``archive`` is ``latest`` or a ``.tar.gz`` name directly below the restore
   root, never an absolute path (ops-control's restore prelude uploads
   archives there). A symlinked archive is refused.
-- ``dry_run`` (not in the role) unpacks the archive into a private child of the staging
-  directory, validates the dump, prints what the archive holds, removes the
-  child (with ``cleanup``) and stops: nothing is stopped or changed.
+- ``dry_run`` (not in the role) unpacks the archive into a private directory next to
+  ``staging_dir``, validates the dump, prints what the archive holds, removes that
+  directory (with ``cleanup``) and stops: nothing is stopped or changed.
 - A dry run also reports an archive whose ``media/`` holds no files outside
   the media excludes (``media=EMPTY``) and whether the restore (like the
   role, see ``empty_media_confirmed``) refuses it.
