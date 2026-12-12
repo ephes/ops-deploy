@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 import yaml
 from pydantic import ValidationError
+from pyinfra.connectors.fake import FakeConnector
 
 from ops_deploy.core.secrets import SecretRef, SecretValues
 from ops_deploy.services.mastodon import (
@@ -120,7 +121,6 @@ def test_backup_plans_one_script_with_the_password_on_stdin(tmp_path: Path) -> N
     assert PASSWORD not in result.all_text()
     values = assignments(script)
     assert values["DIR"] == f"/opt/backups/mastodon/manual-{STAMP}"
-    assert values["DUMP"] == f"/opt/backups/mastodon/manual-{STAMP}/database/mastodon.dump"
     assert values["PG_BECOME"] == "root"
     assert values["SERVICES"] == "(mastodon-web mastodon-sidekiq mastodon-streaming mastodon-nginx)"
     assert values["EXCLUDES"] == "('/cache/***')"
@@ -618,6 +618,104 @@ def prune_command(root: Path, **extra: Any) -> str:
     result = backup(cfg)
     assert result.succeeded, result.error
     return result.executed_commands[-1]
+
+
+@needs_tools
+@pytest.mark.parametrize("existing", ["archive", "directory", "reservation"])
+def test_backup_claim_precedes_service_stop(tmp_path: Path, existing: str) -> None:
+    p = tree(tmp_path)
+    root = p["backups"]
+    root.mkdir()
+    name = f"manual-{STAMP}"
+    path = root / {"archive": f"{name}.tar.gz", "directory": name, "reservation": f".{name}.work"}[existing]
+    if existing == "archive":
+        path.write_bytes(b"finished")
+    else:
+        path.mkdir()
+        (path / "marker").touch()
+
+    cfg = MastodonBackupConfig(root=str(root), fetch_local=False, **site(p))
+    script, stdin = body(backup(cfg))
+    done = run_script(script, FILES / "backup.sh", tmp_path, stubs=STUBS, stdin=stdin, **env(p, tmp_path))
+    assert done.returncode != 0
+    assert events(tmp_path) == []
+    assert list(root.iterdir()) == [path]
+    if existing == "archive":
+        assert path.read_bytes() == b"finished"
+    else:
+        assert (path / "marker").is_file()
+
+
+@needs_tools
+def test_short_tar_write_keeps_previous_generation_and_allows_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p = tree(tmp_path)
+    old = take_backup(p, tmp_path)
+    archive = old.with_suffix(".tar.gz")
+    original = archive.read_bytes()
+    cfg = MastodonBackupConfig(root=str(p["backups"]), local_dir=tmp_path / "local", prefix="-staging", **site(p))
+    script, stdin = body(backup(cfg, stamp=LATER))
+    short_write = """
+tar() {
+    printf partial > "$4"
+    find "$ROOT" -mindepth 1 -maxdepth 1 ! -name '.*' > "$LOG.visible"
+    return 17
+}
+"""
+    done = run_script(script, FILES / "backup.sh", tmp_path, stubs=STUBS + short_write, stdin=stdin, **env(p, tmp_path))
+    assert done.returncode == 17
+    assert set((tmp_path / "calls.log.visible").read_text().splitlines()) == {str(old), str(archive)}
+    prune = prune_command(p["backups"], retain=1, retain_all_prefixes=True)
+    assert run_script(prune, FILES / "prune.sh", tmp_path, PATH=PATH).returncode == 0
+    assert set(p["backups"].iterdir()) == {old, archive}
+    assert archive.read_bytes() == original
+    selected = run_restore(p, tmp_path, dry_run=True)
+    assert selected.returncode == 0, selected.stderr
+    assert f"Restore archive: {archive}" in selected.stdout
+
+    done = run_script(script, FILES / "backup.sh", tmp_path, stubs=STUBS, stdin=stdin, **env(p, tmp_path))
+    assert done.returncode == 0, done.stderr
+
+    def fetch(self: FakeConnector, remote_filename: str, filename_or_io: str, **kwargs: Any) -> bool:
+        shutil.copyfile(remote_filename, filename_or_io)
+        return True
+
+    monkeypatch.setattr(FakeConnector, "get_file", fetch)
+    result = backup(cfg, stamp=LATER)
+    assert result.succeeded, result.error
+    fetched = tmp_path / "local" / f"-staging-{LATER}.tar.gz"
+    with tarfile.open(fetched) as packed:
+        assert f"-staging-{LATER}/database/mastodon.dump" in packed.getnames()
+    assert archive.read_bytes() == original
+
+
+@needs_tools
+def test_backup_keeps_archive_created_during_packing(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    cfg = MastodonBackupConfig(root=str(p["backups"]), fetch_local=False, **site(p))
+    script, stdin = body(backup(cfg))
+    competing_archive = """
+tar() {
+    command tar "$@" || return
+    printf 'other generation' > "$DIR.tar.gz"
+}
+"""
+    done = run_script(
+        script, FILES / "backup.sh", tmp_path, stubs=STUBS + competing_archive, stdin=stdin, **env(p, tmp_path)
+    )
+    assert done.returncode != 0
+    archive = p["backups"] / f"manual-{STAMP}.tar.gz"
+    assert list(p["backups"].iterdir()) == [archive]
+    assert archive.read_bytes() == b"other generation"
+
+
+@needs_tools
+def test_directory_only_backup_publishes_payload(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    directory = take_backup(p, tmp_path, create_archive=False)
+    assert list(p["backups"].iterdir()) == [directory]
+    assert (directory / "database/mastodon.dump").read_text() == "PGDMP\nrows original\n"
 
 
 @needs_tools

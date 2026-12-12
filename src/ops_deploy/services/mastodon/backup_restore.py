@@ -334,7 +334,6 @@ def deploy_mastodon_backup(cfg: MastodonBackupConfig, secrets: SecretValues | No
             "PG_FORMAT": cfg.postgres_format,
             "PG_COMPRESS": str(cfg.postgres_compress),
             "PG_DATABASE": cfg.postgres_database,
-            "DUMP": f"{backup_dir}/database/{cfg.postgres_database}.dump",
             "STORAGE": cfg.storage_driver,
             "INCLUDE_MEDIA": flag(cfg.include_media),
             "MEDIA": cfg.media_path,

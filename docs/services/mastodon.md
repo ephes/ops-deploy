@@ -183,7 +183,14 @@ The fields are the roles' variables without `mastodon_`, `mastodon_backup_` or
 (empty without the file, as the role's ignored `cat`), creates
 `/opt/backups/mastodon/<prefix>-<timestamp>/` with `database`, `media`,
 `config`, `systemd`, `traefik` and `nginx` (`root:root 0700`) and restricts
-older archives in the root to `0600`. With `stop_services` it records the state of each configured unit before
+older archives in the root to `0600`. Before stopping services, the script
+reserves the prefix and timestamp in a hidden work directory. A collision
+with a reservation, payload or archive fails the backup; retry with a new
+timestamp. Packing happens inside that work directory. Only a completed
+archive is linked into the backup root for restore, fetch and retention.
+Directory-only backups likewise publish their payload after capture.
+
+With `stop_services` it records the state of each configured unit before
 stopping the active ones. Dump and media copy require every unit to report
 `inactive` or `failed` (an absent optional unit reports `inactive`). A failed stop,
 unreadable state, transition or pending systemd job (a queued start still reports

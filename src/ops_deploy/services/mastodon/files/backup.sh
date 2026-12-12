@@ -7,6 +7,7 @@
 
 active_services=()
 resume_needed=0
+work=
 # A queued start keeps ActiveState at inactive, so a pending job is its own state.
 active_state() {
     local props
@@ -31,6 +32,7 @@ on_exit() {
     set +e
     drop_pgpass
     if [ "$resume_needed" = 1 ]; then resume_services || rc=1; fi
+    if [ -n "$work" ]; then rm -rf -- "$work"; fi
     exit "$rc"
 }
 trap on_exit EXIT
@@ -47,7 +49,19 @@ if [ -d "$SITE" ]; then
     version=$(printf '%s' "$version" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
 fi
 
-for path in "$ROOT" "$DIR" "$DIR/database" "$DIR/media" "$DIR/config" "$DIR/systemd" "$DIR/traefik" "$DIR/nginx"; do
+ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$ROOT"
+name=${DIR##*/}
+# mkdir claims this prefix and timestamp for both output modes. Only its
+# creator arms cleanup. Hidden work is outside latest, fetch and retention.
+mkdir -m 0700 -- "$ROOT/.$name.work"
+work="$ROOT/.$name.work"
+if [ -e "$DIR" ] || [ -L "$DIR" ] || [ -e "$DIR.tar.gz" ] || [ -L "$DIR.tar.gz" ]; then
+    echo "Mastodon backup generation already exists: $DIR" >&2
+    exit 1
+fi
+ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$work"
+payload="$work/$name"
+for path in "$payload" "$payload/database" "$payload/media" "$payload/config" "$payload/systemd" "$payload/traefik" "$payload/nginx"; do
     ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$path"
 done
 restrict_archives "$ROOT" 0600
@@ -81,33 +95,42 @@ dump_args=()
 if [ -n "$PG_HOST" ]; then dump_args+=("--host=$PG_HOST"); fi
 if [ -n "$PG_PORT" ]; then dump_args+=("--port=$PG_PORT"); fi
 with_pgpass "$PG_BECOME" "$PG_DUMP" "${dump_args[@]}" "--username=$PG_USER" "--format=$PG_FORMAT" \
-    "--compress=$PG_COMPRESS" --file "$DUMP" "$PG_DATABASE"
+    "--compress=$PG_COMPRESS" --file "$payload/database/$PG_DATABASE.dump" "$PG_DATABASE"
 
 if [ "$INCLUDE_MEDIA" = 1 ] && { [ -e "$MEDIA" ] || [ -L "$MEDIA" ]; } && [ "$STORAGE" = local ]; then
     rsync_args=(-a)
     if [ "$DELETE" = 1 ]; then rsync_args+=(--delete); fi
     for exclude in "${EXCLUDES[@]}"; do rsync_args+=("--exclude=$exclude"); done
-    rsync "${rsync_args[@]}" "$MEDIA/" "$DIR/media/"
+    rsync "${rsync_args[@]}" "$MEDIA/" "$payload/media/"
 fi
 # An absent env file fails the backup, as the role's copy does.
-if [ "$INCLUDE_ENV" = 1 ]; then copy_file "$OWNER" "$GROUP" "$FILE_MODE" "$ENV_FILE" "$DIR/config/mastodon.env"; fi
+if [ "$INCLUDE_ENV" = 1 ]; then copy_file "$OWNER" "$GROUP" "$FILE_MODE" "$ENV_FILE" "$payload/config/mastodon.env"; fi
 if [ "$INCLUDE_SYSTEMD" = 1 ]; then
-    for unit in "${UNITS[@]}"; do copy_present "$unit" "$DIR/systemd/${unit##*/}"; done
+    for unit in "${UNITS[@]}"; do copy_present "$unit" "$payload/systemd/${unit##*/}"; done
 fi
-if [ "$INCLUDE_TRAEFIK" = 1 ]; then copy_present "$TRAEFIK" "$DIR/traefik/${TRAEFIK##*/}"; fi
-if [ "$INCLUDE_NGINX" = 1 ]; then copy_present "$NGINX" "$DIR/nginx/${NGINX##*/}"; fi
+if [ "$INCLUDE_TRAEFIK" = 1 ]; then copy_present "$TRAEFIK" "$payload/traefik/${TRAEFIK##*/}"; fi
+if [ "$INCLUDE_NGINX" = 1 ]; then copy_present "$NGINX" "$payload/nginx/${NGINX##*/}"; fi
 if [ "$resume_needed" = 1 ]; then resume_services; fi
 
 # -- manifest and archive --------------------------------------------------------
 if [ "$MANIFEST" = 1 ]; then
-    manifest="$DIR/manifest.yml"
+    manifest="$payload/manifest.yml"
     # Quoted, so an "&" in the version stays literal (bash 5.2 patsub_replacement).
     printf '%s' "${MANIFEST_TEXT/@VERSION@/"$version"}" >"$manifest.new"
     copy_file "$OWNER" "$GROUP" "$FILE_MODE" "$manifest.new" "$manifest"
     rm -f "$manifest.new"
 fi
 if [ "$ARCHIVE" = 1 ]; then
-    name=${DIR##*/}
-    (umask 077 && tar -C "$ROOT" -czf "$ROOT/$name.tar.gz" "$name")
-    chmod 0600 "$ROOT/$name.tar.gz"
+    temp_archive=$(mktemp "$work/archive.XXXXXXXX")
+    tar -C "$work" -czf "$temp_archive" -- "$name"
+    chmod 0600 "$temp_archive"
+fi
+# GNU mv -n can report success when it skipped an occupied destination.
+mv -nT -- "$payload" "$DIR"
+[ ! -d "$payload" ] || { echo "Backup directory already exists: $DIR" >&2; exit 1; }
+if [ "$ARCHIVE" = 1 ]; then
+    if ! ln -T -- "$temp_archive" "$DIR.tar.gz"; then
+        rm -rf -- "$DIR"
+        exit 1
+    fi
 fi
