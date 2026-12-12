@@ -5,6 +5,9 @@
 - The OS lifecycle collector reports APT as unknown when it cannot read an
   installation line and preserves the age of pending security and third-party updates.
 
+- The OS lifecycle pull preserves each host's last plausible report when the collector clock jumps
+  ahead or its report timestamp goes backwards. A valid pull replaces a future-dated legacy cache.
+
 - Local Syncoid replication prepares each job immediately before its transfer.
   After a failed transfer systemd runs no preparation or transfer command of the
   later jobs, and a later preparation failure keeps the transfers that already

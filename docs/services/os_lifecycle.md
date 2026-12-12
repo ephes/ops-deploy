@@ -131,11 +131,19 @@ no command sent). The combined file `remote.json` is served by
 
 A failed pull keeps the last good report next to `pull_ok: false` and the
 error. Each report must name the configured host, use schema 1 and include
-`generated_at_epoch` as a signed 64-bit integer in Unix seconds. On failure,
-both ages continue from the last successful pull and its report. Until the
-first success, the report and ages are null. A host clock ahead of the
-monitor gives a report age of zero. If an older pull cached a report with an
-invalid timestamp, the next pull discards it and its recorded success time.
+`generated_at_epoch` as a signed 64-bit integer in Unix seconds.
+The monitor allows up to five minutes of collector clock skew to accommodate
+brief clock differences within the hourly pull interval. It rejects reports
+further ahead and reports older than the last plausible generation for that host.
+It discards a cached report and its success time if the timestamp is invalid or
+was too far ahead at receipt or is too far ahead now.
+
+At each attempt, `last_pull_success_age_hours` measures time since the monitor
+last accepted a pull. Reading the same generation again resets this age.
+`report_age_hours` measures time since the collector generated the retained report.
+Both ages are rounded to tenths of an hour, with a minimum of zero. After a
+failed pull they refer to the retained timestamps. Without a plausible report,
+the report and both ages are null.
 
 ### `exposure: ssh`
 

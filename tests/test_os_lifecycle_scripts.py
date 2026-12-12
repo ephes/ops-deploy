@@ -769,6 +769,55 @@ def test_pull_tracks_each_hosts_last_dated_report_across_failure_and_recovery() 
     assert recovered["report_age_hours"] == 0
 
 
+def test_pull_preserves_each_hosts_generation_across_clock_jumps() -> None:
+    def run(previous: dict[str, Any], elapsed: int, generation: int) -> dict[str, Any]:
+        def fetch(config: dict[str, Any], target: dict[str, Any]) -> tuple[int, bytes, bytes]:
+            name = target["name"]
+            return 0, report_for(name, NOW + (generation if name == "heis" else elapsed)), b""
+
+        hosts: dict[str, Any] = pull.pull(CONFIG, previous, now=NOW + elapsed, fetch=fetch)["hosts"]
+        return hosts
+
+    hosts = run({}, 0, 300)
+    first = hosts["heis"]
+    assert first["pull_ok"] and first["report_age_hours"] == 0
+    for elapsed, generation, reason in [(3600, 3901, "future"), (7200, 299, "predates")]:
+        hosts = run(hosts, elapsed, generation)
+        heis = hosts["heis"]
+        assert not heis["pull_ok"] and reason in heis["pull_error"]
+        assert heis["report"] == first["report"]
+        assert heis["last_pull_success_age_hours"] == elapsed / 3600
+        assert heis["report_age_hours"] == round((elapsed - 300) / 3600, 1)
+        assert hosts["marina"]["pull_ok"] and hosts["marina"]["report"]["generated_at_epoch"] == NOW + elapsed
+
+    hosts = run(hosts, 10800, 300)
+    assert hosts["heis"]["pull_ok"] and hosts["heis"]["pull_error"] is None
+    assert hosts["heis"]["last_pull_success_age_hours"] == 0
+    assert hosts["heis"]["report_age_hours"] == 2.9
+    recovered = run(hosts, 14400, 14400)["heis"]
+    assert recovered["pull_ok"] and recovered["report_age_hours"] == 0
+
+
+@pytest.mark.parametrize("cached_offset", [301, -1])
+def test_future_cache_can_neither_survive_failure_nor_block_recovery(cached_offset: int) -> None:
+    # The second cache has aged into the past since its implausible original receipt.
+    previous = {
+        "heis": {
+            "report": json.loads(report_for("heis", NOW + cached_offset)),
+            "last_pull_success_epoch": int(NOW) - 3600,
+        }
+    }
+    config = {**CONFIG, "hosts": CONFIG["hosts"][1:]}
+    failed = pull.pull(config, previous, now=NOW, fetch=lambda c, t: (255, b"", b"unreachable"))["hosts"]["heis"]
+    assert not failed["pull_ok"] and "unreachable" in failed["pull_error"]
+    assert failed["report"] is failed["report_age_hours"] is None
+    assert failed["last_pull_success_epoch"] is failed["last_pull_success_age_hours"] is None
+
+    recovered = pull.pull(config, previous, now=NOW, fetch=lambda c, t: (0, report_for("heis", NOW - 60), b""))
+    assert recovered["hosts"]["heis"]["pull_ok"]
+    assert recovered["hosts"]["heis"]["report"]["generated_at_epoch"] == NOW - 60
+
+
 @pytest.mark.parametrize(
     ("stdout", "error"),
     [

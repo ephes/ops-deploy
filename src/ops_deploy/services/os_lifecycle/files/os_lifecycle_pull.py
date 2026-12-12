@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 SCHEMA_VERSION = 1
+MAX_CLOCK_SKEW_SECONDS = 5 * 60
 MAX_REPORT_BYTES = 1 << 20
 
 Fetch = Callable[[dict[str, Any], dict[str, Any]], tuple[int, bytes, bytes]]
@@ -132,7 +133,11 @@ def pull(config: dict[str, Any], previous: dict[str, Any], *, now: float, fetch:
     for target in config["hosts"]:
         name = target["name"]
         before = previous.get(name) if isinstance(previous.get(name), dict) else {}
-        if not _has_report_epoch(before.get("report")):
+        cached = before.get("report")
+        received = before.get("last_pull_success_epoch")
+        # A legacy future report may already look plausible today. Check it at receipt, too.
+        cache_reference = min(now, received) if type(received) is int else now
+        if not _has_report_epoch(cached) or cached["generated_at_epoch"] > cache_reference + MAX_CLOCK_SKEW_SECONDS:
             before = {}
         entry: dict[str, Any] = {
             "pull_ok": False,
@@ -146,7 +151,14 @@ def pull(config: dict[str, Any], previous: dict[str, Any], *, now: float, fetch:
             if code != 0:
                 tail = stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or [""]
                 raise ValueError(f"ssh exited {code}: {tail[0][:200]}")
-            entry["report"] = parse_report(name, stdout)
+            report = parse_report(name, stdout)
+            epoch = report["generated_at_epoch"]
+            if epoch > now + MAX_CLOCK_SKEW_SECONDS:
+                raise ValueError(f"generated_at_epoch {epoch} is more than {MAX_CLOCK_SKEW_SECONDS}s in the future")
+            if entry["report"] is not None and epoch < entry["report"]["generated_at_epoch"]:
+                previous_epoch = entry["report"]["generated_at_epoch"]
+                raise ValueError(f"generated_at_epoch {epoch} predates cached report {previous_epoch}")
+            entry["report"] = report
             entry["pull_ok"] = True
             entry["last_pull_success_epoch"] = int(now)
         except (ValueError, UnicodeDecodeError) as error:
