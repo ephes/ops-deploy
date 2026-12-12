@@ -12,9 +12,11 @@ Prints ``ARCHIVE_TOPS <json list>`` with the top-level directories present.
 """
 import argparse
 import json
+import lzma
 import posixpath
 import sys
 import tarfile
+import zlib
 
 
 def clean(name):
@@ -30,7 +32,7 @@ def inside(target, top):
     return target is not None and (target == top or target.startswith(top + "/"))
 
 
-def resolve(name, links, depth=0):
+def resolve(name, links, depth=0, directories=None):
     """Resolve a member path through the archive's own symlinks, like realpath.
 
     Returns None when the path climbs above the extraction directory.
@@ -39,6 +41,8 @@ def resolve(name, links, depth=0):
         raise ValueError(f"symlink loop at {name!r}")
     resolved = []
     for part in name.split("/"):
+        if directories is not None and resolved and "/".join(resolved) not in directories:
+            raise ValueError(f"certificate path traverses a missing or non-directory member: {name!r}")
         if part in ("", "."):
             continue
         if part == "..":
@@ -53,6 +57,7 @@ def resolve(name, links, depth=0):
                 posixpath.join(posixpath.dirname(current), links[current]),
                 links,
                 depth + 1,
+                directories,
             )
             if target is None:
                 return None
@@ -65,6 +70,8 @@ def validate(path, allowed):
     links = {}
     hardlinks = []
     names = set()
+    directories = set()
+    regular = set()
     with tarfile.open(path, "r:*") as archive:
         for member in archive.getmembers():
             parts = clean(member.name)
@@ -83,15 +90,30 @@ def validate(path, allowed):
             # on extraction, so checks keyed by name would see the wrong one.
             if name in names:
                 raise ValueError(f"duplicate member: {member.name!r}")
+            directories.update("/".join(parts[:index]) for index in range(1, len(parts)))
+            if member.isdir():
+                directories.add(name)
+            if member.isfile():
+                regular.add(name)
             if member.issym():
                 if member.linkname.startswith("/"):
                     raise ValueError(f"absolute symlink target: {member.name!r}")
                 links[name] = member.linkname
             elif member.islnk():
-                hardlinks.append((name, "/".join(clean(member.linkname))))
+                target = "/".join(clean(member.linkname))
+                hardlinks.append((name, target))
+                # Extraction can materialize a hardlink to an earlier file.
+                if target in regular:
+                    regular.add(name)
             names.add(name)
             if top not in tops:
                 tops.append(top)
+        # Tar iteration stops at its end marker, before the compression footer.
+        try:
+            while archive.fileobj.read(1024 * 1024):
+                pass
+        except (EOFError, OSError, lzma.LZMAError, zlib.error) as error:
+            raise ValueError("incomplete or corrupt archive stream") from error
     for name in names:
         parts = name.split("/")
         for depth in range(1, len(parts)):
@@ -117,6 +139,13 @@ def validate(path, allowed):
             target = hardlink_targets[target]
         if target in links:
             raise ValueError(f"hardlink to a symlink: {name!r}")
+    directories.difference_update(regular, hardlink_targets, links)
+    for name in names:
+        parts = name.split("/")
+        if (len(parts) == 4 and parts[1] == "live"
+                and parts[3] in {"cert.pem", "chain.pem", "fullchain.pem", "privkey.pem"}):
+            if resolve(name, links, directories=directories) not in regular:
+                raise ValueError(f"certificate reference does not resolve to a regular file: {name!r}")
     if not tops:
         raise ValueError("archive has no members")
     return tops
@@ -129,7 +158,7 @@ def main():
     args = parser.parse_args()
     try:
         tops = validate(args.archive, set(args.allow_top))
-    except (OSError, tarfile.TarError, ValueError) as error:
+    except (EOFError, OSError, lzma.LZMAError, zlib.error, tarfile.TarError, ValueError) as error:
         print(f"archive validation failed: {error}", file=sys.stderr)
         return 1
     print("ARCHIVE_TOPS " + json.dumps(tops))

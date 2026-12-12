@@ -413,3 +413,60 @@ def test_failed_archive_creation_never_publishes_partial_latest(tmp_path: Path, 
     with patch.object(host, "create_archive", side_effect=partial), pytest.raises(OSError, match="interrupted"):
         host.backup_apply(backup)
     assert not list(root.iterdir())
+
+
+@pytest.mark.parametrize("defect", ["missing", "directory", "missing-parent", "gz", "bz2", "xz", "crc"])
+def test_restore_rejects_unusable_state_before_staging(tmp_path: Path, defect: str) -> None:
+    host, backup, restore, source = payloads(tmp_path)
+    target = source / "archive/example/cert1.pem"
+    if defect == "missing":
+        target.unlink()
+    elif defect == "directory":
+        target.unlink()
+        target.mkdir()
+    elif defect == "missing-parent":
+        link = source / "live/example/cert.pem"
+        link.unlink()
+        link.symlink_to("../../archive/absent/../example/cert1.pem")
+    elif defect != "crc":
+        backup["archive_format"] = defect
+    archive = Path(host.backup_apply(backup)["archive"])
+    if defect in {"gz", "bz2", "xz"}:
+        archive.write_bytes(archive.read_bytes()[:-1])
+    elif defect == "crc":
+        data = bytearray(archive.read_bytes())
+        data[-8] ^= 1
+        archive.write_bytes(data)
+    live = Path(restore["directory"])
+    live.mkdir()
+    previous = live / "previous"
+    previous.write_bytes(b"keep")
+    restore.update(run_dry_renew=True, reload_postfix=True)
+    for check in (host.restore_validate, host.restore_apply):
+        with (
+            patch.object(host.tempfile, "mkdtemp") as stage,
+            patch.object(host.subprocess, "run") as command,
+            pytest.raises((ValueError, tarfile.TarError), match=r"archive|certificate|file"),
+        ):
+            check(restore)
+        stage.assert_not_called()
+        command.assert_not_called()
+    assert previous.read_bytes() == b"keep"
+    assert list(live.parent.iterdir()) == [live]
+
+
+@pytest.mark.parametrize("with_lineage", [False, True])
+def test_restore_accepts_unused_links_and_valid_certificate_chains(tmp_path: Path, with_lineage: bool) -> None:
+    host, backup, restore, source = payloads(tmp_path)
+    link = source / "live/example/cert.pem"
+    link.unlink()
+    if with_lineage:
+        link.symlink_to("alias")
+        link.with_name("alias").symlink_to("../../archive/example/cert1.pem")
+    else:
+        link.parent.rmdir()
+        (source / "archive/example/cert1.pem").unlink()
+    (source / "optional").symlink_to("absent")
+    host.backup_apply(backup)
+    restore["dry_run"] = True
+    assert host.restore_apply(restore)["tops"] == [source.name]

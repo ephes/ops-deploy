@@ -1,4 +1,4 @@
-"""Certbot role orchestration; original validator and preserver supplied verbatim."""
+"""Certbot role orchestration; archive validator and tree preserver supplied by the controller."""
 
 import datetime
 import fnmatch
@@ -183,7 +183,6 @@ def restore_apply(cfg):
     report = None
     try:
         with tarfile.open(checked["archive"], "r:*") as archive:
-            # The exact original graph validator runs before this extraction.
             archive.extractall(stage, filter="fully_trusted")
         for top in checked["tops"]:
             target = stage / top

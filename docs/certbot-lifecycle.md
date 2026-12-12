@@ -29,10 +29,15 @@ zero-managed backup or upload-counter promise is made.
 Restore requires a nonempty `archive`. The private plays choose `latest`, the
 newest regular configured-extension archive by mtime under `root`; an absolute
 or root-relative archive is also accepted. `directory` defaults
-`/etc/letsencrypt`. The original vendored archive validator checks relative
+`/etc/letsencrypt`. The archive validator checks relative
 members, the exact directory basename, duplicate paths, internal link graphs,
 unsupported entries, members stored under symlinks and hardlinks to symlinks
-before extraction. Original internal Certbot links remain supported.
+before extraction. Restore validation reads gzip, bzip2 and xz tar streams through their
+compression footers. Allow time to read and decompress the whole archive on
+each check, including the validation preceding extraction. Under
+`live/<lineage>/`, each present `cert.pem`, `chain.pem`, `fullchain.pem` and
+`privkey.pem` must resolve within the archive to a regular file. Installations
+without lineages and optional dangling links elsewhere remain supported.
 
 Quiesce writers before normal restoration, as required by the original
 preservation include. Extraction stages beside the live directory. The original
