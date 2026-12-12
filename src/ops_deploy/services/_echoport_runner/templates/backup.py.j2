@@ -241,6 +241,25 @@ def _make_symlink_ignore_func(base_path: str):
     return ignore_func
 
 
+def registration_error(db_path: str, backup_files: list) -> Optional[str]:
+    """Why these paths cannot be archived and restored side by side, or None.
+
+    The archive is flat, and a restore installs the additional paths after the
+    verified database: none of them may hold the database or its sidecars.
+    """
+    names = [Path(path).name for path in ([db_path] if db_path else []) + backup_files]
+    if not names or len(set(names)) != len(names) or "manifest.json" in names:
+        return "The registration must be nonempty with distinct archive names"
+    if db_path:
+        databases = [Path(os.path.abspath(db_path)), Path(os.path.realpath(db_path))]
+        reserved = databases + [Path(f"{db}{suffix}") for db in databases for suffix in ("-wal", "-shm", "-journal")]
+        for path in backup_files:
+            registered = [Path(os.path.abspath(path)), Path(os.path.realpath(path))]
+            if any(file.is_relative_to(directory) for file in reserved for directory in registered):
+                return f"Registered path holds the database or a sidecar: {path}"
+    return None
+
+
 def copy_files(file_list: list, dest_dir: Path) -> list:
     """
     Copy additional files to backup directory.
@@ -603,34 +622,87 @@ def _is_safe_tar_member(member: tarfile.TarInfo, dest_dir: Path) -> bool:
     return True
 
 
-def extract_tarball(tarball_path: Path, dest_dir: Path) -> bool:
+def extract_tarball(tarball_path: Path, dest_dir: Path) -> Optional[str]:
     """
-    Extract a tarball to a destination directory safely.
+    Return an extraction summary on success, or None on failure.
 
-    High: Validates all members before extraction to prevent path traversal.
+    High: Checks each member against the staging tree as it stands when that
+    member is extracted, so links created by earlier members are followed.
     """
     print(f"Extracting tarball: {tarball_path} to {dest_dir}", file=sys.stderr)
 
+    skipped = []
+
+    def checked(member: tarfile.TarInfo, path: str) -> Optional[tarfile.TarInfo]:
+        if not _is_safe_tar_member(member, Path(path)):
+            skipped.append(member.name)
+            print(f"Skipping unsafe tar member: {member.name}", file=sys.stderr)
+            return None
+        # Modes are restored as archived, but no file becomes setuid or setgid.
+        return member if member.isdir() else member.replace(mode=member.mode & 0o777, deep=False)
+
     try:
         with tarfile.open(tarball_path, "r:gz") as tar:
-            # First pass: validate all members
             members = tar.getmembers()
-            safe_members = []
-            for member in members:
-                if _is_safe_tar_member(member, dest_dir):
-                    safe_members.append(member)
-                else:
-                    print(f"Skipping unsafe tar member: {member.name}", file=sys.stderr)
+            # A Python without extraction filters fails here, before the service stops.
+            tar.extractall(path=dest_dir, members=members, filter=checked)
 
-            # Only extract safe members
-            tar.extractall(path=dest_dir, members=safe_members)
-
-        print(f"Tarball extracted successfully ({len(safe_members)} members)", file=sys.stderr)
-        return True
+        if skipped and not os.path.lexists(dest_dir / "manifest.json"):
+            # The skipped member may be the manifest: not a manifestless archive.
+            print("Archive has unsafe members and no usable manifest", file=sys.stderr)
+            return None
+        print(f"Tarball extracted successfully ({len(members) - len(skipped)} members)", file=sys.stderr)
+        summary = "Backup extracted and contents verified"
+        if skipped:
+            summary += f"; skipped {len(skipped)} unsafe archive member(s), first: {skipped[0][:200]}"
+        return summary
 
     except Exception as e:
         print(f"Failed to extract tarball: {e}", file=sys.stderr)
-        return False
+        return None
+
+
+def check_restore_contents(backup_dir: Path, target_name: str, db_path: str, backup_files: list) -> None:
+    """Check the flat archive layout against the registration before touching live data."""
+    error = registration_error(db_path, backup_files)
+    if error:
+        raise ValueError(error)
+    paths = ([db_path] if db_path else []) + backup_files
+
+    manifest_path = backup_dir / "manifest.json"
+    if os.path.lexists(manifest_path):
+        if manifest_path.is_symlink() or not manifest_path.is_file():
+            raise ValueError("Invalid archive manifest")
+        manifest = json.loads(manifest_path.read_text())
+        if not isinstance(manifest, dict) or manifest.get("target") != target_name:
+            raise ValueError(f"Archive target does not match {target_name}")
+        files = manifest.get("files", [])
+        if not isinstance(files, list) or not all(isinstance(path, str) for path in files):
+            raise ValueError("Invalid archive file list")
+        if sorted(str(Path(path)) for path in files) != sorted(str(Path(path)) for path in backup_files):
+            raise ValueError("Archive files do not match the registered paths")
+        database = manifest.get("database")
+        if db_path:
+            if (not isinstance(database, dict) or database.get("source") != db_path
+                    or database.get("filename") != Path(db_path).name):
+                raise ValueError(f"Archive database does not match {db_path}")
+        elif database is not None:
+            raise ValueError("Unexpected database in file-only archive")
+
+    for path in paths:
+        copy = backup_dir / Path(path).name
+        if not copy.resolve().is_relative_to(backup_dir.resolve()) or not (copy.is_file() or copy.is_dir()):
+            raise ValueError(f"Missing archive copy for {path}")
+        if Path(path).exists() and copy.is_dir() != Path(path).is_dir():
+            raise ValueError(f"Archive copy and target have different types: {path}")
+
+    if db_path:
+        copy = backup_dir / Path(db_path).name
+        if copy.is_symlink() or not copy.is_file() or not copy.stat().st_size:
+            raise ValueError(f"Invalid database copy for {db_path}")
+        error = sqlite_integrity_error(copy, immutable=True)
+        if error:
+            raise ValueError(f"Archive database {error}")
 
 
 def restore_database(backup_db_path: Path, target_db_path: str) -> bool:
@@ -650,14 +722,9 @@ def restore_database(backup_db_path: Path, target_db_path: str) -> bool:
         shutil.copy2(backup_db_path, target)
 
         # Verify integrity of restored database
-        integrity_result = subprocess.run(
-            ["sqlite3", str(target), "PRAGMA integrity_check;"],
-            capture_output=True,
-            text=True
-        )
-
-        if "ok" not in integrity_result.stdout.lower():
-            print(f"Restored database integrity check failed: {integrity_result.stdout}", file=sys.stderr)
+        error = sqlite_integrity_error(target)
+        if error:
+            print(f"Restored database {error}", file=sys.stderr)
             return False
 
         print(f"Database restored and verified: {target_db_path}", file=sys.stderr)
@@ -668,7 +735,7 @@ def restore_database(backup_db_path: Path, target_db_path: str) -> bool:
         return False
 
 
-def restore_files(backup_dir: Path, manifest: Dict) -> tuple[int, str | None]:
+def restore_files(backup_dir: Path, backup_files: list) -> tuple[int, str | None]:
     """
     Restore files from backup to their original locations.
 
@@ -679,8 +746,7 @@ def restore_files(backup_dir: Path, manifest: Dict) -> tuple[int, str | None]:
     """
     files_restored = 0
 
-    # Restore additional files from manifest
-    for file_path in manifest.get("files", []):
+    for file_path in backup_files:
         src_name = Path(file_path).name
         src = backup_dir / src_name
 
@@ -859,21 +925,22 @@ def main_restore(config: Optional[Dict], context: Dict, cenv: Dict) -> int:
         # Extract tarball
         update_step("extract", "running", "Extracting backup")
 
-        if not extract_tarball(tarball_path, restore_dir):
+        extract_summary = extract_tarball(tarball_path, restore_dir)
+        if extract_summary is None:
             update_step("extract", "failure", "Failed to extract backup")
             emit_echoport_result(False, error="Extraction failed")
             finish_deployment("failure", "Extraction failed")
             return 1
 
-        # Read manifest
-        manifest_path = restore_dir / "manifest.json"
-        if manifest_path.exists():
-            with open(manifest_path, "r") as f:
-                manifest = json.load(f)
-        else:
-            manifest = {"files": backup_files, "database": {"source": db_path} if db_path else None}
+        try:
+            check_restore_contents(restore_dir, target_name, db_path, backup_files)
+        except (ValueError, OSError) as e:
+            update_step("extract", "failure", str(e))
+            emit_echoport_result(False, error=str(e))
+            finish_deployment("failure", "Archive contents failed verification")
+            return 1
 
-        update_step("extract", "success", "Backup extracted")
+        update_step("extract", "success", extract_summary)
 
         # Stop service before restore
         if service_name:
@@ -900,33 +967,17 @@ def main_restore(config: Optional[Dict], context: Dict, cenv: Dict) -> int:
         files_restored = 0
         update_step("restore", "running", "Restoring files")
 
-        if db_path and manifest.get("database"):
-            db_info = manifest["database"]
-            backup_db_name = db_info.get("filename", Path(db_path).name)
-            backup_db_path = restore_dir / backup_db_name
-
-            if backup_db_path.exists():
-                if not restore_database(backup_db_path, db_path):
-                    # Try to restart service before failing
-                    if service_was_stopped and service_name:
-                        start_service(service_name)
-                    update_step("restore", "failure", "Database restore failed")
-                    emit_echoport_result(False, error="Database restore failed")
-                    finish_deployment("failure", "Database restore failed")
-                    return 1
-                files_restored += 1
-            else:
-                # Medium: Missing database backup is an error if manifest says it should exist
-                error_msg = f"Database backup file not found: {backup_db_name}"
+        if db_path:
+            if not restore_database(restore_dir / Path(db_path).name, db_path):
                 if service_was_stopped and service_name:
                     start_service(service_name)
-                update_step("restore", "failure", error_msg)
-                emit_echoport_result(False, error=error_msg)
-                finish_deployment("failure", "Database backup missing")
+                update_step("restore", "failure", "Database restore failed")
+                emit_echoport_result(False, error="Database restore failed")
+                finish_deployment("failure", "Database restore failed")
                 return 1
+            files_restored += 1
 
-        # Restore additional files
-        additional_restored, restore_error = restore_files(restore_dir, manifest)
+        additional_restored, restore_error = restore_files(restore_dir, backup_files)
         files_restored += additional_restored
 
         # Medium: Any file restore error is treated as failure
@@ -1029,6 +1080,14 @@ def main_backup(config: Optional[Dict], context: Dict, cenv: Dict) -> int:
     print(f"  Files: {backup_files}", file=sys.stderr)
     print(f"  Bucket: {bucket}", file=sys.stderr)
     print(f"  Key Prefix: {key_prefix}", file=sys.stderr)
+
+    # A backup the restore would refuse must not count as one.
+    error = registration_error(db_path, backup_files)
+    if error:
+        update_step("init", "failure", error)
+        emit_echoport_result(False, error=error)
+        finish_deployment("failure", "Invalid registration")
+        return 1
 
     # Security: Validate all paths are under allowed roots
     all_paths = ([db_path] if db_path else []) + backup_files
