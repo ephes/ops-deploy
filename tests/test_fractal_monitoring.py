@@ -138,6 +138,10 @@ def test_http_scripts_and_collectors_compile_without_hardware_calls() -> None:
 @pytest.mark.parametrize(
     ("initial", "expected_probes"),
     [
+        (
+            {"usb": {"usage_pool_guid": "123", "last_known_used_ratio": 0.25, "last_known_observed_epoch": 9999}},
+            ["tank/a", "tank/b"],
+        ),
         (b"[]", ["tank/a", "tank/b"]),
         (b"\xff", ["tank/a", "tank/b"]),
         (b'{"snapshots":[],"usb":[]}', ["tank/a", "tank/b"]),
@@ -166,7 +170,11 @@ def test_backup_collector_recovers_and_reuses_report(
     cache = tmp_path / "backup.json"
     cache.write_bytes(initial if isinstance(initial, bytes) else json.dumps(initial).encode())
     state = tmp_path / "state.json"
-    state.write_text(json.dumps({"usage_device_path": "/dev/test", "pool_guid": "123"}))
+    durable: dict[str, Any] = {"usage_device_path": "/dev/test", "pool_guid": "123"}
+    future_sample = isinstance(initial, dict) and "last_known_observed_epoch" in initial["usb"]
+    if future_sample:
+        durable.update(last_known_used_ratio=0.97, last_known_observed_epoch=900, last_known_pool_guid="123")
+    state.write_text(json.dumps(durable))
     cfg = BackupEndpointConfig(
         local_datasets=("tank/a", "tank/b"),
         cache_json_path=str(cache),
@@ -176,6 +184,7 @@ def test_backup_collector_recovers_and_reuses_report(
     collector = ModuleType("backup_collector")
     monkeypatch.syspath_prepend(str(FILES))
     exec(render(cfg, "backup_metrics_exporter.py"), collector.__dict__)
+    monkeypatch.setattr(collector, "_now_epoch", lambda: 1000)
     probes: list[str] = []
 
     def run(argv: list[str], timeout: int) -> tuple[int, str, str]:
@@ -197,11 +206,11 @@ def test_backup_collector_recovers_and_reuses_report(
         assert report["summary"]["local_snapshots_ok"] is True
         for item in report["snapshots"]["local"]:
             assert (item.get("source") == "cache") == (item["dataset"] not in expected)
-            old = isinstance(initial, dict) and item["dataset"] == "tank/a"
+            old = isinstance(initial, dict) and "snapshots" in initial and item["dataset"] == "tank/a"
             assert item["snapshot"] == item["dataset"] + ("@old" if old else "@new")
             assert item["creation_epoch"] == (100 if old else 200)
         if isinstance(initial, dict):
-            assert report["usb"]["last_known_used_ratio"] == 0.25
+            assert report["usb"]["last_known_used_ratio"] == (0.97 if future_sample else 0.25)
             assert report["usb"]["last_known_size_bytes"] is None
         cache.write_text(output)
 

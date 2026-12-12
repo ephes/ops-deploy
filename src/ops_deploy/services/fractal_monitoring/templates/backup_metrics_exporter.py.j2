@@ -430,9 +430,13 @@ def _cached_local_snapshots(payload: dict[str, Any], now_epoch: int) -> dict[str
     return by_dataset
 
 
-def _cached_usb_metrics(payload: dict[str, Any]) -> dict[str, Any]:
+def _cached_usb_metrics(payload: dict[str, Any], now_epoch: int) -> dict[str, Any]:
     usb = payload.get("usb")
     if not isinstance(usb, dict):
+        return {}
+
+    observed = usb.get("last_known_observed_epoch")
+    if type(observed) is int and observed > now_epoch:
         return {}
 
     cached: dict[str, Any] = {}
@@ -673,7 +677,7 @@ def main() -> int:
     if quiet_active and QUIET_HOURS_SKIP_LOCAL_SNAPSHOT_PROBES:
         cached_local_by_dataset = _cached_local_snapshots(cache, now_epoch)
 
-    payload["usb"].update(_cached_usb_metrics(cache))
+    payload["usb"].update(_cached_usb_metrics(cache, now_epoch))
 
     for dataset in LOCAL_DATASETS:
         if quiet_active and QUIET_HOURS_SKIP_LOCAL_SNAPSHOT_PROBES:
