@@ -412,7 +412,10 @@ stage B is the first routine deploy with the converted code.
   and mode. It fails if the
   dry run itemizes a change or a predicate reports pending work, so drift that
   would make stage B sync dependencies, migrate, update users or restart is
-  found here, without acting on it.
+  found here, without acting on it. One exception: stage A does not ask
+  `uv sync --check` (it may write `.venv/.lock`), so a venv on the right
+  Python with missing packages shows only as a failed migration probe, or in
+  stage B, which syncs it.
 
   Stage A writes nothing as root in the service's directories and queues no
   mutating operation. The converted deploy's planning probes open the
@@ -438,7 +441,10 @@ stage B is the first routine deploy with the converted code.
   unreadable database or an unreachable neighbour into a write. The pilot
   change keeps "failed" and "pending" apart for all of chesslab's probes, the
   two database probes and the two wiring probes, and has tests that stage B
-  executes no operation after an error of each.
+  executes no operation after an error of each. One exception: while the venv
+  does not match its lock, stage B asks the migration probe after the sync
+  that repairs it. A failure there stops the run before the migration, but the
+  source, the dependencies and `.env` may already be updated.
 
   The read-only rule and the permitted changes are about chesslab's own
   directories and database. The Echoport and Nyxmon wiring probes are not run

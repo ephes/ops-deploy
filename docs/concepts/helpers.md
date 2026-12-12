@@ -125,20 +125,23 @@ cd <project_dir> && runuser -u <user> -- env HOME=<home> UV_PROJECT_ENVIRONMENT=
   run against a synced lockfile). Pass `("--no-dev",)` for a rendered
   `pyproject.toml` without a lockfile.
 - `venv` defaults to `<project_dir>/.venv`.
-- With `when_changed`, the sync only runs if one of those operations changed
-  or if `<venv>/bin/python` is not executable (first deploy, a venv removed by
-  hand, or a dangling interpreter symlink). Without `when_changed` it runs
-  every time. `force=True` runs it regardless: services pass
-  `python_runtime.venv_python_differs(...)` so that a venv on another Python
-  than the pin is replaced by `uv sync --python` without a source change.
-- The version probe only proves which interpreter the venv runs, not that its
-  packages are complete. A gated `uv sync --python` that replaced the venv and
-  then failed (a missing wheel, a network error) fails the deploy; the next
-  deploy sees the pinned interpreter and syncs again only if one of the
-  `when_changed` operations changes (what that covers is per service: toyweb,
-  for example, gates on its rendered `pyproject.toml`, not on code). Repair it
-  by changing such a trigger or by recreating the incomplete venv (a missing
-  interpreter forces the sync).
+- With `when_changed`, the sync only runs if one of those operations changed,
+  if `<venv>/bin/python` is not executable (first deploy, a venv removed by
+  hand, or a dangling interpreter symlink), or if the venv does not match the
+  lock. Without `when_changed` it runs every time. `force=True` runs it
+  regardless: services pass `python_runtime.venv_python_differs(...)` so that
+  a venv on another Python than the pin is replaced by `uv sync --python`
+  without a source change.
+- A sync that fails (a missing wheel, a network error) fails the deploy, but
+  by then the source is copied, the interpreter is installed and `uv sync
+  --python` may have replaced the venv, so no trigger changes in the next run.
+  That is what the lock check is for: while planning, an unforced gated sync
+  asks `uv sync --check --no-python-downloads` as the service user (it
+  installs and removes no package; uv may write `.venv/.lock` and its cache) and runs when the venv is incomplete. A check
+  that fails itself also runs the sync and is asked again after it
+  (`helpers.probes`).
+- `mailgun_relay` decides itself whether it calls `uv_sync` (source change or
+  missing venv) and does not ask for the lock state.
 - When it runs, pyinfra reports it as changed. The roles look for
   `Installed`/`Uninstalled`/`Updated` in uv's output instead. Here the
   `when_changed` gate is what keeps a no-op deploy quiet.
@@ -600,6 +603,6 @@ verify-only run uses it.
 ### `uv_sync_as_user(project_dir, *, user, home, venv, python, args, when_changed, force=False)`
 
 `uv_sync` with the user entering `project_dir` (`as_user(..., cwd=project_dir)`)
-and the same gate: one of `when_changed` changed, or `<venv>/bin/python` is not
-executable. `force=True` runs the sync regardless (chesslab passes
+and the same gate: one of `when_changed` changed, `<venv>/bin/python` is not
+executable, or `uv sync --check` finds the venv incomplete. `force=True` runs the sync regardless (chesslab passes
 `venv_python_differs(...)`).

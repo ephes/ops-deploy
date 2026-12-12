@@ -573,6 +573,8 @@ def test_verify_only_queues_nothing_that_changes_a_converged_host(cfg: ChesslabC
         "Deploy chesslab | Show the identity of chesslab",
         "Deploy chesslab | Check chesslab database",
     ]
+    # ``uv sync --check`` may write .venv/.lock: not even asked while planning.
+    assert not any("uv sync" in c for c in run.fact_commands + run.executed_commands)
     assert run.uploads == []
     assert run.stdin == []
     assert run.function_calls == []
@@ -759,3 +761,20 @@ def test_proxy_hops_accepts_only_zero_or_one(tmp_path: Path, hops: Any) -> None:
             secrets=SecretRef("secrets/prod/chesslab.yml"),
             trusted_proxy_hops=hops,
         )
+
+
+def test_a_failed_interpreter_upgrade_is_synced_by_the_next_run(cfg: ChesslabConfig, secrets: SecretValues) -> None:
+    """uv replaced the venv (already on the pin), then the install failed: nothing but the lock check shows it.
+
+    Without Django the migration probe crashes; it must not stop the run before the sync.
+    """
+
+    incomplete = {**fakehost.venv_lock_state("/home/chesslab/site/.venv", "pending"), MIGRATE_PROBE: [FAILED]}
+    run = deploy(cfg, secrets, {**converged(cfg, secrets), **incomplete})
+
+    commands = run.executed_commands
+    migrate = next(i for i, c in enumerate(commands) if "django migrate --noinput" in c)
+    # The strict probe is asked between them: a database it cannot read still stops the run.
+    again = next(i for i, c in enumerate(commands) if "probe still fails: chesslab migrations" in c)
+    assert commands.index(UV_SYNC) < again < migrate
+    assert any(op.endswith("Restart chesslab.service") for op in run.mutating_changed_ops)

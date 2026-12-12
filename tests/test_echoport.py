@@ -1128,3 +1128,14 @@ def test_a_missing_interpreter_is_installed_before_the_sync(cfg: EchoportConfig)
     install = next(i for i, c in enumerate(commands) if "uv python install --no-bin 3.15.3" in c)
     sync = next(i for i, c in enumerate(commands) if "uv sync" in c and "--python 3.15.3" in c)
     assert install < sync
+
+
+def test_a_failed_interpreter_upgrade_is_synced_by_the_next_run(cfg: EchoportConfig) -> None:
+    """uv replaced the venv (already on the pin), then the install failed: nothing but the lock check shows it."""
+
+    secrets = values(cfg)
+    responses = {**converged(cfg, secrets), **fakehost.venv_lock_state("/home/echoport/site/.venv", "pending")}
+    run = deploy(cfg, secrets, responses)
+
+    assert any("uv sync" in c and c.endswith("--python 3.15.3") for c in run.executed_commands)
+    assert any(op.endswith("Restart echoport.service") for op in run.mutating_changed_ops)

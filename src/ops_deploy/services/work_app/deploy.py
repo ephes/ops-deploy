@@ -41,8 +41,8 @@ from ops_deploy.helpers import (
     traefik_route,
     uv_sync,
 )
-from ops_deploy.helpers.probes import last_line, migrations_state, probe, uv_sync_state, verify_probe, when_present
-from ops_deploy.helpers.python import DEFAULT_UV, _as_user
+from ops_deploy.helpers.probes import last_line, migrations_state, probe, verify_probe, when_present
+from ops_deploy.helpers.python import _as_user
 from ops_deploy.helpers.python_runtime import PYTHON_PIN_PATTERN, ensure_python, venv_python_differs
 from ops_deploy.helpers.python_security import require_lock_floors, verify_trust
 from ops_deploy.helpers.traefik import _MIDDLEWARE, Hostname
@@ -295,21 +295,6 @@ def _migrations_probe(cfg: WorkAppConfig) -> str:
     return when_present(needed, migrations_state(plan), otherwise="pending")
 
 
-def _deps_probe(cfg: WorkAppConfig) -> str:
-    """``uv sync --check`` (read-only): the venv matches the lock file as deployed.
-
-    Catches a sync that failed after the sources were copied: the next run sees
-    unchanged sources but a venv that is not up to date.
-    """
-
-    argv = [str(DEFAULT_UV), "sync", *UV_SYNC_ARGS, "--check"]
-    env = {"UV_PROJECT_ENVIRONMENT": str(cfg.venv_path)}
-    check = f"cd {shlex.quote(str(cfg.site_path))} && {_as_user(cfg.user, cfg.home, env, argv)}"
-    # No venv or no lock file yet: the sync installs them.
-    needed = (cfg.venv_bin / "python", cfg.site_path / "uv.lock")
-    return when_present(needed, uv_sync_state(check), otherwise="pending")
-
-
 def _code_newer_than_service(cfg: WorkAppConfig) -> bool:
     """Deployed files written after the service last started (a run that failed before its restart).
 
@@ -454,9 +439,6 @@ def deploy_work_app(cfg: WorkAppConfig, secrets: SecretValues, rsync: RsyncRunne
         name=f"Install Python {cfg.python_version} for work_app",
     )
     stale = _stale_venv(cfg)
-    deps_check = _deps_probe(cfg)
-    deps_state = probe(deps_check, name="work_app dependencies")
-    deps_stale = deps_state != "current"
     deps = uv_sync(
         cfg.site_path,
         user=cfg.user,
@@ -465,12 +447,9 @@ def deploy_work_app(cfg: WorkAppConfig, secrets: SecretValues, rsync: RsyncRunne
         python=cfg.python_version,
         # --no-install-project: the server only needs the locked dependencies.
         args=UV_SYNC_ARGS,
-        # Also while the venv is out of step with the lock file (a failed earlier run).
-        when_changed=None if deps_stale else [*synced, *(op for op in (stale, installed) if op)],
+        when_changed=[*synced, *(op for op in (stale, installed) if op)],
     )
     verify_trust(cfg.venv_path / "bin/python", user=cfg.user, home=cfg.home, name="work_app")
-    if deps_state is None:
-        verify_probe(deps_check, name="work_app dependencies", expect="current")
     env = secret_file(
         name="Write .env", path=cfg.env_path, content=env_content, mode="0600", user=cfg.user, group=cfg.group
     )

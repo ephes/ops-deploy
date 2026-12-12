@@ -581,3 +581,18 @@ def test_a_venv_on_another_python_is_synced_without_a_code_change(
     assert not any("uv python install" in c for c in run.executed_commands)
     assert any("uv sync" in c and c.endswith("--python 3.15.3") for c in run.executed_commands)
     assert "Deploy weeknotes-home | Restart weeknotes-home.service" in run.mutating_changed_ops
+
+
+def test_a_failed_interpreter_upgrade_is_synced_by_the_next_run(
+    cfg: WeeknotesHomeConfig, secrets: SecretValues
+) -> None:
+    """uv replaced the venv (already on the pin), then the install failed: nothing but the lock check shows it."""
+
+    responses = {
+        **converged(cfg, secrets),
+        **fakehost.venv_lock_state("/home/weeknotes-home/site/.venv-weeknotes-home", "pending"),
+    }
+    run = deploy(cfg, secrets, responses)
+
+    assert any("uv sync" in c and c.endswith("--python 3.15.3") for c in run.executed_commands)
+    assert any(op.endswith("Restart weeknotes-home.service") for op in run.mutating_changed_ops)

@@ -86,9 +86,15 @@ def deb_installed(*packages: str) -> dict[str, Any]:
 
 
 def venv(path: str) -> dict[str, Any]:
-    """A venv at ``path`` with a working (executable) ``bin/python``."""
+    """A venv at ``path`` with a working (executable) ``bin/python`` that matches its lock (``uv sync --check``)."""
 
-    return {f"test -x {path}/bin/python": ["present"]}
+    return {f"test -x {path}/bin/python": ["present"], **venv_lock_state(path, "current")}
+
+
+def venv_lock_state(path: str, answer: str) -> dict[str, Any]:
+    """The answer of ``uv sync --check`` for the venv at ``path``: ``current``, ``pending`` or a failure marker."""
+
+    return {f"UV_PROJECT_ENVIRONMENT={path} PYTHONDONTWRITEBYTECODE=1 ": [answer]}
 
 
 def accounts(

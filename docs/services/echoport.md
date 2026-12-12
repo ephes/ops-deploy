@@ -135,8 +135,9 @@ for another single-file release.
    failed download leaves the running venv in place). A venv whose Python does
    not run, or is not `python_version`, is removed.
    `uv sync --frozen --no-dev --no-default-groups --python <version>` runs if
-   a source file changed, the venv is missing or the interpreter was just
-   installed; `site/venv` links to `.venv`.
+   a source file changed, the venv is missing, the interpreter was just
+   installed or `uv sync --check` finds packages missing (an earlier sync
+   failed); `site/venv` links to `.venv`.
    Before any operation, a `uv.lock` in the source that locks certifi or pip
    below the [security floors](../concepts/helpers.md#certifipip-security-floors-ops_deployhelperspython_security)
    fails the deploy; after this step `verify_trust` checks the venv read-only

@@ -38,7 +38,8 @@ deploy_toyweb(cfg, store.load(cfg.secrets))
    sourced by `django_manage`. A key with spaces, quotes or backslashes is
    rejected before anything runs.
 5. `uv sync --no-dev` if `pyproject.toml` changed, the venv is missing or runs
-   another Python than `python_version`, or the interpreter was just installed:
+   another Python than `python_version`, the interpreter was just installed, or
+   `uv sync --check` finds packages missing (an earlier sync failed):
    the release `python_version` names is installed first for the service user when uv does not find it (`ensure_python`, from the pinned uv catalog; a failed download leaves the running venv in place).
 6. `migrate` and `collectstatic` if the sync ran or the source changed.
 7. Installs the unit, then writes the Traefik route with basic auth, and

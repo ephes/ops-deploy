@@ -45,8 +45,8 @@ from ops_deploy.helpers import (
     uv_sync,
     wait_port,
 )
-from ops_deploy.helpers.probes import probe, uv_sync_state, verify_probe, when_present
-from ops_deploy.helpers.python import DEFAULT_UV, _as_user
+from ops_deploy.helpers.probes import probe, verify_probe
+from ops_deploy.helpers.python import _as_user
 from ops_deploy.helpers.python_runtime import PYTHON_PIN_PATTERN, ensure_python, venv_python_differs
 from ops_deploy.helpers.python_security import require_lock_floors, verify_trust
 from ops_deploy.helpers.traefik import _MIDDLEWARE, DEFAULT_INTERNAL_IP_RANGES, Hostname
@@ -343,30 +343,6 @@ def frontend_digest(cfg: FastdeployConfig) -> str:
     return digest.hexdigest()
 
 
-def _deps_check(cfg: FastdeployConfig) -> str:
-    """Probe: ``current`` when the venv matches the site's lock without the dev group, else ``pending``.
-
-    ``pending`` without a venv or a lock (first deploy). Runs ``uv sync --check``
-    as the service user: it installs and removes no package (uv may write its
-    ``.venv/.lock`` and the user's cache, as in the other services' checks),
-    and ``--no-python-downloads`` keeps it from installing a missing
-    interpreter while planning (the check then fails, and the sync installs it).
-    """
-
-    env = {"UV_PROJECT_ENVIRONMENT": str(cfg.venv_path), "PYTHONDONTWRITEBYTECODE": "1"}
-    argv = [
-        str(DEFAULT_UV),
-        "sync",
-        *UV_SYNC_ARGS,
-        "--python",
-        cfg.python_version,
-        "--no-python-downloads",
-        "--check",
-    ]
-    check = f"cd {shlex.quote(str(cfg.site_path))} && {_as_user(cfg.user, cfg.home, env, argv)}"
-    return when_present([cfg.venv_bin / "python", cfg.site_path / "uv.lock"], uv_sync_state(check), otherwise="pending")
-
-
 def _site_command(cfg: FastdeployConfig, script: str, env: dict[str, str] | None = None) -> str:
     """``script`` run by ``sh`` in the site directory as the service user."""
 
@@ -617,12 +593,10 @@ def deploy_fastdeploy(
             name=f"Write {path}", path=cfg.site_path / path, content=content, mode="0600", user=cfg.user, group=cfg.user
         )
     # The role ran ``uv sync --frozen`` (all default groups) on every deploy;
-    # here ``--no-dev``, and only after a source change, when the venv is
-    # missing or when a read-only ``--check`` finds it out of step with the
-    # lock (dev packages a former sync installed count as that).
+    # here ``--no-dev``, and only when uv_sync's gate finds it due (dev
+    # packages a former sync installed count as out of step with the lock).
     # A venv on another Python than the pin is synced too; uv recreates it. The
     # venv belongs to the service user, so its interpreter runs as that user.
-    other_python = venv_python_differs(cfg.venv_path, cfg.python_version, user=cfg.user, home=cfg.home)
     installed = ensure_python(
         user=cfg.user,
         home=cfg.home,
@@ -630,9 +604,6 @@ def deploy_fastdeploy(
         cwd=cfg.site_path,
         name=f"Install Python {cfg.python_version} for FastDeploy",
     )
-    deps_check = _deps_check(cfg)
-    deps_state = probe(deps_check, name="FastDeploy dependencies")
-    in_step = not other_python and installed is None and deps_state == "current"
     deps = uv_sync(
         cfg.site_path,
         user=cfg.user,
@@ -640,10 +611,9 @@ def deploy_fastdeploy(
         venv=cfg.venv_path,
         python=cfg.python_version,
         args=UV_SYNC_ARGS,
-        when_changed=[code] if in_step else None,
+        when_changed=[code, *([installed] if installed else [])],
+        force=venv_python_differs(cfg.venv_path, cfg.python_version, user=cfg.user, home=cfg.home),
     )
-    if deps_state is None:
-        verify_probe(deps_check, name="FastDeploy dependencies", expect="current")
     verify_trust(cfg.venv_path / "bin/python", user=cfg.user, home=cfg.home, name="FastDeploy")
     _frontend(cfg)
     _initialize(cfg, secrets, [code, deps])

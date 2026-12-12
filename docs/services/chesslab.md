@@ -75,9 +75,13 @@ Defaults follow the role's `defaults/main.yml`.
 7. `uv python install --no-bin 3.15.3` as the service user when uv does not
    find that release (`ensure_python`), then
    `uv sync --frozen --no-dev --python 3.15.3` if the source changed, the venv
-   is missing, the interpreter was just installed, or the venv runs another
+   is missing, the interpreter was just installed, the venv runs another
    Python than `python_version` (uv then replaces it; `verify_only` reports
-   that case and a release missing from the user's uv store as pending).
+   that case and a release missing from the user's uv store as pending), or
+   `uv sync --check` finds packages missing (a sync that failed in an earlier
+   run). In that last case `migrate --check`, which needs Django from the venv,
+   is asked after the sync instead of while planning; if it fails, the run
+   stops before the migration.
    Before any operation, a `uv.lock` in the source that locks certifi or pip
    below the [security floors](../concepts/helpers.md#certifipip-security-floors-ops_deployhelperspython_security)
    fails the deploy; after this step `verify_trust` checks the venv read-only
@@ -120,7 +124,12 @@ has the form `cd / && runuser -u <user> -- env ... sh -c 'cd "$1" && shift && ex
 the service user enters the directory, not root.
 
 A probe that *fails* (the migration check, the user query, a wiring check)
-stops the deploy while it plans, before any operation. While the service
+stops the deploy while it plans, before any operation. The exception is the
+migration check while the venv does not match its lock (step 7 above): it is asked after the sync, so a failure stops the run before the
+migration, with source, dependencies and `.env` possibly updated and the
+service not restarted. As after any run that fails between the sync and the
+restart, the next run does not know that a restart is owed: restart
+`chesslab.service` by hand once that run succeeded. While the service
 account does not exist yet (a first deploy, also with a database that was
 provisioned beforehand), the two probes of chesslab's own database are not run
 at all and answer "no users" and "pending": nobody can run as that user yet. "Pending" is an answer;
@@ -152,7 +161,8 @@ nothing is pending: `site` and `data` are the service's own directories with
 mode `0755` (a symlink or a foreign owner stops the run as it stops a deploy),
 the sync's dry run (as the service user) itemizes no change, the venv has an
 interpreter whose `python --version` does not report another Python than
-`python_version` (output that is not a `Python ...` line is not judged), for
+`python_version` (output that is not a `Python ...` line is not judged; its
+packages are not checked, because `uv sync --check` may write `.venv/.lock`), for
 a release pin uv finds that release in the service user's managed store, the
 migrations are current, the users and their stamp match the
 secrets. The dry run is asked directly, not through the sync operation: no
