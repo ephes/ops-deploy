@@ -186,10 +186,24 @@ safety snapshot in a private `delve-recovery-*` directory under the configured
 work root on the encrypted disk. The safety snapshot step records the exact
 path. Stale-run cleanup leaves these directories in place.
 
+The snapshot records previously absent environment, systemd unit and Traefik files
+in `absent-config.json` using archive-relative paths. Automatic rollback restores
+the saved originals and removes files this restore created at those paths before
+reloading systemd. If removal fails or another file occupies the path, the runner
+still puts the other files back, reports a failed rollback naming each failed
+path and retains the snapshot. For older snapshots without
+the list, check the prior configuration independently before removing a file.
+
 After a failed or interrupted replacement, check the restore result (a run
 ended by a signal may leave none) and runner stderr. Confirm that Delve is stopped before copying any files. Use the retained
 database and configuration, or a verified backup if the run had no snapshot.
-Check SQLite integrity and ownership, reload systemd after restoring a unit,
+`absent-config.json` names files that did not exist before the restore
+(`config/<name>` is the environment file, `system/<name>` the unit or the route).
+Remove one that exists now only if its timestamps and the deploy history show
+that the failed restore wrote it; a later deploy can have written the same
+content, so keep the file when its origin is unclear.
+Check SQLite integrity and ownership. Always run `systemctl daemon-reload`, also
+when the unit file already looks right (a failed rollback skips the reload),
 then start Delve and verify its HTTP health endpoint and the recovered data.
 Only then remove that run's retained directory manually. A successful restore
 or verified automatic rollback cleans up its own copy.

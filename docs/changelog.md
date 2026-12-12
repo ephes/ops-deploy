@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Delve restore now removes newly installed environment, unit and Traefik files
+  during rollback when they were absent before the restore. A failed removal
+  keeps the safety snapshot for manual recovery.
+
 - OS lifecycle preserves unreadable APT first-seen history and reports update ages
   as unknown until collection can use the history again.
 

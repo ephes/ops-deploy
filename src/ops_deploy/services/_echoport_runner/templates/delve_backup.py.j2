@@ -18,6 +18,7 @@ import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -493,6 +494,17 @@ def run_health_check() -> None:
     )
 
 
+def managed_config_files():
+    for setting, directory, owner, mode in (
+        (CONFIG_FILE, "config", CONFIG_OWNER, "0640"),
+        (SYSTEMD_UNIT, "system", SYSTEM_OWNER, "0644"),
+        (TRAEFIK_CONFIG, "system", SYSTEM_OWNER, "0644"),
+    ):
+        if setting:
+            path = Path(setting)
+            yield path, Path(directory) / path.name, owner, mode
+
+
 def create_safety_snapshot(snapshot_dir: Path) -> None:
     data_out = snapshot_dir / "data"
     config_out = snapshot_dir / "config"
@@ -502,12 +514,20 @@ def create_safety_snapshot(snapshot_dir: Path) -> None:
     system_out.mkdir(parents=True, exist_ok=True)
 
     sqlite_backup(DB_PATH, data_out / Path(DB_PATH).name)
-    copy_file_optional(Path(CONFIG_FILE), config_out / Path(CONFIG_FILE).name)
-    copy_file_optional(Path(SYSTEMD_UNIT), system_out / Path(SYSTEMD_UNIT).name)
-    copy_file_optional(Path(TRAEFIK_CONFIG), system_out / Path(TRAEFIK_CONFIG).name)
+    absent = []
+    for path, relative, _, _ in managed_config_files():
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            absent.append(str(relative))
+            continue
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise RuntimeError(f"Cannot snapshot non-regular file: {path}")
+        shutil.copy2(path, snapshot_dir / relative)
+    (snapshot_dir / "absent-config.json").write_text(json.dumps(absent))
 
 
-def restore_from_safety_snapshot(snapshot_dir: Path) -> None:
+def restore_from_safety_snapshot(snapshot_dir: Path, absent: set[str], created: dict) -> None:
     db_backup = snapshot_dir / "data" / Path(DB_PATH).name
     if not db_backup.exists():
         raise RuntimeError("Safety snapshot missing database")
@@ -518,14 +538,26 @@ def restore_from_safety_snapshot(snapshot_dir: Path) -> None:
     remove_sqlite_wal_shm(DB_PATH)
     sqlite_integrity_check(DB_PATH)
 
-    if copy_file_optional(snapshot_dir / "config" / Path(CONFIG_FILE).name, Path(CONFIG_FILE)):
-        set_owner_and_mode(Path(CONFIG_FILE), CONFIG_OWNER, "0640")
-
-    if copy_file_optional(snapshot_dir / "system" / Path(SYSTEMD_UNIT).name, Path(SYSTEMD_UNIT)):
-        set_owner_and_mode(Path(SYSTEMD_UNIT), SYSTEM_OWNER, "0644")
-
-    if copy_file_optional(snapshot_dir / "system" / Path(TRAEFIK_CONFIG).name, Path(TRAEFIK_CONFIG)):
-        set_owner_and_mode(Path(TRAEFIK_CONFIG), SYSTEM_OWNER, "0644")
+    # One file that cannot be put back must not leave the others on the archive's state.
+    failed = []
+    for path, relative, owner, mode in managed_config_files():
+        try:
+            if str(relative) in absent:
+                try:
+                    current = path.lstat()
+                except FileNotFoundError:
+                    continue
+                if path not in created or not os.path.samestat(current, os.fstat(created[path])):
+                    raise RuntimeError(f"Cannot remove config created by another writer: {path}")
+                path.unlink()
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(snapshot_dir / relative, path)
+                set_owner_and_mode(path, owner, mode)
+        except Exception as exc:
+            failed.append(f"{path}: {exc}")
+    if failed:
+        raise RuntimeError("config not restored: " + "; ".join(failed))
 
     set_owner_and_mode(Path(DATA_DIR), DATA_OWNER, recursive=True)
     # Restore the data dir's restrictive mode (the recursive chown above does not
@@ -635,6 +667,8 @@ def restore_flow(cenv: Dict) -> int:
     destructive_started = False
     confirmed = False
     service_may_be_running = False
+    absent_config = set()
+    created_config = {}
     safety_snapshot_dir = None
     # The discovery collector writes to the same database; its timer may be
     # disabled or absent on a host.
@@ -706,6 +740,7 @@ def restore_flow(cenv: Dict) -> int:
                 staged = work_dir / "safety"
                 staged.mkdir(mode=0o700)
                 create_safety_snapshot(staged)
+                absent_config = set(json.loads((staged / "absent-config.json").read_text()))
                 # Publish only a complete snapshot, on the same encrypted mount.
                 published = work_dir.parent / f"delve-recovery-{work_dir.name}"
                 staged.rename(published)
@@ -748,14 +783,21 @@ def restore_flow(cenv: Dict) -> int:
         emit_step("restore_db", "success", "SQLite database restored")
 
         emit_step("restore_config", "running", "Restoring config and system files")
-        if copy_file_optional(extract_dir / "config" / Path(CONFIG_FILE).name, Path(CONFIG_FILE)):
-            set_owner_and_mode(Path(CONFIG_FILE), CONFIG_OWNER, "0640")
-
-        if copy_file_optional(extract_dir / "system" / Path(SYSTEMD_UNIT).name, Path(SYSTEMD_UNIT)):
-            set_owner_and_mode(Path(SYSTEMD_UNIT), SYSTEM_OWNER, "0644")
-
-        if copy_file_optional(extract_dir / "system" / Path(TRAEFIK_CONFIG).name, Path(TRAEFIK_CONFIG)):
-            set_owner_and_mode(Path(TRAEFIK_CONFIG), SYSTEM_OWNER, "0644")
+        for path, relative, owner, mode in managed_config_files():
+            source = extract_dir / relative
+            if str(relative) in absent_config:
+                if not source.is_file():
+                    continue
+                path.parent.mkdir(parents=True, exist_ok=True)
+                # Exclusive creation also identifies a partial copy as ours. Keep
+                # its descriptor until rollback so a replacement cannot reuse the inode.
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                created_config[path] = fd
+                with open(fd, "wb", closefd=False) as dst, source.open("rb") as src:
+                    shutil.copyfileobj(src, dst)
+            elif not copy_file_optional(source, path):
+                continue
+            set_owner_and_mode(path, owner, mode)
 
         set_owner_and_mode(Path(DATA_DIR), DATA_OWNER, recursive=True)
         # Restore the data dir's restrictive mode (recursive chown leaves modes
@@ -803,7 +845,7 @@ def restore_flow(cenv: Dict) -> int:
                 service_may_be_running = False
                 if ROLLBACK_ON_FAILURE and safety_snapshot_dir is not None:
                     emit_step("rollback", "running", "Restoring from safety snapshot")
-                    restore_from_safety_snapshot(safety_snapshot_dir)
+                    restore_from_safety_snapshot(safety_snapshot_dir, absent_config, created_config)
                     if service_was_active:
                         service_may_be_running = True
                         start_service()
@@ -833,6 +875,8 @@ def restore_flow(cenv: Dict) -> int:
         return 1
     finally:
         _signals_deferred = True
+        for fd in created_config.values():
+            os.close(fd)
         if destructive_started and not confirmed:
             if service_may_be_running:
                 try:

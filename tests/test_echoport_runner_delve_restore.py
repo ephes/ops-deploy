@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import resource
 import shutil
 import signal
 import sqlite3
@@ -11,6 +13,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
+from typing import BinaryIO
 from unittest.mock import Mock
 
 import pytest
@@ -90,6 +93,134 @@ def test_confirmed_data_is_started_and_snapshot_cleaned(delve: Restore, tmp_path
     assert Path(delve.runner.CONFIG_FILE).read_text() == expected
     assert service_calls(delve) == (["stop", "start"] * (2 if rollback else 1))
     assert list((tmp_path / "work").iterdir()) == []
+
+
+@pytest.mark.parametrize("outcome", ["rollback", "unlink-error", "replaced"])
+def test_rollback_of_a_new_route(delve: Restore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str) -> None:
+    r = delve.runner
+    env, unit, route = map(Path, (r.CONFIG_FILE, r.SYSTEMD_UNIT, r.TRAEFIK_CONFIG))
+    route.unlink()
+    extract = r.safe_extract_tarball
+
+    def extract_with_system(archive: Path, dest: Path) -> None:
+        extract(archive, dest)
+        (dest / "system").mkdir()
+        for path in (unit, route):
+            (dest / "system" / path.name).write_text("archive")
+
+    def fail_health_check() -> None:
+        assert all(path.read_text() == "archive" for path in (env, unit, route))
+        if outcome == "replaced":
+            other = tmp_path / "replacement"
+            other.write_text("external")
+            other.replace(route)
+        raise RuntimeError("unhealthy")
+
+    def health_check() -> None:
+        if not delve.steps("rollback"):
+            fail_health_check()
+        assert not route.exists()
+        assert env.read_text() == unit.read_text() == "original"
+
+    if outcome == "unlink-error":
+        unlink = Path.unlink
+
+        def fail_unlink(path: Path, missing_ok: bool = False) -> None:
+            if path == route:
+                raise PermissionError("route removal refused")
+            unlink(path, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", fail_unlink)
+
+    r.run_health_check = health_check
+    r.safe_extract_tarball = extract_with_system
+    assert delve.run() == 1
+    assert read_db(Path(r.DB_PATH)) == "original"
+    assert env.read_text() == unit.read_text() == "original"
+    reloads = delve.commands.count(["systemctl", "daemon-reload"])
+    if outcome == "rollback":
+        assert delve.steps("rollback")[-1][0] == "success"
+        assert not route.exists()
+        assert reloads == 2
+        assert list((tmp_path / "work").iterdir()) == []
+    else:
+        assert delve.steps("rollback")[-1][0] == "failure"
+        assert reloads == 1
+        assert service_calls(delve) == ["stop", "start", "stop"]
+        assert route.read_text() == ("external" if outcome == "replaced" else "archive")
+        (saved,) = (tmp_path / "work").iterdir()
+        assert str(saved) in delve.error()
+        assert json.loads((saved / "absent-config.json").read_text()) == ["system/delve.yml"]
+        assert read_db(saved / "data/delve.sqlite") == "original"
+
+
+def test_failed_removal_still_puts_the_other_files_back(
+    delve: Restore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    r = delve.runner
+    env, unit, route = map(Path, (r.CONFIG_FILE, r.SYSTEMD_UNIT, r.TRAEFIK_CONFIG))
+    env.unlink()
+    route.unlink()
+    extract, unlink = r.safe_extract_tarball, Path.unlink
+
+    def extract_with_system(archive: Path, dest: Path) -> None:
+        extract(archive, dest)
+        (dest / "system").mkdir()
+        for path in (unit, route):
+            (dest / "system" / path.name).write_text("archive")
+
+    def fail_unlink(path: Path, missing_ok: bool = False) -> None:
+        if path == env:
+            raise PermissionError("env removal refused")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", fail_unlink)
+    r.safe_extract_tarball = extract_with_system
+    r.run_health_check = Mock(side_effect=RuntimeError("unhealthy"))
+    assert delve.run() == 1
+    assert delve.steps("rollback")[-1][0] == "failure"
+    assert str(env) in delve.error()
+    assert env.read_text() == "archive"
+    assert unit.read_text() == "original"
+    assert not route.exists()
+    (saved,) = (tmp_path / "work").iterdir()
+    assert json.loads((saved / "absent-config.json").read_text()) == ["config/" + env.name, "system/" + route.name]
+
+
+def test_short_write_rolls_back_new_config(delve: Restore, monkeypatch: pytest.MonkeyPatch) -> None:
+    r = delve.runner
+    env = Path(r.CONFIG_FILE)
+    env.unlink()
+    r.TRAEFIK_CONFIG = ""  # An optional path can be unconfigured.
+    copy = shutil.copyfileobj
+
+    def limited_copy(src: BinaryIO, dst: BinaryIO) -> None:
+        # Exercise the real short write, limiting only this copy to four bytes.
+        limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+        handler = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        try:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (4, limits[1]))
+            copy(src, dst)
+            dst.flush()
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+            signal.signal(signal.SIGXFSZ, handler)
+
+    monkeypatch.setattr(shutil, "copyfileobj", limited_copy)
+    assert delve.run() == 1
+    assert delve.steps("rollback")[-1][0] == "success"
+    assert not env.exists()
+    assert read_db(Path(r.DB_PATH)) == "original"
+
+
+def test_dangling_route_aborts_snapshot_before_replacement(delve: Restore, tmp_path: Path) -> None:
+    route = Path(delve.runner.TRAEFIK_CONFIG)
+    route.unlink()
+    route.symlink_to(tmp_path / "missing")
+    assert delve.run() == 1
+    assert read_db(Path(delve.runner.DB_PATH)) == "original"
+    assert route.is_symlink()
+    assert not delve.steps("restore_db")
 
 
 @pytest.mark.parametrize("failure", ["snapshot", "rollback-copy", "rollback-stop", "interrupt", "disabled"])
