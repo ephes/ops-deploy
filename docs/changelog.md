@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Home Assistant restores stop managed services before copying the rollback
+  snapshot, preserving writes made during shutdown. A failed stop or safety
+  copy resumes previously active services and leaves live files in place.
+
 - Home Assistant, Homelab and Nyxmon restores now copy changed files in selected
   directories even when their size and modification time match the archive.
 

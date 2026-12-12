@@ -1196,12 +1196,17 @@ selected for restore are optional; each present one a real directory, not a syml
 (`enforce_host_match`) and a valid checksum manifest. After extraction the
 site filesystem must still have `disk_space_multiplier` times the archive
 content size free (default 2). A dry run stops there. The staging directory must be a plain directory (never a
-link) and each run extracts into a new subdirectory. Otherwise it takes the safety
-snapshot `<site>.pre-restore-<timestamp>` and, next to it, `<...>.extra` with the
-included Thread/Matter directories and (with `restore_system_files`) the unit and
-route as they are now, then stops Home Assistant, the Matter server (with
-`manage_matter_server`, the inventory's `homeassistant_manage_matter_server`) and
-`otbr-agent` where systemd knows them, rsyncs `config`, `data` (both required)
+link) and each run extracts into a new subdirectory. For a live restore the script
+records which managed units are active or starting (including automatic restarts), then stops
+Home Assistant, the managed Matter server and the managed Thread agent before
+copying any state. If a unit is deactivating, retry once it has stopped or
+restarted. A managed unit that systemd could not start again (masked, a broken unit
+file, or running although the file is gone) ends the restore at this point. The interruption includes the time to copy the site to
+`<site>.pre-restore-<timestamp>` and the selected Thread/Matter directories
+and system files to its `.extra` sibling. If a stop or safety copy fails, the
+script leaves live files in place and resumes previously running services.
+Only a complete safety copy can be used for automatic rollback.
+The restore rsyncs `config`, `data` (both required)
 and `logs` and the included Thread/Matter directories back with `--checksum --delete`,
 optionally restores the unit and route (`restore_system_files`, default off), fixes
 the site's ownership, starts the services in the role's order and waits for each
@@ -1222,8 +1227,9 @@ Deliberate differences from the roles:
 - The former role rolled back only after a failed verification and only the site. Here a
   failure while the files are copied rolls back too, the rollback also puts back
   the Thread/Matter directories, unit and route the restore overwrote (removing
-  what did not exist before), works without the unit, and starts the Thread and
-  Matter services the restore stopped as well as Home Assistant. If a rollback step
+  what did not exist before), works without the unit, and restarts only services
+  that were active or starting before the restore (a Matter server that was
+  stopped is stopped again after Home Assistant pulled it in). If a rollback step
   fails, recovery continues and the output identifies the path or service to repair.
   If Home Assistant, the Matter server or the Thread agent refuses to stop, the
   rollback copies no state back (neither the site nor a Thread/Matter directory),

@@ -263,12 +263,32 @@ chown_tree() { printf 'chown_tree %s\n' "$*" >>"$LOG"; }
 systemctl() {
     printf 'systemctl %s\n' "$*" >>"$LOG"
     case $1 in
-        is-active) printf '%s\n' "$ACTIVE"; [ "$ACTIVE" = active ] ;;
+        is-active)
+            if [ "$2" != homeassistant ] && [ -z "${LOAD_STATE:-}" ]; then echo inactive; return 3; fi
+            if [ "$2" = "${INITIALLY_INACTIVE:-}" ] && ! grep -Fxq "systemctl start $2" "$LOG"; then
+                echo "${INITIAL_STOP_STATE:-inactive}"; return 3
+            fi
+            if [ "$2" = homeassistant ] && [ -n "${INITIAL_START_STATE:-}" ] &&
+                ! grep -Fxq "systemctl start $2" "$LOG"; then
+                echo "$INITIAL_START_STATE"; return 3
+            fi
+            printf '%s\n' "$ACTIVE"; [ "$ACTIVE" = active ] ;;
         start) [ "$2" != "${FAIL_ROLLBACK_START:-}" ] || ! grep -q "^curl " "$LOG" ;;
         stop)
+            if [ "$2" = homeassistant ] && [ -n "${STOP_WRITE:-}" ] && ! grep -q '^curl ' "$LOG"; then
+                echo shutdown >"$STOP_WRITE"
+            fi
+            [ "$2" != "${FAIL_INITIAL_STOP:-}" ] || return 1
             [ -z "${SYSTEMCTL_STOP_FAILS:-}" ] || return 1
             [ "$2" != "${FAIL_ROLLBACK_STOP:-}" ] || ! grep -q "^curl " "$LOG" ;;
-        show) printf '%s\n' "${LOAD_STATE:-not-found}" ;;
+        show)
+            if [ "$5" = homeassistant.service ] && [ -z "${HA_LOAD_STATE:-}" ]; then
+                if [ -e "$UNIT_PATH" ]; then echo loaded; else echo not-found; fi
+            elif [ "$5" = homeassistant.service ]; then
+                echo "$HA_LOAD_STATE"
+            else
+                printf '%s\n' "${LOAD_STATE:-not-found}"
+            fi ;;
         *) return 0 ;;
     esac
 }
@@ -279,7 +299,7 @@ curl() {
     [ -z "${TAMPER:-}" ] || { printf 'name: TAMPERED\n' >"$TAMPER"; touch -r "$TAMPER_REF" "$TAMPER"; }
     printf %s "${HTTP_STATUS:-200}"
 }
-getent() { return 0; }
+getent() { [ -z "${NO_ACCOUNT:-}" ]; }
 groupadd() { printf 'groupadd %s\n' "$*" >>"$LOG"; }
 useradd() { printf 'useradd %s\n' "$*" >>"$LOG"; }
 route_guard() { [ -z "${LOCK_ROLLBACK_ROUTE:-}" ] || ! grep -q "^curl " "$LOG"; }
@@ -669,6 +689,137 @@ def test_restore_script_reads_an_archive_whose_metadata_the_role_wrote(tmp_path:
     assert done.returncode == 0, done.stderr
 
 
+@needs_restore_bash
+@pytest.mark.parametrize("failure", ["health", "stop", "copy", "deactivating"])
+def test_restore_preserves_shutdown_state(tmp_path: Path, failure: str) -> None:
+    p = tree(tmp_path)
+    archive = preflight_archive(p)
+    last_write = p["site"] / "config" / "configuration.yaml"
+    thread = p["thread"] / "settings"
+    if failure == "copy":
+        # The external Thread copy succeeded. Leave the site copy half written.
+        rsync = tmp_path / "rsync"
+        rsync.write_text(
+            '#!/usr/bin/env bash\ncase "$*" in *"/site/ "*)\n'
+            '  touch "${!#}/partial"; echo "copy interrupted" >&2; exit 1 ;;\nesac\n'
+            f'exec {shlex.quote(str(shutil.which("rsync")))} "$@"\n'
+        )
+        rsync.chmod(0o755)
+    done = run_script(
+        restore_command(
+            p, archive=archive, validate_checksums=False, verify_http=True, health_retries=0, health_forwarded_for=""
+        ),
+        "restore.sh",
+        tmp_path,
+        PATH=f"{tmp_path}:{os.environ['PATH']}",
+        STOP_WRITE=str(last_write),
+        LOAD_STATE="loaded",
+        INITIALLY_INACTIVE="otbr-agent",
+        INITIAL_STOP_STATE="deactivating" if failure == "deactivating" else "inactive",
+        INITIAL_START_STATE={"stop": "activating", "copy": "refreshing"}.get(failure, ""),
+        FAIL_INITIAL_STOP="matter-server" if failure == "stop" else "",
+        HTTP_STATUS="503",
+    )
+    assert done.returncode != 0
+    if failure == "deactivating":
+        assert "otbr-agent (deactivating)" in done.stderr
+        assert last_write.read_text() == "name: original\n"
+        assert not any(line.startswith(("systemctl start ", "systemctl stop ")) for line in calls(tmp_path))
+        return
+    assert last_write.read_text() == "shutdown\n"
+    assert thread.read_text() == "thread-original\n"
+    log = calls(tmp_path)
+    starts = [line for line in log if line.startswith("systemctl start")]
+    if failure == "health":
+        assert "answered 503" in done.stderr
+        assert "rollback: complete." in done.stdout
+        assert starts == [
+            "systemctl start otbr-agent",
+            "systemctl start matter-server",
+            "systemctl start homeassistant",
+            "systemctl start matter-server",
+            "systemctl start homeassistant",
+        ]
+    else:
+        assert "rollback: not attempted." in done.stdout
+        assert starts == ["systemctl start matter-server", "systemctl start homeassistant"]
+        assert log.index("systemctl stop otbr-agent", log.index(starts[-1]))
+        if failure == "stop":
+            assert "systemctl stop otbr-agent" not in log[: log.index(starts[0])]
+        else:
+            assert "copy interrupted" in done.stderr
+            safety = tmp_path / f"site.pre-restore-{LATER}"
+            assert (safety / "partial").exists()
+            assert not (p["site"] / "partial").exists()
+            assert (tmp_path / f"{safety.name}.extra" / "dirs/thread/settings").read_text() == "thread-original\n"
+
+
+@needs_restore_bash
+@needs_rsync
+def test_rollback_keeps_matter_stopped(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    archive = preflight_archive(p)
+    done = run_script(
+        restore_command(
+            p, archive=archive, validate_checksums=False, verify_http=True, health_retries=0, health_forwarded_for=""
+        ),
+        "restore.sh",
+        tmp_path,
+        LOAD_STATE="loaded",
+        INITIALLY_INACTIVE="matter-server",
+        HTTP_STATUS="503",
+    )
+
+    assert done.returncode != 0
+    assert "rollback: complete." in done.stdout
+    log = calls(tmp_path)
+    recovery = log[next(i for i, line in enumerate(log) if line.startswith("curl ")) :]
+    starts = [line for line in recovery if line.startswith("systemctl start ")]
+    assert starts == ["systemctl start otbr-agent", "systemctl start homeassistant"]
+    assert "systemctl stop matter-server" in recovery[recovery.index(starts[-1]) :]
+
+
+@needs_restore_bash
+@pytest.mark.parametrize(
+    ("states", "message"),
+    [
+        ({"HA_LOAD_STATE": "not-found", "LOAD_STATE": "loaded"}, "homeassistant is active without a unit file"),
+        ({"HA_LOAD_STATE": "masked", "LOAD_STATE": "loaded"}, "cannot start homeassistant (LoadState masked)"),
+        ({"LOAD_STATE": "not-found"}, "matter-server is active without a unit file"),
+        ({"LOAD_STATE": "masked"}, "cannot start matter-server (LoadState masked)"),
+    ],
+)
+def test_restore_refuses_a_unit_it_could_not_start_again(tmp_path: Path, states: dict[str, str], message: str) -> None:
+    p = tree(tmp_path)
+    archive = preflight_archive(p)
+    done = run_script(
+        restore_command(p, archive=archive, validate_checksums=False), "restore.sh", tmp_path, NO_ACCOUNT="1", **states
+    )
+
+    assert done.returncode != 0
+    assert message in done.stderr
+    assert not list(tmp_path.glob("site.pre-restore-*"))
+    assert (p["site"] / "config" / "configuration.yaml").read_text() == "name: original\n"
+    assert not any(
+        line.startswith(("systemctl start ", "systemctl stop ", "groupadd ", "useradd ")) for line in calls(tmp_path)
+    )
+
+
+@needs_restore_bash
+@needs_rsync
+def test_restore_starts_a_unit_installed_outside_the_configured_path(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    archive = preflight_archive(p)
+    (p["etc"] / "homeassistant.service").unlink()
+    done = run_script(
+        restore_command(p, archive=archive, validate_checksums=False), "restore.sh", tmp_path, HA_LOAD_STATE="loaded"
+    )
+
+    assert done.returncode == 0, done.stderr
+    log = calls(tmp_path)
+    assert log.index("systemctl stop homeassistant") < log.index("systemctl start homeassistant")
+
+
 @pytest.mark.parametrize("failure", ["route", "otbr-agent", "none", "tampered"])
 def test_rollback_cleanup_requires_every_step(tmp_path: Path, failure: str) -> None:
     p = tree(tmp_path)
@@ -891,7 +1042,8 @@ def test_restore_script_rolls_back_everything_it_overwrote(tmp_path: Path) -> No
 
 
 @needs_gnu
-def test_rollback_recovers_files_when_the_unit_is_absent(tmp_path: Path) -> None:
+@pytest.mark.parametrize("file_present", [False, True])
+def test_rollback_recovers_files_when_systemd_has_no_unit(tmp_path: Path, file_present: bool) -> None:
     p = tree(tmp_path)
     take_backup(p, tmp_path)
     # Fail the data copy after config was restored. Safety and rollback copies
@@ -903,9 +1055,15 @@ def test_rollback_recovers_files_when_the_unit_is_absent(tmp_path: Path) -> None
     )
     rsync.chmod(0o755)
     make_site(p["site"], "current")
-    (p["etc"] / "homeassistant.service").unlink()
+    if not file_present:
+        (p["etc"] / "homeassistant.service").unlink()
 
-    stubs = {"SYSTEMCTL_STOP_FAILS": "1", "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    stubs = {
+        "SYSTEMCTL_STOP_FAILS": "1",
+        "HA_LOAD_STATE": "not-found",
+        "INITIALLY_INACTIVE": "homeassistant",
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+    }
     done = run_script(restore_command(p, validate_checksums=False), "restore.sh", tmp_path, **stubs)
 
     assert done.returncode == 1

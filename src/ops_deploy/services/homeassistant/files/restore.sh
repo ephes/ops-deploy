@@ -8,16 +8,31 @@ safety=""
 # The state outside the site a restore overwrites: included Thread/Matter
 # directories and, with SYSTEM_FILES, the unit and the route.
 safety_extra=""
+snapshot_ready=0
+preparing=0
+resume_units=()
+idle_units=()
 successful=0
 rollback_status="not attempted"
 
 cleanup() {
     local rc=$?
+    if [ "$preparing" = 1 ]; then
+        local unit
+        for unit in "${resume_units[@]}"; do
+            systemctl start "$unit" && wait_active "$unit" || echo "Failed to resume $unit" >&2
+        done
+        for unit in "${idle_units[@]}"; do
+            systemctl stop "$unit" || echo "Failed to keep $unit stopped" >&2
+        done
+    fi
     if [ -n "$staging" ]; then rm -rf -- "$staging"; fi
     if [ -n "$safety" ]; then
         if { [ "$successful" = 1 ] && [ "$CLEANUP_SAFETY" = 1 ]; } ||
             { [ "$rollback_status" = complete ] && [ "$CLEANUP_AFTER_ROLLBACK" = 1 ]; }; then
             rm -rf -- "$safety" "$safety_extra"
+        elif [ "$snapshot_ready" = 0 ]; then
+            echo "Safety snapshot incomplete ($safety and $safety_extra); unusable for rollback." >&2
         else
             echo "Safety snapshot kept at $safety (and $safety_extra)"
         fi
@@ -31,12 +46,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# known UNIT: systemd knows UNIT (a unit file or a loaded unit), like
-# Ansible's service_facts listing it.
-known() {
+# unit_available UNIT: 1 when systemd can start it, 0 when there is no such unit.
+# Any other state (masked, a broken file, a failed query) is an error.
+unit_available() {
     local load
-    load=$(systemctl show -p LoadState --value "$1" 2>/dev/null) || return 1
-    [ -n "$load" ] && [ "$load" != not-found ]
+    load=$(systemctl show -p LoadState --value "$1.service") || true
+    case "$load" in
+        loaded) echo 1 ;;
+        not-found) echo 0 ;;
+        *) echo "systemd cannot start $1 (LoadState ${load:-unknown})" >&2; return 1 ;;
+    esac
 }
 
 # wait_active UNIT: poll `systemctl is-active` like the role's until loop.
@@ -186,6 +205,28 @@ if [ "$DRY_RUN" = 1 ]; then
     echo "Dry run enabled - skipping account, safety snapshot, service stop and file sync."
     exit 0
 fi
+# Only units systemd can start again are stopped. Every state is recorded before
+# the first stop, which can change another unit. The reload drops definitions
+# whose file is gone.
+systemctl daemon-reload
+managed_units=()
+units=("$SERVICE")
+if [ "$MANAGE_MATTER" = 1 ]; then units+=("$MATTER_SERVICE"); fi
+if [ "$MANAGE_OTBR" = 1 ]; then units+=("$OTBR_SERVICE"); fi
+for unit in "${units[@]}"; do
+    available=$(unit_available "$unit")
+    state=$(systemctl is-active "$unit") || true
+    case "$available:$state" in
+        0:inactive|0:failed|0:unknown) continue ;;
+        1:active|1:activating|1:reloading|1:refreshing) resume_units=("$unit" "${resume_units[@]}") ;;
+        # Starting Home Assistant pulls in Matter (Wants=), so these are stopped again.
+        1:inactive|1:failed) idle_units+=("$unit") ;;
+        0:*) echo "$unit is ${state:-in an unknown state} without a unit file and could not be started again. Stop it or reinstall its unit first." >&2; exit 1 ;;
+        *) echo "Cannot determine activity for $unit ($state)" >&2; exit 1 ;;
+    esac
+    managed_units+=("$unit")
+done
+is_managed() { case " ${managed_units[*]} " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 # The role's account step, for a host without the account. An existing account
 # keeps the shell and home the deploy gave it.
 if ! getent group "$GROUP" >/dev/null; then groupadd --system "$GROUP"; fi
@@ -207,6 +248,13 @@ if [ "$SAFETY" = 1 ]; then
     if [ ! -d "$(dirname "$SITE")" ]; then ensure_dir "$OWNER" "$GROUP" 0750 "$(dirname "$SITE")"; fi
     mkdir -m 0700 -- "$safety_extra"
     mkdir -p "$safety_extra/dirs" "$safety_extra/absent" "$safety_extra/system"
+fi
+
+preparing=1
+for unit in "${managed_units[@]}"; do
+    systemctl stop "$unit"
+done
+if [ "$SAFETY" = 1 ]; then
     for spec in "${EXTRAS[@]}"; do
         IFS=: read -r name dest _ <<<"$spec"
         if [ -e "$dest" ]; then rsync -a "$dest/" "$safety_extra/dirs/$name/"; else : >"$safety_extra/absent/$name"; fi
@@ -225,15 +273,11 @@ if [ "$SAFETY" = 1 ]; then
     else
         echo "Skipping the site's safety snapshot; $SITE does not exist."
     fi
+    snapshot_ready=1
 fi
+preparing=0
 
 # -- restore ----------------------------------------------------------------
-service_available=0
-[ -e "$UNIT_PATH" ] && service_available=1
-otbr_available=0
-if [ "$MANAGE_OTBR" = 1 ] && known "$OTBR_SERVICE.service"; then otbr_available=1; fi
-matter_available=0
-if [ "$MANAGE_MATTER" = 1 ] && known "$MATTER_SERVICE.service"; then matter_available=1; fi
 
 rollback_failed() {
     failures=1
@@ -242,32 +286,24 @@ rollback_failed() {
 
 rollback() {
     if [ "$ROLLBACK" != 1 ]; then return 0; fi
-    if [ -z "$safety_extra" ] || [ ! -d "$safety_extra" ]; then
+    if [ "$snapshot_ready" != 1 ]; then
         echo "Rollback requested but no safety snapshot is available; skipping automatic rollback." >&2
         return 0
     fi
     rollback_status=incomplete
     local failures=0
     local spec name dest path saved reload=0 unit
-    local units=() held=0
-    if [ "$otbr_available" = 1 ]; then units+=("$OTBR_SERVICE"); fi
-    if [ "$matter_available" = 1 ]; then units+=("$MATTER_SERVICE"); fi
-    if [ "$service_available" = 1 ]; then units+=("$SERVICE"); fi
+    local held=0
 
     # A restore can introduce a unit that also needs stopping before recovery.
     # A unit that refused to stop may still write. Its state can lie in or
     # around any other restored directory (the paths are configurable), so no
     # state is copied back then; the snapshots stay for a manual recovery and
     # the independent steps (unit, route, starts) still run.
-    if [ "$service_available" = 1 ] || [ -e "$UNIT_PATH" ]; then
-        systemctl stop "$SERVICE" || { rollback_failed "stop $SERVICE"; held=1; }
-    fi
-    if [ "$matter_available" = 1 ]; then
-        systemctl stop "$MATTER_SERVICE" || { rollback_failed "stop $MATTER_SERVICE"; held=1; }
-    fi
-    if [ "$otbr_available" = 1 ]; then
-        systemctl stop "$OTBR_SERVICE" || { rollback_failed "stop $OTBR_SERVICE"; held=1; }
-    fi
+    for unit in "${units[@]}"; do
+        case "$(systemctl is-active "$unit" || true)" in inactive | unknown) continue ;; esac
+        systemctl stop "$unit" || { rollback_failed "stop $unit"; held=1; }
+    done
     # --checksum: a file the restore or a writer changed can keep its size and
     # mtime, which rsync's quick check would take for unchanged.
     if [ "$held" = 1 ]; then
@@ -316,8 +352,11 @@ rollback() {
         done
         if [ "$reload" = 1 ]; then systemctl daemon-reload || rollback_failed "systemctl daemon-reload"; fi
     fi
-    for unit in "${units[@]}"; do
+    for unit in "${resume_units[@]}"; do
         systemctl start "$unit" && wait_active "$unit" || rollback_failed "start $unit"
+    done
+    for unit in "${idle_units[@]}"; do
+        systemctl stop "$unit" || rollback_failed "stop $unit"
     done
     if [ "$failures" = 0 ]; then
         rollback_status=complete
@@ -326,9 +365,6 @@ rollback() {
 }
 
 restore_files() {
-    if [ "$service_available" = 1 ]; then systemctl stop "$SERVICE"; fi
-    if [ "$matter_available" = 1 ]; then systemctl stop "$MATTER_SERVICE"; fi
-    if [ "$otbr_available" = 1 ]; then systemctl stop "$OTBR_SERVICE"; fi
     local spec name dest optional owner group mode
     for spec in "${DIRS[@]}"; do
         IFS=: read -r name dest optional <<<"$spec"
@@ -359,25 +395,26 @@ restore_files() {
         fi
         if [ "$reload" = 1 ]; then systemctl daemon-reload; fi
     fi
-    [ -e "$UNIT_PATH" ] && service_available=1 || service_available=0
     if [ "$FIX_OWNERSHIP" = 1 ]; then chown_tree "$OWNER" "$GROUP" "$SITE"; fi
 }
 
 verify() {
-    if [ "$otbr_available" = 1 ]; then
+    # The restore can have installed or replaced the unit file.
+    systemctl daemon-reload
+    local available
+    available=$(unit_available "$SERVICE")
+    if is_managed "$OTBR_SERVICE"; then
         systemctl start "$OTBR_SERVICE"
         wait_active "$OTBR_SERVICE"
     fi
-    if [ "$matter_available" = 1 ]; then
-        systemctl daemon-reload
+    if is_managed "$MATTER_SERVICE"; then
         systemctl start "$MATTER_SERVICE"
         wait_active "$MATTER_SERVICE"
     fi
-    if [ "$service_available" != 1 ]; then
+    if [ "$available" != 1 ]; then
         echo "Home Assistant systemd unit not found; skipping service start and health verification."
         return 0
     fi
-    systemctl daemon-reload
     systemctl start "$SERVICE"
     wait_active "$SERVICE"
     if [ "$VERIFY_HTTP" = 1 ]; then

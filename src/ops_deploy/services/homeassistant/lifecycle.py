@@ -11,8 +11,9 @@ a backup, as with the role. Either tool restores the other's archives.
 
 Backup and restore run on the host as one bash script each (``files/``), so
 the role's ``block``/``always``/``rescue`` structure keeps its meaning: the
-staging directory always goes, and a failed restore puts the pre-restore
-safety snapshot of the site directory back and starts Home Assistant again.
+staging directory always goes. A restore stops the managed services before it
+takes the safety snapshot. A failure up to then leaves the live files alone; a
+later one puts the snapshot back. Both start only the services that ran before.
 
 Deliberate differences from the roles:
 
@@ -22,7 +23,7 @@ Deliberate differences from the roles:
   restore too.
 - The role rolls back only after a failed verification; here a failure while
   the files are copied rolls back as well, and the rollback also starts the
-  Thread and Matter services the restore stopped.
+  Thread and Matter services that ran before the restore.
 - The role sets an existing ``homeassistant`` account's shell to
   ``/usr/sbin/nologin`` (the deploy sets ``/bin/bash`` again); here the
   restore creates the account only when it is missing. A dry run changes no
