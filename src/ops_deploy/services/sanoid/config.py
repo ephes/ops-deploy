@@ -56,6 +56,9 @@ class SanoidConfig(RoleConfig):
 
     @model_validator(mode="after")
     def _policy(self) -> SanoidConfig:
+        package_timers = {"sanoid.timer", "sanoid-prune.timer"}
+        if self.manage_systemd and self.disable_package_timers and self.timer_name in package_timers:
+            raise ValueError(f"{self.timer_name} cannot be managed and disabled as a package timer")
         if not self.templates or not self.datasets:
             raise ValueError("Sanoid templates and datasets are required")
         for name, options in self.templates.items():

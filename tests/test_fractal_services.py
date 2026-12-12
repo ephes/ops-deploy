@@ -146,9 +146,21 @@ def test_sanoid_skip_keeps_bare_template_reference_and_never_renders_skipped_dat
     assert "Persistent=true" in render(cfg, "sanoid-ops-library.timer")
 
 
+def test_sanoid_timer_targets_configured_service() -> None:
+    cfg = SanoidConfig(
+        templates={"owned": {"hourly": 2}},
+        datasets=(SanoidDataset(name="owned/data", template="owned"),),
+        timer_name="nightly.timer",
+        service_name="backup.service",
+    )
+    assert "[Timer]\nUnit=backup.service\n" in render(cfg, "sanoid-ops-library.timer")
+
+
 @pytest.mark.parametrize(
     "changes",
     [
+        dict(timer_name="sanoid.timer"),
+        dict(timer_name="sanoid-prune.timer"),
         dict(templates={}),
         dict(datasets=[]),
         dict(datasets=[{"name": "owned/data", "template": "unknown"}]),

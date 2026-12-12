@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Sanoid timers explicitly target the configured snapshot service. Deploys check
+  the loaded target and reject timer names that they would also disable.
+
 - MeTube retries interrupted environment and unit changes after the download queue clears,
   reloading systemd before activation when the unit changed.
 

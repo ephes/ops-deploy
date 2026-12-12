@@ -181,6 +181,13 @@ omitted and need no template reference. Template references remain bare names.
 | `on_calendar`, `randomized_delay_sec` | `hourly`, `15m` |
 | `executable`, `cron_args` | `/usr/sbin/sanoid`, `--cron` |
 
+The timer explicitly targets `service_name`, so its basename may differ (for example,
+`nightly.timer` and `backup.service`). When disabling package timers, choose a
+managed timer name other than `sanoid.timer` or `sanoid-prune.timer`. Check the
+loaded mapping with `systemctl show nightly.timer -p Triggers` and the target
+with `systemctl show backup.service -p LoadState` (expected `loaded`). A masked
+service requires operator intervention.
+
 The deploy validates INI structure and candidate units before installation. It
 manages only the timer, never manually invokes Sanoid/ZFS or starts its snapshot
 oneshot for health checking. Only `sanoid.timer` and `sanoid-prune.timer` are

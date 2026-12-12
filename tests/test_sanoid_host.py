@@ -1,6 +1,7 @@
 import json
 import os
 import stat
+import subprocess
 import tempfile
 from importlib import import_module
 from pathlib import Path
@@ -37,8 +38,8 @@ def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, object]
         "config_group": "backup",
         "config_mode": "0640",
         "manage_systemd": False,
-        "service_name": "custom.service",
-        "timer_name": "custom.timer",
+        "service_name": "backup.service",
+        "timer_name": "nightly.timer",
     }
 
 
@@ -89,10 +90,15 @@ def test_timer_failure_retains_debt_for_retry(
         if argv[:2] == ["systemd-analyze", "verify"]:
             assert [Path(p).read_text() for p in argv[2:]] == ["service contents", "timer contents"]
         elif argv[:2] == ["systemctl", "show"]:
-            return "LoadState=loaded\nUnitFileState=enabled\nActiveState=" + ("active" if active else "inactive")
+            if argv[2] == "backup.service":
+                return "LoadState=loaded\nUnitFileState=static\nActiveState=inactive"
+            assert argv[2] == "nightly.timer"
+            assert "Triggers" in argv[3].split("=", 1)[1].split(",")
+            state = "active" if active else "inactive"
+            return f"LoadState=loaded\nTriggers=backup.service\nUnitFileState=enabled\nActiveState={state}"
         elif argv not in (
-            ["systemctl", "enable", "custom.timer"],
-            ["systemctl", "restart", "custom.timer"],
+            ["systemctl", "enable", "nightly.timer"],
+            ["systemctl", "restart", "nightly.timer"],
             ["systemctl", "daemon-reload"],
         ):
             pytest.fail(f"unexpected command {argv}")
@@ -104,22 +110,67 @@ def test_timer_failure_retains_debt_for_retry(
         invoke(script, "apply", config, monkeypatch, capsys)
     debt = script.STATE / "restart-owed.json"
     assert json.loads(debt.read_text()) == {
-        "service": "custom.service",
-        "timer": "custom.timer",
+        "service": "backup.service",
+        "timer": "nightly.timer",
         "manage_systemd": True,
     }
-    installed = (unit_dir / "custom.timer").stat()
+    installed = (unit_dir / "nightly.timer").stat()
     active = True
     assert invoke(script, "check", config, monkeypatch, capsys) == "pending"
     commands.reset_mock()
     assert invoke(script, "apply", config, monkeypatch, capsys) == "current"
     commands.assert_has_calls(
         [
-            call(["systemctl", "daemon-reload"]),
-            call(["systemctl", "enable", "custom.timer"]),
-            call(["systemctl", "restart", "custom.timer"]),
+            call(["systemctl", "enable", "nightly.timer"]),
+            call(["systemctl", "restart", "nightly.timer"]),
         ]
     )
     assert not debt.exists()
-    assert os.path.samestat(installed, (unit_dir / "custom.timer").stat())
+    assert os.path.samestat(installed, (unit_dir / "nightly.timer").stat())
     assert invoke(script, "check", config, monkeypatch, capsys) == "current"
+    commands.reset_mock()
+    assert invoke(script, "apply", config, monkeypatch, capsys) == "current"
+    assert all(c.args[0][:2] == ["systemctl", "show"] for c in commands.call_args_list)
+
+
+@pytest.mark.parametrize(
+    ("load_state", "triggers", "diagnostic"),
+    [
+        ("not-found", "backup.service", "backup.service has LoadState=not-found"),
+        ("loaded", "nightly.service", "nightly.timer must trigger backup.service"),
+        ("masked", "backup.service", "backup.service is masked"),
+    ],
+)
+def test_active_timer_with_unusable_target(
+    config: dict[str, object],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    load_state: str,
+    triggers: str,
+    diagnostic: str,
+) -> None:
+    config.update(manage_systemd=True, disable_package_timers=False, service="service contents", timer="timer contents")
+    monkeypatch.setattr(script, "tempfile", Mock(wraps=tempfile))
+    script.tempfile.TemporaryDirectory.side_effect = lambda *, prefix, dir: tempfile.TemporaryDirectory(dir=tmp_path)
+    commands: list[list[str]] = []
+
+    def run(argv: list[str]) -> str:
+        commands.append(argv)
+        if argv[:3] == ["systemctl", "show", "backup.service"]:
+            if load_state == "not-found":
+                raise subprocess.CalledProcessError(4, argv, output="LoadState=not-found")
+            return f"LoadState={load_state}"
+        if argv[:3] == ["systemctl", "show", "nightly.timer"]:
+            return f"LoadState=loaded\nUnitFileState=enabled\nActiveState=active\nTriggers={triggers}"
+        return ""
+
+    monkeypatch.setattr(script, "run", run)
+    if load_state == "masked":
+        with pytest.raises(ValueError, match=diagnostic):
+            script.pending(config, [])
+    else:
+        assert script.pending(config, [])
+        with pytest.raises(ValueError, match=diagnostic):
+            script.apply(config, [])
+        assert (script.STATE / "restart-owed.json").is_file()
+    assert all(cmd[:2] != ["systemctl", "restart"] for cmd in commands)

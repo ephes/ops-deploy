@@ -34,8 +34,18 @@ def run(args):
     return subprocess.run(args, check=True, capture_output=True, text=True).stdout.strip()
 
 
+class TimerError(ValueError):
+    """A systemd diagnostic safe to show to the operator."""
+
+
 def unit(name):
-    raw = run(['systemctl', 'show', name, '--property=LoadState,ActiveState,UnitFileState,NeedDaemonReload'])
+    try:
+        raw = run(['systemctl', 'show', name, '--property=LoadState,ActiveState,UnitFileState,NeedDaemonReload,Triggers'])
+    except subprocess.CalledProcessError as exc:
+        # systemctl show can return EXIT_NOTINSTALLED while still reporting the unit.
+        if exc.returncode != 4 or 'LoadState=not-found' not in (exc.stdout or '').splitlines():
+            raise
+        raw = exc.stdout
     values = dict(line.split('=', 1) for line in raw.splitlines() if '=' in line)
     if not values.get('LoadState'):
         raise ValueError('unknown systemd unit state')
@@ -87,7 +97,23 @@ def desired(request):
     return rows
 
 
+def target_problem(request, timer, service):
+    name = request['service_name']
+    if service['LoadState'] != 'loaded':
+        return f"Sanoid target {name} has LoadState={service['LoadState']}"
+    if service.get('UnitFileState') in ('masked', 'masked-runtime'):
+        return f'Sanoid target {name} is masked'
+    if timer.get('Triggers', '').split() != [name]:
+        return f"Sanoid timer {request['timer_name']} must trigger {name}"
+    return None
+
+
 def pending(request, rows):
+    if request['manage_systemd']:
+        timer = unit(request['timer_name'])
+        service = unit(request['service_name'])
+        if service['LoadState'] == 'masked' or service.get('UnitFileState') in ('masked', 'masked-runtime'):
+            raise TimerError(f"Sanoid target {request['service_name']} is masked")
     changed = any(not matches(*row) for row in rows)
     regular(STATE / 'restart-owed.json')
     if (STATE / 'restart-owed.json').exists():
@@ -97,9 +123,7 @@ def pending(request, rows):
             raise ValueError('Sanoid restart debt belongs to different unit settings')
         changed = True
     if request['manage_systemd']:
-        timer = unit(request['timer_name'])
-        service = unit(request['service_name'])
-        if (timer.get('LoadState') != 'loaded' or timer.get('UnitFileState') != 'enabled'
+        if (target_problem(request, timer, service) or timer.get('LoadState') != 'loaded' or timer.get('UnitFileState') != 'enabled'
                 or timer.get('ActiveState') != 'active' or timer.get('NeedDaemonReload') == 'yes'
                 or service.get('NeedDaemonReload') == 'yes'):
             changed = True
@@ -133,16 +157,22 @@ def apply(request, rows):
         if not matches(*row):
             write(*row)
     if request['manage_systemd']:
+        run(['systemctl', 'daemon-reload'])
+        problem = target_problem(request, unit(request['timer_name']), unit(request['service_name']))
+        if problem:
+            raise TimerError(problem)
         if request['disable_package_timers']:
             for name in ('sanoid.timer', 'sanoid-prune.timer'):
                 if unit(name)['LoadState'] != 'not-found':
                     run(['systemctl', 'disable', '--now', name])
-        run(['systemctl', 'daemon-reload'])
         run(['systemctl', 'enable', request['timer_name']])
         # Restart the timer only; never start/restart its Sanoid oneshot.
         run(['systemctl', 'restart', request['timer_name']])
         actual = unit(request['timer_name'])
-        if actual.get('ActiveState') != 'active' or actual.get('UnitFileState') != 'enabled':
+        problem = target_problem(request, actual, unit(request['service_name']))
+        if problem:
+            raise TimerError(problem)
+        if actual['LoadState'] != 'loaded' or actual.get('ActiveState') != 'active' or actual.get('UnitFileState') != 'enabled':
             raise ValueError('Sanoid timer did not become active and enabled')
     debt.unlink()
 
@@ -170,6 +200,8 @@ def main():
 if __name__ == '__main__':
     try:
         main()
+    except TimerError as exc:
+        sys.exit(str(exc))
     except Exception:
         print('Sanoid configuration/timer reconciliation failed; no manual snapshot run was attempted', file=sys.stderr)
         sys.exit(1)

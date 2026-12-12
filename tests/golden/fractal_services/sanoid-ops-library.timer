@@ -2,6 +2,7 @@
 Description=Run sanoid snapshot management (ops-library)
 
 [Timer]
+Unit=sanoid-ops-library.service
 OnCalendar=01:00
 RandomizedDelaySec=10m
 Persistent=true
