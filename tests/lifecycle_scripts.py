@@ -13,12 +13,23 @@ import shlex
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tarfile
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
+
+
+def lock_stub() -> str:
+    """macOS has the same advisory lock syscall, without the util-linux CLI."""
+    if shutil.which("flock") is not None:
+        return ""
+    return (
+        f"flock() {{ {shlex.quote(sys.executable)} -c 'import fcntl, sys; "
+        'fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)\' "$2"; }\n'
+    )
 
 
 def _gnu() -> bool:

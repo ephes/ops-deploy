@@ -1,6 +1,7 @@
 # homeassistant_restore: validate, prepare, restore, verify (rollback on
 # failure) and always clean up. The caller prepends the settings (see
 # lifecycle.py) and runs this with bash.
+if [ "$DRY_RUN" != 1 ]; then lock_homeassistant; fi
 # The mount check comes before the cleanup trap: a rejected path is never removed.
 if [ -n "$REQUIRED_MOUNT" ]; then require_mount "$REQUIRED_MOUNT" "$STAGING_BASE"; fi
 staging=""
@@ -97,8 +98,7 @@ if [ -L "$STAGING_BASE" ] || { [ -e "$STAGING_BASE" ] && [ ! -d "$STAGING_BASE" 
     exit 1
 fi
 ensure_dir root root "$STAGING_MODE" "$STAGING_BASE"
-mkdir -m 0700 -- "$STAGING_BASE/$(basename "$archive")-$STAMP"
-staging="$STAGING_BASE/$(basename "$archive")-$STAMP"
+staging=$(mktemp -d -- "$STAGING_BASE/$(basename "$archive")-$STAMP.XXXXXX")
 # Probe the site again after extraction, when staging on a shared filesystem
 # has already reduced the space available for the restore.
 check_space() {

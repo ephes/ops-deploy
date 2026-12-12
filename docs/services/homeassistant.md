@@ -1164,6 +1164,15 @@ and `deploy_homeassistant_restore` (`HomeAssistantRestoreConfig`) port the
 Each runs as one bash script on the host (`files/backup.sh`, `files/restore.sh`),
 so the roles' block/always/rescue structure keeps its meaning.
 
+The manual commands `just backup homeassistant` and `just restore homeassistant`
+share an exclusive host lock at `/run/ops-deploy-homeassistant.lock`. A competing run exits immediately.
+Retry after the backup finishes copying live files or the restore finishes
+verification, any rollback and cleanup. Packing and fetching a snapshot can
+continue after the lock is released. Restore dry runs use their own staging
+directories and can validate archives while the lock is held. The Echoport
+runner uses the same live sources without taking this lock. Schedule Echoport
+backups and restores outside manual runs that copy or change live files.
+
 A backup is `<root>/<prefix>-<timestamp>` (default `/opt/backups/homeassistant`,
 `root:root 0700`) with `config/` (the recorder database as a `sqlite3 .backup`
 copy, three attempts with `.timeout 30000`; the live file and its `-wal`, `-shm`
@@ -1200,7 +1209,7 @@ can omit nested files of that name.
 A restore picks `latest` (the newest `*.tar.gz` in the search root) or a named
 archive. With `check_disk_space` enabled (default), it checks that staging has
 room for the uncompressed archive contents before extracting into
-`<staging_dir>/<archive>-<timestamp>`. It requires exactly one snapshot
+`<staging_dir>/<archive>-<timestamp>.<random suffix>`. It requires exactly one snapshot
 directory with `config/` and `data/` (logs and the Thread/Matter directories
 selected for restore are optional; each present one a real directory, not a symlink), the metadata fields
 `timestamp`, `host`, `config_path` and `data_path`, a matching backup host

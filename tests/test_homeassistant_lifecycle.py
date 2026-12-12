@@ -16,6 +16,7 @@ import shutil
 import sqlite3
 import subprocess
 import tarfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +32,7 @@ from ops_deploy.services.homeassistant import (
 )
 from ops_deploy.services.homeassistant.lifecycle import FILES, backup_metadata
 from ops_deploy.testing import FakeRun, run_deploy_fake
-from tests.lifecycle_scripts import check_archive_publication, needs_rsync, repack, write_restore_pair
+from tests.lifecycle_scripts import check_archive_publication, lock_stub, needs_rsync, repack, write_restore_pair
 
 STAMP = "20261103T120000"
 LATER = "20261103T130000"
@@ -73,11 +74,8 @@ def split(result: FakeRun) -> tuple[str, str, str]:
     return script, manifest, archive
 
 
-def backup(cfg: HomeAssistantBackupConfig, *missing: str, stamp: str = STAMP) -> FakeRun:
-    responses: dict[str, Any] = {"date +%Y%m%dT%H%M%S": [stamp]}
-    if cfg.config_path not in missing:
-        responses[f"test -e {cfg.config_path} &&"] = ["yes"]
-    return run_deploy_fake(deploy_homeassistant_backup, cfg, responses=responses)
+def backup(cfg: HomeAssistantBackupConfig, *, stamp: str = STAMP) -> FakeRun:
+    return run_deploy_fake(deploy_homeassistant_backup, cfg, responses={"date +%Y%m%dT%H%M%S": [stamp]})
 
 
 def restore(cfg: HomeAssistantRestoreConfig, stamp: str = LATER) -> FakeRun:
@@ -154,11 +152,16 @@ def test_backup_plans_the_role_steps(tmp_path: Path) -> None:
     assert (tmp_path / "local").stat().st_mode & 0o777 == 0o700
 
 
-def test_backup_refuses_a_host_without_the_config_directory() -> None:
-    result = backup(HomeAssistantBackupConfig(host_name="macmini"), CONFIG)
+def test_backup_refuses_a_host_without_the_config_directory(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    (p["site"] / "config").rename(p["site"] / "missing")
+    cfg = HomeAssistantBackupConfig(host_name="macmini", root=str(p["backups"]), fetch_local=False, **path_settings(p))
+    command, _, _ = split(backup(cfg))
+    done = run_script(command, "backup.sh", tmp_path)
 
-    assert "config directory not found" in str(result.error)
-    assert result.executed_commands == []
+    assert done.returncode != 0
+    assert f"required source directory missing or not a directory: {p['site'] / 'config'}" in done.stderr
+    assert not p["backups"].exists()
 
 
 def test_backup_retention_records_and_prunes() -> None:
@@ -307,14 +310,20 @@ ROUTE_GUARD=(route_guard)
 """
 
 
-def run_script(command: str, body: str, tmp_path: Path, **env: str) -> subprocess.CompletedProcess[str]:
+def stubbed_script(command: str, body: str, tmp_path: Path, stubs: str = "") -> str:
     """``command`` (as planned) with the stubs between the shared helpers and ``body``."""
 
     text = (FILES / body).read_text().rstrip()
     head, sep, tail = command.rpartition(text)
     assert sep, "script body not found"
+    head = head.replace("/run/ops-deploy-homeassistant.lock", shlex.quote(str(tmp_path / "homeassistant.lock")))
+    return head + STUBS + lock_stub() + stubs + sep + tail
+
+
+def run_script(command: str, body: str, tmp_path: Path, **env: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", "-c", head + STUBS + sep + tail],
+        ["bash", "-c", stubbed_script(command, body, tmp_path)],
+        timeout=30,
         capture_output=True,
         text=True,
         # A test file name may be invalid UTF-8 and appear in an error message.
@@ -367,11 +376,7 @@ def take_backup(p: dict[str, Path], tmp_path: Path, **extra: Any) -> Path:
     cfg = HomeAssistantBackupConfig(
         host_name="macmini", root=str(p["backups"]), fetch_local=False, **path_settings(p), **extra
     )
-    result = run_deploy_fake(
-        deploy_homeassistant_backup,
-        cfg,
-        responses={"date +%Y%m%dT%H%M%S": [STAMP], f"test -e {cfg.config_path} &&": ["yes"]},
-    )
+    result = backup(cfg)
     assert result.succeeded, result.error
     script, manifest, archive = split(result)
     done = run_script(script, "backup.sh", tmp_path)
@@ -387,11 +392,7 @@ def take_backup(p: dict[str, Path], tmp_path: Path, **extra: Any) -> Path:
 def test_backup_script_refuses_a_snapshot_directory_of_another_run(tmp_path: Path) -> None:
     p = tree(tmp_path)
     cfg = HomeAssistantBackupConfig(host_name="macmini", root=str(p["backups"]), fetch_local=False, **path_settings(p))
-    result = run_deploy_fake(
-        deploy_homeassistant_backup,
-        cfg,
-        responses={"date +%Y%m%dT%H%M%S": [STAMP], f"test -e {cfg.config_path} &&": ["yes"]},
-    )
+    result = backup(cfg)
     assert result.succeeded, result.error
     script, _, _ = split(result)
     # Another run with the same timestamp already owns this directory.
@@ -406,7 +407,7 @@ def test_backup_script_refuses_a_snapshot_directory_of_another_run(tmp_path: Pat
     assert (other / "marker").read_text() == "other run\n"
 
 
-def restore_command(p: dict[str, Path], **extra: Any) -> str:
+def restore_command(p: dict[str, Path], *, stamp: str = LATER, **extra: Any) -> str:
     cfg = HomeAssistantRestoreConfig(
         host_name="macmini",
         search_root=str(p["backups"]),
@@ -417,7 +418,7 @@ def restore_command(p: dict[str, Path], **extra: Any) -> str:
         **path_settings(p),
         **extra,
     )
-    result = restore(cfg)
+    result = restore(cfg, stamp)
     assert result.succeeded, result.error
     (command,) = result.executed_commands
     return command
@@ -1295,3 +1296,68 @@ def test_restore_refuses_an_archive_of_another_host_or_with_a_bad_checksum(tmp_p
     assert done.returncode == 1
     assert calls(tmp_path) == []
     assert list(p["staging"].iterdir()) == []
+
+
+@needs_restore_bash
+@pytest.mark.parametrize("holder", ["backup", "rollback"])
+def test_concurrent_homeassistant_runs(tmp_path: Path, holder: str) -> None:
+    p = tree(tmp_path)
+    archive = preflight_archive(p)
+    settings: dict[str, Any] = {"archive": archive, "validate_checksums": False, "check_disk_space": False}
+    cfg = HomeAssistantBackupConfig(
+        host_name="macmini", root=str(p["backups"]), fetch_local=False, use_sqlite_backup=False, **path_settings(p)
+    )
+    if holder == "backup":
+        command, _, _ = split(backup(cfg))
+        body = "backup.sh"
+        # Pause just before the last live source (the route) is copied.
+        stubs = 'copy_file() { if [[ $4 == "$ROUTE" ]]; then pause_copy; fi; cp "$4" "$5"; }\n'
+    else:
+        command = restore_command(p, verify_http=True, health_retries=0, **settings)
+        body = "restore.sh"
+        stubs = 'rsync() { if [[ " $* " == *" $safety/ $SITE/ " ]]; then pause_copy; fi; command rsync "$@"; }\n'
+    ready = tmp_path / "ready"
+    stubs += 'pause_copy() { if [[ ! -e "$READY" ]]; then touch "$READY"; read -r -t 30; fi; }\n'
+    with subprocess.Popen(
+        ["bash", "-c", stubbed_script(command, body, tmp_path, stubs)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env={
+            "PATH": os.environ["PATH"],
+            "LOG": str(tmp_path / "holder.log"),
+            "ACTIVE": "active",
+            "HTTP_STATUS": "503",
+            "READY": str(ready),
+            "ROUTE": str(p["etc"] / "homeassistant.yml"),
+        },
+    ) as proc:
+        try:
+            deadline = time.monotonic() + 10
+            while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert ready.exists(), proc.communicate(timeout=1) if proc.poll() is not None else "copy did not pause"
+            other_stamp = "20261103T140000"
+            other_backup, _, _ = split(backup(cfg, stamp=other_stamp))
+            other_restore = restore_command(p, stamp=other_stamp, **settings)
+            for contender, script in [(other_backup, "backup.sh"), (other_restore, "restore.sh")]:
+                refused = run_script(contender, script, tmp_path)
+                assert refused.returncode != 0
+                assert "retry after the active run finishes" in refused.stderr
+            assert not (p["backups"] / f"manual-{other_stamp}").exists()
+            assert calls(tmp_path) == []
+            dry = run_script(restore_command(p, dry_run=True, **settings), "restore.sh", tmp_path)
+            assert dry.returncode == 0, dry.stderr
+            if holder == "backup":
+                proc.terminate()
+            out, err = proc.communicate(input="continue\n", timeout=10)
+            assert proc.returncode != 0
+            if holder == "rollback":
+                assert "rollback: complete" in out, err
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+    retry = run_script(other_restore, "restore.sh", tmp_path)
+    assert retry.returncode == 0, retry.stderr

@@ -7,7 +7,6 @@ import shlex
 import shutil
 import sqlite3
 import subprocess
-import sys
 import tarfile
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -34,6 +33,7 @@ from tests.lifecycle_scripts import (
     calls,
     check_archive_publication,
     committed_wal,
+    lock_stub,
     needs_gnu,
     needs_rsync,
     needs_sqlite,
@@ -253,16 +253,6 @@ def minimal_archive(p: dict[str, Path]) -> Path:
     payload.mkdir(parents=True)
     (payload / "metadata.yml").write_text('slug: "homelab"\ntimestamp: now\nhost: m\nops_library_version: "2.60.0"\n')
     return repack(payload)
-
-
-def lock_stub() -> str:
-    """macOS has the same advisory lock syscall, without the util-linux CLI."""
-    if shutil.which("flock") is not None:
-        return ""
-    return (
-        f"flock() {{ {shlex.quote(sys.executable)} -c 'import fcntl, sys; "
-        'fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)\' "$2"; }\n'
-    )
 
 
 def run_restore(command: str, tmp_path: Path, *, stubs: str = "", **env: str) -> subprocess.CompletedProcess[str]:

@@ -2,6 +2,7 @@
 # supporting files. The caller prepends the settings (see lifecycle.py) and
 # runs this with bash. Home Assistant keeps running, as with the role.
 
+lock_homeassistant
 if [ -n "$REQUIRED_MOUNT" ]; then require_mount "$REQUIRED_MOUNT" "$ROOT"; fi
 for src in "$CONFIG" "$DATA"; do
     if [ ! -d "$src" ]; then

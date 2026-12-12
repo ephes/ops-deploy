@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The manual Home Assistant backup and restore commands now exclude each other
+  during source copies, writing restores, health checks and rollback. Dry runs
+  remain independent. Schedule Echoport runs separately because its runner
+  does not take this lock.
+
 - Home Assistant backups require a data source and record deliberately empty
   directory copies. Restore preserves live state for missing sources and
   ambiguous empty directories in older backups.

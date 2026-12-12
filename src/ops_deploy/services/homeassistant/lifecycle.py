@@ -53,7 +53,7 @@ from pyinfra.operations import files, python, server
 from ops_deploy.base._common import AbsolutePath, output
 from ops_deploy.core.config import ServiceName, UnixUser
 from ops_deploy.helpers.traefik import route_guard_command
-from ops_deploy.services._lifecycle import CHECKSUM_MANIFEST, exists, flag, private_local_dir, script
+from ops_deploy.services._lifecycle import CHECKSUM_MANIFEST, flag, private_local_dir, script
 from ops_deploy.services._lifecycle.local_backup import MountGuard, SnapshotRetention, pack_snapshot, retention
 
 FILES = Path(__file__).parent / "files"
@@ -243,8 +243,6 @@ def backup_metadata(cfg: HomeAssistantBackupConfig, *, stamp: str) -> str:
 def deploy_homeassistant_backup(cfg: HomeAssistantBackupConfig) -> None:
     """Snapshot Home Assistant's state into a backup directory, pack it and fetch the archive."""
 
-    if not exists(cfg.config_path):
-        raise DeployError(f"homeassistant_backup: Home Assistant config directory not found: {cfg.config_path}")
     # Ansible's ``ansible_date_time.iso8601_basic_short``: the host's local time.
     stamp = output("date +%Y%m%dT%H%M%S").strip()
     if len(stamp) != 15:
@@ -279,6 +277,7 @@ def deploy_homeassistant_backup(cfg: HomeAssistantBackupConfig) -> None:
                         f"{cfg.traefik_config_path}:homeassistant.traefik.yml",
                     ],
                 },
+                helpers=(FILES / "lock.sh",),
             )
         ],
         _shell_executable="bash",
@@ -379,6 +378,7 @@ def deploy_homeassistant_restore(cfg: HomeAssistantRestoreConfig) -> None:
                     "HEALTH_RETRIES": str(cfg.health_retries),
                     "HEALTH_DELAY": str(cfg.health_delay),
                 },
+                helpers=(FILES / "lock.sh",),
             )
         ],
         _shell_executable="bash",
