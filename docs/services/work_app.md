@@ -171,7 +171,9 @@ chmod.
   `PRAGMA integrity_check` prints exactly `ok`; a failed copy is removed. If
   every attempt fails on the backup itself, or with `force_stop`, the service
   is stopped for one SQLite snapshot with the same 30 s lock timeout. It
-  includes committed changes still in the WAL. The backup checks the snapshot
+  includes committed changes still in the WAL. The host needs `sqlite3`,
+  `runuser` and enough space in `/var/tmp` for one complete copy under the
+  database owner’s account. The backup checks the snapshot
   and attempts to start the service even if the snapshot fails. A failed
   snapshot, integrity check or restart stops the backup before archiving.
   A hot copy that
