@@ -64,6 +64,13 @@ from the status endpoint and pages after 15 failed runs, so a short nameserver
 outage does not page. Only an unexpected exception or an unwritable status file
 fails the unit (and with it obs_daily's "Systemd restart loops" check).
 
+The one-hour public mismatch alert uses the first observed mismatch. If its
+saved start is missing, malformed or in the future, the current observation
+starts the interval at zero. Matching public records clear it. On a failed
+updater run, an invalid previous failure count starts a new count at one and
+an invalid or future last-success time is reported as null. Each valid field
+carries forward independently.
+
 `ddns-update.timer` runs one minute after boot and after every timer (re)start
 (`OnBootSec`/`OnActiveSec`), then every `ddns_interval` (`OnUnitActiveSec`), with
 an `OnCalendar` backstop `ddns_on_calendar` (default `*:0/5`) and

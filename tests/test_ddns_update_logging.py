@@ -208,3 +208,64 @@ def test_dig_distinguishes_empty_wrong_family_and_ns_answers() -> None:
     assert ddns.parse_dig(nxdomain, "AAAA", True) == []
     with pytest.raises(ddns.DdnsError, match="received A in AAAA answer"):
         ddns.parse_dig(f"{nxdomain}\nhome.example. 60 IN A {NEW4}", "AAAA", True)
+
+
+@pytest.mark.parametrize(
+    ("since", "count", "success", "expected_since", "expected_count", "expected_success"),
+    [
+        (20_000, 3, 900, 1000, 4, 900),
+        ("broken", 3, 900, 1000, 4, 900),
+        (500, "broken", 900, 500, 1, 900),
+        (500, 3, 20_000, 500, 4, None),
+        (0, 3, 0, 0, 4, 0),
+        (True, False, True, 1000, 1, None),
+        (-1, -3, -1, 1000, 1, None),
+        (0.5, 1.5, "900", 1000, 1, None),
+    ],
+)
+def test_status_history_across_mismatch_and_recovery(
+    tmp_path: Path,
+    since: object,
+    count: object,
+    success: object,
+    expected_since: int,
+    expected_count: int,
+    expected_success: int | None,
+) -> None:
+    path = tmp_path / "status.json"
+    previous = {"public_mismatch_since_epoch": since, "consecutive_failures": count, "last_success_epoch": success}
+    path.write_text(json.dumps({"summary": previous}))
+    config = {"zone": ZONE, "names": ["home"], "ipv4": False, "verify_nameservers": ["ns-a"], "status_path": str(path)}
+
+    def cycle(now: int, provider_ip: str, public_ip: str) -> dict[str, Any]:
+        _, status = ddns.run(
+            config,
+            {"GANDI_API_TOKEN": "t"},
+            http=FakeGandi({("home", "AAAA"): [provider_ip]}),
+            resolve=lambda *_: [public_ip],
+            now=lambda: now,
+        )
+        ddns.write_status(str(path), status)
+        summary: dict[str, Any] = json.loads(path.read_text())["summary"]
+        return summary
+
+    # A wrong-family provider record fails the run while the public record is stale.
+    first = cycle(1000, NEW4, OLD6)
+    assert first["finished_at_epoch"] == 1000
+    assert first["public_mismatch_since_epoch"] == expected_since
+    assert first["public_mismatch_seconds"] == 1000 - expected_since
+    assert first["consecutive_failures"] == expected_count
+    assert first["last_success_epoch"] == expected_success
+
+    for elapsed in (3599, 3600):
+        ongoing = cycle(expected_since + elapsed, NEW6, OLD6)
+        assert ongoing["public_ok"] is False
+        assert ongoing["public_mismatch_since_epoch"] == expected_since
+        assert ongoing["public_mismatch_seconds"] == elapsed
+        assert ongoing["consecutive_failures"] == 0
+
+    recovered = cycle(5000, NEW6, NEW6)
+    assert recovered["public_ok"] is True
+    assert recovered["public_mismatch_since_epoch"] is None
+    assert recovered["public_mismatch_seconds"] == 0
+    assert recovered["last_success_epoch"] == 5000

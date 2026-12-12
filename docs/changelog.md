@@ -24,6 +24,9 @@
   the target database exists. It reads the entire safety dump before dropping
   an existing database and skips the drop on a first restore.
 
+- DDNS keeps publishing status after a clock rollback or a damaged history
+  field. A public mismatch with an unknown start is timed from the current check.
+
 - Photos offload: the protected-checkout check admits a tracked sibling
   symlink (target a plain name in the same directory that is a protected
   regular file)
