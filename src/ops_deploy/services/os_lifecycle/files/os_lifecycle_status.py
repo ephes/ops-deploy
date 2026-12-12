@@ -360,6 +360,25 @@ def _hours(since: float | None, now: float) -> float | None:
     return None if since is None else round(max(0.0, now - since) / 3600, 1)
 
 
+def read_seen(path: Path, now: float) -> dict[str, float] | None:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise
+        return None
+
+    history = json.loads(text)
+    if not isinstance(history, dict):
+        raise ValueError(f"{path.name} must contain a first-seen object")
+    for key, stamp in history.items():
+        if len(key.split()) != 2 or " ".join(key.split()) != key:
+            raise ValueError(f"invalid package/version key in {path.name}")
+        if type(stamp) not in (int, float) or not 0 <= stamp <= now:
+            raise ValueError(f"invalid first-seen timestamp in {path.name}")
+    return history
+
+
 def apt_status(root: Path, run: Run, now: float, seen: dict[str, float]) -> tuple[dict[str, Any], dict[str, float]]:
     """The ``apt`` section and the updated first-seen map of pending security updates."""
 
@@ -534,9 +553,7 @@ def reboot_status(root: Path, run: Run, now: float, release: str, reboot_class: 
 # -- the report -----------------------------------------------------------------------------
 
 
-def build_report(
-    policy: dict[str, Any], seen: dict[str, float], *, root: Path, run: Run, now: float
-) -> tuple[dict[str, Any], dict[str, float]]:
+def build_report(policy: dict[str, Any], seen_path: Path, *, root: Path, run: Run, now: float) -> dict[str, Any]:
     """The whole report; a failing section becomes ``null`` plus an entry in ``errors``."""
 
     errors: list[str] = []
@@ -567,15 +584,21 @@ def build_report(
             archive=archive,
         )
 
-    apt_result = section("apt", lambda: apt_status(root, run, now, seen))
-    apt_section, new_seen = apt_result if apt_result else (None, seen)
-    report = {
+    def apt_section() -> dict[str, Any]:
+        seen = read_seen(seen_path, now)
+        result, new_seen = apt_status(root, run, now, seen or {})
+        write_atomic(seen_path, json.dumps(new_seen, sort_keys=True) + "\n", mode=0o600)
+        if seen is None:
+            print(f"Initialized first-seen history at {seen_path}", file=sys.stderr)
+        return result
+
+    return {
         "schema_version": SCHEMA_VERSION,
         "host": policy.get("host") or os.uname().nodename,
         "generated_at_epoch": int(now),
         "generated_at": dt.datetime.fromtimestamp(int(now), tz=dt.timezone.utc).isoformat(),
         "os": section("os", os_section),
-        "apt": apt_section,
+        "apt": section("apt", apt_section),
         "uu": section("uu", lambda: uu_status(root, run, now)),
         "reboot": section(
             "reboot",
@@ -583,7 +606,6 @@ def build_report(
         ),
         "errors": errors,
     }
-    return report, new_seen
 
 
 def write_atomic(path: Path, text: str, *, mode: int, group: str | None = None) -> None:
@@ -600,13 +622,7 @@ def write_atomic(path: Path, text: str, *, mode: int, group: str | None = None) 
 
 def collect(policy_path: Path, state_dir: Path) -> int:
     policy = json.loads(policy_path.read_text())
-    seen_path = state_dir / SEEN_FILE
-    try:
-        seen = {str(k): float(v) for k, v in json.loads(seen_path.read_text()).items()}
-    except (OSError, ValueError, AttributeError):
-        seen = {}
-    report, seen = build_report(policy, seen, root=Path("/"), run=run_command, now=time.time())
-    write_atomic(seen_path, json.dumps(seen, sort_keys=True) + "\n", mode=0o600)
+    report = build_report(policy, state_dir / SEEN_FILE, root=Path("/"), run=run_command, now=time.time())
     group = policy.get("state_group") or "root"
     write_atomic(state_dir / STATE_FILE, json.dumps(report, sort_keys=True) + "\n", mode=0o640, group=group)
     return 0

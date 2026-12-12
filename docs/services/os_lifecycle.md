@@ -286,6 +286,21 @@ host leaves `ssh`.
 A section whose probe fails is `null` and named in `errors`; every rule on
 it then fails, so "unknown" is visible.
 
+### Recovering APT update ages
+
+If the collector cannot read or validate `pending-security-seen.json`, the report
+shows `apt: null` and an `apt:` entry in `errors`. OS, unattended-upgrade and reboot
+measurements continue. Inspect the history in the configured state directory and
+check the host clock if a first-seen timestamp is in the future. Correct any access
+problem or restore a known-good copy for this host (root-owned, mode 0600).
+Start `os-lifecycle-collector.service` and check `state.json` for the expected
+age of a still-pending package/version.
+
+If no copy can be recovered, record the loss of the original ages in the
+maintenance log and move the damaged file aside. On the next successful APT
+collection, the service logs initialization in its journal and starts pending
+versions at zero hours. Their age then measures time since that collection.
+
 ## Nyxmon rules (`checks.py`)
 
 `Thresholds()` holds the defaults below; `endpoint_rules` prefixes `$`,

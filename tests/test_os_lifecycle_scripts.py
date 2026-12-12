@@ -486,7 +486,9 @@ def test_a_full_report(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "vector 0.60.0-1": NOW - 900 * 3600,
     }
 
-    report, new_seen = status.build_report(POLICY, seen, root=root, run=fake_run, now=NOW)
+    seen_path = root / status.SEEN_FILE
+    seen_path.write_text(json.dumps(seen))
+    report = status.build_report(POLICY, seen_path, root=root, run=fake_run, now=NOW)
 
     assert report["schema_version"] == 1
     assert report["host"] == "marina"
@@ -505,7 +507,7 @@ def test_a_full_report(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "pending_third_party": ["vector 0.60.0-1 (apt.vector.dev)"],
         "held": ["postgresql-17"],
     }
-    assert new_seen == {
+    assert json.loads(seen_path.read_text()) == {
         "openssl 3.0.17-1~deb12u2": NOW - 80 * 3600,
         "libssl3 3.0.17-1~deb12u2": NOW,
         "vector 0.60.0-1": NOW - 900 * 3600,
@@ -529,7 +531,7 @@ def test_no_reboot_needed_reports_age_zero(root: Path, monkeypatch: pytest.Monke
     monkeypatch.setattr(status.os, "uname", lambda: os.uname_result(("Linux", "x", "6.1.0-40-amd64", "#1", "x86_64")))
     (root / "var/run/reboot-required").unlink()
 
-    report, _ = status.build_report(POLICY, {}, root=root, run=fake_run, now=NOW)
+    report = status.build_report(POLICY, root / status.SEEN_FILE, root=root, run=fake_run, now=NOW)
 
     assert report["reboot"]["required"] is False
     assert report["reboot"]["required_age_hours"] == 0
@@ -540,11 +542,13 @@ def test_a_failing_section_is_null_and_named(root: Path) -> None:
         return (100, "") if argv[0] == "apt-get" else fake_run(argv)
 
     seen = {"openssl 1": NOW}
-    report, new_seen = status.build_report(POLICY, seen, root=root, run=broken, now=NOW)
+    seen_path = root / status.SEEN_FILE
+    seen_path.write_text(json.dumps(seen))
+    report = status.build_report(POLICY, seen_path, root=root, run=broken, now=NOW)
 
     assert report["apt"] is None
     assert report["errors"] == ["apt: RuntimeError: apt-get -s dist-upgrade exited 100"]
-    assert new_seen == seen
+    assert json.loads(seen_path.read_text()) == seen
     assert report["os"] is not None
 
 
@@ -564,24 +568,91 @@ def test_unreadable_install_preserves_update_ages(root: Path, broken: str) -> No
     def simulate(argv: list[str]) -> tuple[int, str]:
         return (0, output) if argv[0] == "apt-get" else fake_run(argv)
 
-    _, first_seen = status.build_report(POLICY, {}, root=root, run=simulate, now=NOW)
+    seen_path = root / status.SEEN_FILE
+    status.build_report(POLICY, seen_path, root=root, run=simulate, now=NOW)
+    first_seen = seen_path.read_bytes()
     output = broken
-    failed, seen = status.build_report(POLICY, first_seen, root=root, run=simulate, now=NOW + 8 * 86400)
+    failed = status.build_report(POLICY, seen_path, root=root, run=simulate, now=NOW + 8 * 86400)
     assert failed["apt"] is None
     assert failed["errors"] == ["apt: ValueError: unrecognized Inst line in apt-get simulation"]
-    assert seen == first_seen
+    assert seen_path.read_bytes() == first_seen
 
     output = DEBIAN_APT
-    recovered, seen = status.build_report(POLICY, seen, root=root, run=simulate, now=NOW + 9 * 86400)
+    recovered = status.build_report(POLICY, seen_path, root=root, run=simulate, now=NOW + 9 * 86400)
     assert recovered["errors"] == []
     assert recovered["apt"]["pending_security_max_age_hours"] == 216
     assert recovered["apt"]["pending_third_party_max_age_hours"] == 216
 
     output = "Reading package lists...\n0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded."
-    empty, seen = status.build_report(POLICY, seen, root=root, run=simulate, now=NOW + 10 * 86400)
+    empty = status.build_report(POLICY, seen_path, root=root, run=simulate, now=NOW + 10 * 86400)
     assert empty["errors"] == []
     assert empty["apt"]["pending_total"] == 0
-    assert seen == {}
+    assert json.loads(seen_path.read_text()) == {}
+
+
+def test_first_seen_history_recovers_without_restarting_ages(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = root / status.SEEN_FILE
+    first = status.build_report(POLICY, path, root=root, run=fake_run, now=NOW)
+    assert first["apt"]["pending_security_max_age_hours"] == 0
+    assert "Initialized first-seen history" in capsys.readouterr().err
+    saved = path.read_bytes()
+    path.write_bytes(b'{"truncated"')
+
+    failed = status.build_report(POLICY, path, root=root, run=fake_run, now=NOW + 2 * 86400)
+    assert failed["apt"] is None
+    assert len(failed["errors"]) == 1
+    assert failed["errors"][0].startswith("apt:")
+    assert failed["os"]["cycle"] == "12"
+    assert failed["uu"]["enabled"]
+    assert failed["reboot"]["required"]
+    assert path.read_bytes() == b'{"truncated"'
+
+    path.write_bytes(saved)
+    recovered = status.build_report(POLICY, path, root=root, run=fake_run, now=NOW + 3 * 86400)
+    assert recovered["errors"] == []
+    assert recovered["apt"]["pending_security_max_age_hours"] == 72
+    assert recovered["apt"]["pending_third_party_max_age_hours"] == 72
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "[]",
+        '{"pkg 1": null}',
+        '{"pkg 1": true}',
+        '{"pkg 1": "42"}',
+        '{"pkg 1": NaN}',
+        '{"pkg 1": 1e999}',
+        '{"pkg 1": -1}',
+        json.dumps({"pkg 1": NOW + 1}),
+        '{"bad-key": 1}',
+    ],
+)
+def test_invalid_history_is_preserved(root: Path, value: str) -> None:
+    path = root / status.SEEN_FILE
+    path.write_text(value)
+    report = status.build_report(POLICY, path, root=root, run=fake_run, now=NOW)
+    assert report["apt"] is None
+    assert report["errors"][0].startswith("apt:")
+    assert path.read_text() == value
+
+
+def test_unreadable_history_is_preserved(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = root / status.SEEN_FILE
+    path.write_bytes(b"{}")
+    read_text = Path.read_text
+
+    def denied(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self == path:
+            raise PermissionError("history read denied")
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", denied)
+    report = status.build_report(POLICY, path, root=root, run=fake_run, now=NOW)
+    assert report["apt"] is None
+    assert report["errors"] == ["apt: PermissionError: history read denied"]
+    assert path.read_bytes() == b"{}"
 
 
 @pytest.mark.parametrize("code", [2, 124, 127])
@@ -591,7 +662,7 @@ def test_a_failing_kernel_query_makes_the_reboot_section_unknown(root: Path, cod
     def broken(argv: list[str]) -> tuple[int, str]:
         return (code, "") if argv[0] == "dpkg-query" else fake_run(argv)
 
-    report, _ = status.build_report(POLICY, {}, root=root, run=broken, now=NOW)
+    report = status.build_report(POLICY, root / status.SEEN_FILE, root=root, run=broken, now=NOW)
 
     assert report["reboot"] is None
     assert report["errors"] == [f"reboot: RuntimeError: dpkg-query exited {code}"]
@@ -604,27 +675,33 @@ def test_no_dpkg_kernels_is_no_signal_and_says_so(root: Path, monkeypatch: pytes
     def none(argv: list[str]) -> tuple[int, str]:
         return (1, "") if argv[0] == "dpkg-query" else fake_run(argv)
 
-    report, _ = status.build_report(POLICY, {}, root=root, run=none, now=NOW)
+    report = status.build_report(POLICY, root / status.SEEN_FILE, root=root, run=none, now=NOW)
 
     assert report["reboot"]["required"] is False
     assert report["reboot"]["kernel_check"] == "no-dpkg-kernels"
 
 
 def test_uu_before_the_first_run_has_no_result(root: Path) -> None:
-    report, _ = status.build_report(POLICY, {}, root=root, run=fake_run, now=NOW)
+    report = status.build_report(POLICY, root / status.SEEN_FILE, root=root, run=fake_run, now=NOW)
 
     assert (report["uu"]["last_result"], report["uu"]["last_run_epoch"]) == (None, None)
     log = root / "var/log/unattended-upgrades/unattended-upgrades.log"
     touch(log, NOW, "2026-10-21 06:12:01,200 INFO Starting unattended upgrades script\n")
-    assert status.build_report(POLICY, {}, root=root, run=fake_run, now=NOW)[0]["uu"]["last_result"] == "ok"
+    assert (
+        status.build_report(POLICY, root / status.SEEN_FILE, root=root, run=fake_run, now=NOW)["uu"]["last_result"]
+        == "ok"
+    )
     touch(log, NOW, log.read_text() + "2026-10-21 06:12:09,100 ERROR Installing the upgrades failed!\n")
-    assert status.build_report(POLICY, {}, root=root, run=fake_run, now=NOW)[0]["uu"]["last_result"] == "error"
+    assert (
+        status.build_report(POLICY, root / status.SEEN_FILE, root=root, run=fake_run, now=NOW)["uu"]["last_result"]
+        == "error"
+    )
 
 
 def test_uu_without_the_package_is_disabled(root: Path) -> None:
     (root / "usr/bin/unattended-upgrade").unlink()
 
-    report, _ = status.build_report(POLICY, {}, root=root, run=fake_run, now=NOW)
+    report = status.build_report(POLICY, root / status.SEEN_FILE, root=root, run=fake_run, now=NOW)
 
     assert report["uu"]["enabled"] is False
 

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- OS lifecycle preserves unreadable APT first-seen history and reports update ages
+  as unknown until collection can use the history again.
+
 - Drive fan control refuses to start or stop on an unreadable or malformed ownership
   record. It preserves the file and reports unknown BMC control for supervised recovery.
 
