@@ -346,6 +346,10 @@ systemctl() {
             [ "$unit" != "${STOP_FAILS:-}" ] || return 1
             [ "$unit" = "${STAYS_ACTIVE:-}" ] || echo inactive >"$state" ;;
         start)
+            if [ -n "${INTERRUPT_START:-}" ] && [ ! -e "$LOG.interrupted" ]; then
+                touch "$LOG.interrupted"
+                exit 23
+            fi
             [ "$unit" != "${START_FAILS:-}" ] && [ -f "$state" ] || return 1
             echo active >"$state" ;;
         daemon-reload) ;;
@@ -577,6 +581,20 @@ def test_backup_preserves_mixed_service_states(tmp_path: Path, failure: str) -> 
         assert web in done.stderr
     assert (tmp_path / f"calls.log.{streaming}").read_text() == "inactive"
     assert not (tmp_path / f"calls.log.{nginx}").exists()
+
+
+@needs_tools
+def test_backup_script_recovers_after_interrupted_resume(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    cfg = MastodonBackupConfig(root=str(p["backups"]), fetch_local=False, retain=0, **site(p))
+    script, stdin = body(backup(cfg))
+    # Exit the script mid-resume, entering its EXIT trap as a disconnect would.
+    done = run_script(
+        script, FILES / "backup.sh", tmp_path, stubs=BACKUP_STUBS, stdin=stdin, **env(p, tmp_path, INTERRUPT_START="1")
+    )
+    assert done.returncode == 23
+    assert all((tmp_path / f"calls.log.{unit}").read_text().strip() == "active" for unit in SERVICES)
+    assert not (p["backups"] / f"manual-{STAMP}.tar.gz").exists()
 
 
 @needs_tools

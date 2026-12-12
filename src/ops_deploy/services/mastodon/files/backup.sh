@@ -12,7 +12,6 @@ active_state() {
 }
 resume_services() {
     local service state rc=0
-    resume_needed=0
     systemctl daemon-reload || rc=1
     for service in "${active_services[@]}"; do
         if ! systemctl start "$service" || ! state=$(active_state "$service") || [ "$state" != active ]; then
@@ -20,6 +19,7 @@ resume_services() {
             rc=1
         fi
     done
+    resume_needed=0
     return "$rc"
 }
 on_exit() {

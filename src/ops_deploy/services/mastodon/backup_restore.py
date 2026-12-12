@@ -19,6 +19,8 @@ the roles; it is never on a command line.
 
 Deliberate differences from the roles:
 
+- With service stops enabled, backup verifies writer inactivity before the dump,
+  resumes only previously active units and checks each start before archiving.
 - ``archive`` is ``latest`` or a ``.tar.gz`` name directly below the restore
   root, never an absolute path (ops-control's restore prelude uploads
   archives there). A symlinked archive is refused.

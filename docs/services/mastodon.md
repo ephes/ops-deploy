@@ -193,7 +193,7 @@ local media with `rsync -a --delete --exclude=/cache/***`, the env file (a
 missing one fails the backup), the unit files, the Traefik route and the
 nginx config that exist (`0600`). After a stop attempt it reloads systemd and
 starts only the previously active units, including on capture failure. If a
-unit fails to resume, the script names it, attempts the remaining starts and
+start fails or the unit is not active immediately afterwards, the script names it, attempts the remaining starts and
 fails the backup. After successful capture and recovery it writes the role's `manifest.yml`, packs
 `<dir>.tar.gz` (`0600`), fetches it into `~/backups/mastodon` (`0700`, the copy
 `0600`) and then keeps the newest `retain` (`7`) archives and payload
@@ -282,7 +282,8 @@ by a "Show the restore report" step, so `just restore-check` (a dry run) shows
 it at the default verbosity; pyinfra itself prints a command's output only at
 `-vvv` or when the command fails.
 
-Deliberate differences: archive names only (no absolute paths), a symlinked
+The backup verifies writer state and resumes only previously active units.
+Restore differences include archive names only (no absolute paths), a symlinked
 archive is refused, `dry_run` is an addition (it also reports an empty
 `media/`), the role parses the excludes line as any JSON while the script
 accepts only plain double-quoted strings, the route lock as above (a lock

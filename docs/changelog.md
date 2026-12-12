@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Mastodon backups verify all configured writers are stopped before copying data,
-  restore only previously active units and report any unit that fails to restart.
+  restore only previously active units and report a failed start or a unit that is not active immediately afterwards.
 
 - Mastodon restore stops before service downtime when it cannot confirm whether
   the target database exists. It reads the entire safety dump before dropping
