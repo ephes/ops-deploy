@@ -434,7 +434,7 @@ def test_weekly_kernel_query_failure_and_recovery(tmp_path: Path, monkeypatch: p
     for observation, flag, expected in [
         (subprocess.TimeoutExpired("dpkg-query", 60), False, "error"),
         (subprocess.TimeoutExpired("dpkg-query", 60), True, "error"),
-        (subprocess.CompletedProcess(["dpkg-query"], 2), False, "error"),
+        (subprocess.CompletedProcess(["dpkg-query"], 2, stderr="X" * 2000 + "invalid database"), False, "error"),
         (subprocess.CompletedProcess(["dpkg-query"], 1), False, "no-dpkg-kernels"),
         (
             subprocess.CompletedProcess(["dpkg-query"], 0, "linux-image-6.1.0-10-amd64 install ok installed"),
@@ -454,7 +454,11 @@ def test_weekly_kernel_query_failure_and_recovery(tmp_path: Path, monkeypatch: p
         details = state["reboot_required_details"]
         assert details["kernel_check"] == expected
         if expected == "error":
-            assert "dpkg-query" in details["kernel_check_error"]
+            error = details["kernel_check_error"]
+            assert "dpkg-query" in error
+            if isinstance(observation, subprocess.CompletedProcess):
+                assert error.endswith("invalid database")
+                assert "X" * 1000 not in error
         else:
             assert "kernel_check_error" not in details
         assert state["reboot_required"] is details["required"] is state["auto_reboot_attempted"] is flag

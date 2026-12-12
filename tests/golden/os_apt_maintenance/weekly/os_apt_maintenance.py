@@ -99,7 +99,10 @@ def reboot_required_details() -> dict[str, Any]:
         installed = _installed_kernel_versions()
         running_release = os.uname().release
     except (OSError, subprocess.SubprocessError) as exc:
-        details.update(kernel_check="error", kernel_check_error=str(exc))
+        message = str(exc)
+        if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
+            message += f": {exc.stderr.strip()[-1000:]}"
+        details.update(kernel_check="error", kernel_check_error=message)
         return details
     match = _KERNEL.search(running_release)
     if not installed:

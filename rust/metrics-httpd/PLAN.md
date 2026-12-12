@@ -358,6 +358,8 @@ l.17–18; flags `--freshness-max-age`, `--state-max-age` in Rust):
   `persisted.get("running_kernel") == running_release` (only an equal
   string matches); then the keys `running_kernel`,
   `running_kernel_version`, `newest_installed_kernel` are copied when present;
+  the weekly observation fields `kernel_check` and `kernel_check_error` are
+  passed through whenever present, independently of the stale-kernel signal;
   `required = bool(reasons)`, `reasons` list. The flag and `uname` are read
   per request.
 - `state_file_fresh = age_seconds <= STATE_MAX`, `last_success_fresh =
@@ -369,7 +371,7 @@ l.17–18; flags `--freshness-max-age`, `--state-max-age` in Rust):
   = details["required"]`; `data["reboot_required_details"] = details`;
   `data["summary"] = {last_run_ok, currently_running, last_success_fresh,
   last_success_age_seconds, freshness_max_age_seconds, reboot_required,
-  overall_ok = last_run_ok and last_success_fresh and state_file_fresh}`.
+  overall_ok = last_run_ok and last_success_fresh and state_file_fresh and kernel_check != "error"}`.
 - Existing tests that pin this: `tests/test_monitoring_pipeline_repair.py`
   `EndpointRebootStateTests` (6 tests). S2c ported them to
   `modes::apt_state::tests` and replays the script's `reboot_state()` and

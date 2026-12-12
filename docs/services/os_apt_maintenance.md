@@ -89,6 +89,11 @@ diagnostic in `kernel_check_error`. Both endpoints report
 The error alone does not request a reboot. The endpoints continue to serve
 older state files without these fields using their previous health criteria.
 
+On hosts serving the Rust endpoint, update the ops-control pin to a metrics-httpd
+artifact containing this change before enabling the Nyxmon check. Version 0.1.2
+drops the diagnostic and can report a failed measurement as healthy. Apply the
+updated runner and endpoint on one maintenance host first.
+
 On a host pinned to an older boot entry, `stale_kernel` persists while that
 kernel runs. Follow the host's supervised kernel trial procedure. Automatic
 reboot requires both a successful maintenance run and explicit opt-in. The
