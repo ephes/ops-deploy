@@ -412,7 +412,10 @@ stage B is the first routine deploy with the converted code.
   and mode. It fails if the
   dry run itemizes a change or a predicate reports pending work, so drift that
   would make stage B sync dependencies, migrate, update users or restart is
-  found here, without acting on it.
+  found here, without acting on it. One exception: stage A does not ask
+  `uv sync --check` (it may write `.venv/.lock`), so a venv on the right
+  Python with missing packages shows only as a failed migration probe, or in
+  stage B, which syncs it.
 
   Stage A writes nothing as root in the service's directories and queues no
   mutating operation. The converted deploy's planning probes open the

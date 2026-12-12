@@ -40,7 +40,7 @@ from ops_deploy.helpers import (
     systemd_unit,
     traefik_route,
 )
-from ops_deploy.helpers.probes import last_line, migrations_state, probe, when_present
+from ops_deploy.helpers.probes import last_line, migrations_state, probe, verify_probe, when_present
 from ops_deploy.helpers.python import sync_check
 from ops_deploy.helpers.python_runtime import (
     PYTHON_PIN_PATTERN,
@@ -530,8 +530,8 @@ def _migrations_probe(cfg: ChesslabConfig) -> str:
     return when_present([cfg.venv_bin / "python", cfg.db_path], migrations_state(plan), otherwise="pending")
 
 
-def _venv_complete(cfg: ChesslabConfig) -> bool:
-    """Whether the venv matches the lock as deployed (the question :func:`uv_sync_as_user` asks behind its gate)."""
+def _venv_incomplete(cfg: ChesslabConfig) -> bool:
+    """Whether an existing venv does not match its lock (what :func:`uv_sync_as_user` asks behind its gate)."""
 
     command = uv_sync_command(
         cfg.site_path,
@@ -541,19 +541,23 @@ def _venv_complete(cfg: ChesslabConfig) -> bool:
         python=cfg.python_version,
         args=UV_SYNC_ARGS,
     )
-    check = when_present([cfg.venv_bin / "python"], sync_check(command), otherwise="pending")
-    return probe(check, name="chesslab dependencies") == "current"
+    check = when_present([cfg.venv_bin / "python"], sync_check(command), otherwise="current")
+    return probe(check, name="chesslab dependencies") in ("pending", None)
 
 
 def _migrate(cfg: ChesslabConfig, secrets: SecretValues, when_changed: list[OperationMeta]) -> OperationMeta:
     """Run migrations after a code or dependency change, or while any are unapplied
     (also after a failed run whose sync already happened)."""
 
-    # A venv an earlier sync left incomplete cannot import Django: its failed
-    # probe would stop the run before the sync that repairs it.
-    state = "pending"
-    if _venv_complete(cfg):
-        state = _probe_as_service(cfg, _migrations_probe(cfg), name="chesslab migrations", no_account="pending")
+    check, name = _migrations_probe(cfg), "chesslab migrations"
+    if _venv_incomplete(cfg):
+        # It may lack Django: a failed probe here would stop the run before the
+        # sync that repairs it. Asked after that sync, it still stops the run
+        # before the migration.
+        state = "pending"
+        verify_probe(check, name=name)
+    else:
+        state = _probe_as_service(cfg, check, name=name, no_account="pending")
     argv = [str(cfg.venv_bin / "python"), "-m", "django", "migrate", "--noinput"]
     return secret_stdin(
         name="Run chesslab migrations",

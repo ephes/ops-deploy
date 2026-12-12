@@ -573,6 +573,8 @@ def test_verify_only_queues_nothing_that_changes_a_converged_host(cfg: ChesslabC
         "Deploy chesslab | Show the identity of chesslab",
         "Deploy chesslab | Check chesslab database",
     ]
+    # ``uv sync --check`` may write .venv/.lock: not even asked while planning.
+    assert not any("uv sync" in c for c in run.fact_commands + run.executed_commands)
     assert run.uploads == []
     assert run.stdin == []
     assert run.function_calls == []
@@ -772,5 +774,7 @@ def test_a_failed_interpreter_upgrade_is_synced_by_the_next_run(cfg: ChesslabCon
 
     commands = run.executed_commands
     migrate = next(i for i, c in enumerate(commands) if "django migrate --noinput" in c)
-    assert commands.index(UV_SYNC) < migrate
+    # The strict probe is asked between them: a database it cannot read still stops the run.
+    again = next(i for i, c in enumerate(commands) if "probe still fails: chesslab migrations" in c)
+    assert commands.index(UV_SYNC) < again < migrate
     assert any(op.endswith("Restart chesslab.service") for op in run.mutating_changed_ops)

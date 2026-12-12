@@ -79,8 +79,9 @@ Defaults follow the role's `defaults/main.yml`.
    Python than `python_version` (uv then replaces it; `verify_only` reports
    that case and a release missing from the user's uv store as pending), or
    `uv sync --check` finds packages missing (a sync that failed in an earlier
-   run). In that last case the migrations run without asking `migrate --check`
-   first, which needs Django from the venv.
+   run). In that last case `migrate --check`, which needs Django from the venv,
+   is asked after the sync instead of while planning; if it fails, the run
+   stops before the migration.
    Before any operation, a `uv.lock` in the source that locks certifi or pip
    below the [security floors](../concepts/helpers.md#certifipip-security-floors-ops_deployhelperspython_security)
    fails the deploy; after this step `verify_trust` checks the venv read-only
