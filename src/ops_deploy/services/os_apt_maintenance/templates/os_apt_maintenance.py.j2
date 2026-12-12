@@ -58,18 +58,18 @@ def _installed_kernel_versions() -> list[str]:
     sets silently yields no kernels at all, which is exactly the "confident no
     signal" this function exists to prevent.
     """
-    try:
-        completed = subprocess.run(
-            ["dpkg-query", "-W", "-f", "${Package} ${Status}\n", "linux-image-*"],
-            text=True,
-            capture_output=True,
-            timeout=60,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+    completed = subprocess.run(
+        ["dpkg-query", "-W", "-f", "${Package} ${Status}\n", "linux-image-*"],
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    if completed.returncode == 1:  # no matching package
         return []
-    if completed.returncode != 0:
-        return []
+    completed.check_returncode()
     return _parse_installed_kernel_versions(completed.stdout or "")
 
 
@@ -90,57 +90,34 @@ def _version_key(version: str) -> tuple:
     return tuple(int(part) for part in re.findall(r"\d+", version))
 
 
-def stale_kernel() -> dict[str, Any] | None:
-    """Report a kernel newer than the running one being installed.
-
-    The /var/run/reboot-required flag is created by Ubuntu's
-    update-notifier-common. Debian never creates it, and Ubuntu hosts without
-    that package do not either - so relying on it alone reports a confident
-    "no reboot needed" on hosts that are running a kernel several releases
-    behind the installed one. That is a false negative indistinguishable from
-    healthy, which is worse than no check at all.
-
-    Comparing the running kernel with the newest installed one needs no extra
-    package and behaves the same on Debian and Ubuntu.
-    """
-    try:
-        running_release = os.uname().release
-    except Exception:
-        return None
-    match = _KERNEL.search(running_release)
-    if not match:
-        return None
-    running = match.group(1)
-    installed = _installed_kernel_versions()
-    if not installed:
-        return None
-    newest = installed[-1]
-    if _version_key(newest) <= _version_key(running):
-        return None
-    return {
-        "running_kernel": running_release,
-        "running_kernel_version": running,
-        "newest_installed_kernel": newest,
-    }
-
-
 def reboot_required_details() -> dict[str, Any]:
-    """Reboot state with the reason, from all available signals."""
+    """Record the live marker independently of the kernel comparison."""
     flag = REBOOT_REQUIRED_FLAG.exists()
-    kernel = stale_kernel()
-    reasons = []
-    if flag:
-        reasons.append("reboot_required_flag")
-    if kernel is not None:
-        reasons.append("stale_kernel")
-    details: dict[str, Any] = {
-        "required": bool(flag or kernel),
-        "reasons": reasons,
-        "flag_present": flag,
-    }
-    if kernel is not None:
-        details.update(kernel)
+    reasons = ["reboot_required_flag"] if flag else []
+    details: dict[str, Any] = {"flag_present": flag, "reasons": reasons, "required": flag}
+    try:
+        installed = _installed_kernel_versions()
+        running_release = os.uname().release
+    except (OSError, subprocess.SubprocessError) as exc:
+        details.update(kernel_check="error", kernel_check_error=str(exc))
+        return details
+    match = _KERNEL.search(running_release)
+    if not installed:
+        details["kernel_check"] = "no-dpkg-kernels"
+    elif not match:
+        details.update(kernel_check="error", kernel_check_error=f"unrecognized kernel release: {running_release}")
+    else:
+        running = match.group(1)
+        newest = installed[-1]
+        details["kernel_check"] = "compared"
+        if _version_key(newest) > _version_key(running):
+            reasons.append("stale_kernel")
+            details.update(
+                required=True, running_kernel=running_release,
+                running_kernel_version=running, newest_installed_kernel=newest,
+            )
     return details
+
 
 APT_UPDATE_ARGS = ["-o", "APT::Update::Error-Mode=any", "update"]
 

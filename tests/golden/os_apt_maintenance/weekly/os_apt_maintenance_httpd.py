@@ -137,6 +137,10 @@ def reboot_state(state: dict, *, flag_present: bool, running_release: str) -> di
     if flag_present:
         reasons.append("reboot_required_flag")
     persisted = state.get("reboot_required_details")
+    if isinstance(persisted, dict):
+        for key in ("kernel_check", "kernel_check_error"):
+            if key in persisted:
+                details[key] = persisted[key]
     if (
         isinstance(persisted, dict)
         and "stale_kernel" in (persisted.get("reasons") or [])
@@ -227,7 +231,7 @@ class AptMaintenanceHandler(BoundedRequestMixin, http.server.BaseHTTPRequestHand
             "last_success_age_seconds": last_success_age_seconds,
             "freshness_max_age_seconds": FRESHNESS_MAX_AGE_SECONDS,
             "reboot_required": reboot_required,
-            "overall_ok": last_run_ok and last_success_fresh and state_file_fresh,
+            "overall_ok": last_run_ok and last_success_fresh and state_file_fresh and reboot_details.get("kernel_check") != "error",
         }
 
         payload = json.dumps(data, sort_keys=True).encode()

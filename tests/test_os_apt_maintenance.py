@@ -312,6 +312,7 @@ def test_the_payload_is_the_playbooks() -> None:
         "$.summary.last_run_ok",
         "$.summary.last_success_fresh",
         "$.meta.state_file_fresh",
+        "$.summary.overall_ok",
         "$.reboot_required",
     ]
 
@@ -407,6 +408,7 @@ def test_weekly_reboot_status(
         assert runner["main"]() == 0
         state = json.loads((tmp_path / "state.json").read_text())
         details = state["reboot_required_details"]
+        assert details["kernel_check"] == "compared"
         assert details["reasons"] == reasons
         assert details["flag_present"] is flag
         assert state["reboot_required"] is details["required"] is state["summary"]["reboot_required"] is bool(reasons)
@@ -416,6 +418,48 @@ def test_weekly_reboot_status(
         assert state["auto_reboot_attempted"] is False
         # One observation for the running snapshot, one after the APT steps.
         assert query.call_count == 2
+
+
+def test_weekly_kernel_query_failure_and_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = module.render_role("os_apt_maintenance.py.j2", config(state_dir=tmp_path, auto_reboot=True), BIND)
+    runner: dict[str, Any] = {"__name__": "weekly_runner"}
+    exec(compile(script, "os_apt_maintenance.py", "exec"), runner)
+    marker = tmp_path / "reboot-required"
+    query = Mock()
+    command = Mock(return_value={"status": "success", "exit_code": 0})
+    runner.update(REBOOT_REQUIRED_FLAG=marker, LOCK_FILE=tmp_path / "lock", run_command=command)
+    monkeypatch.setattr(subprocess, "run", query)
+    monkeypatch.setattr(os, "uname", lambda: SimpleNamespace(release="6.1.0-10-amd64"))
+
+    for observation, flag, expected in [
+        (subprocess.TimeoutExpired("dpkg-query", 60), False, "error"),
+        (subprocess.TimeoutExpired("dpkg-query", 60), True, "error"),
+        (subprocess.CompletedProcess(["dpkg-query"], 2), False, "error"),
+        (subprocess.CompletedProcess(["dpkg-query"], 1), False, "no-dpkg-kernels"),
+        (
+            subprocess.CompletedProcess(["dpkg-query"], 0, "linux-image-6.1.0-10-amd64 install ok installed"),
+            False,
+            "compared",
+        ),
+    ]:
+        query.side_effect = observation if isinstance(observation, Exception) else None
+        query.return_value = observation
+        if flag:
+            marker.touch()
+        else:
+            marker.unlink(missing_ok=True)
+        command.reset_mock()
+        assert runner["run_maintenance"]() == 0
+        state = json.loads((tmp_path / "state.json").read_bytes())
+        details = state["reboot_required_details"]
+        assert details["kernel_check"] == expected
+        if expected == "error":
+            assert "dpkg-query" in details["kernel_check_error"]
+        else:
+            assert "kernel_check_error" not in details
+        assert state["reboot_required"] is details["required"] is state["auto_reboot_attempted"] is flag
+        assert details["reasons"] == (["reboot_required_flag"] if flag else [])
+        assert any(call.args[0] == [runner["SYSTEMCTL"], "reboot"] for call in command.call_args_list) is flag
 
 
 def test_partial_index_download_and_retry(tmp_path: Path) -> None:

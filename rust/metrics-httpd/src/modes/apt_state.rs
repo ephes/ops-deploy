@@ -24,7 +24,7 @@
 //! data["reboot_required_details"] = reboot_details
 //! data["summary"] = {last_run_ok, currently_running, last_success_fresh, last_success_age_seconds,
 //!                    freshness_max_age_seconds, reboot_required,
-//!                    overall_ok: last_run_ok and last_success_fresh and state_file_fresh}
+//!                    overall_ok: last_run_ok and last_success_fresh and state_file_fresh and kernel_check != "error"}
 //! ```
 //!
 //! Where Python raises inside the handler and drops the connection, Rust
@@ -212,6 +212,11 @@ pub fn reboot_state(
         reasons.push(Value::String("reboot_required_flag".to_owned()));
     }
     if let Some(Value::Object(persisted)) = state.get("reboot_required_details") {
+        for key in ["kernel_check", "kernel_check_error"] {
+            if let Some(value) = persisted.get(key) {
+                details.insert(key.to_owned(), value.clone());
+            }
+        }
         // `"stale_kernel" in (persisted.get("reasons") or [])`, evaluated
         // before the kernel comparison (Python's `and` order), so a reasons
         // value `in` cannot search raises even for another kernel.
@@ -276,6 +281,7 @@ pub fn payload(
         .get("required")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let kernel_check_failed = equals_str(details.get("kernel_check"), "error");
     let state_file_fresh = age_seconds <= limits.state_max_age;
     let last_success_fresh =
         last_success_age_seconds.is_some_and(|age| age <= i128::from(limits.freshness_max_age));
@@ -318,7 +324,7 @@ pub fn payload(
     summary.insert("reboot_required".to_owned(), Value::Bool(reboot_required));
     summary.insert(
         "overall_ok".to_owned(),
-        Value::Bool(last_run_ok && last_success_fresh && state_file_fresh),
+        Value::Bool(last_run_ok && last_success_fresh && state_file_fresh && !kernel_check_failed),
     );
     data.insert("summary".to_owned(), Value::Object(summary));
     Ok(data)

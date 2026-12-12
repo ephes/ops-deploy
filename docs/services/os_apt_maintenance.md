@@ -80,6 +80,15 @@ Either reason sets both `reboot_required` and `summary.reboot_required`.
 If a package update replaces the kernel image under the same release name,
 the release comparison cannot detect that update.
 
+The weekly observation is recorded in `reboot_required_details.kernel_check`.
+`compared` means the versions were compared. `no-dpkg-kernels` means the
+query matched no packages (exit 1) or returned no installed, versioned image.
+A failed query, timeout or unreadable running version records `error` and a
+diagnostic in `kernel_check_error`. Both endpoints report
+`summary.overall_ok=false` and Nyxmon warns until a new measurement succeeds.
+The error alone does not request a reboot. The endpoints continue to serve
+older state files without these fields using their previous health criteria.
+
 On a host pinned to an older boot entry, `stale_kernel` persists while that
 kernel runs. Follow the host's supervised kernel trial procedure. Automatic
 reboot requires both a successful maintenance run and explicit opt-in. The

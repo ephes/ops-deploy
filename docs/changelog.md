@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- APT maintenance now reports failed kernel checks through the Python and Rust
+  endpoints and Nyxmon. The reboot marker still works during a query failure.
+
 - The backup collector keeps publishing snapshots and USB rotation ages when a
   USB replication result is corrupt. The report identifies the invalid field.
 

@@ -461,6 +461,7 @@ def nyxmon_checks(cfg: OsAptNyxmonConfig, secret: str) -> list[dict[str, Any]]:
                     {"path": "$.summary.last_run_ok", "op": "==", "value": True, "severity": "critical"},
                     {"path": "$.summary.last_success_fresh", "op": "==", "value": True, "severity": "critical"},
                     {"path": "$.meta.state_file_fresh", "op": "==", "value": True, "severity": "warning"},
+                    {"path": "$.summary.overall_ok", "op": "==", "value": True, "severity": "warning"},
                     {"path": "$.reboot_required", "op": "==", "value": False, "severity": "warning"},
                 ],
             },

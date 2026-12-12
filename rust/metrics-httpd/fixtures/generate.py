@@ -1653,6 +1653,21 @@ def apt_http_cases() -> list[dict[str, Any]]:
     s = APT_SERVED
     cases: list[tuple[Any, ...]] = [
         ("success-fresh", apt_state_document(), -60, False, APT_RELEASE),
+        *[
+            (
+                case_id,
+                apt_state_document(reboot_required_details=details),
+                -60,
+                flag,
+                APT_RELEASE,
+            )
+            for case_id, details, flag in [
+                ("kernel-timeout", {"kernel_check": "error", "kernel_check_error": "dpkg-query timed out"}, False),
+                ("kernel-timeout-with-marker", {"kernel_check": "error", "kernel_check_error": "dpkg-query timed out"}, True),
+                ("kernel-no-packages", {"kernel_check": "no-dpkg-kernels"}, False),
+                ("kernel-compared-after-retry", {"kernel_check": "compared"}, False),
+            ]
+        ],
         (
             "success-file-without-details",
             {"last_status": "success", "last_success_epoch": s - 10},
