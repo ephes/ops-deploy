@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import base64
+import json
+import shlex
 from typing import Any
 
 import pytest
+from pyinfra.api import Config
 
 from ops_deploy.services.ollama import OllamaRemoveConfig, remove_ollama
 from ops_deploy.testing import run_deploy_fake
@@ -44,10 +48,12 @@ def host(
     *paths: str,
     os_name: str = "Darwin",
     account: bool = True,
+    job: str = "absent",
     formulae: str = "listed\nffmpeg\nollama",
     brews: tuple[str, ...] = ("/opt/homebrew/bin/brew",),
 ) -> dict[str, Any]:
     responses: dict[str, Any] = {
+        " launchd-status ": [job],
         "uname -s": [os_name],
         "id -un": ["root"],
         "/usr/bin/dscl . -read": ["present" if account else "absent"],
@@ -94,10 +100,13 @@ def test_unsafe_targets_are_refused(values: dict[str, Any]) -> None:
 
 
 def test_the_recipes_full_wipe_follows_the_role_order() -> None:
-    run = run_deploy_fake(remove_ollama, confirmed(), responses=host(PLIST, "/opt/llm/models", "/var/log/ollama"))
+    run = run_deploy_fake(
+        remove_ollama, confirmed(), responses=host(PLIST, "/opt/llm/models", "/var/log/ollama", job="loaded")
+    )
     assert run.succeeded, run.error
-    assert run.executed_commands == [
-        f"/bin/launchctl bootout system {PLIST} || true",
+    unload, *cleanup = run.executed_commands
+    assert_unload(unload, "com.ollama.ollama")
+    assert cleanup == [
         f"rm -rf {PLIST}",
         "rm -rf /opt/llm/models",
         "rm -rf /var/log/ollama",
@@ -107,10 +116,35 @@ def test_the_recipes_full_wipe_follows_the_role_order() -> None:
     ]
 
 
-def test_role_defaults_only_unload_and_delete_the_plist() -> None:
-    run = run_deploy_fake(remove_ollama, OllamaRemoveConfig(confirm=True), responses=host(PLIST))
+def assert_unload(command: str, label: str) -> None:
+    action, config = shlex.split(command)[-2:]
+    assert action == "unload"
+    assert json.loads(base64.b64decode(config)) == {"launchd_label": label}
+
+
+@pytest.mark.parametrize("with_plist", [True, False])
+def test_role_defaults_unload_by_label_even_without_plist(with_plist: bool) -> None:
+    cfg = OllamaRemoveConfig(confirm=True, launchd_label="org.example.custom", launchd_plist_path=PLIST)
+    run = run_deploy_fake(remove_ollama, cfg, responses=host(*([PLIST] if with_plist else []), job="loaded"))
     assert run.succeeded, run.error
-    assert run.executed_commands == [f"/bin/launchctl bootout system {PLIST} || true", f"rm -rf {PLIST}"]
+    unload, *cleanup = run.executed_commands
+    assert_unload(unload, cfg.launchd_label)
+    assert cleanup == ([f"rm -rf {PLIST}"] if with_plist else [])
+
+
+@pytest.mark.parametrize("ignore_errors", [False, True])
+@pytest.mark.parametrize("during_unload", [False, True])
+def test_unconfirmed_stop_blocks_every_removal(during_unload: bool, ignore_errors: bool) -> None:
+    responses = host(PLIST, "/opt/llm/models", "/var/log/ollama", job="loaded")
+    responses[" unload " if during_unload else " launchd-status "] = {"success": False, "stderr": "unknown job state"}
+    config = Config(IGNORE_ERRORS=ignore_errors)
+    run = run_deploy_fake(remove_ollama, confirmed(), responses=responses, pyinfra_config=config)
+    assert not run.succeeded
+    if during_unload:
+        (unload,) = run.executed_commands
+        assert_unload(unload, "com.ollama.ollama")
+    else:
+        assert run.executed_commands == []
 
 
 def test_a_removed_host_changes_nothing() -> None:

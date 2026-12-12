@@ -10,6 +10,7 @@ import os
 import plistlib
 import shlex
 from pathlib import Path
+from subprocess import CompletedProcess
 from types import ModuleType
 from typing import Any
 from unittest.mock import patch
@@ -161,6 +162,86 @@ def test_unload_waits_for_exact_job_to_leave() -> None:
         module.unload({"launchd_label": "org.example.owned-detector"})
     run.assert_called_once_with(["/bin/launchctl", "bootout", "system/org.example.owned-detector"], check=False)
     sleep.assert_called_once_with(0.1)
+
+
+@pytest.mark.parametrize("with_plist", [False, True])
+def test_disable_confirms_label_before_cleanup_and_can_repeat(tmp_path: Path, with_plist: bool) -> None:
+    module = host_script()
+    label = "org.example.detector"
+    plist, key = tmp_path / "custom.plist", tmp_path / "key"
+    cfg = {"enabled": False, "launchd_label": label, "launchd_plist_path": plist, "api_key_path": key}
+    if with_plist:
+        plist.touch()
+    key.touch()
+    states = iter([0, 0, 113, 113, 113])
+
+    def launchctl(argv: list[str], *, check: bool) -> CompletedProcess[str]:
+        assert not check
+        assert argv == ["/bin/launchctl", argv[1], "system/" + label]
+        if argv[1] == "bootout":
+            return CompletedProcess(argv, 36, "", "in progress")
+        assert argv[1] == "print"
+        rc = next(states)
+        if rc == 0:
+            assert key.exists()
+            assert plist.exists() == with_plist
+        return CompletedProcess(argv, rc, "", f'Bad request.\nCould not find service "{label}" in domain for system')
+
+    with patch.object(module, "run", side_effect=launchctl) as run, patch.object(module.time, "sleep") as sleep:
+        module.apply(cfg, {})
+        assert not key.exists()
+        assert not plist.exists()
+        module.apply(cfg, {})
+        assert module.current(cfg)
+    assert [call.args[0][1] for call in run.call_args_list] == ["print", "bootout", "print", "print", "print", "print"]
+    sleep.assert_called_once_with(0.1)
+
+
+@pytest.mark.parametrize("during_poll", [False, True])
+@pytest.mark.parametrize(
+    ("code", "diagnostic"),
+    [
+        (1, "permission denied"),
+        (113, 'Could not find service "other" in domain for system'),
+        (113, 'Could not find service "org.example.detector" in domain for user gui: 501'),
+    ],
+)
+def test_disable_retains_runtime_files_on_unknown_state(
+    tmp_path: Path, during_poll: bool, code: int, diagnostic: str
+) -> None:
+    module = host_script()
+    plist, key = tmp_path / "detector.plist", tmp_path / "key"
+    cfg = {"enabled": False, "launchd_label": "org.example.detector", "launchd_plist_path": plist, "api_key_path": key}
+    for path in (plist, key):
+        path.write_text("original")
+    failure = CompletedProcess(["launchctl"], code, "", diagnostic)
+    ok = CompletedProcess(["launchctl"], 0, "", "")
+    with (
+        patch.object(module, "run", side_effect=([ok, ok] if during_poll else []) + [failure]),
+        pytest.raises(RuntimeError, match="launchd state"),
+    ):
+        module.apply(cfg, {})
+    assert [path.read_text() for path in (plist, key)] == ["original", "original"]
+    plist.unlink()
+    key.unlink()
+    with patch.object(module, "run", return_value=failure), pytest.raises(RuntimeError, match="launchd state"):
+        module.current(cfg)
+
+
+def test_readiness_survives_an_unanswered_launchd_probe() -> None:
+    module = host_script()
+    cfg = {
+        "enabled": True,
+        "launchd_label": "org.example.detector",
+        "healthcheck_enabled": False,
+        "healthcheck_retries": 2,
+        "healthcheck_delay": 1,
+    }
+    probes = [CompletedProcess([], 5, "", "Input/output error"), CompletedProcess([], 0, "\tstate = running\n", "")]
+    with patch.object(module, "run", side_effect=probes) as run, patch.object(module.time, "sleep") as sleep:
+        module.verify(cfg)
+    assert run.call_count == 2
+    sleep.assert_called_once_with(1)
 
 
 # --- Source mode (docs/services/llama_server.md, "Source build") ------------

@@ -54,7 +54,9 @@ and `/props`, and unauthenticated `/v1/models` returning401. They perform no
 inference. `healthcheck_enabled=False` keeps launchd-state verification only.
 
 `enabled=False` unloads this job and removes only its plist and API-key file;
-model, wrapper and package remain. Fresh package/model installation, authenticated
+model, wrapper and package remain. The helper checks the configured system label even
+when the plist is missing. An unreadable launchd state or an unload timeout stops
+cleanup and preserves the remaining files. Fresh package/model installation, authenticated
 readiness, configuration changes, fault preservation, disable and zero-change
 repeats passed on the owned ARM fixture at `cd4ee3e7920232aabcf142971bec96e044611f55`.
 The fixture issued no inference request; normal server startup may warm the model.

@@ -1,7 +1,9 @@
 """Standalone macOS convergence; Python 3.9+, no imports from the controller.
 
-Status and verify never create helpers, markers, temporary files or model data.
-Only apply may mutate. No operation enumerates or changes model-store contents.
+Status, verify and launchd-status are read-only. Apply converges the installation
+and unload stops its system job. The removal actions (launchd-status and unload)
+use only launchd_label and skip installation preparation. No action enumerates
+or changes model-store contents.
 """
 
 import base64
@@ -24,7 +26,8 @@ from xml.sax.saxutils import escape
 
 
 def run(args, check=True, cwd=None):
-    result = subprocess.run(args, text=True, capture_output=True, cwd=cwd)
+    timeout = 10 if args[:2] in (["/bin/launchctl", "print"], ["/bin/launchctl", "bootout"]) else None
+    result = subprocess.run(args, text=True, capture_output=True, cwd=cwd, timeout=timeout)
     if check and result.returncode:
         raise RuntimeError("Ollama command failed: %s: %s" % (args[0], result.stderr.strip()))
     return result
@@ -214,18 +217,26 @@ def plist_current(cfg):
 
 def launchd(cfg):
     result = run(["/bin/launchctl", "print", "system/" + cfg["launchd_label"]], check=False)
-    return result.returncode == 0, bool(re.search(r"^\s*state = running$", result.stdout, re.MULTILINE))
+    if result.returncode == 0:
+        return True, bool(re.search(r"^\s*state = running$", result.stdout, re.MULTILINE))
+    absent = 'Could not find service "' + cfg["launchd_label"] + '" in domain for system'
+    if result.returncode == 113 and absent in result.stderr.splitlines():
+        return False, False
+    raise RuntimeError("Cannot determine launchd state for system/" + cfg["launchd_label"])
 
 
 def unload(cfg):
-    run(["/bin/launchctl", "bootout", "system/" + cfg["launchd_label"]], check=False)
+    try:
+        run(["/bin/launchctl", "bootout", "system/" + cfg["launchd_label"]], check=False)
+    except subprocess.TimeoutExpired:
+        pass  # a slow stop; the polling below decides
     # bootout may report EINPROGRESS while launchd still owns the old job.
     # Bootstrap only once the old label is actually absent.
     for _ in range(30):
         if not launchd(cfg)[0]:
             return
         time.sleep(1)
-    raise RuntimeError("Ollama launchd job did not unload before bootstrap")
+    raise RuntimeError("Ollama launchd job did not unload")
 
 
 def current(cfg):
@@ -292,7 +303,11 @@ def apply(cfg):
 
 def verify(cfg):
     for _ in range(30):
-        if launchd(cfg) == (True, True):
+        try:
+            state = launchd(cfg)
+        except (RuntimeError, subprocess.TimeoutExpired):
+            state = None  # unknown right now; ask again within the readiness budget
+        if state == (True, True):
             if not cfg.get("health_url"):
                 return
             try:
@@ -307,7 +322,14 @@ def verify(cfg):
 
 def main():
     action = sys.argv[1]
-    cfg = prepare(json.loads(base64.b64decode(sys.argv[2])))
+    cfg = json.loads(base64.b64decode(sys.argv[2]))
+    if action == "launchd-status":
+        print("loaded" if launchd(cfg)[0] else "absent")
+        return
+    if action == "unload":
+        unload(cfg)
+        return
+    cfg = prepare(cfg)
     if action == "status":
         print("current" if current(cfg) else "changed")
     elif action == "apply":

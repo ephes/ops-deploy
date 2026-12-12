@@ -20,11 +20,12 @@ from pydantic import Field, StrictBool, model_validator
 from pyinfra import host
 from pyinfra.api import DeployError, StringCommand, deploy, operation
 from pyinfra.facts.server import Command, Os
-from pyinfra.operations import server
 
 from ops_deploy.base._common import RoleConfig, output
 from ops_deploy.core.config import UnixUser
 from ops_deploy.services._lifecycle.ansible_remove import absent
+
+from .deploy import host_script_command
 
 Path = Annotated[str, Field(pattern=r"^/[A-Za-z0-9._/+-]*$")]
 Label = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]+$")]
@@ -167,6 +168,16 @@ def _brew_absent(cfg: OllamaRemoveConfig, brew: str) -> Generator[StringCommand,
         yield StringCommand(_as_brew_user(cfg, brew, "uninstall", "--force", cfg.brew_package))
 
 
+@operation()
+def _stop_launchdaemon(label: str) -> Generator[StringCommand, None, None]:
+    target = {"launchd_label": label}
+    state = host.get_fact(Command, command=host_script_command(target, "launchd-status"))
+    if state == "loaded":
+        yield StringCommand(host_script_command(target, "unload"))
+    elif state != "absent":
+        raise DeployError(f"Cannot determine launchd state for system/{label}")
+
+
 @deploy("Remove Ollama (macOS)")
 def remove_ollama(cfg: OllamaRemoveConfig) -> None:
     if not cfg.confirm:
@@ -180,13 +191,14 @@ def remove_ollama(cfg: OllamaRemoveConfig) -> None:
         if not cfg.brew_user:
             raise DeployError("brew_user must be set for the Homebrew uninstall (Homebrew refuses to run as root).")
         brew = _brew_bin(cfg)
-    # ``launchctl bootout system <plist>``: failures ignored, never a change;
-    # without the plist it has nothing to read the job from.
-    if _present(cfg.launchd_plist_path):
-        server.shell(
-            name="Stop and unload the Ollama LaunchDaemon",
-            commands=[f"/bin/launchctl bootout system {shlex.quote(cfg.launchd_plist_path)} || true"],
-        )
+    # Everything below deletes files: only a stop that exits 0 lets the removal go
+    # on, whatever the caller's pyinfra config tolerates.
+    _stop_launchdaemon(
+        name="Stop and unload the Ollama LaunchDaemon",
+        label=cfg.launchd_label,
+        _ignore_errors=False,
+        _success_exit_codes=[0],
+    )
     absent(f"Remove {cfg.launchd_plist_path}", cfg.launchd_plist_path)
     if cfg.remove_data:
         absent(f"Remove {cfg.models_dir}", cfg.models_dir)

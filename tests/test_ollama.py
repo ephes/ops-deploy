@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 import importlib.util
+import json
 import os
 import plistlib
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -173,6 +177,54 @@ def test_changed_plist_reloads_only_its_system_label(converged_host: Any) -> Non
     brew.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("code", "diagnostic", "expected"),
+    [
+        (0, "", "loaded"),
+        (113, 'Bad request.\nCould not find service "org.example.custom" in domain for system', "absent"),
+        (113, 'Could not find service "other" in domain for system', None),
+        (113, 'Could not find service "org.example.custom" in domain for user gui: 501', None),
+        (1, "permission denied", None),
+    ],
+)
+def test_remove_host_checks_launchd_before_and_after_bootout(
+    code: int, diagnostic: str, expected: str | None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    module = host_script()
+    label = "org.example.custom"
+    target = base64.b64encode(json.dumps({"launchd_label": label}).encode()).decode()
+    status = SimpleNamespace(returncode=code, stdout="", stderr=diagnostic)
+    loaded = SimpleNamespace(returncode=0, stdout="", stderr="")
+    service = "system/" + label
+    with (
+        patch.object(sys, "argv", ["ollama", "launchd-status", target]),
+        patch.object(module, "run", return_value=status) as run,
+    ):
+        if expected is None:
+            with pytest.raises(RuntimeError, match="launchd state"):
+                module.main()
+        else:
+            module.main()
+            assert capsys.readouterr().out.strip() == expected
+        run.assert_called_once_with(["/bin/launchctl", "print", service], check=False)
+    if expected == "loaded":
+        return
+    with (
+        patch.object(sys, "argv", ["ollama", "unload", target]),
+        patch.object(module, "run", side_effect=[SimpleNamespace(returncode=36), loaded, status]) as run,
+        patch.object(module.time, "sleep") as sleep,
+    ):
+        if expected is None:
+            with pytest.raises(RuntimeError, match="launchd state"):
+                module.main()
+        else:
+            module.main()
+    assert [call.args[0] for call in run.call_args_list] == [
+        ["/bin/launchctl", action, service] for action in ("bootout", "print", "print")
+    ]
+    sleep.assert_called_once_with(1)
+
+
 def test_unload_waits_for_in_progress_job_before_returning() -> None:
     module = host_script()
     cfg = OllamaConfig(brew_user="owner").model_dump(mode="json")
@@ -185,6 +237,30 @@ def test_unload_waits_for_in_progress_job_before_returning() -> None:
     run.assert_called_once_with(["/bin/launchctl", "bootout", "system/com.ollama.ollama"], check=False)
     assert state.call_count == 3
     assert sleep.call_count == 2
+
+
+def test_slow_bootout_is_decided_by_polling() -> None:
+    module = host_script()
+    cfg = {"launchd_label": "org.example.custom"}
+    with (
+        patch.object(module, "run", side_effect=subprocess.TimeoutExpired("launchctl", 10)),
+        patch.object(module, "launchd", side_effect=[(True, True), (False, False)]) as state,
+        patch.object(module.time, "sleep"),
+    ):
+        module.unload(cfg)
+    assert state.call_count == 2
+
+
+def test_readiness_survives_a_launchd_probe_without_an_answer() -> None:
+    module = host_script()
+    cfg = {"launchd_label": "org.example.custom"}
+    unknown = [subprocess.TimeoutExpired("launchctl", 10), RuntimeError("Cannot determine launchd state")]
+    with (
+        patch.object(module, "launchd", side_effect=[*unknown, (True, True)]) as state,
+        patch.object(module.time, "sleep"),
+    ):
+        module.verify(cfg)
+    assert state.call_count == 3
 
 
 def test_failed_unload_preserves_old_plist_and_never_bootstraps(converged_host: Any) -> None:

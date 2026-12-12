@@ -52,6 +52,10 @@ def render_plist(cfg: OllamaConfig, binary_path: str) -> str:
 def host_command(cfg: OllamaConfig, action: str) -> str:
     data = cfg.model_dump(mode="json")
     data["plist"] = render_plist(cfg, str(cfg.binary_path) if cfg.binary_path else AUTO_BINARY)
+    return host_script_command(data, action)
+
+
+def host_script_command(data: dict[str, Any], action: str) -> str:
     script = base64.b64encode(HOST_SCRIPT.encode()).decode()
     config = base64.b64encode(json.dumps(data).encode()).decode()
     launcher = f"import base64;exec(compile(base64.b64decode('{script}'),'<ollama-host>','exec'))"

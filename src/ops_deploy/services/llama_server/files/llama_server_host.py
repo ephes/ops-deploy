@@ -72,9 +72,18 @@ def metadata(path, uid, gid, mode, directory=False):
     return (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (uid, gid, mode)
 
 
+class JobStateUnknown(RuntimeError):
+    """launchctl answered neither with the job nor with its exact absence."""
+
+
 def job(cfg):
     out = run(["/bin/launchctl", "print", "system/" + cfg["launchd_label"]], check=False)
-    return out.returncode == 0, out.returncode == 0 and bool(re.search(r"^\s*state = running$", out.stdout, re.M))
+    if out.returncode == 0:
+        return True, bool(re.search(r"^\s*state = running$", out.stdout, re.M))
+    absent = 'Could not find service "' + cfg["launchd_label"] + '" in domain for system'
+    if out.returncode == 113 and absent in out.stderr.splitlines():
+        return False, False
+    raise JobStateUnknown("Cannot determine launchd state for system/" + cfg["launchd_label"])
 
 
 def prepare(cfg):
@@ -706,7 +715,7 @@ def verify(cfg):
                     return
             elif job(cfg) == (True, True) and (not cfg["healthcheck_enabled"] or health(cfg)):
                 return
-        except (OSError, ValueError, urllib.error.URLError):
+        except (JobStateUnknown, OSError, ValueError, urllib.error.URLError):
             pass
         if attempt + 1 < cfg["healthcheck_retries"]:
             time.sleep(cfg["healthcheck_delay"])

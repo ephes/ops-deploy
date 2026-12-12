@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Disabling llama-server and removing Ollama now require launchd to confirm that
+  the configured system job is absent before deleting files, even if its plist is missing.
+
 - Delve restore now removes newly installed environment, unit and Traefik files
   during rollback when they were absent before the restore. A failed removal
   keeps the safety snapshot for manual recovery.

@@ -120,9 +120,10 @@ Checks first, before any change: the host is Darwin; with
 (`brew_bin`, else `/opt/homebrew/bin/brew`, else `/usr/local/bin/brew`). Then
 in the role's order:
 
-1. `launchctl bootout system <plist>` (failures ignored, as the role's
-   `failed_when: false`; run only while the plist exists, which bootout reads
-   the job from);
+1. Inspect `launchctl print system/<launchd_label>` even when the plist is missing.
+   For a loaded job, run `launchctl bootout system/<launchd_label>` and poll until
+   launchd reports the exact service missing from the system domain. An unknown
+   state or an unload timeout stops removal before any of the following steps.
 2. remove the plist, then, per flag, the models directory and the log
    directory;
 3. with `remove_user`: `dscl . -delete /Users/<user>` when the record has a
