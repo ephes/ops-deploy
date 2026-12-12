@@ -53,6 +53,7 @@ def dataset_exists(dataset: str) -> bool:
 
 
 def list_snapshots(dataset: str, kind: str = "snapshot") -> list[Snapshot]:
+    """List in pool order (createtxg); creation times follow the clock, which can jump."""
     separator = "#" if kind == "bookmark" else "@"
     result = subprocess.run(
         [
@@ -65,7 +66,7 @@ def list_snapshots(dataset: str, kind: str = "snapshot") -> list[Snapshot]:
             "-o",
             "name,creation,guid",
             "-s",
-            "creation",
+            "createtxg",
             "-d",
             "1",
             dataset,
@@ -166,9 +167,10 @@ def prune(
     # bookmark of the renamed snapshot itself cannot send to that same snapshot.
     named = [s for s in common if source_by_name.get(s.name) == s.guid]
     bases = named or [s for s in common if s.guid not in snapshot_guids]
-    base_epoch = max((s.creation_epoch for s in bases), default=-1)
-    if any(s.guid in snapshot_guids and source_by_name.get(s.name) != s.guid
-           and s.creation_epoch >= base_epoch for s in common):
+    # It picks the base by creation time; a rollback to it goes by pool order.
+    base = max(bases, key=lambda s: s.creation_epoch, default=None)
+    after_base = common[common.index(base) + 1:] if base else common
+    if any(s.guid in snapshot_guids and source_by_name.get(s.name) != s.guid for s in after_base):
         raise RuntimeError(
             f"refusing retention for {target}: renamed snapshots match {source} by GUID; "
             "restore a matching snapshot name before running Syncoid"

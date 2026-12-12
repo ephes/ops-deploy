@@ -199,6 +199,7 @@ def zfs_inventory(monkeypatch: pytest.MonkeyPatch) -> Inventory:
             destroyed.append(argv[-1])
             return subprocess.CompletedProcess(argv, 0)
         query = argv[argv.index("-t") + 1] if "-t" in argv else "name"
+        assert query == "name" or argv[argv.index("-s") + 1] == "createtxg"
         code, stdout, stderr = replies[argv[-1], query]
         if code and kwargs.get("check"):
             raise subprocess.CalledProcessError(code, argv, stdout, stderr)
@@ -287,11 +288,12 @@ def test_rotation_keeps_renamed_source_snapshot(
 ) -> None:
     replies, destroyed = zfs_inventory
     replies["tank/data", "snapshot"] = (0, "tank/data@renamed\t20\t7\n", "")
-    target = "vault/data@autosnap_old\t10\t9\nvault/data@autosnap_original\t20\t7\n"
+    rows = [(10, "vault/data@autosnap_old\t10\t9\n"), (20, "vault/data@autosnap_original\t20\t7\n")]
     bookmarks = "tank/data#renamed\t20\t7\n" if bookmark_renamed else ""
     if independent_epoch is not None:
         bookmarks += f"tank/data#held\t{independent_epoch}\t8\n"
-        target += f"vault/data@autosnap_anchor\t{independent_epoch}\t8\n"
+        rows.append((independent_epoch, f"vault/data@autosnap_anchor\t{independent_epoch}\t8\n"))
+    target = "".join(row for _, row in sorted(rows))
     replies["tank/data", "bookmark"] = (0, bookmarks, "")
     replies["vault/data", "snapshot"] = (0, target, "")
 
@@ -312,12 +314,14 @@ def test_named_base_takes_priority_over_newer_bookmark(
 ) -> None:
     replies, destroyed = zfs_inventory
     replies["tank/data", "snapshot"] = (0, f"tank/data@common\t{named_epoch}\t6\ntank/data@renamed\t20\t7\n", "")
-    replies["vault/data", "snapshot"] = (
-        0,
-        f"vault/data@autosnap_old\t10\t9\nvault/data@common\t{named_epoch}\t6\n"
-        "vault/data@autosnap_original\t20\t7\nvault/data@autosnap_anchor\t30\t8\n",
-        "",
-    )
+    rows = [
+        (10, "autosnap_old", 9),
+        (named_epoch, "common", 6),
+        (20, "autosnap_original", 7),
+        (30, "autosnap_anchor", 8),
+    ]
+    target = "".join(f"vault/data@{name}\t{epoch}\t{guid}\n" for epoch, name, guid in sorted(rows))
+    replies["vault/data", "snapshot"] = (0, target, "")
     if named_epoch < 20:
         with pytest.raises(RuntimeError, match="restore a matching snapshot name"):
             rotate(dry_run)
@@ -325,6 +329,17 @@ def test_named_base_takes_priority_over_newer_bookmark(
     else:
         assert rotate(dry_run) == ["autosnap_old"]
         assert destroyed == ([] if dry_run else ["vault/data@autosnap_old"])
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_pool_order_decides_after_the_clock_went_back(zfs_inventory: Inventory, dry_run: bool) -> None:
+    replies, destroyed = zfs_inventory
+    replies["tank/data", "snapshot"] = (0, "tank/data@common\t25\t6\ntank/data@renamed\t20\t7\n", "")
+    target = "vault/data@autosnap_old\t10\t9\nvault/data@common\t25\t6\nvault/data@autosnap_original\t20\t7\n"
+    replies["vault/data", "snapshot"] = (0, target, "")
+    with pytest.raises(RuntimeError, match="restore a matching snapshot name"):
+        rotate(dry_run)
+    assert destroyed == []
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
