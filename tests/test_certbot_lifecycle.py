@@ -480,7 +480,7 @@ def tar_bytes(source: Path) -> bytes:
     return buffer.getvalue()
 
 
-@pytest.mark.parametrize("defect", ["header", "bz2", "xz", "cut", "appended"])
+@pytest.mark.parametrize("defect", ["header", "bz2", "xz", "cut", "appended", "xz-padded"])
 def test_restore_rejects_archive_that_silently_loses_members(tmp_path: Path, defect: str) -> None:
     host, backup, restore, source = payloads(tmp_path)
     root = Path(backup["root"])
@@ -496,6 +496,8 @@ def test_restore_rejects_archive_that_silently_loses_members(tmp_path: Path, def
         content = gzip.compress(data[:second])
     elif defect == "appended":
         content = gzip.compress(data + data)
+    elif defect == "xz-padded":
+        content = lzma.compress(data) + bytes(1024) + lzma.compress(data)
     else:
         compress = bz2.compress if defect == "bz2" else lzma.compress
         tail = bytearray(compress(data[second:]))
@@ -504,6 +506,25 @@ def test_restore_rejects_archive_that_silently_loses_members(tmp_path: Path, def
     (root / "cert.tar.gz").write_bytes(content)
     # Python 3.15 reports the damaged bz2/xz stream itself, already while listing members.
     with pytest.raises((ValueError, OSError, lzma.LZMAError)):
+        host.restore_validate(restore)
+
+
+def test_restore_accepts_adjacent_xz_streams(tmp_path: Path) -> None:
+    host, backup, restore, source = payloads(tmp_path)
+    root = Path(backup["root"])
+    root.mkdir()
+    data = tar_bytes(source)
+    (root / "cert.tar.gz").write_bytes(lzma.compress(data[:700]) + lzma.compress(data[700:]))
+    assert host.restore_validate(restore)["tops"] == [source.name]
+
+
+def test_restore_rejects_certificate_path_that_is_only_a_parent_directory(tmp_path: Path) -> None:
+    host, backup, restore, source = payloads(tmp_path)
+    root = Path(backup["root"])
+    root.mkdir()
+    with tarfile.open(root / "cert.tar.gz", "w:gz") as archive:
+        archive.addfile(tarfile.TarInfo(f"{source.name}/live/example/cert.pem/nested"))
+    with pytest.raises(ValueError, match="regular file"):
         host.restore_validate(restore)
 
 

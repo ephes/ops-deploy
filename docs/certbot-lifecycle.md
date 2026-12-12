@@ -35,12 +35,15 @@ members, the exact directory basename, duplicate paths, internal link graphs,
 unsupported entries, members stored under symlinks and hardlinks to symlinks
 before extraction. The tar must end with its end marker, followed only by
 padding, so a cut or damaged archive fails instead of losing its later
-members. gzip, bzip2 and xz streams are read through their footers. Allow time
-to decompress the whole archive on each check, including the validation
-preceding extraction.
+members. gzip, bzip2 and xz streams are read through their footers. An xz
+stream may be followed only by another xz stream: Python stops at stream padding
+and would miss a second archive behind it, so recompress a padded archive. Allow
+time to decompress the whole archive on each check (an xz archive twice),
+including the validation preceding extraction.
 
 In every `live/<lineage>`, each present `cert.pem`, `chain.pem`, `fullchain.pem`
-and `privkey.pem` must resolve within the archive to a regular file. A `live`
+and `privkey.pem` must resolve within the archive to a regular file, also when the archive holds
+the path only as the parent directory of another member. A `live`
 or lineage that is itself a symlink is followed and must exist in the archive.
 Installations without lineages and dangling links elsewhere remain supported.
 

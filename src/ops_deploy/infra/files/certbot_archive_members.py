@@ -8,7 +8,8 @@ targets, resolved through all symlinks in the archive, must stay inside the
 member's own top-level directory, no hardlink may point (directly or through
 other hardlinks) at a symlink, and no member may be stored below a symlink
 member. The tar must end with its end marker and nothing but padding, and
-compressed streams must pass their integrity checks through EOF.
+compressed streams must pass their integrity checks through EOF. An xz stream
+may be followed only by another xz stream, not by stream padding.
 live/ and each live/<lineage> that is a symlink must resolve to a member; in
 every lineage, cert.pem, chain.pem, fullchain.pem and privkey.pem must each
 resolve to a regular archive member when present.
@@ -23,6 +24,7 @@ import tarfile
 import zlib
 
 CERTIFICATES = ("cert.pem", "chain.pem", "fullchain.pem", "privkey.pem")
+CHUNK = 1024 * 1024
 
 
 def clean(name):
@@ -69,6 +71,28 @@ def resolve(name, links, depth=0, directories=None):
                 return None
             resolved = [part for part in target.split("/") if part]
     return "/".join(resolved)
+
+
+def check_xz_streams(path):
+    """Refuse bytes after an xz stream that Python's lzma silently ignores.
+
+    It stops at stream padding, while xz goes on to the stream behind it.
+    """
+    with open(path, "rb") as raw:
+        if raw.read(6) != b"\xfd7zXZ\0":
+            return
+        raw.seek(0)
+        data = raw.read(CHUNK)
+        while data:
+            stream = lzma.LZMADecompressor(lzma.FORMAT_XZ)
+            while not stream.eof:
+                if stream.needs_input and not data:
+                    data = raw.read(CHUNK)
+                    if not data:
+                        raise EOFError("xz stream is cut")
+                stream.decompress(data, CHUNK)
+                data = b""
+            data = stream.unused_data or raw.read(CHUNK)
 
 
 def validate(path, allowed):
@@ -121,11 +145,12 @@ def validate(path, allowed):
             archive.fileobj.seek(archive.offset)
             if archive.fileobj.read(1024) != bytes(1024):
                 raise ValueError("archive does not end with a tar end marker")
-            while block := archive.fileobj.read(1024 * 1024):
+            while block := archive.fileobj.read(CHUNK):
                 if any(block):
                     raise ValueError("data after the tar end marker")
+            check_xz_streams(path)
         except (EOFError, OSError, lzma.LZMAError, zlib.error) as error:
-            raise ValueError("incomplete or corrupt archive stream") from error
+            raise ValueError("incomplete, padded or corrupt archive stream") from error
     for name in names:
         parts = name.split("/")
         for depth in range(1, len(parts)):
@@ -167,7 +192,7 @@ def validate(path, allowed):
             directory = certificate_path(lineage)
             for certificate in CERTIFICATES:
                 name = f"{directory}/{certificate}"
-                if name in names and resolve(name, links, directories=directories) not in regular:
+                if (name in names or name in directories) and resolve(name, links, directories=directories) not in regular:
                     raise ValueError(f"certificate reference does not resolve to a regular file: {name!r}")
     if not tops:
         raise ValueError("archive has no members")

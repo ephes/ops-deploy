@@ -44,9 +44,9 @@ boot/initramfs recovery, hardware or real inventory continuity.
 
 The periodic guard also checks the strict route contract while carrier is up.
 It samples again after the confirmation delay before reporting drift. A present
-but incorrect route alone never triggers reconfiguration. Missing-route recovery in strict mode requires an IPv4 main table with no
-default routes. A default on a different device is reported as drift. Failed
-networkd setup still triggers reconfiguration and verification. The general guard
+but incorrect route alone never triggers reconfiguration. Missing-route recovery
+in strict mode requires an IPv4 main table with no default routes. A default on a
+different device is reported as drift. Failed networkd setup still triggers reconfiguration and verification. The general guard
 continues to check route presence separately on each interface.
 
 The templates originate from source role cf3a0c7. The

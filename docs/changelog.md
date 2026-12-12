@@ -45,8 +45,9 @@
   start before, and the old process kept running.
 
 - Certbot restore refuses a cut or damaged archive (missing tar end marker,
-  broken compression footer) and live certificate references that do not resolve
-  to archived files, before staging.
+  broken compression footer, data or padding behind an xz stream) and live
+  certificate references that do not resolve to archived files, before staging.
+  A certificate path that exists only as a parent directory counts as unresolved.
 
 - Samba Time Machine now checks that the configured `required_dataset` backs
   the share path before planning changes. An unmounted dataset with a leftover

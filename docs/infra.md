@@ -556,11 +556,12 @@ changed options, keyfile drift, the refusals and recovery.
 ## Persistent network and Tailscale
 
 `ops_deploy.infra.netplan` exposes `NetplanConfig` and `deploy_netplan` for the
-original networkd route-guard and NetworkManager configuration. With `single_static_default`, the timer checks
-the whole IPv4 default route table while the link has carrier. A wrong gateway,
-device, DHCP route or extra default that persists across the confirmation delay
-fails the guard service and records the expected route in its journal. This
-diagnosis alone does not reconfigure the interface or restart networkd. Healthy repeats do not reconfigure or
+original networkd route-guard and NetworkManager configuration. With
+`single_static_default`, the timer checks the whole IPv4 default route table
+while the link has carrier. A wrong gateway, device, DHCP route or extra default
+that persists across the confirmation delay fails the guard service and records
+the expected route in its journal. This diagnosis alone does not reconfigure the
+interface or restart networkd. Healthy repeats do not reconfigure or
 exercise recovery. Declared drift uses native merged-input validation before
 publication and one bounded transient activation job observed through the
 existing SSH connection; queued jobs are not cancelled as if already complete.
