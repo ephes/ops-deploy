@@ -719,8 +719,7 @@ protects renamed snapshots by GUID. Before pruning it requires a usable base
 newer than any renamed match, so replication can proceed without rolling
 back that match. A bookmark of the renamed snapshot itself cannot provide a
 newer base. If the check stops replication, restore the matching snapshot
-name before retrying. Retention prunes only
-target snapshots older than the cutoff with a managed prefix, and keeps any
+name before retrying. Retention prunes only target snapshots older than the cutoff with a managed prefix, and keeps any
 whose name matches a source snapshot or whose GUID matches a source snapshot
 or bookmark.
 
@@ -783,7 +782,8 @@ ZFS must report its exact source dataset as missing and successfully list the
 source pool. A live source, unreadable pool or ambiguous listing fails the drive's
 run and preserves all targets. After these checks, the script runs `zfs destroy -r`
 on each pending target and logs each deletion. A failed destroy stops that drive's
-run. A retry checks the remaining targets again. Remove the entry once every drive of the rotation has run.
+run. A retry checks the remaining targets again. Remove the entry once every drive
+of the rotation has run.
 
 SSH private keys and USB pool keys are separate `SecretStr` deploy arguments.
 On-host private-file equality stays in RAM and produces no credential digest or
