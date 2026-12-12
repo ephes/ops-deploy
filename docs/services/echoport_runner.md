@@ -452,9 +452,11 @@ dump from the interrupted run before starting another run.
 
 ### Minecraft Java backups
 
-The runner and the manual lifecycle helper lock the same server directory
-before copying world data. If a backup is already in progress, retry after
-it finishes. Update the installed runner alongside the manual helper.
+The runner and the manual lifecycle helper share one lock per server directory
+for backups and restores. The runner takes it before reading the service state
+and releases it after copying the world, runtime directories and configuration.
+If a backup or restore holds the lock, retry after it finishes. After updating
+the ops-deploy pin, run `just register-one minecraft-java-backup` in ops-control.
 
 For a running server, the runner sends `save-off` and waits for
 `save-all flush` to confirm that the world reached disk. Once the world and
@@ -502,7 +504,8 @@ Minecraft world directory does not exist. Now:
   world target that exists but is no directory still fails before any
   change.
 
-Minecraft Java validates and extracts the archive (including
+The Minecraft Java restore holds the server directory lock from before the
+download through replacement, any rollback and restart. It validates and extracts the archive (including
 `config/server.properties`) before stopping the server. The runner always runs
 `systemctl stop`, which also waits for a stopping unit and cancels a pending
 automatic restart. Only a unit systemd reports as not installed and inactive
