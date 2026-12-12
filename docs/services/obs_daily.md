@@ -435,7 +435,16 @@ a notice (`delivery_age_seconds`) but lets `age_seconds` grow, so a triage
 that never runs shows up. The endpoint reads state files only when they are small regular files (a
 link or FIFO reads as missing). A missing file reads as age `999999999`, so a
 threshold check fails instead of passing on a missing value; `pack.errors` counts pack sections whose
-source failed. `unit_loops` comes from a background thread that queries Loki
+source failed.
+
+A damaged pack, triage or launchd report also sets its own freshness age to
+`999999999`. Each timestamp up to 60 seconds ahead counts as age zero to
+allow a small clock adjustment. Later or unusable timestamps fail freshness.
+An invalid launchd loop list or entry trips the launchd freshness warning.
+Recognizable loops still count during their hold, so their critical alert can
+fire alongside that warning. Other sections keep their measurements.
+
+`unit_loops` comes from a background thread that queries Loki
 every `cache_seconds` (60, at least 30) for the last `loop_window_seconds`
 (3,600), one query per host, so a request never waits for Loki and a burst
 on one host cannot crowd out another (`truncated_hosts` names a host with
