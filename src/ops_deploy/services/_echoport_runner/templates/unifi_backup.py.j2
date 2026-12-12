@@ -964,7 +964,9 @@ def main() -> int:
 
     if action == "restore":
         return restore_flow(cenv)
-    return backup_flow(cenv)
+    if action == "backup":
+        return backup_flow(cenv)
+    raise ValueError("ECHOPORT_ACTION must be backup or restore")
 
 
 if __name__ == "__main__":

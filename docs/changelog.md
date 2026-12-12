@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The Delve, Minecraft Java and UniFi Echoport runners reject invalid actions
+  before starting a job. Omitting `ECHOPORT_ACTION` still starts a backup.
+
 - Disabling llama-server and removing Ollama now require launchd to confirm that
   the configured system job is absent before deleting files, even if its plist is missing.
 

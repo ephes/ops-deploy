@@ -379,6 +379,13 @@ steps:
   planning with the playbook's message (the `minecraft_java` deploy
   installs it).
 
+### Selecting a Delve, Minecraft Java or UniFi job
+
+In the job's `context.env`, omit `ECHOPORT_ACTION` for the default backup,
+or set it to the exact string `backup` or `restore`. An empty string, JSON
+null, another type or an unknown action fails the job. The runner reports
+the input error in `ECHOPORT_RESULT` before either flow starts.
+
 ### The unifi runner's MongoDB password (never on argv)
 
 The rendered unifi runner reads the login from
