@@ -133,7 +133,9 @@ It packs the data directory as the only top-level entry in private staging
 under the root and attempts to restart stopped units even on failure. After
 setting permissions (default `0600`), it links the optional `<archive>.yml`
 first and the finished `<prefix>-YYYYMMDDTHHMMSS.tar.gz` or `.tar.zst` last.
-The filesystem must support hard links. A failed tar leaves the previous
+The filesystem must support hard links. After a crash, the next run reports
+possible leftover `.snappymail-backup-XXXXXXXXXX` staging directories for
+manual inspection. A failed tar leaves the previous
 `latest` available. Restore still accepts archives without manifests.
 
 Positive `retain` keeps the newest N regular archives by mtime matching that

@@ -44,7 +44,11 @@ Deliberate differences from the roles:
 - The restore's ``host_name`` is not used on the host (the role reads none).
 - Without a ``<version>/fpm/`` part in the pool's path the PHP-FPM service is
   ``php-fpm``; the role would use the whole path as the service name.
-- ``retain`` counts archives only: the role's ``<prefix>-*.tar.*`` glob also
+- Backup takes a non-blocking lock on the root and refuses an existing
+  archive or manifest name. Publication requires hard links and exposes
+  the archive last, after permissions and the optional manifest are ready.
+- ``retain`` counts regular ``<prefix>-YYYYMMDDTHHMMSS.tar.gz`` and
+  ``.tar.zst`` files only: the role's ``<prefix>-*.tar.*`` glob also
   counts the ``.tar.gz.yml`` manifests, so it kept about half as many.
 - The backup restarts the units it found active and stopped (a failed stop
   included); the role's "changed or failed" rule does the same, except that
@@ -90,7 +94,7 @@ class SnappyMailBackupConfig(MountGuard):
     mode: FileMode = "0600"
     dir_mode: FileMode = "0700"
     stop_services: StrictBool = False
-    # 0 keeps everything; otherwise the newest N ``<prefix>-*.tar.*`` archives stay.
+    # 0 keeps everything; otherwise keep the newest N exact generations of this prefix by mtime.
     retain: int = Field(default=0, ge=0)
     manifest: StrictBool = True
     fetch_local: StrictBool = True

@@ -40,6 +40,11 @@ if ! flock -n 9; then
     echo "SnappyMail backup already running or cannot lock $ROOT" >&2
     exit 1
 fi
+for leftover in "$ROOT"/.snappymail-backup-??????????; do
+    if [ -d "$leftover" ]; then
+        echo "Check possible interrupted SnappyMail backup staging directory: $leftover" >&2
+    fi
+done
 for target in "$ARCHIVE" "$ARCHIVE.yml"; do
     if [ -e "$target" ] || [ -L "$target" ]; then
         echo "SnappyMail backup already exists: $target" >&2
@@ -87,7 +92,7 @@ if [ "$RETAIN" -gt 0 ]; then
     day=$digit$digit$digit$digit$digit$digit$digit$digit
     time=$digit$digit$digit$digit$digit$digit
     pattern="$PREFIX-${day}T$time.tar"
-    find "$ROOT" -mindepth 1 -maxdepth 1 -type f \
+    find -H "$ROOT" -mindepth 1 -maxdepth 1 -type f \
         \( -name "$pattern.gz" -o -name "$pattern.zst" \) -printf '%T@ %p\n' |
         LC_ALL=C sort -rn | cut -d' ' -f2- | tail -n +"$((RETAIN + 1))" | while read -r old; do
             rm -f -- "$old" "$old.yml"

@@ -275,9 +275,16 @@ tar() {
     assert archive.read_text() == "other\n"
 
 
-def test_retention_only_prunes_exact_generations(tmp_path: Path) -> None:
+@pytest.mark.parametrize("linked", [False, True])
+def test_retention_only_prunes_exact_generations(tmp_path: Path, linked: bool) -> None:
     p = tree(tmp_path)
     p["root"].mkdir(parents=True)
+    if linked:
+        link = tmp_path / "linked-root"
+        link.symlink_to(p["root"], target_is_directory=True)
+        p["root"] = link
+    leftover = p["root"] / ".snappymail-backup-1234567890"
+    leftover.mkdir()
     foreign = {"manual-extra-20261101T120000.tar.gz", "manual-20261101T120000.tar.gz.new"}
     for name in foreign | {"manual-20261101T120000.tar.zst", "manual-20261101T120000.tar.zst.yml"}:
         path = p["root"] / name
@@ -285,7 +292,8 @@ def test_retention_only_prunes_exact_generations(tmp_path: Path) -> None:
         os.utime(path, (100, 100))
     done = run_script(backup_command(p, retain=1, manifest=False), FILES / "backup.sh", tmp_path, stubs=PORTABLE)
     assert done.returncode == 0, done.stderr
-    assert {path.name for path in p["root"].iterdir()} == foreign | {f"manual-{STAMP}.tar.gz"}
+    assert str(leftover) in done.stderr
+    assert {path.name for path in p["root"].iterdir()} == foreign | {leftover.name, f"manual-{STAMP}.tar.gz"}
 
 
 @needs_gnu
