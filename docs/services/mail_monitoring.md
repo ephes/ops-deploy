@@ -38,10 +38,11 @@ rows and shared Dovecot/Postfix configuration are never reconciled here.
 The private umbrella composes this module with `metrics_endpoint` and two
 `nyxmon_site_checks`. That helper accepts IMAP hostnames and offers opt-in
 `managed_safety`: database/regular sidecar ownership and 0600 validation,
-required columns, unambiguous identities, and processing-lease checks. It runs
+required columns, unambiguous identities, and apply retries. It runs
 as the configured Nyxmon user with umask 077. Unchanged checks preserve runtime
 state; configuration changes retain the original managed-task update semantics.
-Removal is prohibited in managed mode. Other consumers retain default behavior.
+All site-check consumers defer definition changes while an agent holds the check.
+Managed mode also prohibits removal.
 
 ## Disposable Linux qualification
 

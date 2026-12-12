@@ -47,7 +47,7 @@ deploy_nyxmon_site_checks(cfg)
 | `db_path` | `/home/nyxmon/site/db.sqlite3` | Nyxmon's database; letters, digits, `.`, `_`, `-`, `/` only |
 | `checks` | `()` | the `health_check` rows, see below; names must be unique |
 | `remove_checks` | `()` | names of the service's checks to delete; unique, plain text (as a check name), none also in `checks`. `checks` and `remove_checks` together must name at least one check |
-| `managed_safety` | `false` | enable managed mail-task privacy/schema/identity/lease guards; forbids removal |
+| `managed_safety` | `false` | enable managed mail-task privacy/schema/identity guards and apply retries; forbids removal |
 | `require_literal` | none | `{path, literal}`: `grep -Fq` must find `literal` in `path` before anything is written |
 
 A check (`SiteCheck`) has `name` (at most 255 characters), `check_type`
@@ -100,6 +100,12 @@ input.
       removals alone never create it;
     - checks of the service that are neither listed nor named in
       `remove_checks`, and other services, are left alone.
+
+   In both modes, a changed definition for a check with `status='processing'`
+   defers the entire batch. The helper reports the numeric check ID. Retry
+   after the agent finishes. An apply rolls back earlier writes in the batch.
+   A running check whose definition already matches keeps its schedule and lease.
+
    The checks reach the script as JSON on stdin (the playbooks' plain list
    of checks, or `{"checks": [...], "remove": [...]}` when `remove_checks`
    is set), in the check pass, the upsert and the repeated probe alike: never in an environment variable or
@@ -117,6 +123,7 @@ same reset of the schedule on every update, the same insert values, and an
 answer of `changed=true` only when something was written. Intended
 differences:
 
+- A changed definition for a processing check defers the batch until the agent finishes.
 - `os.umask(0o077)` before the database is opened, so a journal or WAL file
   SQLite creates is private to the Nyxmon user, like the newer shared
   json-metrics upsert does.

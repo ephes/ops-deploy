@@ -1,4 +1,4 @@
-"""Mail task privacy, identity and processing-lease semantics remain opt-in."""
+"""Mail task privacy, identity and shared processing-lease semantics in managed mode."""
 
 from __future__ import annotations
 
