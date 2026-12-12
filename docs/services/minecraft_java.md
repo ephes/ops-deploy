@@ -244,10 +244,19 @@ This can increase archive size. Hidden names, pre-restore copies
 inside a world fails the backup before an archive exists. The same applies to
 names containing a backslash, which the restore rejects. Before the archive gets
 its final name, the restore's own check reads it back in full; auto-save stays off
-until then. While the unit is
-`active` (or `reloading`) the archive is bracketed with RCON `save-off`, `save-all flush`
-(whose answer must end with "Saved the game") and, always, `save-on`; a stopped server
-is never started, and a stopped unit while something answers on the game or
+until then.
+
+While the unit is `active` or `reloading`, the helper requires `save-off` to
+reply “Automatic saving is now disabled” or “Saving is already turned off”.
+It then requires the `save-all flush` reply to end with “Saved the game”
+before writing the archive. Once it attempts `save-off`, it always tries
+`save-on`, even if the connection drops. The expected reply is “Automatic
+saving is now enabled” or “Saving is already turned on”. Any other reply
+or a lost connection at this step fails the job. A completed archive remains
+available. Run `save-on` over RCON and confirm saving is enabled, or restart
+the Minecraft unit.
+
+A stopped server is never started, and a stopped unit while something answers on the game or
 RCON port, or a unit that is `activating`/`deactivating`, is refused. The
 archive is written to a private temporary name and linked into place, so a
 failed run never leaves a partial archive and never replaces one.

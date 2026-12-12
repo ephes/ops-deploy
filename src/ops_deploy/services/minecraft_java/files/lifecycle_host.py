@@ -201,6 +201,17 @@ def rcon(cfg, password, command, timeout):
         raise Failure(f"RCON {command} failed: {error}") from None
 
 
+def set_auto_save(cfg, password, command):
+    confirmations = {
+        "save-off": ("Automatic saving is now disabled", "Saving is already turned off"),
+        "save-on": ("Automatic saving is now enabled", "Saving is already turned on"),
+    }
+    answer = rcon(cfg, password, command, cfg["save_timeout"])
+    if answer.strip() not in confirmations[command]:
+        raise Failure(f"{command} did not confirm the requested state: {answer!r}")
+    say(f"{command}: {answer}")
+
+
 # --- worlds ------------------------------------------------------------------
 
 
@@ -355,7 +366,7 @@ def backup(cfg):
     try:
         if running:
             disabled = True  # also when save-off itself fails after reaching the server
-            say("save-off: " + rcon(cfg, password, "save-off", cfg["save_timeout"]))
+            set_auto_save(cfg, password, "save-off")
             saved = rcon(cfg, password, "save-all flush", cfg["save_timeout"])
             say("save-all flush: " + saved)
             # The confirmation must end the answer: "Saved the game" followed
@@ -370,7 +381,7 @@ def backup(cfg):
     finally:
         if disabled:
             try:
-                say("save-on: " + rcon(cfg, password, "save-on", cfg["save_timeout"]))
+                set_auto_save(cfg, password, "save-on")
             except Failure as error:
                 message = (
                     f"WARNING: auto-save could not be re-enabled ({error}); run save-on over RCON or restart "

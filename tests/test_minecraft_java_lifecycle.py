@@ -457,7 +457,7 @@ def members(archive: Path) -> list[str]:
 class FakeRcon:
     """A Minecraft RCON server on 127.0.0.1 that records the commands it got (one per connection)."""
 
-    def __init__(self, password: str = PASSWORD, answers: dict[str, str] | None = None) -> None:
+    def __init__(self, password: str = PASSWORD, answers: dict[str, str | None] | None = None) -> None:
         self.password = password
         self.answers = {
             "save-off": "Automatic saving is now disabled",
@@ -689,6 +689,33 @@ def test_unconfirmed_save_all_fails_without_an_archive_and_still_saves_on(
     assert not list((tmp_path / "backups" / "minecraft-java").glob("*.tar.gz"))
 
 
+def test_already_disabled_and_already_enabled_confirm_save_state(tmp_path: Path, stubs: Path, rcon: FakeRcon) -> None:
+    unit(tmp_path, "active")
+    rcon.answers.update({"save-off": "Saving is already turned off", "save-on": "Saving is already turned on"})
+    cfg = backup_cfg(tmp_path, server_tree(tmp_path, "one"), rcon_port=rcon.port)
+
+    host().backup(cfg)
+
+    assert rcon.commands == ["save-off", "save-all flush", "save-on"]
+    assert f"{WORLD}/level.dat" in members(Path(cfg["archive"]))
+
+
+@pytest.mark.parametrize("answer", ["Command failed", "Command failed: Automatic saving is now disabled", None])
+def test_unconfirmed_save_off_only_attempts_recovery(
+    tmp_path: Path, stubs: Path, rcon: FakeRcon, answer: str | None
+) -> None:
+    unit(tmp_path, "active")
+    rcon.answers["save-off"] = answer
+    cfg = backup_cfg(tmp_path, server_tree(tmp_path, "one"), rcon_port=rcon.port)
+    module = host()
+
+    with pytest.raises(module.Failure, match="save-off did not confirm" if answer else "connection closed"):
+        module.backup(cfg)
+
+    assert rcon.commands == ["save-off", "save-on"]
+    assert not Path(cfg["archive"]).exists()
+
+
 def test_failed_archive_still_saves_on(tmp_path: Path, stubs: Path, rcon: FakeRcon) -> None:
     unit(tmp_path, "active")
     cfg = backup_cfg(tmp_path, server_tree(tmp_path, "one"), rcon_port=rcon.port)
@@ -703,17 +730,22 @@ def test_failed_archive_still_saves_on(tmp_path: Path, stubs: Path, rcon: FakeRc
     assert not list(existing.parent.glob(".*.partial"))
 
 
-def test_failed_save_on_fails_the_run_after_the_archive(tmp_path: Path, stubs: Path) -> None:
+@pytest.mark.parametrize("answer", ["Command failed", "Automatic saving is now disabled", None])
+def test_failed_save_on_fails_the_run_after_the_archive(
+    tmp_path: Path, stubs: Path, rcon: FakeRcon, answer: str | None
+) -> None:
     unit(tmp_path, "active")
-    rcon = FakeRcon(answers={"save-on": None})  # type: ignore[dict-item]
-    try:
-        cfg = backup_cfg(tmp_path, server_tree(tmp_path, "one"), rcon_port=rcon.port)
-        module = host()
-        with pytest.raises(module.Failure, match="auto-save could not be re-enabled"):
-            module.backup(cfg)
-    finally:
-        rcon.close()
-    assert Path(cfg["archive"]).is_file()
+    rcon.answers["save-on"] = answer
+    cfg = backup_cfg(tmp_path, server_tree(tmp_path, "one"), rcon_port=rcon.port)
+    module = host()
+
+    with pytest.raises(module.Failure, match="run save-on over RCON or restart minecraft-java now"):
+        module.backup(cfg)
+
+    assert rcon.commands == ["save-off", "save-all flush", "save-on"]
+    with tarfile.open(cfg["archive"]) as archive:
+        level = archive.extractfile(f"{WORLD}/level.dat")
+        assert level is not None and level.read() == b"level one"
 
 
 def test_a_wrong_password_never_archives_and_tries_save_on(tmp_path: Path, stubs: Path) -> None:
