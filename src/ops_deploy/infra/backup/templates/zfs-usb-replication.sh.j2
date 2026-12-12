@@ -390,7 +390,9 @@ replicate_device() {
     --rotation-device "{{ item.name }}" \
 {% endfor %}
 {% for job in zfs_usb_replication_jobs %}
-    --job "{{ job.source }}" "{{ job.target }}" "{{ job.recursive | default(false) | bool | ternary('true', 'false') }}" \
+{% set options = zfs_usb_replication_default_args | list + job.extra_args | default([]) | list %}
+{% set recursive = job.recursive or '--recursive' in options %}
+    --job "{{ job.source }}" "{{ job.target }}" "{{ 'children' if recursive and '--skip-parent' in options else recursive | ternary('true', 'false') }}" \
 {% endfor %}
 {% for prefix in zfs_usb_replication_bookmark_prune_prefixes %}
     --prune-prefix "{{ prefix }}" \

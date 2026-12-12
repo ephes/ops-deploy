@@ -707,9 +707,10 @@ job can run independently of deployment.
 
 After replication, a USB target with no snapshots can only be skipped by the
 bookmark helper when its source has neither snapshots nor bookmarks. This lets
-a recursive job anchor children of an empty parent. If the source has either,
+a recursive job anchor children of an empty parent. Recursive jobs also skip
+empty target-only containers and honor Syncoid’s explicit `--skip-parent`. If the source has either,
 the helper stops before updating the rotation record or pruning any bookmarks.
-Complete the transfer to the named target and rerun replication. Once the drive
+Create a source snapshot if only bookmarks remain, then replicate to the named target. Once the drive
 has a common generation, normal anchor recording and pruning resume.
 
 Before pruning, USB retention reads the source snapshots and bookmarks and the

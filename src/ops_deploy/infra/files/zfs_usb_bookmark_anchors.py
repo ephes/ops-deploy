@@ -24,7 +24,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Literal
 
 
 ZFS = "zfs"
@@ -101,7 +101,7 @@ def ensure_anchor(
     if not target_snapshots and (source_snapshots or bookmarks):
         raise AnchorError(
             f"{target} has no snapshots to match the snapshots or bookmarks on {source}; "
-            "complete replication to this drive before recording an anchor"
+            "create a source snapshot if none remains, then replicate to this drive"
         )
     if not source_snapshots and not bookmarks:
         print(f"no snapshots on {source}; nothing to anchor", file=sys.stderr)
@@ -173,7 +173,7 @@ def sync_anchors(
     state_path: Path,
     device_name: str,
     rotation: list[str],
-    jobs: list[tuple[str, str, bool]],
+    jobs: list[tuple[str, str, bool | Literal["children"]]],
     prune_prefixes: tuple[str, ...],
     prune: bool = True,
     runner: Runner = run_zfs,
@@ -190,9 +190,19 @@ def sync_anchors(
     anchors = device_state.setdefault("datasets", {})
 
     pairs: list[tuple[str, str]] = []
-    for source_root, target_root, recursive in jobs:
-        for target in list_datasets(target_root, recursive, runner):
-            pairs.append((source_root + target[len(target_root) :], target))
+    for source_root, target_root, mode in jobs:
+        targets = list_datasets(target_root, bool(mode), runner)
+        sources = set(list_datasets(source_root, True, runner)) if mode else {source_root}
+        if source_root not in sources:
+            raise AnchorError(f"source inventory is missing its root {source_root}")
+        for target in targets:
+            if target == target_root and mode == "children":
+                continue
+            source = source_root + target[len(target_root) :]
+            if source not in sources and not list_snapshots(target, runner):
+                # An empty target-only container is outside the replicated source tree.
+                continue
+            pairs.append((source, target))
 
     anchored_sources = []
     for source, target in pairs:
@@ -230,10 +240,12 @@ def sync_anchors(
     return state
 
 
-def _parse_bool(value: str) -> bool:
+def _parse_mode(value: str) -> bool | Literal["children"]:
+    if value == "children":
+        return "children"
     if value in {"true", "false"}:
         return value == "true"
-    raise argparse.ArgumentTypeError("expected true or false")
+    raise argparse.ArgumentTypeError("expected true, false or children")
 
 
 def main() -> int:
@@ -257,7 +269,7 @@ def main() -> int:
     parser.add_argument("--prune-prefix", action="append", default=[], dest="prune_prefixes")
     parser.add_argument("--no-prune", action="store_true")
     args = parser.parse_args()
-    jobs = [(source, target, _parse_bool(recursive)) for source, target, recursive in args.job]
+    jobs = [(source, target, _parse_mode(recursive)) for source, target, recursive in args.job]
     try:
         sync_anchors(
             state_path=args.state_path,

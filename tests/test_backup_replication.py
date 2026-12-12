@@ -226,6 +226,16 @@ def test_every_typed_resource_is_the_recorded_render(kind: str) -> None:
         assert_golden(GOLDEN / resource, render(cfg, resource))
 
 
+@pytest.mark.parametrize("use_defaults", [False, True])
+def test_usb_anchor_job_respects_syncoid_skip_parent(use_defaults: bool) -> None:
+    inputs = INPUTS["replication"]["zfs_usb_replication"]["inputs"]
+    job = dict(inputs["jobs"][0], extra_args=[] if use_defaults else ["--skip-parent"])
+    cfg = UsbReplicationConfig.model_validate(
+        {**inputs, "jobs": [job], "default_args": ["--skip-parent"] if use_defaults else []}
+    )
+    assert '--job "fast/owned" "vault/owned" "children"' in render(cfg, "zfs-usb-replication.sh")
+
+
 def test_source_inline_resources_are_the_recorded_render() -> None:
     from ops_deploy.infra.backup.render import ENV
     from ops_deploy.infra.backup.source import BackupSourceConfig, source_render

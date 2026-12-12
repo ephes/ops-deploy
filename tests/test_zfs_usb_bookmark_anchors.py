@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -29,6 +29,8 @@ class FakeZfs:
         if args[:2] == ["list", "-H"] and "-t" in args and args[args.index("-t") + 1] in {"snapshot", "bookmark"}:
             kind = args[args.index("-t") + 1]
             dataset = args[-1]
+            if dataset not in self.snapshots:
+                raise AssertionError(f"unexpected lookup of missing dataset {dataset}")
             store = self.snapshots if kind == "snapshot" else self.bookmarks
             separator = "@" if kind == "snapshot" else "#"
             return "".join(f"{dataset}{separator}{name}\t{guid}\t{txg}\n" for name, guid, txg in store.get(dataset, []))
@@ -60,7 +62,7 @@ def _sync(
     zfs: FakeZfs,
     state: Path,
     device: str,
-    jobs: Sequence[tuple[str, str, bool]] = (("tank/photos", "vault/photos", False),),
+    jobs: Sequence[tuple[str, str, bool | Literal["children"]]] = (("tank/photos", "vault/photos", False),),
     *,
     prune: bool = True,
     now: str = "2026-09-28T04:00:00+00:00",
@@ -187,7 +189,7 @@ def test_empty_target_preserves_rotation_until_a_common_snapshot_returns(
     zfs.dataset("vault/photos")
     zfs.dataset("tank/photos", snapshots=[third] if has_source_snapshot else [], bookmarks=[first, second, third])
     zfs.calls.clear()
-    with pytest.raises(anchors.AnchorError, match="vault/photos.*no snapshots.*tank/photos"):
+    with pytest.raises(anchors.AnchorError, match=r"vault/photos.*no snapshots.*tank/photos"):
         _sync(zfs, state_path, "a", now="2026-10-12T04:00:00+00:00")
     assert state_path.read_bytes() == previous
     assert not any(call[0] == "destroy" for call in zfs.calls)
@@ -199,14 +201,16 @@ def test_empty_target_preserves_rotation_until_a_common_snapshot_returns(
     assert zfs.bookmarks["tank/photos"] == [second, third]
 
 
-def test_recursive_jobs_anchor_every_child_dataset(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", [True, "children"])
+def test_recursive_jobs_anchor_every_child_dataset(tmp_path: Path, mode: bool | Literal["children"]) -> None:
     zfs = FakeZfs()
-    zfs.dataset("tank/replica/fast", snapshots=[])
+    zfs.dataset("tank/replica/fast", snapshots=[("parent", "gp", 1)] if mode == "children" else [])
     zfs.dataset("tank/replica/fast/general", snapshots=[("autosnap_1", "g1", 1)])
+    zfs.dataset("vault/replica/fast/old-container")
     zfs.dataset("vault/replica/fast", snapshots=[])
     zfs.dataset("vault/replica/fast/general", snapshots=[("autosnap_1", "g1", 9)])
 
-    state = _sync(zfs, tmp_path / "anchors.json", "b", jobs=(("tank/replica/fast", "vault/replica/fast", True),))
+    state = _sync(zfs, tmp_path / "anchors.json", "b", jobs=(("tank/replica/fast", "vault/replica/fast", mode),))
 
     assert set(state["devices"]["b"]["datasets"]) == {"tank/replica/fast/general"}
 
