@@ -705,13 +705,15 @@ mail staging, snapshot pruning, attestation or spindown. Timers retain their
 original `Persistent=true` behavior, so normal scheduling or a missed scheduled
 job can run independently of deployment.
 
-After replication, a USB target with no snapshots can only be skipped by the
-bookmark helper when its source has neither snapshots nor bookmarks. This lets
-a recursive job anchor children of an empty parent. Recursive jobs also skip
-empty target-only containers and honor Syncoid’s explicit `--skip-parent`. If the source has either,
-the helper stops before updating the rotation record or pruning any bookmarks.
-Create a source snapshot if only bookmarks remain, then replicate to the named target. Once the drive
-has a common generation, normal anchor recording and pruning resume.
+Recursive USB bookmark jobs skip empty target-only containers and honor
+Syncoid’s `--skip-parent`. For each remaining dataset pair, an empty target is
+expected when the source has neither snapshots nor bookmarks. If the source
+has either, the helper stops before updating the rotation record or pruning
+any bookmarks. Check for an interrupted receive first. If the drive needs
+reseeding, ensure the source has a snapshot, inspect the target and its
+children, and use the rename-based reseed procedure to preserve the existing
+tree and leave the destination name free for the initial receive. Anchor
+recording resumes once the drive has a common generation.
 
 Before pruning, USB retention reads the source snapshots and bookmarks and the
 target snapshots. An invalid entry for the requested dataset (also a name with

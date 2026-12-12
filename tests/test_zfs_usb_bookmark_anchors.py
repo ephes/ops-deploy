@@ -189,7 +189,7 @@ def test_empty_target_preserves_rotation_until_a_common_snapshot_returns(
     zfs.dataset("vault/photos")
     zfs.dataset("tank/photos", snapshots=[third] if has_source_snapshot else [], bookmarks=[first, second, third])
     zfs.calls.clear()
-    with pytest.raises(anchors.AnchorError, match=r"vault/photos.*no snapshots.*tank/photos"):
+    with pytest.raises(anchors.AnchorError, match=r"vault/photos.*no snapshots.*tank/photos.*absent target"):
         _sync(zfs, state_path, "a", now="2026-10-12T04:00:00+00:00")
     assert state_path.read_bytes() == previous
     assert not any(call[0] == "destroy" for call in zfs.calls)

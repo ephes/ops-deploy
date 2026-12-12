@@ -101,7 +101,8 @@ def ensure_anchor(
     if not target_snapshots and (source_snapshots or bookmarks):
         raise AnchorError(
             f"{target} has no snapshots to match the snapshots or bookmarks on {source}; "
-            "create a source snapshot if none remains, then replicate to this drive"
+            "check for an interrupted receive; if reseeding is needed, preserve the target tree "
+            "and seed from a source snapshot into an absent target"
         )
     if not source_snapshots and not bookmarks:
         print(f"no snapshots on {source}; nothing to anchor", file=sys.stderr)
