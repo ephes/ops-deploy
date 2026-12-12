@@ -21,6 +21,7 @@ JOBS = (
     SyncoidJob(source="tank/replica/fast", target="vault/replica/fast", recursive=True, readonly=True),
 )
 RETENTION = (
+    SnapshotRetention(source="tank/photos", target="vault/photos", keep_days=1, prefixes=("autosnap_",)),
     SnapshotRetention(
         source="tank/replica/fast/general", target="vault/replica/fast/general", keep_days=1, prefixes=("autosnap_",)
     ),
@@ -200,6 +201,7 @@ case "$*" in
       printf 'vault/replica/fast/%s\t%s\t%s\t%s\t%s\n' "$child" "$mounted" "$canmount" "$key" "$point"
     done
     exit 0 ;;
+  "--source tank/photos --target vault/photos "*) [ -z "$FAKE_INITIAL" ]; exit $? ;;
   "mount -a"|"mount vault2/"*) echo "vault2/photos unavailable" >&2; exit 1 ;;
   "mount "*)
     if [ "$2" = vault/photos ] && [ -n "$FAKE_INITIAL" ]; then
@@ -370,6 +372,8 @@ def test_interrupted_initial_receive_reaches_recovery_only_for_exact_error(
     success = initial == "yes"
     assert "zfs mount vault/photos" in log
     assert (rc == 0) == success, log
+    assert not any(line.startswith("zfs --source tank/photos ") for line in log)
+    assert any(line.startswith("zfs --source tank/replica/fast/general ") for line in log) == success
     assert ("zfs receive -A vault/photos" in log) == (abort and success)
     assert any(line.startswith("syncoid ") for line in log) == success
     assert any("--result success" in line for line in log) == success

@@ -247,6 +247,7 @@ mount_transfer_filesystems() {
       # Syncoid recover it. A resume token alone can also mean an incremental
       # receive on a mountable filesystem, so never ignore other errors.
       if [[ "${err}" == "cannot mount '${ds}': "'Contains partially-completed state from "zfs receive -s", which can be resumed with "zfs send -t"' ]]; then
+        incomplete[$ds]=1
         logger -t "${log_tag}" "Deferring mount of incomplete receive ${ds} on ${label}"
         continue
       fi
@@ -407,11 +408,16 @@ replicate_device() {
 {% endfor %}
   fi
 
+  local -A incomplete=()
   mount_transfer_filesystems
 
 {% for retention in zfs_usb_replication_snapshot_retention %}
-  logger -t "${log_tag}" "Applying snapshot retention: {{ retention.target }} ({{ retention.keep_days }} days)"
-  "${retention_script}" --source "{{ retention.source }}" --target "{{ retention.target }}" --keep-days "{{ retention.keep_days }}"{% for prefix in retention.prefixes %} --prefix "{{ prefix }}"{% endfor %}{{ '\n' }}
+  if [[ -n "${incomplete[{{ retention.target }}]:-}" ]]; then
+    logger -t "${log_tag}" "Skipping snapshot retention for incomplete receive {{ retention.target }}"
+  else
+    logger -t "${log_tag}" "Applying snapshot retention: {{ retention.target }} ({{ retention.keep_days }} days)"
+    "${retention_script}" --source "{{ retention.source }}" --target "{{ retention.target }}" --keep-days "{{ retention.keep_days }}"{% for prefix in retention.prefixes %} --prefix "{{ prefix }}"{% endfor %}{{ '\n' }}
+  fi
 {% endfor %}
 {% if zfs_usb_replication_wait_for_async_destroy | bool %}
   freeing_bytes=$(zpool get -Hp -o value freeing "${pool}" 2>/dev/null || echo 0)

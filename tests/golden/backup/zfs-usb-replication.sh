@@ -187,6 +187,7 @@ mount_transfer_filesystems() {
       # Syncoid recover it. A resume token alone can also mean an incremental
       # receive on a mountable filesystem, so never ignore other errors.
       if [[ "${err}" == "cannot mount '${ds}': "'Contains partially-completed state from "zfs receive -s", which can be resumed with "zfs send -t"' ]]; then
+        incomplete[$ds]=1
         logger -t "${log_tag}" "Deferring mount of incomplete receive ${ds} on ${label}"
         continue
       fi
@@ -339,11 +340,16 @@ replicate_device() {
     fi
   fi
 
+  local -A incomplete=()
   mount_transfer_filesystems
 
-  logger -t "${log_tag}" "Applying snapshot retention: vault/owned (60 days)"
-  "${retention_script}" --source "tank/owned" --target "vault/owned" --keep-days "60" --prefix "autosnap_" --prefix "syncoid_"
+  if [[ -n "${incomplete[vault/owned]:-}" ]]; then
+    logger -t "${log_tag}" "Skipping snapshot retention for incomplete receive vault/owned"
+  else
+    logger -t "${log_tag}" "Applying snapshot retention: vault/owned (60 days)"
+    "${retention_script}" --source "tank/owned" --target "vault/owned" --keep-days "60" --prefix "autosnap_" --prefix "syncoid_"
 
+  fi
   freeing_bytes=$(zpool get -Hp -o value freeing "${pool}" 2>/dev/null || echo 0)
   if [[ "${freeing_bytes}" =~ ^[0-9]+$ && ${freeing_bytes} -gt 0 ]]; then
     logger -t "${log_tag}" "Waiting for ${freeing_bytes} bytes of asynchronous frees on ${pool}"

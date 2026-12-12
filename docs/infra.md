@@ -813,7 +813,9 @@ and require no additional mounts. Already mounted filesystems, unavailable
 keys, `canmount=off` or `noauto`, and `none` or `legacy` mountpoints are
 skipped. A child can be mountable even when its parent has `canmount=off`.
 If OpenZFS reports an incomplete initial receive as the sole reason it
-cannot mount a filesystem, cleanup or Syncoid can still abort or resume it.
+cannot mount a filesystem, the service skips retention for that exact target
+for this run. It has no common snapshot yet. Cleanup or Syncoid can then
+abort or resume the receive.
 Any other required mount failure, or a failed, noisy or inconsistent listing,
 stops that drive before retention and transfer. Normal export rules still apply.
 
