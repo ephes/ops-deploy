@@ -17,8 +17,11 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+from types import ModuleType
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
@@ -57,11 +60,104 @@ def linux(**overrides: Any) -> SoftwareEstatePublisherConfig:
     return SoftwareEstatePublisherConfig.model_validate({**values, **overrides})
 
 
-def test_release_is_the_roles_content_hash() -> None:
+def test_release_is_the_publisher_programs_content_hash() -> None:
     joined = "".join(program(name).rstrip() for name in PROGRAMS)
     assert release_id() == hashlib.sha256(joined.encode()).hexdigest()
-    # The release macmini and staging run since 2026-09-21 (ops-library 61c239d3).
-    assert release_id() == "180b3a94c83641b4c03d545c2d9a882b056dd232d769bc158fd2eee58401d823"
+    assert release_id() == "9e27d6cb0f6f77f1db042b10f13ca1f5d49f5f1a95d13530745701cc8c452ac8"
+
+
+def load_programs(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
+    for name in names:
+        module = ModuleType(name)
+        monkeypatch.setitem(sys.modules, name, module)
+        exec(compile(program(name + ".py"), name + ".py", "exec"), module.__dict__)
+
+
+def test_capacity_counts_interrupted_publication_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    load_programs(monkeypatch, "collect", "outbox", "emit")
+    emit = sys.modules["emit"]
+    spool = tmp_path.resolve()
+    for _ in range(30):
+        (spool / f"{uuid4()}.ndjson").touch(mode=0o600)
+    target = emit.write_report({"snapshot_id": str(uuid4())}, spool)
+    pending = spool / ".pending-abcdefgh"
+    os.link(target, pending)
+    assert emit.write_report({"snapshot_id": str(uuid4())}, spool).is_file()
+    assert target.is_file()
+    assert not pending.exists()
+    with pytest.raises(ValueError, match="outbox full"):
+        emit.write_report({"snapshot_id": str(uuid4())}, spool)
+
+
+def test_a_pair_that_cannot_be_unlinked_stays_listed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    load_programs(monkeypatch, "outbox")
+    outbox = sys.modules["outbox"]
+    stuck, free = tmp_path / ".pending-aaaaaaaa", tmp_path / ".pending-bbbbbbbb"
+    reports = [tmp_path / f"{uuid4()}.ndjson" for _ in range(2)]
+    for pending, report in zip((stuck, free), reports, strict=True):
+        report.touch(mode=0o600)
+        os.link(report, pending)
+    unlink = Path.unlink
+
+    def refuse_stuck(path: Path, missing_ok: bool = False) -> None:
+        if path == stuck:
+            raise PermissionError("immutable")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", refuse_stuck)
+    assert outbox.recover_entries(tmp_path) == sorted([stuck, *reports])
+    assert stuck.exists()
+    assert not free.exists()
+
+
+@pytest.mark.parametrize("layout", ["before-link", "after-link", "foreign-link", "third-link", "pending-symlink"])
+def test_delivery_after_interrupted_publication(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str) -> None:
+    load_programs(monkeypatch, "outbox", "send")
+    sender = sys.modules["send"]
+    directory = tmp_path.resolve()
+    spool = directory / "outbox"
+    spool.mkdir(mode=0o700)
+    credential = directory / "writer"
+    credential.write_text(WRITER)
+    credential.chmod(0o600)
+    identifier = str(uuid4())
+    target = spool / (identifier + ".ndjson")
+    body = ('{ "snapshot_id" : "' + identifier + '" }\n').encode()
+    fd, temporary = tempfile.mkstemp(prefix=".pending-", dir=spool)
+    pending = Path(temporary)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(body if layout != "before-link" else body[:10])
+    if layout != "before-link":
+        os.link(pending, target)
+    if layout == "foreign-link":
+        pending = pending.rename(directory / "unrelated")
+    if layout == "third-link":
+        os.link(target, directory / "unrelated")
+    if layout == "pending-symlink":
+        pending.rename(directory / "unrelated")
+        pending.symlink_to(target)
+
+    sent: list[tuple[str, bytes]] = []
+
+    def store(url: object, credential: str, data: bytes, snapshot_id: str, timeout: int) -> tuple[str, str, int]:
+        sent.append((snapshot_id, data))
+        return "stored", "created", 0
+
+    monkeypatch.setattr(sender, "post", store)
+    for _ in range(2):
+        outcomes = sender.send_reports(spool, ENDPOINT, credential)
+        if layout != "after-link":
+            assert outcomes
+            assert all(item["reason"] == "unsafe_outbox_entry" for item in outcomes)
+    if layout == "after-link":
+        assert sent == [(identifier, body)]
+        assert not target.exists()
+        assert not pending.exists()
+    else:
+        assert sent == []
+        assert pending.read_bytes() == (body[:10] if layout == "before-link" else body)
+        if layout != "before-link":
+            assert target.read_bytes() == body
 
 
 def test_linux_rendering_is_the_roles() -> None:

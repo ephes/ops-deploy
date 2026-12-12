@@ -1,8 +1,8 @@
-"""The roles' content-addressed release, configuration and templates, byte for byte.
+"""The publisher's content-addressed programs, configuration and templates.
 
 ``templates/linux`` and ``templates/darwin`` are the roles' templates,
 vendored unchanged (ops-deploy owns them now); ``files/`` holds the
-five programs of ops-library's ``software_estate`` role as ``<name>.py.txt``
+five programs adapted from ops-library's ``software_estate`` role as ``<name>.py.txt``
 (installed as ``<name>.py``), so the package's Python scans do not take them
 for host scripts of this package.
 """
@@ -33,7 +33,7 @@ def program(name: str) -> str:
 
 @cache
 def release_id() -> str:
-    """The roles' release directory name.
+    """Hash the installed program texts with the original role's scheme.
 
     ``lookup('file', ...)`` strips trailing whitespace from each program; the
     role hashes the five texts joined in this order.

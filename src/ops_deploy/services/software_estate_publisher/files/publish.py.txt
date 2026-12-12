@@ -119,7 +119,7 @@ def tick(
             try:
                 # Refuse an unnecessary scan when publication cannot fit, but still drain.
                 with outbox.locked(directory / "outbox") as spool:
-                    if len(outbox.entries(spool)) >= outbox.MAX_REPORTS:
+                    if len(outbox.recover_entries(spool)) >= outbox.MAX_REPORTS:
                         raise ValueError("outbox full")
                 with send.deadline(120):
                     report = emit.envelope(

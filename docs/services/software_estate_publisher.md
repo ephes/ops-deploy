@@ -27,15 +27,40 @@ deploy_software_estate_publisher(cfg=config, secrets=secrets)  # secrets["writer
 
 ## Release and files
 
-The programs are vendored unchanged from `roles/software_estate/files/` (stored
+The programs originated in `roles/software_estate/files/` (stored
 as `files/<name>.py.txt`, installed as `<name>.py`), the
 templates from both roles' `templates/`; ops-deploy owns these copies now. The
-release directory is the roles' content address: the sha256 of the five program
+release directory uses the original role's hashing scheme, the sha256 of the five program
 texts, each with trailing whitespace stripped, joined in the order `publish.py`,
 `collect.py`, `emit.py`, `outbox.py`, `send.py` (Ansible's `lookup('file')`).
 An unchanged program set keeps the directory; older release directories are
 never removed. `config.json` is `to_nice_json` (indent 4, sorted keys) plus a
 newline.
+
+## Interrupted outbox publication
+
+The emitter flushes the report before linking it under its final
+`<snapshot_id>.ndjson` name. If the process stops between creating that link
+and removing the temporary name, the next capacity check or send recovers the
+pair under the spool lock. It removes the temporary name only when both names
+identify the same private, publisher-owned regular file with exactly two
+links, within the report size limit. Delivery uses the original bytes and the
+usual snapshot ID and acknowledgement checks. If the temporary name cannot be
+removed, both names stay on disk and are reported as blocked, and the other
+reports are still sent.
+
+A lone `.pending-*` may contain a partial write. It and unrecognised entries
+remain on disk, count towards the 32-entry capacity and are reported as
+blocked. For manual repair, pause the timer or LaunchAgent and wait for any
+publisher or manual sender to exit. Record names, ownership, permissions,
+device, inode and link counts. Preserve a private copy of the spool including
+hidden entries and hard-link relationships. Move ambiguous entries to a private
+quarantine on the same filesystem and keep the copy. Requeue a report only
+after confirming its provenance, completeness and embedded snapshot ID: place
+an independent mode-0600 copy owned by the publisher under its matching UUID
+name without overwriting an existing file. Run the publisher with `--send-only`,
+check the acknowledgement, then resume scheduling. Keep unconfirmed data in
+quarantine for reconciliation.
 
 ## Linux (`platform="linux"`)
 
