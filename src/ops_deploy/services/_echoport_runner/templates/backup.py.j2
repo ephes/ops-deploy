@@ -257,6 +257,8 @@ def registration_error(db_path: str, backup_files: list) -> Optional[str]:
             registered = [Path(os.path.abspath(path)), Path(os.path.realpath(path))]
             if any(file.is_relative_to(directory) for file in reserved for directory in registered):
                 return f"Registered path holds the database or a sidecar: {path}"
+            if os.path.exists(path) and os.path.exists(db_path) and os.path.samefile(path, db_path):
+                return f"Registered path is the database under another name: {path}"
     return None
 
 
@@ -264,37 +266,25 @@ def copy_files(file_list: list, dest_dir: Path) -> list:
     """
     Copy additional files to backup directory.
 
-    Security: Symlinks are copied as symlinks (not followed) to prevent
-    exfiltration of files outside allowed roots via symlink traversal.
-    Nested symlinks pointing outside allowed roots are skipped entirely.
+    Every path must be a file or directory itself: OSError for a symlink, a
+    missing or an unreadable one. Symlinks inside a directory are copied as
+    symlinks (not followed); those pointing outside allowed roots are skipped.
     """
     copied = []
 
     for file_path in file_list:
         src = Path(file_path)
-        if not src.exists():
-            print(f"Skipping non-existent file: {file_path}", file=sys.stderr)
-            continue
-
-        # Security: If it's a symlink, validate the target is in allowed roots
+        dest = dest_dir / src.name
         if src.is_symlink():
-            target = os.path.realpath(src)
-            if not validate_path(target):
-                print(f"Skipping symlink with target outside allowed roots: {file_path} -> {target}", file=sys.stderr)
-                continue
+            raise OSError(f"Registered path is a symlink, which no restore puts back: {file_path}")
 
         if src.is_file():
-            dest = dest_dir / src.name
-            # For symlinks, copy as symlink; for regular files, copy content
-            if src.is_symlink():
-                os.symlink(os.readlink(src), dest)
-                print(f"Copied symlink: {file_path}", file=sys.stderr)
-            else:
-                shutil.copy2(src, dest)
-                print(f"Copied file: {file_path}", file=sys.stderr)
-            copied.append(str(src))
+            # Replaced by a symlink since the check: do not read its target.
+            shutil.copy2(src, dest, follow_symlinks=False)
+            if dest.is_symlink():
+                raise OSError(f"Registered path became a symlink: {file_path}")
+            print(f"Copied file: {file_path}", file=sys.stderr)
         elif src.is_dir():
-            dest = dest_dir / src.name
             # Copy directory with symlinks as symlinks (don't follow them)
             # Use ignore callback to skip nested symlinks pointing outside allowed roots
             shutil.copytree(
@@ -302,8 +292,11 @@ def copy_files(file_list: list, dest_dir: Path) -> list:
                 symlinks=True,
                 ignore=_make_symlink_ignore_func(str(src))
             )
-            copied.append(str(src))
             print(f"Copied directory: {file_path}", file=sys.stderr)
+        else:
+            raise OSError(f"Missing or unsupported backup source: {file_path}")
+
+        copied.append(str(src))
 
     return copied
 
@@ -1149,8 +1142,14 @@ def main_backup(config: Optional[Dict], context: Dict, cenv: Dict) -> int:
 
         # Copy additional files
         if backup_files:
-            copied = copy_files(backup_files, backup_dir)
-            manifest["files"] = copied
+            try:
+                manifest["files"] = copy_files(backup_files, backup_dir)
+            except OSError as e:
+                message = f"File backup failed: {e}"
+                update_step("backup", "failure", message)
+                emit_echoport_result(False, error=message)
+                finish_deployment("failure", "File backup failed")
+                return 1
 
         # Write manifest
         manifest_path = backup_dir / "manifest.json"
