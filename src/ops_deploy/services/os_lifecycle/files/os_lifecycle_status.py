@@ -43,6 +43,7 @@ from typing import Any, Callable
 SCHEMA_VERSION = 1
 STATE_FILE = "state.json"
 SEEN_FILE = "pending-security-seen.json"
+CLOCK_TOLERANCE = 300  # seconds a first-seen time may lie ahead after a small clock step back
 DISABLED = {"", "0", "false", "no", "off", "never"}
 APT_SIMULATE = [
     "apt-get",
@@ -360,7 +361,16 @@ def _hours(since: float | None, now: float) -> float | None:
     return None if since is None else round(max(0.0, now - since) / 3600, 1)
 
 
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("duplicate keys")
+    return data
+
+
 def read_seen(path: Path, now: float) -> dict[str, float] | None:
+    """The first-seen history, ``None`` before the first run; a damaged one raises."""
+
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -368,13 +378,13 @@ def read_seen(path: Path, now: float) -> dict[str, float] | None:
             raise
         return None
 
-    history = json.loads(text)
+    history = json.loads(text, object_pairs_hook=_unique_keys)
     if not isinstance(history, dict):
         raise ValueError(f"{path.name} must contain a first-seen object")
     for key, stamp in history.items():
         if len(key.split()) != 2 or " ".join(key.split()) != key:
             raise ValueError(f"invalid package/version key in {path.name}")
-        if type(stamp) not in (int, float) or not 0 <= stamp <= now:
+        if type(stamp) not in (int, float) or not 0 <= stamp <= now + CLOCK_TOLERANCE:
             raise ValueError(f"invalid first-seen timestamp in {path.name}")
     return history
 

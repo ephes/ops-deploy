@@ -291,8 +291,8 @@ it then fails, so "unknown" is visible.
 If the collector cannot read or validate `pending-security-seen.json`, the report
 shows `apt: null` and an `apt:` entry in `errors`. OS, unattended-upgrade and reboot
 measurements continue. Inspect the history in the configured state directory and
-check the host clock if a first-seen timestamp is in the future. Correct any access
-problem or restore a known-good copy for this host (root-owned, mode 0600).
+check the host clock if a first-seen timestamp is more than five minutes in the
+future. Correct any access problem or restore a known-good copy for this host (root-owned, mode 0600).
 Start `os-lifecycle-collector.service` and check `state.json` for the expected
 age of a still-pending package/version.
 

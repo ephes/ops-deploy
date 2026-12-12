@@ -625,7 +625,8 @@ def test_first_seen_history_recovers_without_restarting_ages(root: Path, capsys:
         '{"pkg 1": NaN}',
         '{"pkg 1": 1e999}',
         '{"pkg 1": -1}',
-        json.dumps({"pkg 1": NOW + 1}),
+        json.dumps({"pkg 1": NOW + status.CLOCK_TOLERANCE + 1}),
+        '{"pkg 1": 1, "pkg 1": 2}',
         '{"bad-key": 1}',
     ],
 )
@@ -636,6 +637,16 @@ def test_invalid_history_is_preserved(root: Path, value: str) -> None:
     assert report["apt"] is None
     assert report["errors"][0].startswith("apt:")
     assert path.read_text() == value
+
+
+def test_a_small_clock_step_back_keeps_the_history(root: Path) -> None:
+    path = root / status.SEEN_FILE
+    status.build_report(POLICY, path, root=root, run=fake_run, now=NOW)
+    saved = path.read_bytes()
+    report = status.build_report(POLICY, path, root=root, run=fake_run, now=NOW - 60)
+    assert report["errors"] == []
+    assert report["apt"]["pending_security_max_age_hours"] == 0
+    assert path.read_bytes() == saved
 
 
 def test_unreadable_history_is_preserved(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
