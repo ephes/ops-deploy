@@ -895,7 +895,8 @@ format. Optional ACME state is copied into `acme/` as `root:root 0600`.
 
 The payload directory is the only top-level entry in
 `<root>/<prefix>-<timestamp>.tar.gz` (mode `0600`). On the host, tar writes a private
-temporary file in the backup root. After tar succeeds, a hard link publishes
+temporary file in the backup root. The filesystem must support hard links.
+After tar succeeds, a hard link publishes
 the archive at its final name. A pack failure leaves the previous archive
 selectable by `latest`; a concurrent archive at the final name is preserved.
 Either failure stops the run before pruning or fetching. With `fetch_local`, the

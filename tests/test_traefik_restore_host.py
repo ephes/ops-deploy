@@ -126,6 +126,46 @@ def test_acme_json_object_restored_verbatim(tmp_path: Path, suffix: str, body: b
     assert Path(cfg["acme_path"]).read_bytes() == body
 
 
+def test_latest_skips_a_candidate_removed_during_the_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = archive(tmp_path)
+    removed = path.parent / "expired.tar.gz"
+    removed.touch()
+    lstat = Path.lstat
+
+    def during_scan(candidate: Path) -> os.stat_result:
+        if candidate == removed:
+            removed.unlink()
+        return lstat(candidate)
+
+    monkeypatch.setattr(Path, "lstat", during_scan)
+    assert HOST.selected(request(tmp_path)) == path
+
+
+@pytest.mark.parametrize("action", ["validate", "apply"])
+def test_restore_during_pack_link_cleanup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str) -> None:
+    path = archive(tmp_path)
+    temporary = path.parent / ".archive.fixture"
+    temporary.hardlink_to(path)
+    cfg = request(tmp_path, archive=str(path))
+    members = HOST.members
+    reads = 0
+
+    def during_read(handle: Any, inputs: dict[str, Any]) -> Any:
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            temporary.unlink()
+        return members(handle, inputs)
+
+    monkeypatch.setattr(HOST, "members", during_read)
+    result = HOST.restore(cfg, action)
+    assert reads == 2
+    if action == "validate":
+        assert result == {"valid": True, "archive": str(path)}
+    else:
+        assert Path(cfg["acme_path"]).read_bytes() == BODY
+
+
 def test_apply_is_acme_only_and_repeat_keeps_published_inode_and_metadata(tmp_path: Path) -> None:
     archive(tmp_path)
     cfg = request(tmp_path)

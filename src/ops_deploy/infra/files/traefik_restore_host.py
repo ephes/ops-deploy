@@ -22,13 +22,22 @@ def selected(request):
     if value == "latest":
         candidates = []
         for path in root.iterdir():
-            details = path.lstat()
-            if path.name.endswith("." + request["archive_extension"]) and stat.S_ISREG(details.st_mode):
+            if not path.name.endswith("." + request["archive_extension"]):
+                continue
+            try:
+                details = path.lstat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(details.st_mode):
                 candidates.append((details.st_mtime_ns, path.name, path))
         if not candidates:
             raise FileNotFoundError("No Traefik backup archive")
         return max(candidates)[2]
     return Path(value) if value.startswith("/") else root / value
+
+
+class ArchiveChanged(ValueError):
+    pass
 
 
 def identity(details):
@@ -256,35 +265,48 @@ def restore(request, action):
         initial = os.fstat(source.fileno())
         if not stat.S_ISREG(initial.st_mode):
             raise ValueError("Archive is not a regular file")
-        with archive_reader(source) as handle:
-            entries, acme = members(handle, request)
-            if request["include_acme"]:
-                publication_policy(request)
+        try:
+            return restore_open(source, initial, request, action, archive, staging, mode)
+        except ArchiveChanged:
+            # Unlinking the private pack name changes ctime after publication.
+            # Revalidate from byte zero on the same descriptor before using it.
+            current = os.fstat(source.fileno())
+            if (initial.st_nlink, current.st_nlink) != (2, 1) or identity(initial)[:-1] != identity(current)[:-1]:
+                raise
+            source.seek(0)
+            return restore_open(source, current, request, action, archive, staging, mode)
+
+
+def restore_open(source, initial, request, action, archive, staging, mode):
+    with archive_reader(source) as handle:
+        entries, acme = members(handle, request)
+        if request["include_acme"]:
+            publication_policy(request)
+        if identity(os.fstat(source.fileno())) != identity(initial):
+            raise ArchiveChanged("Archive changed during validation")
+        if action == "validate":
+            return {"valid": True, "archive": str(archive)}
+        if action != "apply":
+            raise ValueError("Unknown restore action")
+        # All archive/path/type checks precede the first staging mutation.
+        staging_base(staging, mode, create=True)
+        with tempfile.TemporaryDirectory(prefix="restore-", dir=staging) as work_dir:
+            work = Path(work_dir)
+            for member, path in entries:
+                target = work.joinpath(*path.parts)
+                if directory(member):
+                    target.mkdir(parents=True, exist_ok=True, mode=0o700)
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    # No archive symlinks, hardlinks, special members or
+                    # duplicate paths can redirect this exclusive creation.
+                    output = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                    with os.fdopen(output, "wb") as stream, contents(handle, member) as archive_contents:
+                        shutil.copyfileobj(archive_contents, stream)
             if identity(os.fstat(source.fileno())) != identity(initial):
-                raise ValueError("Archive changed during validation")
-            if action == "validate":
-                return {"valid": True, "archive": str(archive)}
-            if action != "apply":
-                raise ValueError("Unknown restore action")
-            # All archive/path/type checks precede the first staging mutation.
-            staging_base(staging, mode, create=True)
-            with tempfile.TemporaryDirectory(prefix="restore-", dir=staging) as work_dir:
-                work = Path(work_dir)
-                for member, path in entries:
-                    target = work.joinpath(*path.parts)
-                    if directory(member):
-                        target.mkdir(parents=True, exist_ok=True, mode=0o700)
-                    else:
-                        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                        # No archive symlinks, hardlinks, special members or
-                        # duplicate paths can redirect this exclusive creation.
-                        output = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                        with os.fdopen(output, "wb") as stream, contents(handle, member) as archive_contents:
-                            shutil.copyfileobj(archive_contents, stream)
-                if identity(os.fstat(source.fileno())) != identity(initial):
-                    raise ValueError("Archive changed before publication")
-                if request["include_acme"]:
-                    publish(work.joinpath(*acme.parts), request)
+                raise ArchiveChanged("Archive changed before publication")
+            if request["include_acme"]:
+                publish(work.joinpath(*acme.parts), request)
     return {"staged": True, "acme_published": request["include_acme"]}
 
 
