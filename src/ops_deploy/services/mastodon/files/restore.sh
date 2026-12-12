@@ -212,7 +212,12 @@ if [ "$DRY_RUN" = 1 ]; then
     fi
     # postgres needs traversal to its private dump; only root may create/remove children.
     set_mode 0711 "$STAGING"
-    check_dir=$(mktemp -d -- "$STAGING/check.XXXXXXXXXX")
+    # Let mktemp finish reporting the path before an interruption triggers cleanup.
+    interrupted=0
+    trap 'interrupted=1' HUP INT TERM
+    check_dir=$(trap '' HUP INT TERM; mktemp -d -- "$STAGING/check.XXXXXXXXXX")
+    trap - HUP INT TERM
+    if [ "$interrupted" = 1 ]; then exit 1; fi
     STAGING=$check_dir
 else
     rm -rf "$STAGING"

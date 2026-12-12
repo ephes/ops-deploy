@@ -857,6 +857,24 @@ def test_restore_script_dry_run_changes_nothing(tmp_path: Path) -> None:
 
 
 @needs_tools
+def test_restore_check_interrupted_while_claiming_workspace(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    take_backup(p, tmp_path)
+    # Signal the restore shell after mkdir but before the substitution returns its path.
+    interrupt = """
+mktemp() {
+    local created
+    created=$(command mktemp "$@") || return 1
+    kill -TERM "$$"
+    printf '%s\\n' "$created"
+}
+"""
+    done = run_restore(p, tmp_path, dry_run=True, stubs=interrupt)
+    assert done.returncode != 0
+    assert list(p["staging"].iterdir()) == []
+
+
+@needs_tools
 def test_overlapping_restore_checks_survive_interruption(tmp_path: Path) -> None:
     p = tree(tmp_path)
     first = take_backup(p, tmp_path)

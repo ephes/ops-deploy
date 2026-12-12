@@ -224,7 +224,9 @@ the live media holds files outside the excludes, unless `empty_media_confirmed`.
 **Restore.** One host script, in the role's order:
 
 1. Pick `latest` (the newest `*.tar.gz` by mtime directly in the root) or a
-   name below it, reset and unpack into `/var/tmp/mastodon-restore` (`0700`),
+   name below it. A live restore resets its staging directory (default
+   `/var/tmp/mastodon-restore`). A dry run creates a private directory under
+   its configured staging base. Unpack into that workspace (`0700`),
    find the payload directory, require `database/<db>.dump`, hand the staging
    path and the dump to the Postgres OS user (`postgres`) and validate the
    dump: `pg_restore --list` must list `TABLE DATA`, then a full
@@ -253,7 +255,7 @@ the live media holds files outside the excludes, unless `empty_media_confirmed`.
    media is counted before the services stop: a file uploaded outside the
    excludes in between is deleted by the restore (the media snapshot keeps
    it). With `dry_run` it stops here
-   (the staging directory still goes, with `cleanup`); a dry run prints the
+   (with `cleanup`, it removes its private directory); a dry run prints the
    components, the excludes and whether a restore would refuse (unless
    confirmed), and exits 0.
 2. A Traefik route in the archive that differs from the live one needs a free
