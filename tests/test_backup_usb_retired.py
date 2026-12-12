@@ -201,7 +201,14 @@ case "$*" in
     done
     exit 0 ;;
   "mount -a"|"mount vault2/"*) echo "vault2/photos unavailable" >&2; exit 1 ;;
-  "mount "*) [ "$2" != "$FAKE_MOUNT_FAIL" ]; exit $? ;;
+  "mount "*)
+    if [ "$2" = vault/photos ] && [ -n "$FAKE_INITIAL" ]; then
+      echo "cannot mount '$2': Contains partially-completed state from \
+\"zfs receive -s\", which can be resumed with \"zfs send -t\"" >&2
+      [ "$FAKE_INITIAL" != noisy ] || echo "I/O error" >&2
+      exit 1
+    fi
+    [ "$2" != "$FAKE_MOUNT_FAIL" ]; exit $? ;;
   "list -r -H -t filesystem,volume -o name,receive_resume_token vault/photos" | \
   "list -d 0 -H -t filesystem,volume -o name,receive_resume_token vault/photos")
     root=vault/photos
@@ -348,6 +355,24 @@ def test_mount_failure_stops_before_retention_and_sync(tmp_path: Path, scenario:
     assert "zpool export vault" in log
     assert any("--result failed" in line for line in log)
     assert not any("--result success" in line for line in log)
+
+
+@needs_bash4
+@pytest.mark.parametrize("abort", [True, False])
+@pytest.mark.parametrize("initial", ["yes", "noisy"])
+def test_interrupted_initial_receive_reaches_recovery_only_for_exact_error(
+    tmp_path: Path, abort: bool, initial: str
+) -> None:
+    job = SyncoidJob(source="tank/photos", target="vault/photos", abort_partial_receive=abort)
+    stubs.install(tmp_path / "abort", render(config(), "zfs-syncoid-abort-partial-receive.sh"))
+    rc, log = run_script(tmp_path, "", cleanup_job=job, FAKE_RECEIVE="pending", FAKE_INITIAL=initial)
+
+    success = initial == "yes"
+    assert "zfs mount vault/photos" in log
+    assert (rc == 0) == success, log
+    assert ("zfs receive -A vault/photos" in log) == (abort and success)
+    assert any(line.startswith("syncoid ") for line in log) == success
+    assert any("--result success" in line for line in log) == success
 
 
 @needs_bash4

@@ -242,8 +242,15 @@ mount_transfer_filesystems() {
     fi
   done
   for ds in "${pending[@]}"; do
-    if ! zfs mount "${ds}"; then
-      logger -t "${log_tag}" "Failed to mount ${ds} on ${label}"
+    if ! err=$(LC_ALL=C zfs mount "${ds}" 2>&1); then
+      # OpenZFS refuses an inconsistent initial receive. Let cleanup or
+      # Syncoid recover it. A resume token alone can also mean an incremental
+      # receive on a mountable filesystem, so never ignore other errors.
+      if [[ "${err}" == "cannot mount '${ds}': "'Contains partially-completed state from "zfs receive -s", which can be resumed with "zfs send -t"' ]]; then
+        logger -t "${log_tag}" "Deferring mount of incomplete receive ${ds} on ${label}"
+        continue
+      fi
+      logger -t "${log_tag}" "Failed to mount ${ds} on ${label}: ${err}"
       exit 1
     fi
   done

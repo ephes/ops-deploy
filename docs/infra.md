@@ -812,8 +812,10 @@ retention, partial receive cleanup and bookmark management use dataset names
 and require no additional mounts. Already mounted filesystems, unavailable
 keys, `canmount=off` or `noauto`, and `none` or `legacy` mountpoints are
 skipped. A child can be mountable even when its parent has `canmount=off`.
-A failed, diagnostic or inconsistent listing, or a required mount failure,
-fails that drive before retention and transfer. Normal export rules still apply.
+If OpenZFS reports an incomplete initial receive as the sole reason it
+cannot mount a filesystem, cleanup or Syncoid can still abort or resume it.
+Any other required mount failure, or a failed, noisy or inconsistent listing,
+stops that drive before retention and transfer. Normal export rules still apply.
 
 `UsbReplicationConfig.retired_targets` (default empty, which leaves the USB
 script unchanged) names datasets on the rotating drives whose source is gone,
