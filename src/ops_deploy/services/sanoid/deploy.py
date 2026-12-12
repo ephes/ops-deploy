@@ -35,6 +35,8 @@ def _configure(payload: str) -> Generator[StringCommand, None, None]:
         host.noop("Sanoid configuration and timer are current")
     elif result == "pending":
         yield StringCommand(command("apply"), _stdin=StdinLines(payload), _get_pty=False, _shell_executable="sh")
+    elif result and result.startswith("blocked: "):
+        raise DeployError(result.removeprefix("blocked: "))
     else:
         raise DeployError("Sanoid reconciliation state is unknown; refusing changes")
 

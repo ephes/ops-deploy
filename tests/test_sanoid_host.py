@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call
 
 import pytest
+from pyinfra.api import DeployError
 
 from tests.infra_host_cli import invoke
 
@@ -145,6 +146,7 @@ def test_active_timer_with_unusable_target(
     config: dict[str, object],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
     load_state: str,
     triggers: str,
     diagnostic: str,
@@ -166,8 +168,13 @@ def test_active_timer_with_unusable_target(
 
     monkeypatch.setattr(script, "run", run)
     if load_state == "masked":
-        with pytest.raises(ValueError, match=diagnostic):
-            script.pending(config, [])
+        result = invoke(script, "check", config, monkeypatch, capsys)
+        assert result == f"blocked: Sanoid target {diagnostic}"
+        deploy = import_module("ops_deploy.services.sanoid.deploy")
+        monkeypatch.setattr(deploy, "probe", Mock(return_value=result))
+        with pytest.raises(DeployError, match=diagnostic):
+            list(deploy._configure._inner(json.dumps(config)))
+        assert not script.STATE.exists()
     else:
         assert script.pending(config, [])
         with pytest.raises(ValueError, match=diagnostic):

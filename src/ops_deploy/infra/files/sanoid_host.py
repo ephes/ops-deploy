@@ -183,7 +183,10 @@ def main():
         raise ValueError('unknown Sanoid action')
     rows = desired(request)
     if sys.argv[1] == 'check':
-        print('pending' if pending(request, rows) else 'current')
+        try:
+            print('pending' if pending(request, rows) else 'current')
+        except TimerError as exc:
+            print(f'blocked: {exc}')
         return
     # Only the managed apply opens/creates its serialization lock.
     regular(STATE / 'lock')
