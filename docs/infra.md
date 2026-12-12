@@ -710,10 +710,13 @@ Syncoid’s `--skip-parent`. For each remaining dataset pair, an empty target is
 expected when the source has neither snapshots nor bookmarks. If the source
 has either, the helper stops before updating the rotation record or pruning
 any bookmarks. Check for an interrupted receive first. If the drive needs
-reseeding, ensure the source has a snapshot, inspect the target and its
-children, and use the rename-based reseed procedure to preserve the existing
-tree and leave the destination name free for the initial receive. Anchor
-recording resumes once the drive has a common generation.
+reseeding, ensure the source has a snapshot and inspect the target and its
+children. Preserve the old tree on the same pool outside all recursive job
+targets so its snapshots stay outside the anchor scan. With the destination
+name free, run replication and verify the new copy before retiring the old
+tree. See the [Fractal USB rotation runbook](https://github.com/ephes/ops-control/blob/main/docs/FRACTAL_BACKUPS.md#usb-offsite-rotation)
+for the drive checks and reseed procedure. For a nested target, its usual
+sibling backup name is still inside the recursive job.
 
 Before pruning, USB retention reads the source snapshots and bookmarks and the
 target snapshots. An invalid entry for the requested dataset (also a name with
