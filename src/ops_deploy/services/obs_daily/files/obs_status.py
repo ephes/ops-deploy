@@ -158,6 +158,7 @@ class BoundedRequestMixin:
 
 
 NEVER = 999_999_999
+CLOCK_SKEW_SECONDS = 60
 PATH = "/.well-known/obs-daily"
 LOKI_TIMEOUT = 30
 MAX_STATE = 1024 * 1024
@@ -326,6 +327,49 @@ def _whole(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 10**10 else None
 
 
+def _age(epoch: Any, now: float) -> int:
+    # Bounds also reject NaN, infinity and integers too large for float arithmetic.
+    if type(epoch) not in (int, float) or not 0 < epoch <= now + CLOCK_SKEW_SECONDS:
+        return NEVER
+    return max(0, int(now - epoch))
+
+
+def _date(value: Any) -> str | None:
+    return value if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) else None
+
+
+def launchd_section(report: dict[str, Any], now: float) -> dict[str, Any]:
+    host = report.get("host")
+    checked = _whole(report.get("checked"))
+    errors = _whole(report.get("errors"))
+    loops = report.get("loops")
+    valid = isinstance(host, str) and bool(host) and bool(checked) and errors is not None and isinstance(loops, list)
+    held = []
+    for loop in loops if isinstance(loops, list) else []:
+        if not isinstance(loop, dict) or not isinstance(loop.get("label"), str) or not loop["label"]:
+            valid = False
+            continue
+        age = _age(loop.get("last_seen"), now)
+        item = {"label": loop["label"], "last_seen": loop.get("last_seen")}
+        if "runs" in loop:
+            item["runs"] = _whole(loop["runs"])
+        for key in ("state", "last_exit"):
+            if key in loop:
+                item[key] = loop[key] if isinstance(loop[key], str) else None
+        # A damaged field fails the section even when the loop no longer counts.
+        valid = valid and age != NEVER and None not in item.values()
+        if age < LOOP_HOLD:
+            held.append(item)
+    return {
+        "host": host if isinstance(host, str) else None,
+        "checked": checked,
+        "errors": errors,
+        "count": len(held),
+        "loops": held[:20],
+        "age_seconds": _age(report.get("epoch"), now) if valid else NEVER,
+    }
+
+
 def timemachine_section(report: dict[str, Any], now: float) -> dict[str, Any]:
     """The Time Machine probe report for Nyxmon; a missing report fails every rule (age, booleans absent)."""
 
@@ -426,45 +470,35 @@ class Status:
         state = self.config["state_dir"]
         status = _read(os.path.join(state, "status.json"))
         triage = _read(os.path.join(state, "triage.json"))
-        pack_epoch = status.get("pack_epoch")
-        triage_epoch = triage.get("ok_epoch")
-        delivery_epoch = triage.get("epoch")
-        launchd = _read(os.path.join(state, "launchd.json"))
-        launchd_epoch = launchd.get("epoch")
+        pack_date = _date(status.get("pack_date"))
+        pack_errors = _whole(status.get("pack_errors"))
+        triage_date = _date(triage.get("date"))
+        triage_status = triage.get("status")
+        if triage_status not in ("ok", "skipped", "failed"):
+            triage_status = None
+        delivered = triage.get("delivered")
+        delivery_age = _age(triage.get("epoch"), now)
+        triage_valid = triage_date is not None and triage_status is not None and isinstance(delivered, bool)
         openclaw_db = self.config.get("openclaw_state_db")
         openclaw = _read(os.path.join(state, "login-openclaw.json")) if openclaw_db else {}
         if openclaw.get("source") != openclaw_db:
             openclaw = {}  # a report about another (or no longer any) database
-        # Each loop counts only within its hold after its last sighting, also when reports pause.
-        held = [
-            loop
-            for loop in launchd.get("loops") or []
-            if isinstance(loop, dict) and isinstance(loop.get("last_seen"), int) and now - loop["last_seen"] < LOOP_HOLD
-        ]
         return {
             "generated_at": pack.iso(now),
             "pack": {
-                "date": status.get("pack_date"),
-                "errors": status.get("pack_errors"),
-                "age_seconds": int(now - pack_epoch) if isinstance(pack_epoch, int | float) else NEVER,
+                "date": pack_date,
+                "errors": pack_errors,
+                "age_seconds": _age(status.get("pack_epoch"), now) if pack_date and pack_errors is not None else NEVER,
             },
             "triage": {
-                "date": triage.get("date"),
-                "status": triage.get("status"),
-                "delivered": triage.get("delivered"),
-                # Age of the last triage that ran (status ok) and reached the owner.
-                "age_seconds": int(now - triage_epoch) if isinstance(triage_epoch, int | float) else NEVER,
-                "delivery_age_seconds": int(now - delivery_epoch) if isinstance(delivery_epoch, int | float) else NEVER,
+                "date": triage_date,
+                "status": triage_status,
+                "delivered": delivered if isinstance(delivered, bool) else None,
+                "age_seconds": _age(triage.get("ok_epoch"), now) if triage_valid and delivery_age != NEVER else NEVER,
+                "delivery_age_seconds": delivery_age,
             },
             "unit_loops": self.loops(now),
-            "launchd": {
-                "host": launchd.get("host"),
-                "checked": launchd.get("checked"),
-                "errors": launchd.get("errors"),
-                "count": len(held),
-                "loops": held[:20],
-                "age_seconds": int(now - launchd_epoch) if isinstance(launchd_epoch, int | float) else NEVER,
-            },
+            "launchd": launchd_section(_read(os.path.join(state, "launchd.json")), now),
             "timemachine": timemachine_section(_read(os.path.join(state, "timemachine.json")), now),
             "logins": {
                 "weeknotes": login_section(

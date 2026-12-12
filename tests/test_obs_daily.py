@@ -730,6 +730,63 @@ def test_the_endpoint_reports_ages_and_never_for_missing_files(tmp_path: Path) -
     assert status.document(NOW)["unit_loops"]["ok"] is False
 
 
+@pytest.mark.parametrize(
+    ("section", "field", "bad"),
+    [
+        ("launchd", "loops", 7),
+        ("launchd", "loops", {"job": "broken"}),
+        ("launchd", "loops", [False]),
+        ("launchd", "loops", [{"label": "future", "last_seen": NOW + 61}]),
+        ("launchd", "loops", [{"label": "expired", "last_seen": NOW - 1801, "runs": None}]),
+        ("launchd", "errors", False),
+        ("pack", "pack_epoch", NOW + 61),
+        ("pack", "pack_epoch", 10**400),
+        ("pack", "pack_epoch", float("nan")),
+        ("pack", "pack_errors", False),
+        ("triage", "ok_epoch", float("inf")),
+        ("triage", "epoch", NOW + 61),
+        ("triage", "delivered", []),
+    ],
+)
+def test_bad_local_measurement_only_fails_its_own_check(tmp_path: Path, section: str, field: str, bad: Any) -> None:
+    reports: dict[str, dict[str, Any]] = {
+        "pack": {"pack_epoch": NOW - 12, "pack_errors": 0, "pack_date": "2026-11-18"},
+        "triage": {"ok_epoch": NOW - 34, "epoch": NOW - 5, "date": "2026-11-18", "status": "ok", "delivered": True},
+        "launchd": {"epoch": NOW - 56, "loops": [], "host": "studio", "checked": 3, "errors": 0},
+    }
+    names = {"pack": "status", "triage": "triage", "launchd": "launchd"}
+    for key, report in reports.items():
+        (tmp_path / f"{names[key]}.json").write_text(json.dumps(report))
+    status = status_mod.Status(status_config(tmp_path))
+    status.loki = Loki()
+    status.refresh(NOW)
+    before = status.document(NOW)
+    assert [before[key]["age_seconds"] for key in reports] == [12, 34, 56]
+    reports[section][field] = bad
+    (tmp_path / f"{names[section]}.json").write_text(json.dumps(reports[section]))
+    after = json.loads(json.dumps(status.document(NOW), allow_nan=False))
+    assert after.pop(section)["age_seconds"] == status_mod.NEVER
+    before.pop(section)
+    assert after == before
+
+
+def test_local_status_tolerates_clock_skew_and_keeps_confirmed_launchd_loops(tmp_path: Path) -> None:
+    (tmp_path / "status.json").write_text(
+        json.dumps({"pack_epoch": NOW + 60, "pack_errors": 0, "pack_date": "2026-11-18"})
+    )
+    loop = {"label": "job", "last_seen": NOW + 60}
+    report = {"epoch": NOW + 60, "loops": [loop], "host": "studio", "checked": 1, "errors": 0}
+    path = tmp_path / "launchd.json"
+    path.write_text(json.dumps(report))
+    status = status_mod.Status(status_config(tmp_path))
+    document = status.document(NOW)
+    assert document["pack"]["age_seconds"] == document["launchd"]["age_seconds"] == 0
+    assert document["launchd"]["count"] == 1
+    path.write_text(json.dumps({**report, "loops": [loop, None]}))
+    section = status.document(NOW)["launchd"]
+    assert (section["age_seconds"], section["count"], section["loops"]) == (status_mod.NEVER, 1, [loop])
+
+
 def test_only_systemds_own_lines_count_as_restarts(tmp_path: Path) -> None:
     loki = Loki()
     quoted = "a.service: Scheduled restart job, restart counter is at 9."
@@ -1327,6 +1384,59 @@ def test_untrusted_target_paths_stop_the_deploy_while_planning() -> None:
 
     assert not result.succeeded
     assert "not root-only" in str(result.error)
+
+
+def test_new_launchd_report_recovers_after_a_clock_step(tmp_path: Path) -> None:
+    config = json.loads(ctl_config(tmp_path).read_text())
+    clean = {"host": "studio", "checked": 2, "loops": []}
+    loop = {"label": "old.job", "runs_since_last_sample": 9}
+    assert ctl.launchd_report(config, json.dumps({**clean, "loops": [loop]}), NOW + 61) == 0
+    status = status_mod.Status(status_config(tmp_path))
+    assert status.document(NOW)["launchd"]["age_seconds"] == status_mod.NEVER
+    assert ctl.launchd_report(config, json.dumps(clean), NOW) == 0
+    section = status.document(NOW)["launchd"]
+    assert (section["age_seconds"], section["count"]) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    "stored", [7, {"job": "broken"}, [False, {"last_seen": int(NOW)}, {"label": 3, "last_seen": 0}]]
+)
+def test_new_launchd_report_replaces_damaged_loops(tmp_path: Path, stored: Any) -> None:
+    config = json.loads(ctl_config(tmp_path).read_text())
+    (tmp_path / "launchd.json").write_text(json.dumps({"loops": stored}))
+    assert ctl.launchd_report(config, json.dumps({"host": "studio", "checked": 2, "loops": []}), NOW) == 0
+    section = status_mod.Status(status_config(tmp_path)).document(NOW)["launchd"]
+    assert (section["age_seconds"], section["count"]) == (0, 0)
+
+
+def test_new_launchd_report_keeps_a_damaged_loop_by_its_valid_fields(tmp_path: Path) -> None:
+    config = json.loads(ctl_config(tmp_path).read_text())
+    seen = int(NOW) - 60
+    damaged = {"label": "job", "last_seen": seen, "runs": None, "state": "waiting", "last_exit": 1}
+    empty = {"label": "", "last_seen": seen}
+    (tmp_path / "launchd.json").write_text(json.dumps({"loops": [damaged, empty]}))
+    assert ctl.launchd_report(config, json.dumps({"host": "studio", "checked": 2, "loops": []}), NOW) == 0
+    section = status_mod.Status(status_config(tmp_path)).document(NOW)["launchd"]
+    assert section["age_seconds"] == 0
+    assert section["loops"] == [{"label": "job", "last_seen": seen, "state": "waiting"}]
+
+
+def test_an_oversized_stored_loop_does_not_hide_a_new_one(tmp_path: Path) -> None:
+    config = json.loads(ctl_config(tmp_path).read_text())
+    huge = {"label": "old", "last_seen": NOW + 30.0, "state": "x" * (ctl.MAX_STATE // 2)}
+    (tmp_path / "launchd.json").write_text(json.dumps({"loops": [huge]}))
+    report = {"host": "studio", "checked": 2, "loops": [{"label": "new", "runs_since_last_sample": 9}]}
+    assert ctl.launchd_report(config, json.dumps(report), NOW) == 0
+    section = status_mod.Status(status_config(tmp_path)).document(NOW)["launchd"]
+    assert section["age_seconds"] == 0
+    assert [loop["label"] for loop in section["loops"]] == ["new", "old"]
+
+
+def test_a_stored_future_triage_time_does_not_outlast_the_next_result() -> None:
+    now = int(NOW)
+    result = {"status": "ok", "ran_at": now - 10}
+    assert ctl._ok_epoch(now + 61, result, now) == now - 10
+    assert ctl._ok_epoch(now - 5, result, now) == now - 5
 
 
 def test_each_launchd_loop_is_held_on_its_own(tmp_path: Path) -> None:

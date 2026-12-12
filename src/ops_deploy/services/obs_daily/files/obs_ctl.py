@@ -87,6 +87,7 @@ MAX_PACK = 4 * 1024 * 1024
 READ_TIMEOUT = 20
 # A launchd loop stays reported this long after its last sighting, so Nyxmon's polling sees it.
 LOOP_HOLD = 1800
+CLOCK_SKEW_SECONDS = 60  # as obs_status.py
 MAX_STORED_LOOPS = 500  # each with its own last sighting; the endpoint shows at most 20
 MAX_STATE = 1024 * 1024  # as obs_status.py reads it
 LOCK = "/run/obs-daily-ctl.lock"
@@ -382,7 +383,8 @@ def _ok_epoch(before: Any, result: dict[str, Any], now: float) -> Any:
     """When the newest triage that ran (status ok) and reached the owner ran: a delivered ok
     result counts with its own run time, so a replayed old result never moves it forward."""
 
-    best = before if isinstance(before, int) else None
+    # A stored time ahead of the clock (a clock step) would outlast every later result.
+    best = before if type(before) is int and before <= now + CLOCK_SKEW_SECONDS else None
     ran = result.get("ran_at")
     if result["status"] == "ok" and isinstance(ran, int) and not isinstance(ran, bool) and 0 < ran < 4_000_000_000:
         ran = min(ran, int(now))
@@ -510,6 +512,24 @@ def _launchd_locked(
     return 0 if code == 0 else 1
 
 
+def _stored_loop(loop: Any, now: float) -> dict[str, Any] | None:
+    """A stored loop still within its hold, without damaged fields, which would fail ``obs_status.py``'s checks.
+
+    Texts stay as short as in a report, so one entry never crowds the others out of the size limit.
+    """
+
+    if not isinstance(loop, dict) or not isinstance(loop.get("label"), str) or not loop["label"]:
+        return None
+    seen = loop.get("last_seen")
+    if type(seen) not in (int, float) or not now - LOOP_HOLD < seen <= now + CLOCK_SKEW_SECONDS:
+        return None
+    kept = {"label": loop["label"][:200], "last_seen": int(seen)}
+    if type(loop.get("runs")) is int and 0 <= loop["runs"] < 10**9:
+        kept["runs"] = loop["runs"]
+    kept.update({key: loop[key][:40] for key in ("last_exit", "state") if isinstance(loop.get(key), str)})
+    return kept
+
+
 def _launchd_merge(
     config: dict[str, Any], host: str, checked: int, errors: int, loops: list[dict[str, Any]], now: float
 ) -> None:
@@ -517,11 +537,9 @@ def _launchd_merge(
     path = os.path.join(config["state_dir"], "launchd.json")
     previous = _read_regular(path)
     # Each job's loop stays reported LOOP_HOLD seconds after its last sighting, so Nyxmon's polling sees it.
-    held = {
-        str(loop.get("label")): loop
-        for loop in previous.get("loops") or []
-        if isinstance(loop, dict) and isinstance(loop.get("last_seen"), int) and now - loop["last_seen"] < LOOP_HOLD
-    }
+    stored = previous.get("loops")
+    clean = [_stored_loop(loop, now) for loop in (stored if isinstance(stored, list) else [])]
+    held = {loop["label"]: loop for loop in clean if loop}
     for loop in loops:
         held[loop["label"]] = {**loop, "last_seen": int(now)}
     # The merged state stays bounded (newest sightings first) and below what the readers accept.
