@@ -9,6 +9,9 @@
 - A local marker or status write failure on the RustFS replica now fails the
   probe and identifies the affected job. Later jobs still publish their results.
 
+- Fractal’s backup collector recovers from malformed cached reports. During quiet
+  hours it probes only local datasets missing usable snapshot evidence.
+
 - The RustFS replication monitor stops a bucket listing on a repeated continuation
   token. It reports the side and page, skips that heartbeat and continues with
   the next job.

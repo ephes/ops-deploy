@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -376,42 +377,72 @@ def _latest_snapshot(dataset: str) -> dict[str, Any]:
     }
 
 
-def _load_cached_local_snapshots(path: str) -> dict[str, dict[str, Any]]:
+def _load_cache(path: str) -> dict[str, Any]:
     try:
-        with open(path, "r", encoding="utf-8") as handle:
+        with open(path, encoding="utf-8") as handle:
             payload = json.load(handle)
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError, RecursionError):
         return {}
+    return payload if isinstance(payload, dict) else {}
 
-    snapshots = payload.get("snapshots", {}).get("local", [])
-    if not isinstance(snapshots, list):
+
+def _cached_local_snapshots(payload: dict[str, Any], now_epoch: int) -> dict[str, dict[str, Any]]:
+    snapshots = payload.get("snapshots")
+    if not isinstance(snapshots, dict) or not isinstance(snapshots.get("local"), list):
         return {}
 
     by_dataset: dict[str, dict[str, Any]] = {}
-    for item in snapshots:
+    for item in snapshots["local"]:
         if not isinstance(item, dict):
             continue
         dataset = item.get("dataset")
-        if not dataset or not isinstance(dataset, str):
+        snapshot = item.get("snapshot")
+        if not isinstance(dataset, str) or not isinstance(snapshot, str):
             continue
-        by_dataset[dataset] = item
+        owner, _, name = snapshot.partition("@")
+        if owner != dataset or not name.strip() or not re.fullmatch(r"[A-Za-z0-9_.: -]+", name):
+            continue
+        creation = item.get("creation_epoch")
+        if isinstance(creation, str) and creation.isascii() and creation.isdecimal():
+            try:
+                creation = int(creation)
+            except ValueError:
+                continue
+        if type(creation) is not int or not 0 < creation <= now_epoch:
+            continue
+        if item.get("ok", True) is not True or item.get("error") is not None:
+            continue
+        age_seconds, age_hours = _snapshot_age(creation, now_epoch)
+        by_dataset[dataset] = {
+            "dataset": dataset,
+            "ok": True,
+            "snapshot": snapshot,
+            "creation_epoch": creation,
+            "creation_iso": _epoch_to_iso(creation),
+            "age_seconds": age_seconds,
+            "age_hours": age_hours,
+            "probe_attempts": 0,
+            "probe_retries_used": 0,
+            "probe_skipped": True,
+            "probe_skip_reason": "quiet_hours",
+            "source": "cache",
+            "error": None,
+        }
     return by_dataset
 
 
-def _load_cached_usb_metrics(path: str) -> dict[str, Any]:
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            payload = json.load(handle)
-    except (OSError, json.JSONDecodeError):
-        return {}
-
+def _cached_usb_metrics(payload: dict[str, Any], now_epoch: int) -> dict[str, Any]:
     usb = payload.get("usb")
     if not isinstance(usb, dict):
         return {}
 
+    observed = usb.get("last_known_observed_epoch")
+    # An undated sample (older reports) stays usable; a wrong date discredits the whole sample.
+    if observed is not None and (type(observed) is not int or not 0 < observed <= now_epoch):
+        return {}
+
     cached: dict[str, Any] = {}
-    numeric_fields = {
-        "last_known_used_ratio",
+    integer_fields = {
         "last_known_size_bytes",
         "last_known_alloc_bytes",
         "last_known_free_bytes",
@@ -422,9 +453,12 @@ def _load_cached_usb_metrics(path: str) -> dict[str, Any]:
         "usage_pool_guid",
     }
 
-    for field in numeric_fields:
+    ratio = usb.get("last_known_used_ratio")
+    if type(ratio) in (int, float) and 0 <= ratio <= 1:
+        cached["last_known_used_ratio"] = ratio
+    for field in integer_fields:
         value = usb.get(field)
-        if isinstance(value, (int, float)):
+        if type(value) is int and value >= 0:
             cached[field] = value
 
     for field in string_fields:
@@ -433,41 +467,6 @@ def _load_cached_usb_metrics(path: str) -> dict[str, Any]:
             cached[field] = value
 
     return cached
-
-
-def _snapshot_from_cache(dataset: str, cached: dict[str, Any], reason: str) -> dict[str, Any]:
-    now_epoch = _now_epoch()
-    creation_raw = cached.get("creation_epoch")
-    creation_epoch: int | None
-    if isinstance(creation_raw, int):
-        creation_epoch = creation_raw
-    elif isinstance(creation_raw, str) and creation_raw.isdigit():
-        creation_epoch = int(creation_raw)
-    else:
-        creation_epoch = None
-
-    age_seconds, age_hours = _snapshot_age(creation_epoch, now_epoch)
-    cached_ok = cached.get("ok")
-    if isinstance(cached_ok, bool):
-        ok = cached_ok
-    else:
-        ok = creation_epoch is not None
-
-    return {
-        "dataset": dataset,
-        "ok": ok,
-        "snapshot": cached.get("snapshot"),
-        "creation_epoch": creation_epoch,
-        "creation_iso": _epoch_to_iso(creation_epoch),
-        "age_seconds": age_seconds,
-        "age_hours": age_hours,
-        "probe_attempts": 0,
-        "probe_retries_used": 0,
-        "probe_skipped": True,
-        "probe_skip_reason": reason,
-        "source": "cache",
-        "error": cached.get("error"),
-    }
 
 
 def _parse_max_age_hours(raw: Any, default: float = 48.0) -> float:
@@ -675,19 +674,18 @@ def main() -> int:
         unit_payload["issues"] = issues
         payload["units"][unit_id] = unit_payload
 
+    cache = _load_cache(CACHE_JSON_PATH)
     cached_local_by_dataset: dict[str, dict[str, Any]] = {}
     if quiet_active and QUIET_HOURS_SKIP_LOCAL_SNAPSHOT_PROBES:
-        cached_local_by_dataset = _load_cached_local_snapshots(CACHE_JSON_PATH)
+        cached_local_by_dataset = _cached_local_snapshots(cache, now_epoch)
 
-    payload["usb"].update(_load_cached_usb_metrics(CACHE_JSON_PATH))
+    payload["usb"].update(_cached_usb_metrics(cache, now_epoch))
 
     for dataset in LOCAL_DATASETS:
         if quiet_active and QUIET_HOURS_SKIP_LOCAL_SNAPSHOT_PROBES:
             cached = cached_local_by_dataset.get(dataset)
             if cached:
-                payload["snapshots"]["local"].append(
-                    _snapshot_from_cache(dataset, cached, "quiet_hours")
-                )
+                payload["snapshots"]["local"].append(cached)
                 continue
             print(
                 f"backup_metrics_exporter: quiet-hours cache miss for local dataset {dataset}; "
