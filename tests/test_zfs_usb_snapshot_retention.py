@@ -306,6 +306,28 @@ def test_rotation_keeps_renamed_source_snapshot(
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("named_epoch", [15, 25])
+def test_named_base_takes_priority_over_newer_bookmark(
+    zfs_inventory: Inventory, dry_run: bool, named_epoch: int
+) -> None:
+    replies, destroyed = zfs_inventory
+    replies["tank/data", "snapshot"] = (0, f"tank/data@common\t{named_epoch}\t6\ntank/data@renamed\t20\t7\n", "")
+    replies["vault/data", "snapshot"] = (
+        0,
+        f"vault/data@autosnap_old\t10\t9\nvault/data@common\t{named_epoch}\t6\n"
+        "vault/data@autosnap_original\t20\t7\nvault/data@autosnap_anchor\t30\t8\n",
+        "",
+    )
+    if named_epoch < 20:
+        with pytest.raises(RuntimeError, match="restore a matching snapshot name"):
+            rotate(dry_run)
+        assert destroyed == []
+    else:
+        assert rotate(dry_run) == ["autosnap_old"]
+        assert destroyed == ([] if dry_run else ["vault/data@autosnap_old"])
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
 def test_truncated_inventory_stops_rotation(zfs_inventory: Inventory, dry_run: bool) -> None:
     replies, destroyed = zfs_inventory
     # Cut inside the last GUID: "8" would still parse, as another bookmark's GUID.
