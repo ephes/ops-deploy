@@ -20,11 +20,11 @@ from ops_deploy.base.uv_install import deploy_uv_install
 from ops_deploy.core.secrets import SecretContent
 from ops_deploy.helpers import mark_read_only, postgres_database, service_rollout, systemd_unit
 from ops_deploy.helpers.probes import probe
-from ops_deploy.helpers.python_security import verify_trust
 from ops_deploy.infra.postgres_install import PostgresInstallConfig, deploy_postgres_install, missing_packages
 from ops_deploy.infra.redis_install import RedisInstallConfig, deploy_redis_install
 from ops_deploy.ops import secret_file
 from ops_deploy.services._gunicorn import require_gunicorn_forwarder_headers
+from ops_deploy.services._python_security import verify_trust
 
 from . import assets, django, layout, operations, python_runtime, scanner
 from .config import RELEASE_SHA256, PaperlessConfig, PaperlessCredentials, PaperlessUvConfig, validate_credentials

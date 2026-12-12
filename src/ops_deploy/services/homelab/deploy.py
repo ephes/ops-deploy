@@ -53,10 +53,10 @@ from ops_deploy.helpers import (
 )
 from ops_deploy.helpers.probes import last_line, migrations_state, probe, uv_sync_state, verify_probe, when_present
 from ops_deploy.helpers.python import DEFAULT_UV, _as_user
-from ops_deploy.helpers.python_runtime import PYTHON_PIN_PATTERN, ensure_python, pin_matches
 from ops_deploy.helpers.traefik import DEFAULT_INTERNAL_IP_RANGES, Hostname
 from ops_deploy.ops import secret_file, sync_tree
 from ops_deploy.services._gunicorn import require_gunicorn_forwarder_headers
+from ops_deploy.services._python_runtime import PYTHON_PIN_PATTERN, ensure_python, pin_matches
 
 TEMPLATE_PACKAGE = "ops_deploy.services.homelab"
 FILES = Path(__file__).parent / "files"

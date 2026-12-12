@@ -36,9 +36,9 @@ from ops_deploy.helpers import (
     uv_sync,
     wait_port,
 )
-from ops_deploy.helpers.python_runtime import PYTHON_PIN_PATTERN, ensure_python, venv_python_differs
 from ops_deploy.helpers.traefik import Hostname
 from ops_deploy.ops import secret_file, sync_tree
+from ops_deploy.services._python_runtime import PYTHON_PIN_PATTERN, ensure_python, venv_python_differs
 
 TEMPLATE_PACKAGE = "ops_deploy.services.toyweb"
 

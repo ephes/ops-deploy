@@ -46,9 +46,9 @@ from ops_deploy.helpers.container_ca import require_container_ca_stores
 from ops_deploy.helpers.probes import migrations_state, verify_probe, when_present
 from ops_deploy.helpers.probes import probe as strict_probe
 from ops_deploy.helpers.python import DEFAULT_UV
-from ops_deploy.helpers.python_runtime import PYTHON_PIN_PATTERN, ensure_python
 from ops_deploy.infra import DockerInstallConfig, docker_steps
 from ops_deploy.ops import secret_file, secret_stdin, sync_tree
+from ops_deploy.services._python_runtime import PYTHON_PIN_PATTERN, ensure_python
 from ops_deploy.services.graphyard._common import (
     EnvValue,
     ImageRef,

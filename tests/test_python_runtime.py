@@ -1,10 +1,10 @@
-"""Pin comparison of ops_deploy.helpers.python_runtime."""
+"""Pin comparison of ops_deploy.services._python_runtime."""
 
 import re
 
 import pytest
 
-from ops_deploy.helpers.python_runtime import PYTHON_PIN_PATTERN, is_release, pin_matches
+from ops_deploy.services._python_runtime import PYTHON_PIN_PATTERN, is_release, pin_matches
 
 
 @pytest.mark.parametrize(

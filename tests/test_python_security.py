@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from ops_deploy.helpers.python_security import lock_floor_problems, project_locks, require_lock_floors
+from ops_deploy.services._python_security import lock_floor_problems, project_locks, require_lock_floors
 from ops_deploy.services.django_site import deploy_django_site
 from ops_deploy.testing import RecordingRsyncRunner, run_deploy_fake
 from tests import fakehost
@@ -37,7 +37,7 @@ version = "5.2.18"
 source = { registry = "https://pypi.org/simple" }
 """
 CURRENT = STALE.replace('"2026.7.22"', '"2026.10.19"').replace('"26.2.1"', '"26.2.2"')
-SCRIPT = files("ops_deploy.helpers").joinpath("templates/python_security_check.py.txt").read_text()
+SCRIPT = files("ops_deploy.services._python_security").joinpath("files/python_security_check.py.txt").read_text()
 UV = shutil.which("uv")
 # The same root with a non-canonical outer length (30 83 00 02 4e): OpenSSL
 # still loads it, with the original fingerprint.

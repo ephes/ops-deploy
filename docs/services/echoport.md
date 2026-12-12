@@ -139,7 +139,7 @@ for another single-file release.
    installed or `uv sync --check` finds packages missing (an earlier sync
    failed); `site/venv` links to `.venv`.
    Before any operation, a `uv.lock` in the source that locks certifi or pip
-   below the [security floors](../concepts/helpers.md#certifipip-security-floors-ops_deployhelperspython_security)
+   below the [security floors](../concepts/helpers.md#certifipip-security-floors-ops_deployservices_python_security)
    fails the deploy; after this step `verify_trust` checks the venv read-only
    on every run, also when nothing was synced.
 6. `.env` (`0600`) through `secret_file`.

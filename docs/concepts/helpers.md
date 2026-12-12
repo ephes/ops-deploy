@@ -129,7 +129,7 @@ cd <project_dir> && runuser -u <user> -- env HOME=<home> UV_PROJECT_ENVIRONMENT=
   if `<venv>/bin/python` is not executable (first deploy, a venv removed by
   hand, or a dangling interpreter symlink), or if the venv does not match the
   lock. Without `when_changed` it runs every time. `force=True` runs it
-  regardless: services pass `python_runtime.venv_python_differs(...)` so that
+  regardless: services pass `services._python_runtime.venv_python_differs(...)` so that
   a venv on another Python than the pin is replaced by `uv sync --python`
   without a source change.
 - A sync that fails (a missing wheel, a network error) fails the deploy, but
@@ -151,7 +151,11 @@ Why `runuser` rather than `_sudo_user`: the `_sudo` global arguments are
 banned in this package (see `tests/test_policy.py`), because pyinfra stages
 `_sudo` uploads as plaintext in `/tmp`.
 
-## certifi/pip security floors: `ops_deploy.helpers.python_security`
+## certifi/pip security floors: `ops_deploy.services._python_security`
+
+This module and `ops_deploy.services._python_runtime` (next section) live with
+the services, outside the size-capped shared layer: only service deploys use
+them.
 
 After the eMudhra/emSign CA compromise (certifi advisory GHSA-6q48-6c7w-9gw2)
 a normal deploy must not bring back certifi below 2026.10.19 or upstream pip
@@ -167,7 +171,7 @@ anything:
   source the deploy syncs. Without any lock it is left to `uv sync`.
 - `verify_trust(python, *, user, home, name)` is a read-only operation (see
   `mark_read_only`) for after the dependency sync: it runs
-  `templates/python_security_check.py.txt` as `<python> -I -c <script>` as the
+  `files/python_security_check.py.txt` as `<python> -I -c <script>` as the
   service user (no secrets in it, so it travels on the command line, not
   stdin). It fails when certifi/pip in the environment are below the floor
   (noting when the floor release's `Requires-Python` excludes the
@@ -192,7 +196,7 @@ paperless uses `verify_trust`, and homeassistant has its own checks. toyweb rend
 `pyproject.toml` without a lock and is not covered. The former `python_security_floor` role enforced the same floors for
 Ansible deploys.
 
-## Exact CPython releases: `ops_deploy.helpers.python_runtime`
+## Exact CPython releases: `ops_deploy.services._python_runtime`
 
 For services that build their venv with `uv sync --python <pin>` (chesslab,
 fastdeploy, work_app, homelab, weeknotes_home, echoport, nyxmon, archive,
@@ -520,9 +524,9 @@ path below a directory the service user can write, a compromised service can
 point somewhere else
 ([root writes in service homes](../plans/root-writes-in-service-homes.md)).
 These building blocks do that work as the service user. They live with the
-services and not in `helpers`/`ops`: the shared layer is at its
-[size cap](../development.md#size-cap-on-the-shared-layer) (1,699 of 1,700
-code lines), and raising it is an owner decision. chesslab is the first user;
+services and not in `helpers`/`ops`: the shared layer has a
+[size cap](../development.md#size-cap-on-the-shared-layer), and raising it is
+an owner decision. chesslab is the first user;
 every other service still uses `sync_tree(user=...)`, `uv_sync` and
 `system_user(directories=...)`. Linux only (`runuser`), over a root connection.
 

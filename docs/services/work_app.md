@@ -39,7 +39,7 @@ Defaults follow the role's `defaults/main.yml`.
 | `source_path` | required | work-ledger checkout (`src/`, `ledger/`, `manage.py`, `pyproject.toml`, `uv.lock`) |
 | `user`, `group` | `work` | login shell `/usr/sbin/nologin` |
 | `home`, `site_path`, `database_path` | `/home/work`, `.../site`, `.../site/db.sqlite3` | static files go to `site/staticfiles` |
-| `python_version` | `3.15.3` | `uv sync --python`; a venv of another Python is removed first; a release (`3.15.3`) or a minor series (`3.15`); a release missing from the user's uv store is installed first ([`ensure_python`](../concepts/helpers.md#exact-cpython-releases-ops_deployhelperspython_runtime)) |
+| `python_version` | `3.15.3` | `uv sync --python`; a venv of another Python is removed first; a release (`3.15.3`) or a minor series (`3.15`); a release missing from the user's uv store is installed first ([`ensure_python`](../concepts/helpers.md#exact-cpython-releases-ops_deployservices_python_runtime)) |
 | `app_host`, `app_port`, `workers` | `127.0.0.1`, `10011`, `2` | gunicorn, `wsgi_module` `src.config.wsgi:application` |
 | `django_settings_module`, `django_debug`, `django_admin_url`, `evidence_base_url` | role defaults | `.env` |
 | `django_allowed_hosts`, `django_csrf_trusted_origins` | `127.0.0.1` / none | allowed hosts must not be empty |
@@ -76,7 +76,7 @@ only use `A-Za-z0-9._:/@%+~*-`.
    installed, or a read-only `uv sync --check` says the
    venv does not match `uv.lock` (a sync that failed in an earlier run).
    Before any operation, a `uv.lock` in the source that locks certifi or pip
-   below the [security floors](../concepts/helpers.md#certifipip-security-floors-ops_deployhelperspython_security)
+   below the [security floors](../concepts/helpers.md#certifipip-security-floors-ops_deployservices_python_security)
    fails the deploy; after this step `verify_trust` checks the venv read-only
    on every run, also when nothing was synced.
 7. `.env` through `secret_file`, `0600`.

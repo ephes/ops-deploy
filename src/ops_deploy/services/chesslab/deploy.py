@@ -42,17 +42,17 @@ from ops_deploy.helpers import (
 )
 from ops_deploy.helpers.probes import last_line, migrations_state, probe, verify_probe, when_present
 from ops_deploy.helpers.python import sync_check
-from ops_deploy.helpers.python_runtime import (
+from ops_deploy.helpers.traefik import _MIDDLEWARE, Hostname
+from ops_deploy.ops import secret_file, secret_stdin
+from ops_deploy.services._echoport import TARGET_SCRIPT
+from ops_deploy.services._python_runtime import (
     PYTHON_PIN_PATTERN,
     ensure_python,
     is_release,
     python_present,
     venv_python_differs,
 )
-from ops_deploy.helpers.python_security import require_lock_floors, verify_trust
-from ops_deploy.helpers.traefik import _MIDDLEWARE, Hostname
-from ops_deploy.ops import secret_file, secret_stdin
-from ops_deploy.services._echoport import TARGET_SCRIPT
+from ops_deploy.services._python_security import require_lock_floors, verify_trust
 from ops_deploy.services._service_home import (
     as_user,
     require_plain,

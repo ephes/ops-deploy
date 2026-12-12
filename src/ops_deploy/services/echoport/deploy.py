@@ -55,11 +55,11 @@ from ops_deploy.helpers import (
 )
 from ops_deploy.helpers.probes import migrations_state, probe, verify_probe, when_present
 from ops_deploy.helpers.python import _as_user
-from ops_deploy.helpers.python_runtime import PYTHON_PIN_PATTERN, ensure_python, pin_matches
-from ops_deploy.helpers.python_security import require_lock_floors, verify_trust
 from ops_deploy.helpers.traefik import _MIDDLEWARE, Hostname
 from ops_deploy.ops import secret_file, secret_stdin, sync_tree
 from ops_deploy.services._echoport.mc import install_mc
+from ops_deploy.services._python_runtime import PYTHON_PIN_PATTERN, ensure_python, pin_matches
+from ops_deploy.services._python_security import require_lock_floors, verify_trust
 from ops_deploy.services.rustfs.deploy import iam_client_command
 
 FILES = Path(__file__).parent / "files"

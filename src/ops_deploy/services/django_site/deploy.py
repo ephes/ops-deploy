@@ -51,11 +51,11 @@ from ops_deploy.helpers import (
 from ops_deploy.helpers.checks import mark_read_only
 from ops_deploy.helpers.postgres import postgres_database
 from ops_deploy.helpers.probes import probe, verify_probe
-from ops_deploy.helpers.python_security import require_lock_floors, verify_trust
 from ops_deploy.helpers.traefik import DYNAMIC_DIR, BasicAuth
 from ops_deploy.ops import secret_file, secret_stdin, sync_tree
 from ops_deploy.services._echoport import upsert_target
 from ops_deploy.services._gunicorn import require_gunicorn_forwarder_headers
+from ops_deploy.services._python_security import require_lock_floors, verify_trust
 from ops_deploy.services._traefik_routes import route_put
 from ops_deploy.services.django_site import frontend
 from ops_deploy.services.django_site.config import (

@@ -44,7 +44,7 @@ Defaults follow the role's `defaults/main.yml`.
 | `source_excludes` | the role's `fastdeploy_rsync_excludes` plus `/notebooks/` and `/tests/` | rsync skips matching source paths |
 | `persistent_excludes` | see below | host-side state the sync never deletes |
 | `environment` | `production` | `DEPLOY_ENV` |
-| `python_version` | `3.15.3` | `uv sync --frozen --no-dev --python`; a release (`3.15.3`) or a minor series (`3.15`); a release missing from the user's uv store is installed first ([`ensure_python`](../concepts/helpers.md#exact-cpython-releases-ops_deployhelperspython_runtime)) |
+| `python_version` | `3.15.3` | `uv sync --frozen --no-dev --python`; a release (`3.15.3`) or a minor series (`3.15`); a release missing from the user's uv store is installed first ([`ensure_python`](../concepts/helpers.md#exact-cpython-releases-ops_deployservices_python_runtime)) |
 | `nodejs_version` | `24` | NodeSource major installed when `node` is missing or older |
 | `app_host`, `app_port` | `127.0.0.1`, `9999` | uvicorn |
 | `forwarded_allow_ips` | `("127.0.0.1",)` | literal addresses only |
@@ -133,7 +133,7 @@ are removed from the host.
    deploy filled with it. Nothing FastDeploy runs imports the dev group
    (`commands.py`, `src/deploy`, the rollout and token-user scripts).
    Before any operation, a `uv.lock` in the source that locks certifi or pip
-   below the [security floors](../concepts/helpers.md#certifipip-security-floors-ops_deployhelperspython_security)
+   below the [security floors](../concepts/helpers.md#certifipip-security-floors-ops_deployservices_python_security)
    fails the deploy; after this step `verify_trust` checks the venv read-only
    on every run, also when nothing was synced.
 7. Node.js from NodeSource if `node` is missing or too old; then `npm ci` (or

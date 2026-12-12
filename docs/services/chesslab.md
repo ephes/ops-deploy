@@ -37,7 +37,7 @@ Defaults follow the role's `defaults/main.yml`.
 | `source_path` | required | chess checkout (`pyproject.toml`, `uv.lock`, `src/chesslab`); synced as the site root |
 | `user`, `group` | `chesslab` | login shell `/usr/sbin/nologin` |
 | `home`, `site_path`, `data_path`, `db_path` | `/home/chesslab`, `.../site`, `.../data`, `.../data/chess.db` | |
-| `python_version` | `3.15.3` | `uv sync --python`; a release (`3.15.3`) or a minor series (`3.15`); a release missing from the user's uv store is installed first ([`ensure_python`](../concepts/helpers.md#exact-cpython-releases-ops_deployhelperspython_runtime)) |
+| `python_version` | `3.15.3` | `uv sync --python`; a release (`3.15.3`) or a minor series (`3.15`); a release missing from the user's uv store is installed first ([`ensure_python`](../concepts/helpers.md#exact-cpython-releases-ops_deployservices_python_runtime)) |
 | `app_host`, `app_port`, `workers` | `127.0.0.1`, `10019`, `2` | granian, `wsgi_module` `chesslab.djangoapp.wsgi:application` |
 | `django_settings_module`, `django_debug`, `secure_cookies`, `limit` | role defaults | `.env` |
 | `django_allowed_hosts`, `django_csrf_trusted_origins` | `127.0.0.1, localhost` / none | |
@@ -83,7 +83,7 @@ Defaults follow the role's `defaults/main.yml`.
    is asked after the sync instead of while planning; if it fails, the run
    stops before the migration.
    Before any operation, a `uv.lock` in the source that locks certifi or pip
-   below the [security floors](../concepts/helpers.md#certifipip-security-floors-ops_deployhelperspython_security)
+   below the [security floors](../concepts/helpers.md#certifipip-security-floors-ops_deployservices_python_security)
    fails the deploy; after this step `verify_trust` checks the venv read-only
    on every run, also when nothing was synced.
 8. `.env` through `secret_file`, `0600`.

@@ -115,7 +115,7 @@ def uv_sync(
     venv removed by hand, or a dangling interpreter symlink), or if ``uv sync
     --check`` finds the venv out of step (an earlier sync failed). Without it, the
     sync runs on every deploy. ``force=True`` runs it regardless (a venv on
-    another Python than ``python``: ``python_runtime.venv_python_differs``;
+    another Python than ``python``: ``services._python_runtime.venv_python_differs``;
     ``uv sync --python`` then replaces the venv).
     """
 

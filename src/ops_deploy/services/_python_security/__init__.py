@@ -9,7 +9,7 @@ an environment must not get certifi below 2026.10.19 or upstream pip below
   before any operation is planned, and refuses one that locks either package
   below its floor. Packages the lock does not contain are ignored: nothing is added.
 - :func:`verify_trust` is a read-only operation after the dependency sync: it
-  runs ``templates/python_security_check.py.txt`` with the environment's
+  runs ``files/python_security_check.py.txt`` with the environment's
   interpreter (``-I -c``, as the service user) and fails if certifi/pip are below
   their floor, imported from outside the environment without a distribution
   package using the system store, or if their bundles contain a distrusted
@@ -97,7 +97,7 @@ def require_lock_floors(project: Path, label: str, *, root: Path | None = None) 
 def verify_trust(python: PurePosixPath, *, user: str, home: PurePosixPath, name: str) -> OperationMeta:
     """Read-only operation: ``python``'s environment meets the certifi/pip floors and trusts no distrusted root."""
 
-    script = files("ops_deploy.helpers").joinpath("templates/python_security_check.py.txt").read_text()
+    script = files("ops_deploy.services._python_security").joinpath("files/python_security_check.py.txt").read_text()
     # The script carries no secrets; stdin stays reserved for secret payloads.
     command = _as_user(user, home, {}, [str(python), "-I", "-c", script])
     return mark_read_only(server.shell(name=f"Verify {name} certifi/pip trust", commands=[command]))

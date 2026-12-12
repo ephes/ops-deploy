@@ -24,9 +24,9 @@ from ops_deploy.core.templates import template_loader
 from ops_deploy.helpers import mark_read_only, service_rollout, system_user, systemd_unit, wait_port
 from ops_deploy.helpers.probes import stdin_arguments
 from ops_deploy.helpers.python import uv_sync
-from ops_deploy.helpers.python_security import require_lock_floors, verify_trust
 from ops_deploy.helpers.rust_release import HOST_SCRIPT, Install, install_release
 from ops_deploy.ops import secret_file, sync_tree
+from ops_deploy.services._python_security import require_lock_floors, verify_trust
 from ops_deploy.services._traefik_routes import route_put
 from ops_deploy.services.mailgun_relay.config import MailgunRelayConfig
 

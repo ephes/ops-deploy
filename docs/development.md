@@ -255,6 +255,14 @@ preparation operation for genuinely fresh destinations. The cap is now 1,700.
 The native uv branch remains in `base`, and service-specific Darwin operations
 remain in their service packages; this change adds no shared Mac framework.
 
+On 2026-12-11 and 2026-12-12 the exact CPython releases and the repair of an
+incomplete venv took the layer to 1,766 code lines. The cap stayed at 1,700:
+two modules that only service deploys import moved out of `helpers` to the
+services, `services._python_runtime` (42 code lines) and
+`services._python_security` (52), as `services._service_home` had before. The
+layer is at 1,672 code lines since. Building blocks of this kind, which
+services use but `helpers`, `ops` and `core` do not, belong there.
+
 `scripts/size_cap.py` (`just size-cap`) prints line and code-line counts per
 layer and exits non-zero above the cap. A code line is a physical line holding
 at least one Python token other than a comment, outside a docstring (the first

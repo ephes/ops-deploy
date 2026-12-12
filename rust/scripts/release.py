@@ -97,7 +97,7 @@ BLOCKED_ROOTS = (
 )
 # SHA-256 of every CA certificate OpenSSL loads from the bundle, in OpenSSL's
 # own DER: CERTIFICATE and TRUSTED CERTIFICATE blocks alike (as
-# helpers/templates/python_security_check.py.txt). A bundle OpenSSL cannot
+# services/_python_security/files/python_security_check.py.txt). A bundle OpenSSL cannot
 # load raises, so the step fails closed.
 TRUST_CHECK = (  # one line: it goes into a Dockerfile RUN instruction
     "import hashlib, ssl, sys; "

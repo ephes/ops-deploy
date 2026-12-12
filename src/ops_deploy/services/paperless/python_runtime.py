@@ -10,7 +10,7 @@ from pyinfra import state
 from pyinfra.api import DeployError, StringCommand, operation
 
 from ops_deploy.helpers.probes import probe
-from ops_deploy.helpers.python_security import SECURITY_FLOORS
+from ops_deploy.services._python_security import SECURITY_FLOORS
 
 from .commands import host_command
 from .config import PaperlessConfig

@@ -40,10 +40,10 @@ from ops_deploy.helpers import (
     wait_port,
 )
 from ops_deploy.helpers.probes import probe, when_present
-from ops_deploy.helpers.python_runtime import PYTHON_PIN_PATTERN, ensure_python, venv_python_differs
-from ops_deploy.helpers.python_security import require_lock_floors, verify_trust
 from ops_deploy.helpers.traefik import _MIDDLEWARE, DEFAULT_INTERNAL_IP_RANGES, Hostname
 from ops_deploy.ops import secret_file, sync_tree
+from ops_deploy.services._python_runtime import PYTHON_PIN_PATTERN, ensure_python, venv_python_differs
+from ops_deploy.services._python_security import require_lock_floors, verify_trust
 from ops_deploy.services._traefik_routes import route_absent
 from ops_deploy.services.nyxmon.agent import check_agent, install_agent, prune_agents, retire_dropin
 

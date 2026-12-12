@@ -34,13 +34,13 @@ from ops_deploy.helpers import (
     traefik_route,
 )
 from ops_deploy.helpers.python import _as_user
-from ops_deploy.helpers.python_security import require_lock_floors, verify_trust
+from ops_deploy.services._python_security import require_lock_floors, verify_trust
 
 from .config import MetubeConfig
 
 PACKAGE = "ops_deploy.services.metube"
 PIPELINE = resources(PACKAGE).joinpath("files/pipeline.py").read_text()
-TRUST = resources("ops_deploy.helpers").joinpath("templates/python_security_check.py.txt").read_text()
+TRUST = resources("ops_deploy.services._python_security").joinpath("files/python_security_check.py.txt").read_text()
 
 
 def render(package: str, template: str, **context: Any) -> str:

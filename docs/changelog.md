@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The shared layer is below its size cap again (1,672 of 1,700 code lines; it
+  had grown to 1,766). `helpers.python_runtime` and `helpers.python_security`
+  moved to `services._python_runtime` and `services._python_security`; only
+  service deploys import them. Deploys run the same commands as before.
+
 - NFS-over-TLS monitoring now raises the critical mount alert when another mount
   covers the path to the configured share or the mount hierarchy is ambiguous.
 

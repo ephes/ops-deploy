@@ -76,7 +76,7 @@ Defaults follow the role's `defaults/main.yml`.
    the interpreter was just installed, or `uv sync --check` finds packages
    missing (an earlier sync failed): the release `python_version` names is installed first for the service user when uv does not find it (`ensure_python`, from the pinned uv catalog; a failed download leaves the running venv in place).
    Before any operation, a `uv.lock` in the source that locks certifi or pip
-   below the [security floors](../concepts/helpers.md#certifipip-security-floors-ops_deployhelperspython_security)
+   below the [security floors](../concepts/helpers.md#certifipip-security-floors-ops_deployservices_python_security)
    fails the deploy; after this step `verify_trust` checks the venv read-only
    on every run, also when nothing was synced.
 8. The env file through `secret_file`, `0600`, and the env loader
