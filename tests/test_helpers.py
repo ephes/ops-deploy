@@ -370,12 +370,15 @@ def test_uv_sync_repairs_a_venv_an_earlier_sync_left_incomplete(answer: str) -> 
 
 def test_uv_sync_hands_foreign_venv_entries_to_the_service_user_first() -> None:
     venv = fakehost.venv("/home/app/site/.venv")
-    foreign = {"find -P /home/app/site/.venv ! -user app -print -quit": ["/home/app/site/.venv/lib/__pycache__"]}
+    foreign = {
+        "find -P /home/app/site/.venv -type d ! -user app -print -quit": ["/home/app/site/.venv/lib/__pycache__"]
+    }
 
     result = run(lambda: uv_sync(SITE, user="app", home=HOME), {**venv, **foreign})
 
     repair, sync = result.executed_commands
-    assert "find -P /home/app/site/.venv ! -user app -execdir chown -h app -- {} +" in repair
+    assert "cd /home/app/site/.venv && " in repair
+    assert "find -P . -type d ! -user app -execdir chown -h app -- {} +" in repair
     assert sync.startswith("cd /home/app/site && runuser -u app ")
 
 

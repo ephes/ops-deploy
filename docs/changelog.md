@@ -2,11 +2,13 @@
 
 ## Unreleased
 
-- Every service that replaces its venv with uv first takes over venv entries that
-  another user owns (bytecode root wrote into it), as the Daybook Operations API
-  does since c6dff4a: `uv_sync` (archive, echoport, fastdeploy, mailgun_relay,
-  nyxmon, toyweb, weeknotes_home, work_app), metube, opaq_app, haushalt and
-  paperless. Without it a Python change stopped with the venv half removed.
+- These deploys hand venv directories that another user owns (a `__pycache__` root
+  wrote) to the service user before uv replaces packages or the venv, as the
+  Daybook Operations API does since c6dff4a: the `uv_sync` callers (archive,
+  echoport, fastdeploy, mailgun_relay, nyxmon, toyweb, weeknotes_home, work_app),
+  metube, opaq_app and haushalt. Paperless runs its ownership step before it
+  recreates the venv too. Without it a Python change stopped with the venv half
+  removed.
 - The Daybook Operations API restarts a unit that runs but is not enabled when its
   source, dependencies, configuration or Python change. Enabling it counted as a
   start before, and the old process kept running.

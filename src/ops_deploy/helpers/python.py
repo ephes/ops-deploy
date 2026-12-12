@@ -96,24 +96,25 @@ def gated_sync(
 
 
 def own_venv(venv: PurePosixPath, user: str) -> None:
-    """Hand every entry of ``venv`` that another user owns to ``user``, before its ``uv sync``.
+    """Hand every directory of ``venv`` that another user owns to ``user``, before its ``uv sync``.
 
-    Bytecode that root wrote (its Python once ran a module of the venv) keeps
-    the service user from replacing a package or the venv: the sync then stops
-    with the venv half removed. Planned only when there is such an entry. The
-    service user can rename every directory on the way, so a venv reached
-    through a symlink fails the deploy, and ``-execdir`` names each entry from
-    the directory ``find`` holds open. The group stays: it blocks nothing.
+    A ``__pycache__`` that root wrote (its Python once ran a module of the
+    venv) keeps the service user from replacing a package or the venv: the sync
+    then stops with the venv half removed. Planned only when there is such a
+    directory. Files keep their owner: the owner of the directory can remove
+    them, and one may be a hard link into root's uv cache. The service user can
+    rename every directory on the way, so the repair enters the venv first,
+    refuses one reached through a symlink, and walks from where it stands.
     """
 
     path, owner = shlex.quote(str(venv)), shlex.quote(user)
-    symlink = shlex.quote(f"{venv} is reached through a symlink; its ownership is not repaired")
-    foreign = (
-        f'test ! -d {path} || {{ test "$(readlink -f {path})" = {path} || {{ echo {symlink} >&2; exit 1; }}; '
-        f"find -P {path} ! -user {owner} "
-    )
-    if host.get_fact(Command, command=f"{foreign}-print -quit; }}"):
-        server.shell(name=f"Hand {venv} to {user}", commands=[f"{foreign}-execdir chown -h {owner} -- {{}} +; }}"])
+    # An account this deploy still has to create owns nothing yet.
+    known = f"if id -u {owner} >/dev/null 2>&1; then find -P {path} -type d ! -user {owner} -print -quit"
+    if host.get_fact(Command, command=f"test ! -d {path} || {known}; else echo pending; fi"):
+        refused = shlex.quote(f"{venv} is reached through a symlink: not repaired")
+        enter = f'cd {path} && {{ test "$(pwd -P)" = {path} || {{ echo {refused} >&2; exit 1; }}; }}'
+        repair = f"{enter} && find -P . -type d ! -user {owner} -execdir chown -h {owner} -- {{}} +"
+        server.shell(name=f"Hand {venv} to {user}", commands=[f"test ! -d {path} || {{ {repair}; }}"])
 
 
 def uv_sync(

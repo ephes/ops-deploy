@@ -141,6 +141,26 @@ def test_database_role_repair_defers_django_authentication(role_changed: bool, m
     assert not result.executed_commands
 
 
+def test_an_existing_venv_belongs_to_the_service_user_before_it_is_recreated(monkeypatch: pytest.MonkeyPatch) -> None:
+    current = current_dependency_stubs(monkeypatch)
+    calls: list[str] = []
+
+    def record(name: str) -> SimpleNamespace:
+        calls.append(name)
+        return current
+
+    monkeypatch.setattr(MODULE.assets, "python_assets", lambda *a, **k: record(k["action"]))
+    monkeypatch.setattr(MODULE.python_runtime, "ensure_venv", lambda *a, **k: record("venv"))
+
+    def stop(*args: Any, **kwargs: Any) -> None:
+        raise DeployError("owned boundary after the environment")
+
+    monkeypatch.setattr(MODULE.operations, "release", stop)
+    cfg = PaperlessConfig(traefik_domain="home.example.test")
+    run_deploy_fake(deploy_paperless, cfg, credentials(), responses=fakehost.UBUNTU)
+    assert calls == ["ownership", "venv", "ownership"]
+
+
 @pytest.mark.parametrize("change", ["migration", "static", "release", "packages", "env", "unit", "gunicorn", "ocr"])
 def test_original_restart_dependencies_through_deploy_caller(change: str, monkeypatch: pytest.MonkeyPatch) -> None:
     current = current_dependency_stubs(monkeypatch)

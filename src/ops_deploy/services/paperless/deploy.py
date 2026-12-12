@@ -20,7 +20,6 @@ from ops_deploy.base.uv_install import deploy_uv_install
 from ops_deploy.core.secrets import SecretContent
 from ops_deploy.helpers import mark_read_only, postgres_database, service_rollout, systemd_unit
 from ops_deploy.helpers.probes import probe
-from ops_deploy.helpers.python import own_venv
 from ops_deploy.infra.postgres_install import PostgresInstallConfig, deploy_postgres_install, missing_packages
 from ops_deploy.infra.redis_install import RedisInstallConfig, deploy_redis_install
 from ops_deploy.ops import secret_file
@@ -181,9 +180,11 @@ def deploy_paperless(
     new_layout = user.will_change or not host.get_fact(Directory, path=cfg.site_root)
     layout.directories(cfg)
     scanner.configure_scanner(cfg, credentials)
-    # Before ``uv venv --clear``, which runs as the service user; the full
-    # ownership step below also covers the group and a new venv.
-    own_venv(PurePosixPath(cfg.site_root) / ".venv", cfg.username)
+    if host.get_fact(Directory, path=f"{cfg.site_root}/.venv"):
+        # ``uv venv --clear`` runs as the service user: an entry root wrote would stop it half way.
+        assets.python_assets(
+            name="Take over the existing Paperless venv", cfg=cfg, action="ownership", deferred=user.will_change
+        )
     venv = python_runtime.ensure_venv(
         name="Ensure Paperless Python3.14 environment", cfg=cfg, deferred=user.will_change
     )

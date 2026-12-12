@@ -125,14 +125,15 @@ cd <project_dir> && runuser -u <user> -- env HOME=<home> UV_PROJECT_ENVIRONMENT=
   run against a synced lockfile). Pass `("--no-dev",)` for a rendered
   `pyproject.toml` without a lockfile.
 - `venv` defaults to `<project_dir>/.venv`.
-- Before the sync, `own_venv(venv, user)` hands every entry of the venv that
-  another user owns to the service user. Bytecode that root wrote otherwise
-  stops the sync with the venv half removed, for example at a Python change. The
-  step is planned (and shown in a dry run) only when there is such an entry; it
-  restarts nothing. A venv reached through a symlink fails the deploy. metube,
-  opaq_app, haushalt, paperless and daybook_operations_api call it before their
-  own syncs; homelab, graphyard and django_site repair the whole site, and
-  chesslab's audit refuses a foreign entry before any change.
+- Before the sync, `own_venv(venv, user)` hands every directory of the venv that
+  another user owns to the service user. A `__pycache__` that root wrote
+  otherwise stops the sync with the venv half removed, for example at a Python
+  change. Files keep their owner (removing one needs only its directory). The
+  step is planned, and shown in a dry run, only when there is such a directory;
+  it restarts nothing and refuses a venv reached through a symlink. metube,
+  opaq_app, haushalt and daybook_operations_api call it before their own syncs.
+  paperless, homelab, graphyard and django_site repair the venv or the whole site
+  themselves, and chesslab's audit refuses a foreign entry before any change.
 - With `when_changed`, the sync only runs if one of those operations changed,
   if `<venv>/bin/python` is not executable (first deploy, a venv removed by
   hand, or a dangling interpreter symlink), or if the venv does not match the
