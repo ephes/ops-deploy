@@ -418,9 +418,9 @@ def load_previous_status(path: Optional[str]) -> dict:
         return {}
 
 
-def previous_integer(value: object, maximum: Optional[int] = None) -> Optional[int]:
-    """Accept nonnegative JSON integers, with epochs bounded by this observation."""
-    if type(value) is int and value >= 0 and (maximum is None or value <= maximum):
+def previous_integer(value: object, maximum: int) -> Optional[int]:
+    """Accept nonnegative JSON integers, up to the supplied limit."""
+    if type(value) is int and value >= 0 and value <= maximum:
         return value
     return None
 
@@ -596,7 +596,8 @@ def run(config: dict, env: dict, http: HttpFunc = http_request, resolve: Resolve
         if mismatch_since is None:
             mismatch_since = timestamp
     run_ok = not errors
-    consecutive = 0 if run_ok else (previous_integer(prev_summary.get("consecutive_failures")) or 0) + 1
+    previous_failures = previous_integer(prev_summary.get("consecutive_failures"), sys.maxsize - 1)
+    consecutive = 0 if run_ok else (previous_failures or 0) + 1
     last_success = timestamp if run_ok else previous_integer(prev_summary.get("last_success_epoch"), timestamp)
 
     status = {
