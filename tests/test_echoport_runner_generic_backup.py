@@ -27,7 +27,7 @@ def runner(tmp_path: Path) -> Any:
     return module
 
 
-@pytest.mark.parametrize("case", ["missing", "vanished-with-db"])
+@pytest.mark.parametrize("case", ["missing", "vanished-with-db", "file-link", "directory-link"])
 def test_incomplete_backup_fails_before_upload(
     runner: Any, tmp_path: Path, case: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -50,6 +50,11 @@ def test_incomplete_backup_fails_before_upload(
             return copy(src, dest)
 
         monkeypatch.setattr(runner.shutil, "copy2", vanish)
+
+    elif case.endswith("-link"):
+        other = source / "other"
+        other.touch() if case == "file-link" else other.mkdir()
+        second.symlink_to(other)
 
     env["ECHOPORT_BACKUP_FILES"] = f"{first},{second}"
     runner.create_tarball = Mock(wraps=runner.create_tarball)

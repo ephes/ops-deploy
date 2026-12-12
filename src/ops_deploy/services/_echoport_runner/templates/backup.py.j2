@@ -264,26 +264,21 @@ def copy_files(file_list: list, dest_dir: Path) -> list:
     """
     Copy additional files to backup directory.
 
-    Security: Symlinks are copied as symlinks (not followed) to prevent
-    exfiltration of files outside allowed roots via symlink traversal.
-    Nested symlinks pointing outside allowed roots are skipped entirely.
+    Every path must be a file or directory itself: OSError for a symlink, a
+    missing or an unreadable one. Symlinks inside a directory are copied as
+    symlinks (not followed); those pointing outside allowed roots are skipped.
     """
     copied = []
 
     for file_path in file_list:
         src = Path(file_path)
         dest = dest_dir / src.name
-        if src.is_symlink() and not validate_path(os.path.realpath(src)):
-            raise OSError(f"Symlink target outside allowed roots: {file_path}")
+        if src.is_symlink():
+            raise OSError(f"Registered path is a symlink, which no restore puts back: {file_path}")
 
         if src.is_file():
-            # For symlinks, copy as symlink; for regular files, copy content
-            if src.is_symlink():
-                os.symlink(os.readlink(src), dest)
-                print(f"Copied symlink: {file_path}", file=sys.stderr)
-            else:
-                shutil.copy2(src, dest)
-                print(f"Copied file: {file_path}", file=sys.stderr)
+            shutil.copy2(src, dest)
+            print(f"Copied file: {file_path}", file=sys.stderr)
         elif src.is_dir():
             # Copy directory with symlinks as symlinks (don't follow them)
             # Use ignore callback to skip nested symlinks pointing outside allowed roots

@@ -827,8 +827,8 @@ that host, and runs the target script against the stand-in model.
 ## The generic runner (`generic`)
 
 Every path in a target's `ECHOPORT_BACKUP_FILES` is required. If a source
-is missing or cannot be copied, the backup step fails before packing or
-uploading. Within registered directories, links
+is missing, cannot be copied or is a symlink itself (which no restore puts
+back), the backup step fails before packing or uploading. Within registered directories, links
 outside the allowed roots are still skipped. Before re-registering the
 runner, check each target's path list against its backup contract.
 
