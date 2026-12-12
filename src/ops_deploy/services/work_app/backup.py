@@ -29,7 +29,7 @@ from pyinfra.operations import files, python, server
 
 from ops_deploy.base._common import AbsolutePath, output
 from ops_deploy.services._lifecycle import archive_permissions
-from ops_deploy.services._lifecycle.local_backup import SnapshotRetention, backup_preflight, retention
+from ops_deploy.services._lifecycle.local_backup import SnapshotRetention, backup_preflight, pack_snapshot, retention
 from ops_deploy.services.work_app._lifecycle import SLUG, WorkAppPaths
 
 SUBDIRECTORIES = ("database", "static", "configs", "env")
@@ -167,7 +167,10 @@ def deploy_work_app_backup(cfg: WorkAppBackupConfig) -> None:
     preflight = backup_preflight(cfg, cfg.root, name)
     if preflight:
         server.shell(name="Check the backup root and name", commands=[preflight], _shell_executable="bash")
-    for path in (cfg.root, backup_dir, *(f"{backup_dir}/{sub}" for sub in SUBDIRECTORIES)):
+    files.directory(name=f"Ensure {cfg.root}", path=cfg.root, user="root", group="root", mode="0700")
+    server.shell(name=f"Claim {backup_dir}", commands=[f"mkdir -m 0700 -- {quoted}"])
+    for sub in SUBDIRECTORIES:
+        path = f"{backup_dir}/{sub}"
         files.directory(name=f"Ensure {path}", path=path, user="root", group="root", mode="0700")
     server.shell(
         name="Restrict existing backup archives",
@@ -206,13 +209,7 @@ def deploy_work_app_backup(cfg: WorkAppBackupConfig) -> None:
         )
         server.shell(name="Generate the checksum manifest", commands=[f"bash -c {shlex.quote(script)}"])
     if cfg.create_archive:
-        server.shell(
-            name=f"Create {archive}",
-            commands=[
-                f"(umask 077 && tar -C {shlex.quote(cfg.root)} -czf {shlex.quote(archive)} {shlex.quote(name)})"
-                f" && chmod 0600 {shlex.quote(archive)}"
-            ],
-        )
+        server.shell(name=f"Create {archive}", commands=[pack_snapshot(cfg.root, name)])
     if cfg.retention:
         server.shell(
             name="Prune local snapshots",

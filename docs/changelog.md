@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Manual Work-App backups reserve their snapshot directory and publish the archive only
+  after packing succeeds. An interrupted backup leaves the previous archive available to restore.
+
 - APT maintenance now reports failed kernel checks through the Python and Rust
   endpoints and Nyxmon. Rust hosts need a metrics-httpd artifact containing
   this change and its updated ops-control pin (0.1.2 omits the error). The reboot marker still works during a query failure.

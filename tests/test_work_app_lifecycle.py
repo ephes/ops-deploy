@@ -1,6 +1,9 @@
 """work_app backup, restore and remove against the fake connector."""
 
+import os
 import shlex
+import subprocess
+import tarfile
 from pathlib import Path
 from typing import Any
 
@@ -69,11 +72,62 @@ def test_backup_writes_the_roles_layout(tmp_path: Path) -> None:
         assert line in metadata
     manifest = next(c for c in commands if "manifest.sha256" in c)
     assert "find . -type f ! -name manifest.sha256 -print0 | sort -z | xargs -0 sha256sum" in manifest
-    assert (
-        f"(umask 077 && tar -C /opt/backups/work_app -czf {BACKUP}.tar.gz manual-{STAMP}) && chmod 0600 {BACKUP}.tar.gz"
-    ) in commands
     assert "work_app backup | Fetch the backup archive" in run.changed_ops
     assert (tmp_path / "local").stat().st_mode & 0o777 == 0o700
+
+
+def test_same_stamp_preserves_the_first_snapshot_and_archive(tmp_path: Path) -> None:
+    cfg = WorkAppBackupConfig(root=str(tmp_path), fetch_local=False)
+    snapshot = tmp_path / f"manual-{STAMP}"
+    archive = tmp_path / f"{snapshot.name}.tar.gz"
+    claim = f"mkdir -m 0700 -- {snapshot}"
+    first = backup(cfg)
+    assert first.succeeded, first.error
+    assert claim in first.executed_commands
+    subprocess.run(["sh", "-c", claim], check=True)
+    metadata = snapshot / "metadata.yml"
+    metadata.write_bytes(b"first run")
+    pack = next(c for c in first.executed_commands if "tar -czf" in c)
+    # macOS tar otherwise adds AppleDouble metadata absent on the Linux target.
+    subprocess.run(["sh", "-c", pack], env={**os.environ, "COPYFILE_DISABLE": "1"}, check=True)
+    assert snapshot.stat().st_mode & 0o777 == 0o700
+    assert archive.stat().st_mode & 0o777 == 0o600
+    with tarfile.open(archive) as packed:
+        assert packed.getnames() == [snapshot.name, f"{snapshot.name}/metadata.yml"]
+    original = archive.read_bytes()
+
+    assert subprocess.run(["sh", "-c", claim], capture_output=True).returncode != 0
+    second = backup(cfg, {claim: {"success": False}})
+    assert not second.succeeded
+    assert second.executed_commands[-1] == claim
+    assert metadata.read_bytes() == b"first run"
+
+    # An archive surviving without its directory also owns its final name.
+    metadata.write_bytes(b"later run")
+    assert subprocess.run(["sh", "-c", pack], capture_output=True).returncode != 0
+    assert archive.read_bytes() == original
+
+
+def test_partial_pack_keeps_previous_archive_and_stops_before_prune_and_fetch(tmp_path: Path) -> None:
+    cfg = WorkAppBackupConfig(root=str(tmp_path), local_dir=tmp_path / "local", retain_count=1)
+    previous = tmp_path / "manual-20261014T101500.tar.gz"
+    with tarfile.open(previous, "w:gz"):
+        pass
+    original = previous.read_bytes()
+    (tmp_path / f"manual-{STAMP}").mkdir()
+    tar = tmp_path / "tar"
+    tar.write_text('#!/bin/sh\nprintf partial > "$2"\nexit 1\n')
+    tar.chmod(0o700)
+    run = backup(cfg, {"tar -czf": {"success": False}})
+    assert not run.succeeded
+    pack = run.executed_commands[-1]
+    assert "tar -czf" in pack
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    assert subprocess.run(["sh", "-c", pack], env=env).returncode != 0
+    assert list(tmp_path.glob("*.tar.gz")) == [previous]
+    assert previous.read_bytes() == original
+    assert not list(tmp_path.glob(".archive.*"))
+    assert not (tmp_path / "local").exists()
 
 
 def test_backup_requires_the_site() -> None:
@@ -122,7 +176,7 @@ def test_backup_options_leave_parts_out() -> None:
     assert "rsync" not in commands
     assert "install -o root" not in commands
     assert "manifest.sha256" not in commands
-    assert "tar -C" not in commands
+    assert "tar -czf" not in commands
     assert "include_env: False" in commands
 
 
