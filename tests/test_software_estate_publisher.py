@@ -63,7 +63,7 @@ def linux(**overrides: Any) -> SoftwareEstatePublisherConfig:
 def test_release_is_the_publisher_programs_content_hash() -> None:
     joined = "".join(program(name).rstrip() for name in PROGRAMS)
     assert release_id() == hashlib.sha256(joined.encode()).hexdigest()
-    assert release_id() == "863a56ec98010542baf07a96adcfdd508e8bcea6907e18993a43ea1dccd71dde"
+    assert release_id() == "9e27d6cb0f6f77f1db042b10f13ca1f5d49f5f1a95d13530745701cc8c452ac8"
 
 
 def load_programs(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
@@ -87,6 +87,27 @@ def test_capacity_counts_interrupted_publication_once(tmp_path: Path, monkeypatc
     assert not pending.exists()
     with pytest.raises(ValueError, match="outbox full"):
         emit.write_report({"snapshot_id": str(uuid4())}, spool)
+
+
+def test_a_pair_that_cannot_be_unlinked_stays_listed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    load_programs(monkeypatch, "outbox")
+    outbox = sys.modules["outbox"]
+    stuck, free = tmp_path / ".pending-aaaaaaaa", tmp_path / ".pending-bbbbbbbb"
+    reports = [tmp_path / f"{uuid4()}.ndjson" for _ in range(2)]
+    for pending, report in zip((stuck, free), reports, strict=True):
+        report.touch(mode=0o600)
+        os.link(report, pending)
+    unlink = Path.unlink
+
+    def refuse_stuck(path: Path, missing_ok: bool = False) -> None:
+        if path == stuck:
+            raise PermissionError("immutable")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", refuse_stuck)
+    assert outbox.recover_entries(tmp_path) == sorted([stuck, *reports])
+    assert stuck.exists()
+    assert not free.exists()
 
 
 @pytest.mark.parametrize("layout", ["before-link", "after-link", "foreign-link", "third-link", "pending-symlink"])

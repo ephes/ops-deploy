@@ -125,10 +125,15 @@ def recover_entries(spool):
         ):
             names[(info.st_dev, info.st_ino)] = path
 
-    recovered = {pending[key] for key in pending.keys() & reports.keys()}
+    recovered = set()
+    for key in pending.keys() & reports.keys():
+        try:
+            pending[key].unlink()
+        except OSError:
+            # Both names stay blocked; the other reports can still be sent.
+            continue
+        recovered.add(pending[key])
     if recovered:
-        for path in recovered:
-            path.unlink()
         sync_directory(spool)
     return [path for path in entries if path not in recovered]
 
