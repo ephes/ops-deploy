@@ -607,33 +607,38 @@ def extract_tarball(tarball_path: Path, dest_dir: Path) -> Optional[str]:
     """
     Return an extraction summary on success, or None on failure.
 
-    High: Validates all members before extraction to prevent path traversal.
+    High: Checks each member against the staging tree as it stands when that
+    member is extracted, so links created by earlier members are followed.
     """
     print(f"Extracting tarball: {tarball_path} to {dest_dir}", file=sys.stderr)
 
+    skipped = []
+
+    def checked(member: tarfile.TarInfo, path: str) -> Optional[tarfile.TarInfo]:
+        if _is_safe_tar_member(member, Path(path)):
+            return member
+        skipped.append(member.name)
+        print(f"Skipping unsafe tar member: {member.name}", file=sys.stderr)
+        return None
+
     try:
         with tarfile.open(tarball_path, "r:gz") as tar:
-            # First pass: validate all members
             members = tar.getmembers()
-            safe_members = []
-            first_skipped = None
-            for member in members:
-                if _is_safe_tar_member(member, dest_dir):
-                    safe_members.append(member)
-                elif Path(member.name) == Path("manifest.json"):
-                    # An invalid manifest must not turn this into a manifestless restore.
-                    return None
-                else:
-                    if first_skipped is None:
-                        first_skipped = member.name
-                    print(f"Skipping unsafe tar member: {member.name}", file=sys.stderr)
-            tar.extractall(path=dest_dir, members=safe_members)
+            if hasattr(tarfile, "data_filter"):
+                tar.extractall(path=dest_dir, members=members, filter=checked)
+            else:
+                for member in members:
+                    if checked(member, str(dest_dir)) is not None:
+                        tar.extract(member, path=dest_dir)
 
-        print(f"Tarball extracted successfully ({len(safe_members)} members)", file=sys.stderr)
+        if any(os.path.normpath(name) == "manifest.json" for name in skipped):
+            # An invalid manifest must not turn this into a manifestless restore.
+            print("Rejecting unsafe archive manifest", file=sys.stderr)
+            return None
+        print(f"Tarball extracted successfully ({len(members) - len(skipped)} members)", file=sys.stderr)
         summary = "Backup extracted and contents verified"
-        if first_skipped is not None:
-            skipped = len(members) - len(safe_members)
-            summary += f"; skipped {skipped} unsafe archive member(s), first: {first_skipped[:200]}"
+        if skipped:
+            summary += f"; skipped {len(skipped)} unsafe archive member(s), first: {skipped[0][:200]}"
         return summary
 
     except Exception as e:
@@ -658,7 +663,7 @@ def check_restore_contents(backup_dir: Path, target_name: str, db_path: str, bac
         files = manifest.get("files", [])
         if not isinstance(files, list) or not all(isinstance(path, str) for path in files):
             raise ValueError("Invalid archive file list")
-        if sorted(files) != sorted(backup_files):
+        if sorted(str(Path(path)) for path in files) != sorted(str(Path(path)) for path in backup_files):
             raise ValueError("Archive files do not match the registered paths")
         database = manifest.get("database")
         if db_path:
@@ -946,16 +951,8 @@ def main_restore(config: Optional[Dict], context: Dict, cenv: Dict) -> int:
         files_restored = 0
         update_step("restore", "running", "Restoring files")
 
-        if db_path:
-            if not restore_database(restore_dir / Path(db_path).name, db_path):
-                if service_was_stopped and service_name:
-                    start_service(service_name)
-                update_step("restore", "failure", "Database restore failed")
-                emit_echoport_result(False, error="Database restore failed")
-                finish_deployment("failure", "Database restore failed")
-                return 1
-            files_restored += 1
-
+        # Additional paths first: a registered directory may hold the database,
+        # and the verified image must be the last copy installed.
         additional_restored, restore_error = restore_files(restore_dir, backup_files)
         files_restored += additional_restored
 
@@ -967,6 +964,17 @@ def main_restore(config: Optional[Dict], context: Dict, cenv: Dict) -> int:
             emit_echoport_result(False, error=restore_error)
             finish_deployment("failure", "File restore failed")
             return 1
+
+        if db_path:
+            # Sidecars restored with a directory must not meet the verified image.
+            if not cleanup_sqlite_wal(db_path) or not restore_database(restore_dir / Path(db_path).name, db_path):
+                if service_was_stopped and service_name:
+                    start_service(service_name)
+                update_step("restore", "failure", "Database restore failed")
+                emit_echoport_result(False, error="Database restore failed")
+                finish_deployment("failure", "Database restore failed")
+                return 1
+            files_restored += 1
 
         update_step("restore", "success", f"Restored {files_restored} file(s)")
 

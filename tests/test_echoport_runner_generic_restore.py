@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import shutil
 import sqlite3
@@ -189,3 +190,74 @@ def test_directory_restore_skips_an_absolute_link_inside_the_directory(restore: 
     )
     assert list(target.iterdir()) == [target / "config"]
     assert (target / "config").read_bytes() == b"archived"
+
+
+def test_verified_image_survives_a_registered_parent_directory(restore: Any) -> None:
+    _, db, _, stage, manifest, env, run = restore
+    directory = stage / db.parent.name
+    directory.mkdir()
+    (directory / db.name).write_bytes(b"unverified image")
+    (directory / f"{db.name}-wal").write_bytes(b"unverified wal")
+    (directory / "note").write_bytes(b"archived note")
+    manifest["files"] = [str(db.parent)]
+    env["ECHOPORT_BACKUP_FILES"] = str(db.parent)
+    assert run() == 0
+    assert (db.parent / "note").read_bytes() == b"archived note"
+    assert not Path(f"{db}-wal").exists()
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("select count(*) from restored").fetchone() == (0,)
+
+
+def test_registration_with_a_trailing_slash_matches_its_own_backup(restore: Any) -> None:
+    _, _, target, stage, _, env, run = restore
+    source = stage / target.name
+    source.unlink()
+    source.mkdir()
+    (source / "config").write_bytes(b"archived")
+    target.unlink()
+    env["ECHOPORT_BACKUP_FILES"] = f"{target}/"
+    assert run() == 0
+    assert (target / "config").read_bytes() == b"archived"
+
+
+def _tar(path: Path, members: list[tuple[str, str | bytes]]) -> Path:
+    """A tarball in exactly this member order; a ``str`` payload is a symlink target."""
+    with tarfile.open(path, "w:gz") as tar:
+        for name, payload in members:
+            info = tarfile.TarInfo(name)
+            if isinstance(payload, str):
+                info.type, info.linkname = tarfile.SYMTYPE, payload
+                tar.addfile(info)
+            else:
+                info.size = len(payload)
+                tar.addfile(info, io.BytesIO(payload))
+    return path
+
+
+@pytest.mark.parametrize("native_filter", [True, False], ids=["filter", "no-filter"])
+@pytest.mark.parametrize("chain", [("d/up", "out"), ("out", "d/up")], ids=["link-first", "link-last"])
+def test_extraction_does_not_follow_archived_links_out_of_staging(
+    restore: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chain: tuple[str, str], native_filter: bool
+) -> None:
+    runner = restore[0]
+    if not native_filter:
+        monkeypatch.delattr(runner.tarfile, "data_filter")
+    links = {"d/up": "..", "out": "d/up/.."}
+    archive = _tar(
+        tmp_path / "links.tar.gz", [*((name, links[name]) for name in chain), ("out/escaped", b"x"), ("kept", b"y")]
+    )
+    staging = tmp_path / "staging" / "restore"
+    staging.mkdir(parents=True)
+    summary = runner.extract_tarball(archive, staging)
+    assert not (tmp_path / "staging" / "escaped").exists()
+    assert (staging / "kept").read_bytes() == b"y"
+    assert "unsafe archive member(s)" in summary
+    assert "first: out" in summary
+
+
+def test_unsafe_manifest_member_fails_extraction_under_any_spelling(restore: Any, tmp_path: Path) -> None:
+    runner = restore[0]
+    archive = _tar(tmp_path / "manifest.tar.gz", [("subdir/../manifest.json", "/absent/manifest"), ("settings", b"x")])
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    assert runner.extract_tarball(archive, staging) is None

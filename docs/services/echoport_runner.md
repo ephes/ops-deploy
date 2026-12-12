@@ -145,9 +145,13 @@ without a manifest use the registered basenames directly. Both formats
 require all requested copies, including paths omitted by an older backup.
 A directory restore can succeed with unsafe links omitted, including absolute
 symlinks. The extraction step reports how many entries it skipped and names the first.
+Each entry is checked against the staging tree as it stands when that entry
+is extracted, so links from earlier entries cannot lead out of it.
 An invalid manifest fails the restore. A database image must be nonempty and pass
 SQLite's read-only, immutable integrity check. If verification fails, the
 runner leaves the service, live data and SQLite sidecars untouched.
+The additional paths are restored first and the verified database image last,
+so a registered directory that contains the database cannot replace it.
 
 ### Live SQLite restore in the marina template
 
