@@ -438,10 +438,13 @@ def run_maintenance() -> int:
 
         if status == "success" and reboot_required and AUTO_REBOOT:
             state["auto_reboot_attempted"] = True
+            # Shutdown may stop this unit as soon as the reboot is queued.
+            atomic_write_json(STATE_FILE, state)
             reboot_result = run_command([SYSTEMCTL, "reboot"])
             state["auto_reboot_result"] = reboot_result
             if reboot_result["status"] != "success":
                 state["last_status"] = "failed"
+                state["summary"]["last_run_ok"] = False
                 state["last_exit_code"] = int(reboot_result["exit_code"] or 1)
                 state["last_error"] = reboot_result.get("error") or "automatic reboot command failed"
                 exit_code = int(state["last_exit_code"])

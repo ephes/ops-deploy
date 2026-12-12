@@ -203,3 +203,40 @@ def test_stop_hook_rechecks_owner_after_taking_lock(tmp_path: Path, monkeypatch:
     monkeypatch.setattr(fcntl, "flock", successor_wins)
     assert script["finalize_unit"]() == 0
     assert state.read_bytes() == successor
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_auto_reboot_keeps_completed_apt_result(
+    interrupted: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = runner(tmp_path)
+    script.update(AUTO_REBOOT=True, reboot_required_details=lambda: {"required": True})
+    monkeypatch.setenv("INVOCATION_ID", "reboot-owner")
+
+    def run_step(argv: list[str]) -> dict[str, Any]:
+        if argv == [script["SYSTEMCTL"], "reboot"]:
+            if interrupted:
+                raise KeyboardInterrupt
+            return {"status": "failed", "error": "reboot refused", "exit_code": 13}
+        return {"status": "success", "exit_code": 0}
+
+    script["run_command"] = run_step
+    if interrupted:
+        with pytest.raises(KeyboardInterrupt):
+            script["run_maintenance"]()
+    else:
+        assert script["run_maintenance"]() == 13
+    assert script["finalize_unit"]() == 0
+    state = json.loads(script["STATE_FILE"].read_bytes())
+    assert state["last_success_at"] == state["last_run_finished_at"]
+    assert state["last_success_epoch"] > 0
+    assert state["steps"]["update_cache"]["status"] == "success"
+    assert state["auto_reboot_attempted"] is True
+    assert state["summary"]["last_run_ok"] is interrupted
+    if interrupted:
+        assert state["last_status"] == "success"
+        assert state["auto_reboot_result"] is None
+    else:
+        assert state["last_status"] == "failed"
+        assert state["last_error"] == "reboot refused"
+        assert state["auto_reboot_result"]["exit_code"] == 13

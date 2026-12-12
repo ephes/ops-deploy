@@ -81,7 +81,10 @@ the release comparison cannot detect that update.
 
 On a host pinned to an older boot entry, `stale_kernel` persists while that
 kernel runs. Follow the host's supervised kernel trial procedure. Automatic
-reboot requires both a successful maintenance run and explicit opt-in.
+reboot requires both a successful maintenance run and explicit opt-in. The
+runner saves the APT success before requesting a reboot. If shutdown stops
+the runner during that request, `auto_reboot_result` remains null. If the
+request returns an error, the runner records the error and marks the run failed.
 
 ## Recovering from a partial index download
 
