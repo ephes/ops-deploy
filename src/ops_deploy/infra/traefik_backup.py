@@ -40,6 +40,7 @@ from ops_deploy.services._lifecycle.local_backup import (
     SnapshotRetention,
     backup_preflight,
     mount_check,
+    pack_snapshot,
     retention,
 )
 
@@ -258,13 +259,7 @@ def deploy_traefik_backup(cfg: TraefikBackupConfig) -> None:
         mode="0600",
     )
     if cfg.create_archive:
-        server.shell(
-            name=f"Create {archive}",
-            commands=[
-                f"(umask 077 && tar -czf {shlex.quote(archive)} -C {shlex.quote(root_dir)} -- {shlex.quote(name)} "
-                f"&& chmod 0600 {shlex.quote(archive)})"
-            ],
-        )
+        server.shell(name=f"Create {archive}", commands=[pack_snapshot(root_dir, name)])
     if cfg.retention:
         server.shell(
             name="Prune local snapshots",

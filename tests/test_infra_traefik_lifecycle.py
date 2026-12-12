@@ -43,7 +43,7 @@ def backup(cfg: TraefikBackupConfig, responses: dict[str, Any] | None = None, *,
 
 def test_backup_without_acme_writes_metadata_and_archive(tmp_path: Path) -> None:
     local = tmp_path / "backups"
-    result = backup(TraefikBackupConfig(local_dir=local))
+    result = backup(TraefikBackupConfig(local_dir=local, retain_count=2))
 
     assert result.succeeded, result.error
     assert result.upload("/opt/backups/traefik/manual-20261014T120000/metadata.yml") == (
@@ -51,12 +51,10 @@ def test_backup_without_acme_writes_metadata_and_archive(tmp_path: Path) -> None
         b"include_acme: false\ndynamic_dir: /etc/traefik/dynamic\ninclude_dynamic: true\n"
     )
     assert not any("acme.json" in command and "install" in command for command in result.executed_commands)
-    assert (
-        "(umask 077 && tar -czf /opt/backups/traefik/manual-20261014T120000.tar.gz "
-        "-C /opt/backups/traefik -- manual-20261014T120000 "
-        "&& chmod 0600 /opt/backups/traefik/manual-20261014T120000.tar.gz)"
-    ) in result.executed_commands
-    assert "Traefik backup | Fetch the backup archive" in result.changed_ops
+    operations = result.changed_ops
+    packed = operations.index(f"Traefik backup | Create /opt/backups/traefik/manual-{STAMP}.tar.gz")
+    pruned = operations.index("Traefik backup | Prune local snapshots")
+    assert packed < pruned < operations.index("Traefik backup | Fetch the backup archive")
     assert local.is_dir()
     assert local.stat().st_mode & 0o777 == 0o700
     assert (local / "manual-20261014T120000.tar.gz").stat().st_mode & 0o777 == 0o600

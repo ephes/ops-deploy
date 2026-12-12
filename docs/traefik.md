@@ -894,7 +894,11 @@ timestamp, both configured sources and both inclusion flags in the role's
 format. Optional ACME state is copied into `acme/` as `root:root 0600`.
 
 The payload directory is the only top-level entry in
-`<root>/<prefix>-<timestamp>.tar.gz` (`umask 077`). With `fetch_local`, the
+`<root>/<prefix>-<timestamp>.tar.gz` (mode `0600`). On the host, tar writes a private
+temporary file in the backup root. After tar succeeds, a hard link publishes
+the archive at its final name. A pack failure leaves the previous archive
+selectable by `latest`; a concurrent archive at the final name is preserved.
+Either failure stops the run before pruning or fetching. With `fetch_local`, the
 controller directory is `0700` and the fetched archive is restricted to `0600`.
 During execution the controller downloads into a private temporary directory
 inside the cache. Only a successful transfer replaces the final filename

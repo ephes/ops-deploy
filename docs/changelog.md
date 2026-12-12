@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Traefik publishes the host archive only after packing succeeds. An interrupted
+  backup leaves the previous archive available to `latest`, and an occupied
+  archive name stops publication without overwriting the existing backup.
+
 - Traefik ACME restore now rejects an unreadable JSON store or a non-object
   before staging in both dry runs and restores, preserving the live file.
 

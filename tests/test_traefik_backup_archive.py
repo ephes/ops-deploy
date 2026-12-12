@@ -21,6 +21,7 @@ from ops_deploy.infra.traefik_backup import (
     _unsafe_root_check,
 )
 from tests.test_infra_traefik_lifecycle import STAMP, backup
+from tests.test_traefik_restore_host import HOST, archive, request
 
 
 def _realpath_missing_supported() -> bool:
@@ -320,6 +321,39 @@ def test_archive_failure_never_fetches_or_creates_controller_destination(tmp_pat
     result = backup(TraefikBackupConfig(local_dir=tmp_path / "local"), {"tar -czf": {"success": False}})
     assert not result.succeeded
     assert not (tmp_path / "local").exists()
+
+
+@pytest.mark.parametrize("collision", [False, True], ids=["tar-failure", "occupied-target"])
+def test_failed_pack_preserves_latest_and_existing_archives(tmp_path: Path, collision: bool) -> None:
+    previous = archive(tmp_path)
+    root = previous.parent
+    cfg = TraefikBackupConfig(root=str(root), fetch_local=False, include_dynamic=False)
+    result = backup(cfg)
+    assert result.succeeded, result.error
+    (command,) = [cmd for cmd in result.executed_commands if "tar -czf " in cmd]
+    payload = root / f"{cfg.prefix}-{STAMP}"
+    payload.mkdir()
+    target = payload.with_suffix(".tar.gz")
+    env = os.environ.copy()
+    if collision:
+        # A completed archive appears after the deploy's name check.
+        target.write_bytes(previous.read_bytes())
+        os.utime(previous, (1, 1))
+    else:
+        stub = tmp_path / "tar"
+        stub.write_text('#!/bin/sh\nprintf partial > "$2"\nexit 1\n')
+        stub.chmod(0o700)
+        env["PATH"] = f"{tmp_path}:{env['PATH']}"
+
+    restore = request(tmp_path)
+    latest = target if collision else previous
+    assert HOST.selected(restore) == latest
+    before = {path: path.read_bytes() for path in root.glob("*.tar.gz")}
+    packed = subprocess.run(["sh", "-c", command], env=env, capture_output=True)
+    assert packed.returncode != 0
+    assert set(root.iterdir()) == {*before, payload}
+    assert all(path.read_bytes() == contents for path, contents in before.items())
+    assert HOST.selected(restore) == latest
 
 
 def test_linked_local_directory_refuses_without_fetch_or_foreign_permission_changes(
