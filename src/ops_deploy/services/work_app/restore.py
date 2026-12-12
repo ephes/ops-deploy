@@ -135,6 +135,16 @@ def _check_metadata(cfg: WorkAppRestoreConfig, metadata: dict[str, object]) -> N
         )
 
 
+def _has_static(metadata: dict[str, object], members: set[str]) -> bool:
+    if metadata.get("include_static", True) is not True:
+        return False
+    children = any(member.startswith("static/") for member in members)
+    if "static_copied" in metadata:
+        return metadata["static_copied"] is True and ("static" in members or children)
+    # Older backups always made static/, even when the source was missing.
+    return children
+
+
 def _django(cfg: WorkAppRestoreConfig, *args: str) -> str:
     """The role's ``. .env; python manage.py ...`` as the service user, only when ``.env`` exists."""
 
@@ -164,10 +174,11 @@ def deploy_work_app_restore(cfg: WorkAppRestoreConfig) -> None:
 
     archive = _selected_archive(cfg)
     payload_name, members = _payload(archive, output(f"tar -tzf {shlex.quote(archive)}").splitlines())
-    _check_metadata(cfg, _metadata(archive, payload_name))
+    metadata = _metadata(archive, payload_name)
+    _check_metadata(cfg, metadata)
     has = {
         "database": f"database/{posixpath.basename(cfg.database_path)}" in members,
-        "static": "static" in members or any(m.startswith("static/") for m in members),
+        "static": _has_static(metadata, members),
         "env": "env/.env" in members,
         "systemd": f"configs/{cfg.unit}" in members,
         "traefik": "configs/traefik.yml" in members,

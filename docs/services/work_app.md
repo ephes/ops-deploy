@@ -177,7 +177,9 @@ chmod.
   `metadata.yml` records `sqlite_mode` (`hot`, `offline` or `missing`).
 - `include_static`, `include_env`, `include_systemd`, `include_traefik`,
   `manifest`, `create_archive`, `fetch_local` switch the parts as the role's
-  variables do. A part whose source is missing is skipped.
+  variables do. A part whose source is missing is skipped. For static files,
+  `include_static` records the request and `static_copied` records whether
+  rsync copied the source directory, including an empty one.
 - `ops_library_version` is written to `metadata.yml` and compared by restore.
   Ops-control uses `unknown`. The former role read the collection version
   from `galaxy.yml` and used `unknown` when there was no version. `inventory_name` (default `macmini`) is
@@ -218,6 +220,15 @@ ops-library a811bc16 onward; nothing prunes these copies, so delete old ones by 
 `safe_snapshot_delete=True` deletes it after a success instead. `dry_run`
 stops after the checks. `restore_env`, `rebuild_static`, `verify_http` and the
 other role switches are config fields too.
+
+By default restore mirrors a copied static tree. A confirmed empty tree clears
+the installed static files. Set `use_rsync_delete=False` to keep extra files.
+When static was disabled or the source was missing, restore skips this copy.
+For older archives without `static_copied`, restore honors `include_static:
+False` and otherwise mirrors only if the archive lists entries inside
+`static/`. A lone `static/` in these archives could also mean the source
+was missing, even with `include_static: True`, so installed assets are kept.
+`rebuild_static=True` runs Django's `collectstatic` in place of the copy.
 
 With `cleanup` (the default), a step that fails while the staging directory
 exists removes it before the run stops, as the role's `always` block does; the

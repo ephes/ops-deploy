@@ -1,6 +1,7 @@
 """work_app backup, restore and remove against the fake connector."""
 
 import shlex
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -354,6 +355,83 @@ def test_archive_without_a_database_leaves_it_alone() -> None:
     commands = " ".join(run.executed_commands)
     assert "db.sqlite3" not in commands
     assert "PRAGMA" not in commands
+
+
+@pytest.mark.parametrize("source", ["disabled", "missing", "empty", "populated"])
+def test_static_backup_restore_round_trip(tmp_path: Path, source: str) -> None:
+    site = tmp_path / "source"
+    static = site / "staticfiles"
+    site.mkdir()
+    if source != "missing":
+        static.mkdir()
+    if source in {"populated", "disabled"}:
+        (static / "app.css").write_text("archived")
+
+    root = tmp_path / "backups"
+    snapshot = root / PAYLOAD
+    snapshot.mkdir(parents=True)
+    cfg = WorkAppBackupConfig(
+        site_path=str(site), root=str(root), include_static=source != "disabled", manifest=False, fetch_local=False
+    )
+    facts = {f"test -e {site} &&": ["yes"], f"test -e {static} &&": ["yes"] if static.exists() else []}
+    saved = backup(cfg, facts, exists=False)
+    assert saved.succeeded, saved.error
+    # Run the planned file operations locally. All paths are under tmp_path.
+    if f"work_app backup | Ensure {snapshot}/static" in saved.changed_ops:
+        (snapshot / "static").mkdir()
+    for command in saved.executed_commands:
+        if command.startswith("rsync ") or "cat >" in command or command.startswith("(umask "):
+            subprocess.run(command, shell=True, check=True)
+
+    archive = f"{snapshot}.tar.gz"
+    responses = {f"test -f {archive}": ["yes"]}
+    for command in (f"tar -tzf {archive}", f"tar -xzOf {archive} {PAYLOAD}/metadata.yml"):
+        responses[command] = subprocess.check_output(shlex.split(command), text=True).splitlines()
+
+    dest = tmp_path / "dest" / "staticfiles"
+    dest.mkdir(parents=True)
+    (dest / "old.css").write_text("installed")
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    restored = restore(
+        WorkAppRestoreConfig(
+            archive=archive, staging_dir=str(staging), site_path=str(dest.parent), create_safe_snapshot=False
+        ),
+        responses,
+    )
+    assert restored.succeeded, restored.error
+    for command in restored.executed_commands:
+        if command.startswith(("( tar -xzf ", "( rsync ")):
+            subprocess.run(command, shell=True, check=True)
+
+    expected = {"app.css": "archived"} if source == "populated" else {}
+    if source in {"disabled", "missing"}:
+        expected = {"old.css": "installed"}
+    assert {file.name: file.read_text() for file in dest.iterdir()} == expected
+
+
+@pytest.mark.parametrize(
+    ("flags", "has_child", "mirror"),
+    [
+        ([], False, False),
+        (["include_static: True"], False, False),
+        (["include_static: False"], False, False),
+        (["include_static: False"], True, False),
+        (["include_static: True"], True, True),
+    ],
+)
+def test_legacy_static_restore(flags: list[str], has_child: bool, mirror: bool) -> None:
+    listing = [f"{PAYLOAD}/metadata.yml", f"{PAYLOAD}/static/"]
+    if has_child:
+        listing.append(f"{PAYLOAD}/static/app.css")
+    run = restore(
+        cfg_restore(),
+        restore_responses(
+            **{f"tar -tzf {ARCHIVE}": listing, f"tar -xzOf {ARCHIVE} {PAYLOAD}/metadata.yml": METADATA + flags}
+        ),
+    )
+    assert run.succeeded, run.error
+    assert any("rsync -a --delete" in c for c in run.executed_commands) is mirror
 
 
 def test_env_and_static_options() -> None:

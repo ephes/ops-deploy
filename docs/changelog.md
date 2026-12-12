@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Manual Work App restores preserve installed static files when a backup skipped
+  them or a legacy archive contains only an empty static directory. New backups
+  can also restore a deliberately empty static tree.
+
 - APT maintenance now reports failed kernel checks through the Python and Rust
   endpoints and Nyxmon. Rust hosts need a metrics-httpd artifact containing
   this change and its updated ops-control pin (0.1.2 omits the error). The reboot marker still works during a query failure.
