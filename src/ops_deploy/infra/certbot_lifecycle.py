@@ -17,7 +17,7 @@ from pyinfra.operations import python, server
 
 from ops_deploy.base._common import RoleConfig, require_linux
 from ops_deploy.helpers.probes import probe, stdin_arguments, verify_probe
-from ops_deploy.ops.archive_download import fetch_archive
+from ops_deploy.infra._archive_download import fetch_archive
 
 FILES = Path(__file__).parent / "files"
 HOST_SCRIPT = (
