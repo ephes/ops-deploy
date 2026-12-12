@@ -280,7 +280,9 @@ def test_restore_checks_the_staged_database(tmp_path: Path, dry_run: bool, conte
             conn.execute("CREATE TABLE jobs (id INTEGER PRIMARY KEY)")
             for suffix in ("", "-wal"):
                 shutil.copyfile(f"{live}{suffix}", f"{db}{suffix}")
-    (tmp_path / ".sqliterc").write_text(".mode line\n")
+    startup = tmp_path / "config/sqlite3/sqliterc"
+    startup.parent.mkdir(parents=True)
+    startup.write_text(".print startup-marker\n")
 
     # Two leading slashes are a valid path, but would start an authority in a SQLite URI.
     cfg = cfg_restore(dry_run=dry_run, staging_dir=f"/{staging}")
@@ -288,7 +290,10 @@ def test_restore_checks_the_staged_database(tmp_path: Path, dry_run: bool, conte
     check = next(c for c in commands if "sqlite_schema" in c)
     assert commands.index(next(c for c in commands if "sha256sum -c" in c)) < commands.index(check)
     result = subprocess.run(
-        ["sh", "-c", check], capture_output=True, text=True, env={**os.environ, "HOME": str(tmp_path)}
+        ["sh", "-c", check],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "XDG_CONFIG_HOME": str(tmp_path / "config")},
     )
     valid = contents == "healthy"
     assert (result.returncode == 0) is valid, result.stderr
@@ -298,6 +303,7 @@ def test_restore_checks_the_staged_database(tmp_path: Path, dry_run: bool, conte
     assert run.succeeded is valid
     if not valid:
         assert run.executed_commands[-1] == check
+    assert all("sqlite3 -init /dev/null " in c for c in run.executed_commands if "PRAGMA" in c)
     for action in ("systemctl stop", "db.sqlite3-wal", "install -o work -g work -m 0600"):
         assert any(action in c for c in run.executed_commands) is (valid and not dry_run)
 

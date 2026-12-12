@@ -37,6 +37,8 @@ from ops_deploy.services.work_app._lifecycle import SLUG, WorkAppPaths
 # ``latest``, an archive name below ``root``, or an absolute path.
 ArchiveName = Annotated[str, Field(pattern=r"^(latest|/?[A-Za-z0-9._/+-]+\.tar\.gz)$")]
 REQUIRED_METADATA = ("slug", "timestamp", "host")
+# No startup file and a fixed output format: the checks compare the exact output.
+SQLITE = "sqlite3 -init /dev/null -batch -noheader -list"
 
 
 class WorkAppRestoreConfig(WorkAppPaths, MountGuard):
@@ -207,13 +209,13 @@ def deploy_work_app_restore(cfg: WorkAppRestoreConfig) -> None:
             "{ echo 'sqlite3 is required on the target to verify the restored database' >&2; exit 1; }",
         )
         # Only the main file is installed. Ignore journal sidecars when checking it.
-        # One leading slash (two would start a URI authority), no ~/.sqliterc and a fixed output format.
+        # One leading slash: two would start a URI authority.
         uri = shlex.quote(f"file:/{quote(source.lstrip('/'))}?immutable=1")
         query = "SELECT 1 FROM sqlite_schema WHERE type='table' LIMIT 1; PRAGMA integrity_check;"
         step(
             "Verify the staged SQLite database",
             f"test -f {shlex.quote(source)} && "
-            f"result=$(sqlite3 -init /dev/null -batch -noheader -list -readonly {uri} {shlex.quote(query)}) && "
+            f"result=$({SQLITE} -readonly {uri} {shlex.quote(query)}) && "
             '[ "$result" = "1\nok" ] || { echo "Staged SQLite database is empty or invalid" >&2; exit 1; }',
         )
 
@@ -286,7 +288,7 @@ def deploy_work_app_restore(cfg: WorkAppRestoreConfig) -> None:
         server.shell(
             name="Verify SQLite integrity",
             commands=[
-                f'[ "$(sqlite3 {db} "PRAGMA integrity_check")" = ok ] || '
+                f'[ "$({SQLITE} {db} "PRAGMA integrity_check")" = ok ] || '
                 '{ echo "SQLite integrity check failed" >&2; exit 1; }'
             ],
         )
