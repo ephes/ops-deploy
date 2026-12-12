@@ -502,6 +502,7 @@ class Minecraft(Restore):
         (self.server / "mods/live.jar").write_text("live")
         runner.ALLOWED_ROOTS = [str(base)]
         runner.SERVER_DIR = str(self.server)
+        runner.BACKUP_LOCK_DIR = str(base)
         runner.SERVER_PROPERTIES = str(self.server / "server.properties")
         runner.ENV_FILE = str(base / "minecraft.env")
         runner.SYSTEMD_UNIT = str(base / "minecraft-java.service")
@@ -564,6 +565,30 @@ def test_minecraft_a_missing_world_is_not_snapshotted_and_the_restore_goes_on(mi
     ]
     assert (minecraft.target / "level.dat").read_text() == "restored"
     assert (minecraft.server / "server.properties").read_text() == f"level-name={WORLD}\n"
+
+
+def test_minecraft_competing_writers_wait_for_restore_recovery(minecraft: Minecraft) -> None:
+    runner = minecraft.runner
+    starts: list[int] = []
+
+    def check_contention(*args: Any) -> None:
+        starts.append(1)
+        commands = minecraft.commands.copy()
+        with pytest.raises(RuntimeError, match="Another Minecraft backup or restore"):
+            runner.backup_flow({})
+        with pytest.raises(RuntimeError, match="Another Minecraft backup or restore"):
+            minecraft.run()
+        assert minecraft.commands == commands
+        if len(starts) == 1:
+            raise RuntimeError("port not ready")
+
+    runner.wait_tcp_port = check_contention
+    assert minecraft.run() == 1
+    assert len(starts) == 2  # restart after replacement and again during rollback
+    assert not minecraft.target.exists()
+    runner.wait_tcp_port = lambda *args: None
+    assert minecraft.run() == 0
+    assert (minecraft.target / "level.dat").read_text() == "restored"
 
 
 def test_minecraft_a_failing_fresh_restore_removes_the_world_and_restores_the_config(minecraft: Minecraft) -> None:

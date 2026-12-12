@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Manual and Echoport Minecraft restores now share the per-server backup lock through
+  rollback and restart. Re-register the Minecraft Echoport runner when updating.
+
 - Every Echoport backup runner rejects an unknown, empty or differently spelled
   `ECHOPORT_ACTION` before starting a job; most of them ran a backup instead.
   Omitting it still starts a backup. The check is shared (`_action.py.j2`).

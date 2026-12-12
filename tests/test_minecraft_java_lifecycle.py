@@ -396,7 +396,7 @@ def calls(log: Path) -> list[str]:
     ]
 
 
-def host(lock_dir: Path | None = None) -> Any:
+def host(lock_dir: Path) -> Any:
     path = lifecycle.FILES / "lifecycle_host.py"
     spec = importlib.util.spec_from_file_location("minecraft_lifecycle_host_test", path)
     assert spec is not None
@@ -406,8 +406,7 @@ def host(lock_dir: Path | None = None) -> Any:
     spec.loader.exec_module(module)
     # The backup root, archives and work directory belong to the test's own account here.
     module.ROOT_UID, module.ROOT_GID = os.getuid(), os.getgid()  # type: ignore[attr-defined]
-    if lock_dir is not None:
-        module.BACKUP_LOCK_DIR = str(lock_dir)  # type: ignore[attr-defined]
+    module.BACKUP_LOCK_DIR = str(lock_dir)  # type: ignore[attr-defined]
     return module
 
 
@@ -924,7 +923,7 @@ def test_check_is_read_only_and_reports_the_plan(
     unit(tmp_path, "active")
     before = snapshot(tmp_path)
 
-    host().check(restore_cfg(tmp_path, server_dir))
+    host(tmp_path).check(restore_cfg(tmp_path, server_dir))
 
     assert snapshot(tmp_path) == before
     assert calls(stubs) == []
@@ -966,7 +965,7 @@ def test_check_refuses_archives_it_cannot_restore_safely(
 ) -> None:
     server_dir = server_tree(tmp_path, "live")
     make_archive(tmp_path / "backups" / "minecraft-java" / "bad.tar.gz", entries, symlink=symlink)
-    module = host()
+    module = host(tmp_path)
 
     with pytest.raises(module.Failure, match=message):
         module.check(restore_cfg(tmp_path, server_dir, "bad.tar.gz"))
@@ -978,7 +977,7 @@ def test_check_refuses_a_truncated_archive(tmp_path: Path, stubs: Path) -> None:
     root = tmp_path / "backups" / "minecraft-java"
     root.mkdir(parents=True)
     (root / "cut.tar.gz").write_bytes(good.read_bytes()[:-12])
-    module = host()
+    module = host(tmp_path)
 
     with pytest.raises(module.Failure, match="not a readable gzip tar"):
         module.check(restore_cfg(tmp_path, server_dir, "cut.tar.gz"))
@@ -990,7 +989,7 @@ def test_check_refuses_links_paths_outside_the_root_and_no_archive(tmp_path: Pat
     cfg = restore_cfg(tmp_path, server_dir)
     root = Path(cfg["root"])
     (root / "link.tar.gz").symlink_to(outside)
-    module = host()
+    module = host(tmp_path)
 
     with pytest.raises(module.Failure, match="No backups found"):
         module.check(cfg)  # the only *.tar.gz is a link
@@ -1008,7 +1007,7 @@ def test_check_fails_closed_on_unsafe_units(tmp_path: Path, stubs: Path, load: s
     make_archive(tmp_path / "backups" / "minecraft-java" / "a.tar.gz", world_entries("x"))
     flag(tmp_path, "STUB_LOAD", load)
     unit(tmp_path, active)
-    module = host()
+    module = host(tmp_path)
 
     with pytest.raises(module.Failure, match="unsafe for a restore"):
         module.check(restore_cfg(tmp_path, server_dir))
@@ -1019,7 +1018,7 @@ def test_check_refuses_a_server_outside_the_unit(tmp_path: Path, stubs: Path, st
     server_dir = server_tree(tmp_path, "live")
     make_archive(tmp_path / "backups" / "minecraft-java" / "a.tar.gz", world_entries("x"))
     unit(tmp_path, state)
-    module = host()
+    module = host(tmp_path)
     with socket.socket() as game:
         game.bind(("127.0.0.1", 0))
         game.listen()
@@ -1037,7 +1036,7 @@ def test_check_refuses_a_server_outside_the_unit(tmp_path: Path, stubs: Path, st
 def test_check_refuses_a_live_server_that_plays_another_world(tmp_path: Path, stubs: Path) -> None:
     server_dir = server_tree(tmp_path, "live", level="world_forge")
     make_archive(tmp_path / "backups" / "minecraft-java" / "a.tar.gz", world_entries("x"))
-    module = host()
+    module = host(tmp_path)
 
     with pytest.raises(module.Failure, match="selects level-name 'world_forge'"):
         module.check(restore_cfg(tmp_path, server_dir))
@@ -1052,7 +1051,7 @@ def test_restore_of_a_stopped_server_keeps_a_copy_and_leaves_it_stopped(
     unit(tmp_path, "inactive")
     other = (server_dir / "world_forge_test" / "level.dat").read_bytes()
 
-    host().restore(restore_cfg(tmp_path, server_dir))
+    host(tmp_path).restore(restore_cfg(tmp_path, server_dir))
 
     world = server_dir / WORLD
     assert (world / "level.dat").read_text() == "level old"
@@ -1089,7 +1088,7 @@ def test_restore_of_a_running_server_stops_and_starts_it_again(tmp_path: Path, s
         game.listen()
         cfg = restore_cfg(tmp_path, server_dir, port=game.getsockname()[1])
 
-        host().restore(cfg)
+        host(tmp_path).restore(cfg)
 
     assert calls(stubs) == ["systemctl stop -- minecraft-java", "systemctl start -- minecraft-java"]
     assert (server_dir / WORLD / "level.dat").read_text() == "level old"
@@ -1102,7 +1101,7 @@ def test_restore_without_a_live_world_has_nothing_to_keep(
     server_dir.mkdir()
     make_archive(tmp_path / "backups" / "minecraft-java" / "a.tar.gz", world_entries("old"))
 
-    host().restore(restore_cfg(tmp_path, server_dir))
+    host(tmp_path).restore(restore_cfg(tmp_path, server_dir))
 
     assert (server_dir / WORLD / "level.dat").read_text() == "level old"
     out = capsys.readouterr().out
@@ -1122,7 +1121,7 @@ def test_failed_world_copy_rolls_back_and_never_starts_the_server(
     bin_dir = tmp_path / "bin"
     (bin_dir / "cp").write_text("#!/bin/sh\nexit 1\n")
     (bin_dir / "cp").chmod(0o755)
-    module = host()
+    module = host(tmp_path)
 
     with pytest.raises(subprocess.CalledProcessError):
         module.restore(restore_cfg(tmp_path, server_dir))
@@ -1145,7 +1144,7 @@ def test_failure_after_the_worlds_rolls_back_worlds_and_files(tmp_path: Path, st
     (server_dir / "ops.json").mkdir()
     make_archive(tmp_path / "backups" / "minecraft-java" / "a.tar.gz", world_entries("old"))
     unit(tmp_path, "inactive")
-    module = host()
+    module = host(tmp_path)
 
     with pytest.raises(module.Failure, match="not a regular file"):
         module.restore(restore_cfg(tmp_path, server_dir))
@@ -1159,12 +1158,49 @@ def test_failure_after_the_worlds_rolls_back_worlds_and_files(tmp_path: Path, st
     assert calls(stubs) == []
 
 
+def test_restore_excludes_other_writers_until_rollback_finishes(
+    tmp_path: Path, stubs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = server_tree(tmp_path, "live")
+    cfg = restore_cfg(tmp_path, server)
+    make_archive(Path(cfg["root"]) / "a.tar.gz", world_entries("old"))
+    module = host(tmp_path)
+    contender = host(tmp_path)
+    other = tmp_path / "other"
+    independent = backup_cfg(other, server_tree(other, "two"))
+    real_rollback = module.rollback
+
+    def during_rollback(*args: Any) -> Any:
+        with pytest.raises(contender.Failure, match="Another Minecraft backup or restore"):
+            contender.backup({"server_dir": str(server)})
+        with pytest.raises(contender.Failure, match="Another Minecraft backup or restore"):
+            contender.restore(cfg)
+        contender.check(cfg)
+        contender.backup(independent)
+        return real_rollback(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "rollback", during_rollback)
+
+        def fail_copy(*args: Any) -> None:
+            raise OSError("copy failed")
+
+        patch.setattr(module, "put_in_place", fail_copy)
+        with pytest.raises(OSError, match="copy failed"):
+            module.restore(cfg)
+
+    assert Path(independent["archive"]).is_file()
+    assert calls(stubs) == []
+    contender.restore(cfg)
+    assert (server / WORLD / "level.dat").read_text() == "level old"
+
+
 def test_no_rollback_while_the_unit_runs(tmp_path: Path, stubs: Path) -> None:
     unit(tmp_path, "active")
     live = tmp_path / "server" / WORLD
     write(live / "level.dat", "restored")
 
-    errors = host().rollback({"unit": "minecraft-java"}, [(str(live), {"method": "absent", "path": None})], {})
+    errors = host(tmp_path).rollback({"unit": "minecraft-java"}, [(str(live), {"method": "absent", "path": None})], {})
 
     assert errors == ["minecraft-java is loaded/active, so nothing was rolled back"]
     assert (live / "level.dat").read_text() == "restored"
@@ -1182,7 +1218,7 @@ def test_restore_reads_an_archive_of_the_backup(tmp_path: Path, stubs: Path) -> 
         assert all(archive.getmember(str(path)).isfile() for path in [region, *copies])
     target = server_tree(tmp_path / "target", "live")
 
-    host().restore(restore_cfg(tmp_path, target))
+    host(tmp_path).restore(restore_cfg(tmp_path, target))
 
     for path in [region, *copies]:
         assert (target / path).read_bytes() == b"region backed-up"
@@ -1205,7 +1241,7 @@ def test_restore_reads_the_roles_archive(tmp_path: Path, stubs: Path) -> None:
     }
     make_archive(tmp_path / "backups" / "minecraft-java" / "manual-20251203T102636.tar.gz", entries)
 
-    host().restore(restore_cfg(tmp_path, server_dir))
+    host(tmp_path).restore(restore_cfg(tmp_path, server_dir))
 
     assert (server_dir / WORLD / "level.dat").read_text() == "level role"
     assert (server_dir / WORLD / "DIM-1" / "r.mca").read_text() == "nether"

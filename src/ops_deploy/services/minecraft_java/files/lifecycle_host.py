@@ -30,6 +30,7 @@ import sys
 import tarfile
 import tempfile
 import time
+from contextlib import contextmanager
 
 PROPERTIES = "server.properties"
 OPTIONAL_FILES = ("ops.json", "whitelist.json", "banned-ips.json", "banned-players.json")
@@ -349,8 +350,8 @@ def write_archive(cfg, worlds, optional):
             os.unlink(partial)
 
 
-def backup(cfg):
-    server_dir = cfg["server_dir"]
+@contextmanager
+def maintenance_lock(server_dir):
     real_dir(server_dir, "Server directory")
     # Shared with the same-host Echoport Minecraft runner, including through bind mounts.
     info = os.stat(server_dir)
@@ -359,7 +360,12 @@ def backup(cfg):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise Failure(f"Another Minecraft backup is active for {server_dir}; retry after it finishes") from None
+            raise Failure(f"Another Minecraft backup or restore is active for {server_dir}; retry after it finishes") from None
+        yield
+
+
+def backup(cfg):
+    with maintenance_lock(cfg["server_dir"]):
         backup_locked(cfg)
 
 
@@ -742,6 +748,11 @@ def put_in_place(cfg, plan, work, original, uid, gid, preserved, replaced):
 
 
 def restore(cfg):
+    with maintenance_lock(cfg["server_dir"]):
+        restore_locked(cfg)
+
+
+def restore_locked(cfg):
     plan = checks(cfg)
     say(PLAN_MARKER + json.dumps(plan, sort_keys=True))
     original = preserver()

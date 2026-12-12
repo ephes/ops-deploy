@@ -642,7 +642,7 @@ def restore_from_safety_snapshot(
 
 
 @contextmanager
-def backup_lock():
+def maintenance_lock():
     # Match the manual lifecycle helper's host-local lock for this server directory.
     info = os.stat(SERVER_DIR)
     path = Path(BACKUP_LOCK_DIR) / f"minecraft-backup-{info.st_dev}-{info.st_ino}.lock"
@@ -650,7 +650,7 @@ def backup_lock():
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise RuntimeError(f"Another Minecraft backup is active for {SERVER_DIR}; retry after it finishes") from None
+            raise RuntimeError(f"Another Minecraft backup or restore is active for {SERVER_DIR}; retry after it finishes") from None
         yield
 
 
@@ -706,40 +706,41 @@ def backup_flow(cenv: Dict) -> int:
     work_dir = create_run_dir("minecraft_backup_")
 
     try:
-        emit_step("detect_state", "running", "Reading server state")
-        props = read_properties(Path(SERVER_PROPERTIES))
-        world_name = props.get("level-name", DEFAULT_WORLD_NAME)
-        world_dir = resolve_world_target(world_name)
-        if not world_dir.exists() or not world_dir.is_dir():
-            raise RuntimeError(f"World directory missing: {world_dir}")
+        with maintenance_lock():
+            emit_step("detect_state", "running", "Reading server state")
+            props = read_properties(Path(SERVER_PROPERTIES))
+            world_name = props.get("level-name", DEFAULT_WORLD_NAME)
+            world_dir = resolve_world_target(world_name)
+            if not world_dir.exists() or not world_dir.is_dir():
+                raise RuntimeError(f"World directory missing: {world_dir}")
 
-        rcon_enabled = props.get("enable-rcon", "false").lower() == "true"
-        rcon_port = parse_int(props.get("rcon.port", str(DEFAULT_RCON_PORT)), DEFAULT_RCON_PORT)
-        service_active = service_is_active()
-        emit_step("detect_state", "success", f"world={world_name} active={service_active}")
+            rcon_enabled = props.get("enable-rcon", "false").lower() == "true"
+            rcon_port = parse_int(props.get("rcon.port", str(DEFAULT_RCON_PORT)), DEFAULT_RCON_PORT)
+            service_active = service_is_active()
+            emit_step("detect_state", "success", f"world={world_name} active={service_active}")
 
-        payload = work_dir / "payload"
-        world_out = payload / "world"
-        config_out = payload / "config"
-        system_out = payload / "system"
-        world_out.mkdir(parents=True, exist_ok=True)
-        config_out.mkdir(parents=True, exist_ok=True)
-        system_out.mkdir(parents=True, exist_ok=True)
+            payload = work_dir / "payload"
+            world_out = payload / "world"
+            config_out = payload / "config"
+            system_out = payload / "system"
+            world_out.mkdir(parents=True, exist_ok=True)
+            config_out.mkdir(parents=True, exist_ok=True)
+            system_out.mkdir(parents=True, exist_ok=True)
 
-        with backup_lock(), quiesce_world(service_active, rcon_enabled, rcon_port):
-            emit_step("copy_data", "running", "Copying world and runtime data")
-            rsync_dir(world_dir, world_out / world_name, delete=True)
-            for dirname in OPTIONAL_DIRS:
-                rsync_dir(Path(SERVER_DIR) / dirname, world_out / dirname, delete=True)
-        emit_step("copy_data", "success", "World/runtime data copied")
+            with quiesce_world(service_active, rcon_enabled, rcon_port):
+                emit_step("copy_data", "running", "Copying world and runtime data")
+                rsync_dir(world_dir, world_out / world_name, delete=True)
+                for dirname in OPTIONAL_DIRS:
+                    rsync_dir(Path(SERVER_DIR) / dirname, world_out / dirname, delete=True)
+            emit_step("copy_data", "success", "World/runtime data copied")
 
-        emit_step("copy_config", "running", "Copying server configuration")
-        copy_file_optional(Path(SERVER_PROPERTIES), config_out / "server.properties")
-        copy_file_optional(Path(ENV_FILE), config_out / "minecraft.env")
-        for filename in OPTIONAL_FILES:
-            copy_file_optional(Path(SERVER_DIR) / filename, config_out / filename)
-        copy_file_optional(Path(SYSTEMD_UNIT), system_out / "minecraft-java.service")
-        emit_step("copy_config", "success", "Configuration copied")
+            emit_step("copy_config", "running", "Copying server configuration")
+            copy_file_optional(Path(SERVER_PROPERTIES), config_out / "server.properties")
+            copy_file_optional(Path(ENV_FILE), config_out / "minecraft.env")
+            for filename in OPTIONAL_FILES:
+                copy_file_optional(Path(SERVER_DIR) / filename, config_out / filename)
+            copy_file_optional(Path(SYSTEMD_UNIT), system_out / "minecraft-java.service")
+            emit_step("copy_config", "success", "Configuration copied")
 
         manifest = {
             "target": target_name,
@@ -803,6 +804,11 @@ def restore_flow(cenv: Dict) -> int:
     ensure_binaries()
     emit_step("init", "success", f"Configuration loaded for {target_name} restore {restore_id}")
 
+    with maintenance_lock():
+        return restore_locked(bucket, storage_key, expected_checksum)
+
+
+def restore_locked(bucket: str, storage_key: str, expected_checksum: str) -> int:
     world_name = DEFAULT_WORLD_NAME
     world_target = resolve_world_target(world_name)
     # Created after the last check outside the try below, so a failing check

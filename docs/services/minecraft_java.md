@@ -246,10 +246,12 @@ names containing a backslash, which the restore rejects. Before the archive gets
 its final name, the restore's own check reads it back in full; auto-save stays off
 until then.
 
-Manual and Echoport backups share a host-local lock under `/run` for the
-server directory. If another backup holds it, retry after it finishes.
-Update the installed Minecraft Echoport runner when adopting this helper so
-both routes honor the lock.
+Manual and Echoport backups and restores share a host-local lock under `/run`
+for each server directory. If another operation holds it, retry after it
+finishes. A restore holds the lock through replacement, rollback and restart.
+The read-only restore check can run independently. After updating the ops-deploy
+pin in ops-control, run `just register-one minecraft-java-backup` before using
+the manual and Echoport routes concurrently.
 
 While the unit is `active` or `reloading`, the helper requires `save-off` to
 reply “Automatic saving is now disabled” or “Saving is already turned off”.
