@@ -64,7 +64,7 @@ def test_agreeing_recursive_jobs_render_the_same_source_guard(outer_first: bool)
     outer = SyncoidJob(source="tank/replica", target="vault/replica", recursive=True)
     inner = JOBS[1]
     cfg = config(jobs=(outer, inner) if outer_first else (inner, outer))
-    assert 'if dataset_exists "tank/replica/fast/minio"; then' in render(cfg, "zfs-usb-replication.sh")
+    assert 'state=$(dataset_state "tank/replica/fast/minio")' in render(cfg, "zfs-usb-replication.sh")
 
 
 @pytest.mark.parametrize(
@@ -109,7 +109,7 @@ def test_without_retired_targets_the_script_is_unchanged() -> None:
     script = render(config(retired_targets=()), "zfs-usb-replication.sh")
 
     assert "destroy" not in script
-    assert "dataset_exists" not in script
+    assert "dataset_state" not in script
 
 
 def test_retired_targets_are_destroyed_after_the_import_and_before_any_sync() -> None:
@@ -124,8 +124,8 @@ def test_retired_targets_are_destroyed_after_the_import_and_before_any_sync() ->
         body.index('"${syncoid_bin}"'),
     ]
     assert order == sorted(order)
-    assert f'zfs destroy -r "{RETIRED}"' in script
-    assert 'if dataset_exists "tank/replica/fast/minio"; then' in script
+    assert f'pending+=("{RETIRED}")' in script
+    assert 'state=$(dataset_state "tank/replica/fast/minio")' in script
 
 
 # -- the rendered script, run with stand-ins for zpool, zfs and syncoid ----------------------
@@ -201,6 +201,14 @@ case "$*" in
 esac
 case "$1 $2 $3 $4 $5" in
   "list -H -o name "*)
+    if [ "$5" = "$FAKE_PROBE_NAME" ]; then
+      printf '%s' "$FAKE_PROBE_OUT"
+      printf '%s' "$FAKE_PROBE_ERR" >&2
+      exit "$FAKE_PROBE_RC"
+    fi
+    if [ -f "$FAKE_DEVICE.removed" ] && grep -Fxq "$5" "$FAKE_DEVICE.removed"; then
+      echo "cannot open '$5': dataset does not exist" >&2; exit 1
+    fi
     for name in $FAKE_EXISTING; do
       [ "$name" = "$5" ] && { echo "$5"; exit 0; }
     done
@@ -210,7 +218,7 @@ case "$1 $2 $3 $4 $5" in
 esac
 case "$1 $2 $3 $4" in
   "get -H -o value keystatus") echo available ;;
-  "destroy -r "*) [ -z "$FAKE_DESTROY_FAILS" ] || exit 1 ;;
+  "destroy -r "*) [ -z "$FAKE_DESTROY_FAILS" ] || exit 1; echo "$3" >> "$FAKE_DEVICE.removed" ;;
 esac
 exit 0
 """
@@ -229,10 +237,16 @@ echo "state $*" >> "$FAKE_LOG"
 
 
 def run_script(
-    tmp_path: Path, existing: str, *, force_export: bool = False, cleanup_job: SyncoidJob | None = None, **env: str
+    tmp_path: Path,
+    existing: str,
+    *,
+    force_export: bool = False,
+    cleanup_job: SyncoidJob | None = None,
+    retired: tuple[str, ...] = (RETIRED,),
+    **env: str,
 ) -> tuple[int, list[str]]:
     bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
+    bin_dir.mkdir(exist_ok=True)
     for name, content in (("zpool", ZPOOL), ("zfs", ZFS), ("syncoid", SYNCOID), ("logger", LOGGER)):
         stubs.install(bin_dir / name, content)
     stubs.install(bin_dir / "lsblk", '#!/bin/sh\nif [ "$3" = "$FAKE_DEVICE.part" ]; then echo "$FAKE_DEVICE"; fi\n')
@@ -242,7 +256,7 @@ def run_script(
     device.write_text("")
     cfg = config(
         jobs=(cleanup_job,) if cleanup_job else JOBS,
-        retired_targets=() if cleanup_job else (RETIRED,),
+        retired_targets=() if cleanup_job else retired,
         abort_partial_receive_script_path=str(tmp_path / "abort"),
         device=str(device),
         force_export=force_export,
@@ -262,7 +276,7 @@ def run_script(
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "FAKE_LOG": str(log),
             "FAKE_DEVICE": str(device),
-            "FAKE_EXISTING": existing,
+            "FAKE_EXISTING": f"tank {existing}",
             **env,
         },
         capture_output=True,
@@ -289,6 +303,47 @@ def test_an_existing_retired_target_without_source_is_destroyed_and_logged(tmp_p
     assert destroy < log.index("zfs mount -a")
     assert destroy < min(i for i, line in enumerate(log) if line.startswith("syncoid "))
     assert any(line.startswith("state ") and "--result success" in line for line in log)
+
+
+@needs_bash4
+@pytest.mark.parametrize(
+    ("name", "status", "out", "err"),
+    [
+        ("tank/replica/fast/old", 1, "", "cannot open '{name}': dataset does not exist\nI/O error\n"),
+        ("tank/replica/fast/old", 2, "", "cannot open '{name}': dataset does not exist\n"),
+        ("tank/replica/fast/old", 1, "partial\n", "cannot open '{name}': dataset does not exist\n"),
+        ("tank/replica/fast/old", 1, "", "cannot open 'other': dataset does not exist\n"),
+        ("tank", 1, "", "cannot open '{name}': dataset does not exist\n"),
+        ("tank", 0, "tank\n", "I/O error\n"),
+        ("tank", 0, "other\n", ""),
+        ("vault/replica/fast/old", 0, "other\n", ""),
+    ],
+)
+def test_inconclusive_retirement_preserves_all_targets(
+    tmp_path: Path, name: str, status: int, out: str, err: str
+) -> None:
+    targets = (RETIRED, "vault/replica/fast/old")
+    rc, log = run_script(
+        tmp_path,
+        " ".join(targets),
+        retired=targets,
+        FAKE_PROBE_NAME=name,
+        FAKE_PROBE_RC=str(status),
+        FAKE_PROBE_OUT=out,
+        FAKE_PROBE_ERR=err.format(name=name),
+    )
+    assert rc != 0, log
+    assert not any(line.startswith(("zfs destroy", "syncoid ")) for line in log)
+    assert any("--result failed" in line for line in log)
+
+
+@needs_bash4
+def test_retirement_retry_only_destroys_declared_targets_once(tmp_path: Path) -> None:
+    targets = (RETIRED, "vault/replica/fast/old")
+    for expected in [list(targets), []]:
+        rc, log = run_script(tmp_path, " ".join((*targets, "vault/replica/fast/keep")), retired=targets)
+        assert rc == 0, log
+        assert [line.removeprefix("zfs destroy -r ") for line in log if line.startswith("zfs destroy")] == expected
 
 
 @needs_bash4

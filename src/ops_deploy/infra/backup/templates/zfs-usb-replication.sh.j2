@@ -100,33 +100,48 @@ import_search_args() {
 }
 
 {% if zfs_usb_replication_retired | length > 0 %}
-# dataset_exists NAME: 0 if it exists, 1 if it does not; anything else ends the run.
-dataset_exists() {
-  local out
-  if out=$(zfs list -H -o name "$1" 2>&1); then
-    return 0
+# Only an exact, diagnostic-free listing or ZFS's exact absent reply is conclusive.
+dataset_state() (
+  local name="$1" tmp status=0
+  tmp=$(mktemp -d) || exit 1
+  trap 'rm -rf -- "${tmp}"' EXIT
+  LC_ALL=C zfs list -H -o name "${name}" >"${tmp}/out" 2>"${tmp}/err" || status=$?
+  if (( status == 0 )) && [[ ! -s "${tmp}/err" ]] &&
+      cmp -s "${tmp}/out" <(printf '%s\n' "${name}"); then
+    echo present
+  elif (( status == 1 )) && [[ ! -s "${tmp}/out" ]] &&
+      cmp -s "${tmp}/err" <(printf "cannot open '%s': dataset does not exist\n" "${name}"); then
+    echo absent
+  else
+    logger -t "${log_tag}" "Cannot check dataset ${name} (zfs list exit ${status}): $(<"${tmp}/err")"
+    exit 1
   fi
-  if [[ "${out}" == *"dataset does not exist"* ]]; then
-    return 1
-  fi
-  logger -t "${log_tag}" "Cannot check dataset $1: ${out}"
-  exit 1
-}
+)
 
-# Retired targets: replicas whose source is gone. Each is destroyed (with its
-# children and snapshots) only while its source does not exist.
 destroy_retired_targets() {
+  local state target
+  local -a pending=()
 {% for retired in zfs_usb_replication_retired %}
-  if dataset_exists "{{ retired.target }}"; then
-    if dataset_exists "{{ retired.source }}"; then
+  state=$(dataset_state "{{ retired.target }}")
+  if [[ "${state}" == present ]]; then
+    state=$(dataset_state "{{ retired.source }}")
+    if [[ "${state}" == present ]]; then
       logger -t "${log_tag}" "Retired target {{ retired.target }} still has its source {{ retired.source }}; refusing to destroy it"
       exit 1
     fi
-    logger -t "${log_tag}" "Destroying retired target {{ retired.target }} on ${label}"
-    zfs destroy -r "{{ retired.target }}"
-    logger -t "${log_tag}" "Destroyed retired target {{ retired.target }} on ${label}"
+    state=$(dataset_state "{{ retired.source.split('/')[0] }}")
+    if [[ "${state}" != present ]]; then
+      logger -t "${log_tag}" "Cannot confirm source pool {{ retired.source.split('/')[0] }} for {{ retired.source }}"
+      exit 1
+    fi
+    pending+=("{{ retired.target }}")
   fi
 {% endfor %}
+  for target in "${pending[@]}"; do
+    logger -t "${log_tag}" "Destroying retired target ${target} on ${label}"
+    zfs destroy -r "${target}"
+    logger -t "${log_tag}" "Destroyed retired target ${target} on ${label}"
+  done
 }
 
 {% endif %}

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- USB replication checks every retired target before deleting the first one.
+  An ambiguous dataset lookup or unreadable source pool preserves the USB copies
+  and fails the drive’s run.
+
 - Fractal’s periodic Netplan guard reports a persistent wrong gateway, device,
   DHCP default or extra IPv4 default in the service journal. Route drift alone
   does not restart networkd.
