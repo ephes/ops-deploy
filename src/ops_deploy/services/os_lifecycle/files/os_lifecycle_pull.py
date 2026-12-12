@@ -126,48 +126,56 @@ def parse_report(name: str, stdout: bytes) -> dict[str, Any]:
     return report
 
 
-def pull(config: dict[str, Any], previous: dict[str, Any], *, now: float, fetch: Fetch = ssh_fetch) -> dict[str, Any]:
+def pull(
+    config: dict[str, Any], previous: dict[str, Any], *, now: float | None = None, fetch: Fetch = ssh_fetch
+) -> dict[str, Any]:
     """The combined file: one entry per configured host, the previous report kept on failure."""
 
     hosts: dict[str, Any] = {}
     for target in config["hosts"]:
         name = target["name"]
+        attempted_at = time.time() if now is None else now
+        code, stdout, stderr = fetch(config, target)
+        received_at = time.time() if now is None else now
         before = previous.get(name) if isinstance(previous.get(name), dict) else {}
         cached = before.get("report")
         received = before.get("last_pull_success_epoch")
         # A legacy future report may already look plausible today. Check it at receipt, too.
-        cache_reference = min(now, received) if type(received) is int else now
+        cache_reference = min(received_at, received) if type(received) is int else received_at
         if not _has_report_epoch(cached) or cached["generated_at_epoch"] > cache_reference + MAX_CLOCK_SKEW_SECONDS:
             before = {}
         entry: dict[str, Any] = {
             "pull_ok": False,
             "pull_error": None,
-            "last_attempt_epoch": int(now),
+            "last_attempt_epoch": int(attempted_at),
             "last_pull_success_epoch": before.get("last_pull_success_epoch"),
             "report": before.get("report"),
         }
-        code, stdout, stderr = fetch(config, target)
         try:
             if code != 0:
                 tail = stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or [""]
                 raise ValueError(f"ssh exited {code}: {tail[0][:200]}")
             report = parse_report(name, stdout)
             epoch = report["generated_at_epoch"]
-            if epoch > now + MAX_CLOCK_SKEW_SECONDS:
+            if epoch > received_at + MAX_CLOCK_SKEW_SECONDS:
                 raise ValueError(f"generated_at_epoch {epoch} is more than {MAX_CLOCK_SKEW_SECONDS}s in the future")
             if entry["report"] is not None and epoch < entry["report"]["generated_at_epoch"]:
                 previous_epoch = entry["report"]["generated_at_epoch"]
                 raise ValueError(f"generated_at_epoch {epoch} predates cached report {previous_epoch}")
             entry["report"] = report
             entry["pull_ok"] = True
-            entry["last_pull_success_epoch"] = int(now)
+            entry["last_pull_success_epoch"] = int(received_at)
         except (ValueError, UnicodeDecodeError) as error:
             entry["pull_error"] = str(error)
         report = entry["report"] if isinstance(entry["report"], dict) else {}
-        entry["last_pull_success_age_hours"] = _hours(entry["last_pull_success_epoch"], now)
-        entry["report_age_hours"] = _hours(report.get("generated_at_epoch"), now)
+        entry["last_pull_success_age_hours"] = _hours(entry["last_pull_success_epoch"], received_at)
+        entry["report_age_hours"] = _hours(report.get("generated_at_epoch"), received_at)
         hosts[name] = entry
-    return {"schema_version": SCHEMA_VERSION, "generated_at_epoch": int(now), "hosts": hosts}
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "generated_at_epoch": int(time.time() if now is None else now),
+        "hosts": hosts,
+    }
 
 
 def write_atomic(path: Path, text: str, group: str) -> None:
@@ -191,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
         previous = json.loads(args.out.read_text()).get("hosts") or {}
     except (OSError, ValueError, AttributeError):
         previous = {}
-    combined = pull(config, previous if isinstance(previous, dict) else {}, now=time.time())
+    combined = pull(config, previous if isinstance(previous, dict) else {})
     write_atomic(args.out, json.dumps(combined, sort_keys=True) + "\n", str(config.get("state_group") or "root"))
     failed = [name for name, entry in combined["hosts"].items() if not entry["pull_ok"]]
     for name in failed:

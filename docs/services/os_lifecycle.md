@@ -138,7 +138,8 @@ further ahead and reports older than the last plausible generation for that host
 It discards a cached report and its success time if the timestamp is invalid or
 was too far ahead at receipt or is too far ahead now.
 
-At each attempt, `last_pull_success_age_hours` measures time since the monitor
+Each host’s ages and clock-skew check use the monitor time when its SSH attempt
+finishes. `last_pull_success_age_hours` measures time since the monitor
 last accepted a pull. Reading the same generation again resets this age.
 `report_age_hours` measures time since the collector generated the retained report.
 Both ages are rounded to tenths of an hour, with a minimum of zero. After a

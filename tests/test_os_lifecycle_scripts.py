@@ -769,6 +769,27 @@ def test_pull_tracks_each_hosts_last_dated_report_across_failure_and_recovery() 
     assert recovered["report_age_hours"] == 0
 
 
+def test_pull_dates_each_report_at_receipt_after_slow_ssh(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = NOW
+    monkeypatch.setattr(pull.time, "time", lambda: clock)
+
+    def fetch(config: dict[str, Any], target: dict[str, Any]) -> tuple[int, bytes, bytes]:
+        nonlocal clock
+        if target["name"] == "marina":
+            clock += 300
+            return 124, b"", b"timed out"
+        clock += 20
+        return 0, report_for("heis", clock - 5), b""
+
+    result = pull.pull(CONFIG, {}, fetch=fetch)
+    assert result["generated_at_epoch"] == NOW + 320
+    heis = result["hosts"]["heis"]
+    assert heis["pull_ok"]
+    assert heis["last_attempt_epoch"] == NOW + 300
+    assert heis["last_pull_success_epoch"] == NOW + 320
+    assert heis["report_age_hours"] == 0
+
+
 def test_pull_preserves_each_hosts_generation_across_clock_jumps() -> None:
     def run(previous: dict[str, Any], elapsed: int, generation: int) -> dict[str, Any]:
         def fetch(config: dict[str, Any], target: dict[str, Any]) -> tuple[int, bytes, bytes]:
