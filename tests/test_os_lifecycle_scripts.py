@@ -779,7 +779,7 @@ def test_pull_dates_each_report_at_receipt_after_slow_ssh(monkeypatch: pytest.Mo
             clock += 300
             return 124, b"", b"timed out"
         clock += 20
-        return 0, report_for("heis", clock - 5), b""
+        return 0, report_for("heis", clock + 300), b""
 
     result = pull.pull(CONFIG, {}, fetch=fetch)
     assert result["generated_at_epoch"] == NOW + 320
