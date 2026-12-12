@@ -211,7 +211,11 @@ def set_auto_save(cfg, password, command):
     }
     answer = rcon(cfg, password, command, cfg["save_timeout"])
     # RCON can concatenate delayed replies with the current confirmation.
-    delayed = ("Saving the game (this may take a moment!)", "Saved the game")
+    delayed = (
+        "Saving the game (this may take a moment!)",
+        "Saved the game",
+        "Unable to save the game (is there enough disk space?)",
+    )
     if command == "save-on":
         delayed += confirmations["save-off"]
     prefix = "|".join(map(re.escape, delayed))

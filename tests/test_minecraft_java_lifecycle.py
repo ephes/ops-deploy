@@ -727,7 +727,7 @@ def test_unconfirmed_save_off_only_attempts_recovery(
     assert not Path(cfg["archive"]).exists()
 
 
-@pytest.mark.parametrize("late_flush", ["", "Saved the game"])
+@pytest.mark.parametrize("late_flush", ["", "Saved the game", "Unable to save the game (is there enough disk space?)"])
 def test_save_off_timeout_with_late_confirmation_during_recovery(
     tmp_path: Path, stubs: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], late_flush: str
 ) -> None:

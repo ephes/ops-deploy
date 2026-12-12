@@ -258,7 +258,8 @@ before writing the archive. Once it attempts `save-off`, it always tries
 `save-on`, even if the connection drops. The expected reply is “Automatic
 saving is now enabled” or “Saving is already turned on”. Either command’s
 confirmation may follow delayed flush output (“Saving the game (this may
-take a moment!)” or “Saved the game”). The helper also accepts a delayed
+take a moment!)”, “Saved the game” or “Unable to save the game (is there
+enough disk space?)”). The helper also accepts a delayed
 `save-off` confirmation before the `save-on` reply. An unrecognized reply or a lost
 connection during `save-on` fails the job. A completed archive remains
 available. Run `save-on` over RCON and confirm saving is enabled, or restart
