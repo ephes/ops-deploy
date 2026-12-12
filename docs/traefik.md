@@ -958,7 +958,9 @@ normal restore creates and removes temporary staging even when `include_acme`
 is false, so it is managed work. With `include_acme`, only the payload's
 `acme/<acme_path basename>` is published using the declared ownership/modes.
 Both dry run and apply require that entry to contain a UTF-8 JSON object before
-staging. An empty object and arbitrary resolver names are accepted. Publication
+staging. A fresh deployment can back up a zero-byte ACME file before Traefik
+first writes its state. An ACME restore refuses that file and preserves the live
+store. An empty JSON object (`{}`) and arbitrary resolver names are accepted. Publication
 preserves the original bytes. With ACME disabled, the reader still checks archive
 integrity and skips JSON validation.
 Each apply extracts in a fresh mode-0700 child. It removes that child on
