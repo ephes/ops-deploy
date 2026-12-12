@@ -10,12 +10,12 @@ shared by these ports (`ops_deploy.services._lifecycle.local_backup`),
 keep them off the root filesystem and bound how many stay. The MeTube, Jellyfin,
 Navidrome and Wagtail backups use `required_mount` only.
 
-Homelab, Nyxmon, Home Assistant and Traefik first claim their snapshot directory with a
-plain `mkdir`, so a second run with the same prefix and timestamp stops
+Homelab, Nyxmon, Home Assistant, Traefik and Work-App first claim their snapshot
+directory with a plain `mkdir`, so a second run with the same prefix and timestamp stops
 before it writes into the claimed snapshot directory (it may already have
 created the backup root and tightened older archives' permissions).
 
-All four services pack into a private temporary file in the
+These services pack into a private temporary file in the
 backup root. Once tar succeeds, a hard link publishes the snapshot under its
 usual `<prefix>-<timestamp>.tar.gz` name with mode `0600`. The backup
 filesystem must support hard links. If packing fails or the archive name is
