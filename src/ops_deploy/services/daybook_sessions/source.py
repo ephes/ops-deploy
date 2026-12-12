@@ -25,6 +25,7 @@ from pyinfra.facts.server import Command, Os
 from ops_deploy.core.git_source import SourceTree
 from ops_deploy.core.secrets import SecretContent
 from ops_deploy.helpers import mark_read_only
+from ops_deploy.helpers.python import PYTHON_CATALOG_URL
 from ops_deploy.ops import secret_stdin
 from ops_deploy.services.daybook_operations_runtime.inspect import daybook_code_manifest
 
@@ -65,6 +66,8 @@ def source_payload(cfg: DaybookSessionsConfig, source: SourceTree) -> dict[str, 
         "checkout": cfg.daybook_sessions_checkout_path,
         "python": cfg.daybook_sessions_checkout_path + "/.venv/bin/python",
         "python_version": cfg.daybook_sessions_python_version,
+        # uv 0.13.x lacks newer releases (3.15.3): installs read the pinned catalog.
+        "python_downloads_json_url": PYTHON_CATALOG_URL,
         "uv_bin": cfg.daybook_sessions_uv_bin,
         "path": cfg.daybook_sessions_launchd_path,
         "revision": cfg.daybook_sessions_repo_ref,

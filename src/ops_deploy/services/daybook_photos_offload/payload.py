@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from ops_deploy.core.git_source import SourceTree
+from ops_deploy.helpers.python import PYTHON_CATALOG_URL
 from ops_deploy.services.daybook_operations_runtime.inspect import daybook_code_manifest
 
 from .config import DaybookPhotosOffloadConfig
@@ -48,6 +49,7 @@ def component_payload(cfg: DaybookPhotosOffloadConfig, source: SourceTree, bundl
         "bundle_sha256": hashlib.sha256(bundle.read_bytes()).hexdigest(),
         "uv_bin": cfg.daybook_photos_offload_uv_bin,
         "python_version": cfg.daybook_photos_offload_python_version,
+        "python_downloads_json_url": PYTHON_CATALOG_URL,
         "library": cfg.daybook_photos_offload_library_path,
         "label": cfg.daybook_photos_offload_launchd_label,
         "plist": cfg.daybook_photos_offload_launchd_plist_path,

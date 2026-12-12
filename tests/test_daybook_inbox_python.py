@@ -41,6 +41,7 @@ def data() -> dict[str, str]:
         "python_install_dir": "/Library/Application Support/Daybook/python",
         "python_version": "3.14.7",
         "uv_bin": "/opt/homebrew/bin/uv",
+        "python_downloads_json_url": "https://owned.example/uv/download-metadata.json",
     }
 
 
@@ -54,6 +55,12 @@ def test_original_root_home_tree_and_download_selector_are_bound(helper: Any) ->
         "UV_PYTHON_DOWNLOADS": "never",
     }
     assert "UV_PYTHON_DOWNLOADS" not in helper.root_environment(data(), downloads=True)
+    # An install reads the pinned catalog (uv 0.13.x lacks 3.15.3); nothing else does.
+    assert (
+        helper.root_environment(data(), downloads=True)["UV_PYTHON_DOWNLOADS_JSON_URL"]
+        == "https://owned.example/uv/download-metadata.json"
+    )
+    assert "UV_PYTHON_DOWNLOADS_JSON_URL" not in helper.root_environment(data())
     with pytest.raises(helper.InboxPythonError, match="tree_mismatch"):
         helper.root_environment({**data(), "python_install_dir": "/Users/owned/.local/share/uv/python"})
 
@@ -114,3 +121,20 @@ def test_exact_original_uv_interpreter_path_is_accepted_and_other_minor_is_refus
     with pytest.raises(helper.InboxPythonError, match="source_path_invalid"):
         helper.interpreter_source(data(), probes)
     probes.protected_binary_hash.assert_not_called()
+
+
+def test_a_3_15_release_accepts_its_own_minor_and_refuses_the_old_one(
+    helper: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pathlib import Path
+
+    monkeypatch.setattr(helper, "require_root_inputs", lambda _: None)
+    declared = {**data(), "python_version": "3.15.3"}
+    exact = declared["python_install_dir"] + "/cpython-3.15.3-macos-aarch64-none/bin/python3.15"
+    monkeypatch.setattr(helper, "managed", lambda *_args, **_kwargs: (exact + "\n").encode())
+    probes = Mock()
+    probes.protected_binary_hash.return_value = b"a" * 32
+    assert helper.interpreter_source(declared, probes) == (Path(exact), b"a" * 32)
+    monkeypatch.setattr(helper, "managed", lambda *_args, **_kwargs: exact.replace("python3.15", "python3.14").encode())
+    with pytest.raises(helper.InboxPythonError, match="source_path_invalid"):
+        helper.interpreter_source(declared, probes)

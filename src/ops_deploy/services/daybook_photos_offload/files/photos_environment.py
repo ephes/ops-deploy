@@ -109,7 +109,9 @@ def converge_environment(data, probes, controls):
             data["python_version"],
         ],
         cwd=data["checkout"],
-        extra={"UV_PROJECT_ENVIRONMENT": ".venv", "UV_PYTHON_PREFERENCE": "only-managed"},
+        # The sync downloads a missing pinned release; uv 0.13.x needs the pinned catalog for 3.15.3.
+        extra={"UV_PROJECT_ENVIRONMENT": ".venv", "UV_PYTHON_PREFERENCE": "only-managed",
+               "UV_PYTHON_DOWNLOADS_JSON_URL": data["python_downloads_json_url"]},
     )
     if outcome.returncode:
         raise PhotosEnvironmentError("photos_environment_frozen_sync_failed")

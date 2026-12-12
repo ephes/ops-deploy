@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ops_deploy.core.git_source import SourceTree
+from ops_deploy.helpers.python import PYTHON_CATALOG_URL
 from ops_deploy.services.daybook_operations_runtime.inspect import daybook_code_manifest
 from ops_deploy.services.daybook_sessions.source import verify_controller_bundle
 
@@ -48,6 +49,7 @@ def source_payload(cfg: DaybookInboxConfig, source: SourceTree, bundle: Path, *,
         "bundle": cfg.daybook_voice_memo_inbox_repo_bundle_path,
         "python": cfg.daybook_voice_memo_inbox_python,
         "python_version": cfg.daybook_voice_memo_inbox_python_version,
+        "python_downloads_json_url": PYTHON_CATALOG_URL,
         "python_install_dir": cfg.daybook_voice_memo_inbox_python_install_dir,
         "uv_bin": cfg.daybook_voice_memo_inbox_uv_bin,
         "ffprobe": cfg.daybook_voice_memo_inbox_ffprobe_path,

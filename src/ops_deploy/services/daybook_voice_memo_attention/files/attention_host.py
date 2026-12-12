@@ -246,7 +246,10 @@ class Installation:
     def environment(self, *, downloads=False):
         values = {"HOME": "/var/root", "UV_NO_PROGRESS": "1", "PYTHONDONTWRITEBYTECODE": "1",
                   "UV_PYTHON_INSTALL_DIR": str(self.python_root), "UV_PYTHON_PREFERENCE": "only-managed"}
-        if not downloads:
+        if downloads:
+            # uv 0.13.x lacks newer releases (3.15.3): the install reads the pinned catalog.
+            values["UV_PYTHON_DOWNLOADS_JSON_URL"] = self.data["python_downloads_json_url"]
+        else:
             values["UV_PYTHON_DOWNLOADS"] = "never"
         return values
 
@@ -258,7 +261,9 @@ class Installation:
 
     def interpreter(self):
         source = self.uv("python", "find", "--no-project", self.data["python_version"], pure=True)
-        expected = re.escape(str(self.python_root) + "/cpython-" + self.data["python_version"]) + r"-[^/]+/bin/python3\.14"
+        version = self.data["python_version"]
+        expected = (re.escape(str(self.python_root) + "/cpython-" + version + "-") + r"[^/]+"
+                    + re.escape("/bin/python" + version.rsplit(".", 1)[0]))
         if not re.fullmatch(expected, source):
             raise AttentionError("attention_interpreter_path_invalid")
         info = pathlib.Path(source).lstat()

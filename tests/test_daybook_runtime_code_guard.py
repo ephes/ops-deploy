@@ -133,7 +133,11 @@ def test_actual_managed_context_matches_no_become_uv_contract_without_login_or_t
 ) -> None:
     driver = helper.RuntimeCodeProbes.__new__(helper.RuntimeCodeProbes)
     driver.account = types.SimpleNamespace(pw_uid=os.geteuid())
-    driver.data = {"uv_bin": "/owned/uv", "checkout": "/owned/checkout"}
+    driver.data = {
+        "uv_bin": "/owned/uv",
+        "checkout": "/owned/checkout",
+        "python_downloads_json_url": "https://owned.example/uv/download-metadata.json",
+    }
     run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=b"", stderr=b""))
     monkeypatch.setattr(helper.subprocess, "run", run)
     monkeypatch.delenv("UV_PYTHON_DOWNLOADS", raising=False)
@@ -144,8 +148,13 @@ def test_actual_managed_context_matches_no_become_uv_contract_without_login_or_t
     assert run.call_args.kwargs["env"]["UV_PYTHON_PREFERENCE"] == "only-managed"
     assert run.call_args.kwargs["env"]["OWNED_EXISTING_CONTEXT"] == "kept"
     assert "timeout" not in run.call_args.kwargs
+    assert "UV_PYTHON_DOWNLOADS_JSON_URL" not in run.call_args.kwargs["env"]
     driver.managed(["/owned/uv", "python", "install", "--no-bin", "3.14.7"])
     assert "UV_PYTHON_DOWNLOADS" not in run.call_args.kwargs["env"]
+    # Only the install reads the pinned catalog (uv 0.13.x lacks 3.15.3).
+    assert (
+        run.call_args.kwargs["env"]["UV_PYTHON_DOWNLOADS_JSON_URL"] == "https://owned.example/uv/download-metadata.json"
+    )
     monkeypatch.setenv("UV_PYTHON_DOWNLOADS", "never")
     driver.managed(["/owned/uv", "python", "install", "--no-bin", "3.14.7"])
     assert run.call_args.kwargs["env"]["UV_PYTHON_DOWNLOADS"] == "never"
@@ -208,7 +217,11 @@ def test_original_interpreter_home_must_match_exact_managed_selector(
 def test_uv_find_check_install_sync_keep_same_inherited_location_context(helper: Any, monkeypatch: Any) -> None:
     driver = helper.RuntimeCodeProbes.__new__(helper.RuntimeCodeProbes)
     driver.account = types.SimpleNamespace(pw_uid=os.geteuid())
-    driver.data = {"uv_bin": "/owned/uv", "checkout": "/owned/checkout"}
+    driver.data = {
+        "uv_bin": "/owned/uv",
+        "checkout": "/owned/checkout",
+        "python_downloads_json_url": "https://owned.example/uv/download-metadata.json",
+    }
     selected = {
         "XDG_DATA_HOME": "/owned/xdg-data",
         "UV_PYTHON_INSTALL_DIR": "/owned/uv/python",

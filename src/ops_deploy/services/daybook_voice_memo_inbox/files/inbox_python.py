@@ -29,7 +29,10 @@ def root_environment(data, *, downloads=False):
     env = {'HOME': '/var/root', 'UV_NO_PROGRESS': '1',
            'UV_PYTHON_INSTALL_DIR': str(expected), 'UV_PYTHON_PREFERENCE': 'only-managed',
            'UV_PROJECT_ENVIRONMENT': str(pathlib.Path(data['checkout']) / '.venv')}
-    if not downloads:
+    if downloads:
+        # uv 0.13.x lacks newer releases (3.15.3): the install reads the pinned catalog.
+        env['UV_PYTHON_DOWNLOADS_JSON_URL'] = data['python_downloads_json_url']
+    else:
         env['UV_PYTHON_DOWNLOADS'] = 'never'
     return env
 
@@ -83,7 +86,9 @@ def require_root_inputs(data):
 def interpreter_source(data, probes):
     require_root_inputs(data)
     source = managed(data, [data['uv_bin'], 'python', 'find', '--no-project', data['python_version']]).decode().strip()
-    pattern = re.escape(data['python_install_dir'] + '/cpython-' + data['python_version']) + r'-[^/]+/bin/python3\.14'
+    version = data['python_version']
+    pattern = (re.escape(data['python_install_dir'] + '/cpython-' + version + '-') + r'[^/]+'
+               + re.escape('/bin/python' + version.rsplit('.', 1)[0]))
     if not re.fullmatch(pattern, source):
         raise InboxPythonError('inbox_python_source_path_invalid')
     digest = probes.protected_binary_hash(source, copied=False)

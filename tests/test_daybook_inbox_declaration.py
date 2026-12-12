@@ -40,7 +40,7 @@ def test_fresh_disabled_declaration_needs_no_secrets_or_source() -> None:
 
 def test_default_disabled_first_runtime_preserves_original_versions_and_policy() -> None:
     cfg = config()
-    assert cfg.daybook_voice_memo_inbox_python_version == "3.14.10"
+    assert cfg.daybook_voice_memo_inbox_python_version == "3.15.3"
     assert cfg.daybook_voice_memo_inbox_launchd_enabled is False
     assert cfg.daybook_voice_memo_inbox_long_lane_enabled is False
     assert cfg.daybook_voice_memo_inbox_long_label_enabled is True
@@ -77,7 +77,7 @@ def test_retired_long_label_does_not_render_the_removed_plist_or_disable_lane_po
         ("install_root", "/owned/replacement"),
         ("source_dir", "/owned/data"),
         ("repo_ref", "main"),
-        ("python_version", "3.15.1"),
+        ("python_version", "3.15"),
         ("python", "/usr/bin/python3"),
         ("uv_bin", "/owned/uv"),
         ("launchd_label", "other"),

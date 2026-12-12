@@ -17,6 +17,7 @@ from pyinfra.facts.server import Command, Os
 from pyinfra.operations import files
 
 from ops_deploy.core.secrets import SecretContent
+from ops_deploy.helpers.python import PYTHON_CATALOG_URL
 from ops_deploy.ops import secret_stdin
 
 from .config import PACKAGE, DaybookVoiceMemoAttentionConfig
@@ -50,6 +51,7 @@ def payload(cfg: DaybookVoiceMemoAttentionConfig) -> dict[str, Any]:
     data["wheel_name"] = wheel.name
     data["wheel_sha1"] = hashlib.sha1(wheel.read_bytes()).hexdigest()
     data["plist"] = render_plist(cfg)
+    data["python_downloads_json_url"] = PYTHON_CATALOG_URL
     return data
 
 

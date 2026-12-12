@@ -114,3 +114,10 @@ from a synthetic ledger whose selected metadata remained unchanged. Raw app
 responses stayed in host memory. The run's initial failed receipt label and its
 metadata-only correction are documented with the runtime qualification above.
 This is not a real importer-ledger invocation or inventory/default qualification.
+
+## Python
+
+Default `daybook_voice_memo_inbox_python_version`: `3.15.3` (3.14.10 until 2026-12-12). A missing release is
+installed from the pinned uv download catalog (`UV_PYTHON_DOWNLOADS_JSON_URL` =
+`ops_deploy.helpers.python.PYTHON_CATALOG_URL`), because uv 0.13.x does not know
+3.15.3 itself; only that install step reads it. The interpreter path must end in the pin's own minor (`bin/python3.15`).

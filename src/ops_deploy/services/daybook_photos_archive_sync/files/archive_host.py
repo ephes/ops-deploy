@@ -43,6 +43,8 @@ class Archive:
     def run(self, argv, *, managed=False, cwd="/", extra=None):
         env = {**os.environ, "HOME": self.data["service_home"], "PATH": self.data["path"],
                "UV_PYTHON_PREFERENCE": "only-managed", "UV_PROJECT_ENVIRONMENT": str(self.venv),
+               # A missing pinned release is downloaded by the sync; uv 0.13.x needs the pinned catalog for 3.15.3.
+               "UV_PYTHON_DOWNLOADS_JSON_URL": self.data["python_downloads_json_url"],
                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
                "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", **(extra or {})}
         try:

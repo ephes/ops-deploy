@@ -80,3 +80,10 @@ races. The owned macOS fixture repeats those configuration cases through actual
 SSH and runs an inert wheel import on every successful converge. Disposable native mechanism qualification
 and a real inventory migration remain separate evidence; source tests alone do
 not establish either.
+
+## Python
+
+Default `daybook_voice_memo_attention_python_version`: `3.15.3` (3.14.10 until 2026-12-12). A missing release is
+installed from the pinned uv download catalog (`UV_PYTHON_DOWNLOADS_JSON_URL` =
+`ops_deploy.helpers.python.PYTHON_CATALOG_URL`), because uv 0.13.x does not know
+3.15.3 itself; only that install step reads it. The interpreter path must end in the pin's own minor (`bin/python3.15`).

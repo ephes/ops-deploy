@@ -44,6 +44,7 @@ def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
         "group": grp.getgrgid(os.getgid()).gr_name,
         "uv_bin": "/owned/uv",
         "python_version": "3.14.7",
+        "python_downloads_json_url": "https://owned.example/uv/download-metadata.json",
     }
 
     class Probes:
@@ -107,7 +108,12 @@ def test_missing_environment_preparation_and_exact_original_sync_flags(environme
         "3.14.7",
     ]
     assert cwd == str(c.root)
-    assert extra == {"UV_PROJECT_ENVIRONMENT": ".venv", "UV_PYTHON_PREFERENCE": "only-managed"}
+    assert extra == {
+        "UV_PROJECT_ENVIRONMENT": ".venv",
+        "UV_PYTHON_PREFERENCE": "only-managed",
+        # The sync may download the pinned release: the pinned catalog (uv 0.13.x lacks 3.15.3).
+        "UV_PYTHON_DOWNLOADS_JSON_URL": "https://owned.example/uv/download-metadata.json",
+    }
     check = next(argv for argv, _ in c.probes.calls if "--check" in argv)
     assert all(
         flag in check

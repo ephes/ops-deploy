@@ -231,7 +231,7 @@ class DaybookInboxConfig(RoleConfig):
             raise ValueError("Inbox requires the original fixed paths and schedule contracts")
         if (
             not re.fullmatch(r"[0-9a-f]{40}", v["repo_ref"])
-            or not re.fullmatch(r"3\.14\.[0-9]+", v["python_version"])
+            or not re.fullmatch(r"3\.[0-9]+\.[0-9]+", v["python_version"])
             or not v["repo_bundle_src"].startswith("/")
             or any(c in v["repo_bundle_src"] for c in "\0\r\n")
         ):

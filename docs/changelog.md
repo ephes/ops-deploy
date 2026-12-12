@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The daybook services (operations_runtime, photos_archive_sync,
+  photos_offload, sessions, voice_memo_attention, voice_memo_inbox) default to
+  CPython 3.15.3 (from 3.14.10). Every step that may install a missing
+  release (the managed `uv python install` and the syncs that download)
+  reads the pinned uv download catalog, which uv 0.13.x lacks for 3.15.3.
+  The attention, inbox and runtime-observer interpreter checks accept the
+  pin's own minor (`bin/python3.15`) instead of a fixed `python3.14`, and the
+  attention and inbox declarations accept any exact patch release.
+
 - The Voxhelm remote worker's Parakeet CLI (parakeet-mlx 0.5.3) defaults to
   CPython 3.15.3 (from 3.13). A release pin is installed into the service
   user's managed uv store from the pinned uv catalog, and an install or

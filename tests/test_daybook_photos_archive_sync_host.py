@@ -69,6 +69,7 @@ def archive(module: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any
         "launchd_plist_path": str(home / "Library/LaunchAgents/owned.plist"),
         "path": os.environ.get("PATH", "/usr/bin:/bin"),
         "python_version": "3.14.7",
+        "python_downloads_json_url": "https://owned.example/uv/download-metadata.json",
         "uv_bin": "/owned/uv",
         "resources": [],
         "source_hashes": {},

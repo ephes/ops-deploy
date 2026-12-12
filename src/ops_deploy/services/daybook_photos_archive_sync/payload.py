@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ops_deploy.core.git_source import SourceTree
+from ops_deploy.helpers.python import PYTHON_CATALOG_URL
 from ops_deploy.services.daybook_operations_runtime.inspect import daybook_code_manifest
 
 from .config import DaybookPhotosArchiveSyncConfig
@@ -31,5 +32,6 @@ def payload(cfg: DaybookPhotosArchiveSyncConfig, source: SourceTree, bundle: Pat
         source_hashes=manifest,
         bundle_sha256=hashlib.sha256(bundle.read_bytes()).hexdigest(),
         resources=render_resources(cfg),
+        python_downloads_json_url=PYTHON_CATALOG_URL,
     )
     return data

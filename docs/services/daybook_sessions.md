@@ -31,7 +31,10 @@ An installed old revision is not an alternative pin. A change to active Inbox
 runtime source needs its guarded update and attended window. Legacy Sessions
 checkout convergence retains its original scoped guards; shared environment
 effects are assessed against the active adapters separately. Python stays at the declared
-3.14.10 unless a separate reviewed declaration changes it. The existing classifier
+3.15.3 (since 2026-12-12; 3.14.10 before) unless a separate reviewed declaration
+changes it. The managed sync (and the runtime code's `uv python install`) reads
+the pinned uv download catalog (`PYTHON_CATALOG_URL`), because uv 0.13.x does not
+know 3.15.3 itself. The existing classifier
 command/model selection is opaque operator configuration and remains unchanged.
 Its original synthetic `Return exactly OK.` probe is an actual external command
 when enabled; rendering or metadata inspection never invokes that command.

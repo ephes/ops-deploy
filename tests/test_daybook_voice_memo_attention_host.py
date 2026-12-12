@@ -49,6 +49,7 @@ def installation(module: types.ModuleType, tmp_path: Path, monkeypatch: pytest.M
         "wheel_name": "daybook-0.0.0-py3-none-any.whl",
         "wheel_sha1": "a" * 40,
         "python_version": "3.14.7",
+        "python_downloads_json_url": "https://owned.example/uv/download-metadata.json",
         "runtime_dir": str(home / "runtime"),
         "config_path": str(home / "runtime/config.json"),
         "launchd_label": "example.owned.attention",
@@ -417,3 +418,28 @@ def test_existing_config_is_authority_while_fresh_invalid_seed_refuses(
             installation.publish_resources()
         assert not path.exists()
         assert not Path(installation.data["plist_path"]).exists()
+
+
+def test_only_the_install_reads_the_pinned_catalog(installation: Any) -> None:
+    catalog = "https://owned.example/uv/download-metadata.json"
+    assert installation.environment(downloads=True)["UV_PYTHON_DOWNLOADS_JSON_URL"] == catalog
+    assert "UV_PYTHON_DOWNLOADS" not in installation.environment(downloads=True)
+    assert installation.environment()["UV_PYTHON_DOWNLOADS"] == "never"
+    assert "UV_PYTHON_DOWNLOADS_JSON_URL" not in installation.environment()
+
+
+@pytest.mark.parametrize(
+    ("version", "binary", "accepted"), [("3.15.3", "python3.15", True), ("3.15.3", "python3.14", False)]
+)
+def test_the_interpreter_path_carries_the_minor_of_the_pin(
+    installation: Any, monkeypatch: Any, version: str, binary: str, accepted: bool
+) -> None:
+    installation.data["python_version"] = version
+    source = f"{installation.python_root}/cpython-{version}-macos-aarch64-none/bin/{binary}"
+    monkeypatch.setattr(installation, "uv", lambda *argv, **kwargs: source)
+    if accepted:
+        with pytest.raises(FileNotFoundError):
+            installation.interpreter()  # past the path check: the fixture has no such file
+    else:
+        with pytest.raises(Exception, match="attention_interpreter_path_invalid"):
+            installation.interpreter()

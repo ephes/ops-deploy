@@ -90,9 +90,9 @@ class DaybookVoiceMemoAttentionConfig(RoleConfig):
             or ".." in wheel.parts
             or any(char in str(wheel) for char in "\0\r\n")
             or not re.fullmatch(r"daybook-[A-Za-z0-9_.+-]+[.]whl", wheel.name)
-            or not re.fullmatch(r"3\.14\.[0-9]+", data["python_version"])
+            or not re.fullmatch(r"3\.[0-9]+\.[0-9]+", data["python_version"])
         ):
-            raise ValueError("Attention requires an absolute Daybook wheel and an exact Python 3.14 patch")
+            raise ValueError("Attention requires an absolute Daybook wheel and an exact Python patch release")
         config = data["config"]
         if (
             type(config.get("version")) is not int

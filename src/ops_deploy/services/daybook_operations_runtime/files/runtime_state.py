@@ -238,7 +238,7 @@ class NativeProbes:
         source = found.stdout.decode("utf-8", "replace").strip()
         root = str(self.root_python_tree())
         version = data["python_version"]
-        if not re.fullmatch(re.escape(root + "/cpython-" + version) + r"-[^/]+/bin/python3\.14", source):
+        if not re.fullmatch(re.escape(root + "/cpython-" + version + "-") + r"[^/]+" + re.escape("/bin/python" + version.rsplit(".", 1)[0]), source):
             return None
         source_hash = self.protected_binary_hash(source, copied=False)
         copied_hash = self.protected_binary_hash(data["python"], copied=True)

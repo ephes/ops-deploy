@@ -44,11 +44,11 @@ class SourceProbes(NativeProbes):
                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
                "PYTHONDONTWRITEBYTECODE": "1", "UV_PROJECT_ENVIRONMENT": self.data["checkout"] + "/.venv",
                "UV_PYTHON_PREFERENCE": "only-managed", "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1",
-               "PATH": self.data["path"]}
+               "UV_PYTHON_DOWNLOADS_JSON_URL": self.data["python_downloads_json_url"], "PATH": self.data["path"]}
         target = ["/usr/bin/env", *[key + "=" + env[key] for key in (
             "GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
             "PYTHONDONTWRITEBYTECODE", "UV_PROJECT_ENVIRONMENT", "UV_PYTHON_PREFERENCE",
-            "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "PATH")], *argv]
+            "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "UV_PYTHON_DOWNLOADS_JSON_URL", "PATH")], *argv]
         if os.geteuid() != self.account.pw_uid:
             target = ["/usr/bin/sudo", "-H", "-S", "-n", "-i", "-u", self.data["user"], "--", *target]
         result = subprocess.run(target, capture_output=True, env=env, cwd="/")

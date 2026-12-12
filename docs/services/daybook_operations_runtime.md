@@ -432,3 +432,10 @@ regressions and [canonical CI](https://github.com/ephes/ops-deploy/actions/runs/
 are separate evidence: both Python versions passed9334 tests/522 skipped.
 Private normal routing and real inventory/source transitions remain separate
 qualification work under the original maintenance-window contract.
+
+## Python
+
+Default `python_version`: `3.15.3` (3.14.10 until 2026-12-12). A missing release is
+installed from the pinned uv download catalog (`UV_PYTHON_DOWNLOADS_JSON_URL` =
+`ops_deploy.helpers.python.PYTHON_CATALOG_URL`), because uv 0.13.x does not know
+3.15.3 itself; only that install step reads it. The root-owned Inbox interpreter check accepts the pin's own minor (`bin/python3.15`).

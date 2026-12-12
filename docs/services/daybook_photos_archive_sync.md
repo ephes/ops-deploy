@@ -103,3 +103,10 @@ missing-admission guard test uses only a harmless fake class and proves refusal
 before even that fake activation.
 These class-level cases are distinct from naturally occurring full-installer
 failures. All data and state in this proof are synthetic.
+
+## Python
+
+Default `daybook_photos_archive_sync_python_version`: `3.15.3` (3.14.10 until 2026-12-12). A missing release is
+installed from the pinned uv download catalog (`UV_PYTHON_DOWNLOADS_JSON_URL` =
+`ops_deploy.helpers.python.PYTHON_CATALOG_URL`), because uv 0.13.x does not know
+3.15.3 itself; only that install step reads it.
