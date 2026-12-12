@@ -76,7 +76,8 @@ def comparable(body):
     limit = meta["max_age_seconds"]
     if type(limit) is not int or limit <= 0:
         return None
-    return {**body, "meta": {"max_age_seconds": limit}}
+    # Python container equality conflates JSON booleans and numbers.
+    return json.dumps({**body, "meta": {"max_age_seconds": limit}}, sort_keys=True)
 
 
 def shadow(production, shadow_url, auth):

@@ -138,3 +138,14 @@ def test_shadow_accepts_observation_collected_between_requests(endpoint: Any, mo
     iterator = iter(values)
     monkeypatch.setattr(endpoint, "fetch", lambda *_args: next(iterator))
     endpoint.shadow("production", "shadow", "fixture:password")
+
+
+def test_shadow_distinguishes_boolean_observation_from_number(endpoint: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    values = responses()
+    for entry in values[1:]:
+        entry[2]["postgresql"] = {"observed": True}
+    values[2][2]["postgresql"]["observed"] = 1
+    iterator = iter(values)
+    monkeypatch.setattr(endpoint, "fetch", lambda *_args: next(iterator))
+    with pytest.raises(SystemExit, match="does not answer"):
+        endpoint.shadow("production", "shadow", "fixture:password")
