@@ -167,6 +167,8 @@ on_exit() {
     fi
     if [ "$DRY_RUN" = 1 ]; then
         if [ -n "$check_dir" ]; then
+            # A cancellation must not cut the cleanup or its report short.
+            trap '' HUP INT TERM
             if [ "$CLEANUP" != 1 ]; then
                 echo "Retained restore check: $check_dir"
             elif ! rm -rf -- "$check_dir"; then

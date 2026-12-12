@@ -878,6 +878,16 @@ def test_restore_check_leaves_an_existing_staging_directory_alone(tmp_path: Path
 
 
 @needs_tools
+def test_restore_check_cancelled_during_cleanup_still_removes_its_workspace(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    take_backup(p, tmp_path)
+    cancel = 'rm() { if [[ ${!#} == "$STAGING" ]]; then kill -TERM "$$"; fi; command rm "$@"; }\n'
+    done = run_restore(p, tmp_path, dry_run=True, stubs=cancel)
+    assert done.returncode == 0, done.stderr
+    assert check_dirs(p) == []
+
+
+@needs_tools
 def test_restore_check_reports_a_workspace_it_cannot_remove(tmp_path: Path) -> None:
     p = tree(tmp_path)
     take_backup(p, tmp_path)
