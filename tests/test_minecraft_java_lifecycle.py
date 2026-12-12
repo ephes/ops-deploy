@@ -745,7 +745,8 @@ def test_failed_save_on_fails_the_run_after_the_archive(
     assert rcon.commands == ["save-off", "save-all flush", "save-on"]
     with tarfile.open(cfg["archive"]) as archive:
         level = archive.extractfile(f"{WORLD}/level.dat")
-        assert level is not None and level.read() == b"level one"
+        assert level is not None
+        assert level.read() == b"level one"
 
 
 def test_a_wrong_password_never_archives_and_tries_save_on(tmp_path: Path, stubs: Path) -> None:
