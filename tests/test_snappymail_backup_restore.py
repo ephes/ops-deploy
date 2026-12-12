@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import subprocess
 import tarfile
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -136,6 +137,28 @@ systemctl() {
 """
 
 
+# Exercise the Linux script on macOS too. Keep find's predicates, replacing
+# just GNU -printf, and implement flock and no-clobber ln with the same syscalls.
+PORTABLE = r"""
+if ! command -v flock >/dev/null; then
+    flock() { python3 -c 'import fcntl, sys; fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)' "$2"; }
+fi
+if [ "$(uname)" = Darwin ]; then
+    ln() { python3 -c 'import os, sys; os.link(*sys.argv[1:])' "$3" "$4"; }
+    find() {
+        if [[ ${*: -2:1} == -printf ]]; then
+            command find "${@:1:$#-2}" -exec python3 -c '
+import os, sys
+for path in sys.argv[1:]:
+    print(os.stat(path).st_mtime, path)' {} +
+        else
+            command find "$@"
+        fi
+    }
+fi
+"""
+
+
 def tree(tmp_path: Path) -> dict[str, Path]:
     p = {name: tmp_path / name for name in ("crypt", "php")}
     data = p["crypt"] / "snappymail"
@@ -150,7 +173,7 @@ def tree(tmp_path: Path) -> dict[str, Path]:
 
 
 def stubs(p: dict[str, Path], extra: str = "") -> str:
-    return UNITS + f"PHP_ETC={p['php']}\n" + extra
+    return PORTABLE + UNITS + f"PHP_ETC={p['php']}\n" + extra
 
 
 def take_backup(p: dict[str, Path], tmp_path: Path, stamp: str = STAMP, **extra: Any) -> FakeRun:
@@ -182,28 +205,6 @@ def copies(p: dict[str, Path]) -> list[Path]:
     return sorted(p["crypt"].glob("snappymail.pre-restore-*"))
 
 
-# Exercise the Linux script on macOS too. Keep find's predicates, replacing
-# just GNU -printf, and implement flock and no-clobber ln with the same syscalls.
-PORTABLE = r"""
-if ! command -v flock >/dev/null; then
-    flock() { python3 -c 'import fcntl, sys; fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)' "$2"; }
-fi
-if [ "$(uname)" = Darwin ]; then
-    ln() { python3 -c 'import os, sys; os.link(*sys.argv[1:])' "$3" "$4"; }
-    find() {
-        if [[ ${*: -2:1} == -printf ]]; then
-            command find "${@:1:$#-2}" -exec python3 -c '
-import os, sys
-for path in sys.argv[1:]:
-    print(os.stat(path).st_mtime, path)' {} +
-        else
-            command find "$@"
-        fi
-    }
-fi
-"""
-
-
 def backup_command(p: dict[str, Path], **settings: Any) -> str:
     cfg = SnappyMailBackupConfig(
         host_name="macmini", data_dir=str(p["data"]), root=str(p["root"]), fetch_local=False, **settings
@@ -226,7 +227,7 @@ def test_partial_backup_leaves_previous_manifestless_latest(tmp_path: Path) -> N
     assert list(p["root"].iterdir()) == [old]
 
     # Only the Linux mount preflight needs a double. Extract the selected archive for real.
-    done = run_restore(p, tmp_path, PORTABLE + "PRESERVE=(true)\n", dry_run=True)
+    done = run_restore(p, tmp_path, "PRESERVE=(true)\n", dry_run=True)
     assert done.returncode == 0, done.stderr
     assert f"{old} is valid" in done.stdout
 
@@ -331,7 +332,6 @@ def test_backup_script_writes_the_role_archive_and_manifest(tmp_path: Path) -> N
     assert calls(tmp_path) == []
 
 
-@needs_gnu
 def test_backup_script_stops_and_restarts_the_units_in_reverse_order(tmp_path: Path) -> None:
     p = tree(tmp_path)
 
@@ -497,7 +497,71 @@ def test_restore_script_latest_without_archives_names_the_root(tmp_path: Path) -
     assert f"No SnappyMail backups found under {p['root']}" in done.stderr
 
 
-@needs_gnu
+def run_service_backup(tmp_path: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    p = tree(tmp_path)
+    cfg = SnappyMailBackupConfig(
+        host_name="m", data_dir=str(p["data"]), root=str(p["root"]), fetch_local=False, stop_services=True
+    )
+    services = r"""
+systemctl() {
+    printf 'systemctl %s\n' "$*" >>"$LOG"
+    case $1 in
+        is-active)
+            if [ "$2" = "${UNKNOWN:-}" ]; then return 1; fi
+            if [ -f "$LOG.$2" ]; then echo inactive; return 3; fi
+            echo active ;;
+        stop)
+            touch "$LOG.$2"
+            [ "$2" != "${STOP_FAIL:-}" ] ;;
+        start)
+            [ "$2" != "${START_FAIL:-}" ] || return 1
+            rm -f "$LOG.$2" ;;
+    esac
+}
+tar() {
+    echo tar >>"$LOG"
+    if [ -n "${TAR_FAIL:-}" ]; then return 17; fi
+    command tar "$@"
+}
+"""
+    return run_script(backup(cfg).executed_commands[0], FILES / "backup.sh", tmp_path, stubs=stubs(p, services), **env)
+
+
+def test_backup_checks_both_units_before_stopping_either(tmp_path: Path) -> None:
+    done = run_service_backup(tmp_path, UNKNOWN="php8.3-fpm")
+    assert done.returncode != 0
+    assert "php8.3-fpm" in done.stderr
+    assert calls(tmp_path) == ["systemctl is-active nginx", "systemctl is-active php8.3-fpm"]
+
+
+@pytest.mark.parametrize("unit", ["nginx", "php8.3-fpm"])
+def test_backup_recovers_even_when_stop_takes_effect_then_fails(tmp_path: Path, unit: str) -> None:
+    done = run_service_backup(tmp_path, STOP_FAIL=unit)
+    assert done.returncode != 0
+    assert f"stopping {unit} failed" in done.stderr
+    assert "tar" not in calls(tmp_path)
+    assert calls(tmp_path)[-2:] == ["systemctl start php8.3-fpm", "systemctl start nginx"]
+    assert not list(tmp_path.glob("calls.log.*"))
+
+
+@pytest.mark.parametrize("tar_fail", ["", "yes"])
+def test_backup_reports_start_failure_and_still_starts_nginx(tmp_path: Path, tar_fail: str) -> None:
+    done = run_service_backup(tmp_path, START_FAIL="php8.3-fpm", TAR_FAIL=tar_fail)
+    assert done.returncode == (17 if tar_fail else 1)
+    assert "starting php8.3-fpm failed" in done.stderr
+    assert ("creating archive" in done.stderr) == bool(tar_fail)
+    assert "SnappyMail backup created" not in done.stdout
+    # A complete archive stays available although the job fails.
+    names = sorted(path.name for path in tmp_path.rglob("manual-*"))
+    assert names == ([] if tar_fail else [f"manual-{STAMP}.tar.gz", f"manual-{STAMP}.tar.gz.yml"])
+    assert calls(tmp_path)[-3:] == ["tar", "systemctl start php8.3-fpm", "systemctl start nginx"]
+
+
+def test_backup_by_default_leaves_services_alone(tmp_path: Path) -> None:
+    take_backup(tree(tmp_path), tmp_path)
+    assert not calls(tmp_path)
+
+
 def test_backup_script_starts_the_stopped_units_when_the_archive_fails(tmp_path: Path) -> None:
     p = tree(tmp_path)
     cfg = SnappyMailBackupConfig(
@@ -601,7 +665,6 @@ def test_restore_script_a_reported_copy_then_failure_leaves_the_units_stopped(tm
     assert log == ["systemctl stop nginx", "systemctl stop php8.3-fpm"]
 
 
-@needs_gnu
 def test_backup_script_leaves_stopped_units_stopped(tmp_path: Path) -> None:
     p = tree(tmp_path)
     cfg = SnappyMailBackupConfig(
@@ -618,7 +681,6 @@ def test_backup_script_leaves_stopped_units_stopped(tmp_path: Path) -> None:
     ]
 
 
-@needs_gnu
 def test_backup_script_stops_a_starting_unit_too(tmp_path: Path) -> None:
     p = tree(tmp_path)
     cfg = SnappyMailBackupConfig(

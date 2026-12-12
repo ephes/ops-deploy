@@ -130,8 +130,7 @@ name fails before any service stop. Retry with a fresh timestamp.
 The script restricts older archives to `0600` and optionally stops nginx and
 the SnappyMail PHP-FPM service (from `/etc/php/<version>/fpm/.../snappymail.conf`).
 It packs the data directory as the only top-level entry in private staging
-under the root and attempts to restart stopped units even on failure. After
-setting permissions (default `0600`), it links the optional `<archive>.yml`
+under the root. After setting permissions (default `0600`), it links the optional `<archive>.yml`
 first and the finished `<prefix>-YYYYMMDDTHHMMSS.tar.gz` or `.tar.zst` last.
 Files are flushed to disk before they are linked, the directory before pruning.
 The filesystem must support hard links and `flock` on a directory (NFS does not). After a crash, the next run reports
@@ -142,6 +141,14 @@ manual inspection. A failed tar leaves the previous
 Positive `retain` keeps the newest N regular archives by mtime matching that
 exact prefix, timestamp pattern and either format, with their manifests.
 The controller fetches the archive into `~/backups/snappymail` (`0700`, copy `0600`).
+
+By default the backup leaves services alone. With `stop_services=True` it
+checks both states first. An unknown state or failed stop aborts before tar.
+Once stopping begins, even a failed stop or archive triggers a start attempt
+for each previously running unit, PHP-FPM before nginx. Inactive and failed
+units stay untouched. Each start failure names the unit and fails the job
+before retention and fetch. The finished archive and its manifest still appear
+in the backup root. Check the named services even if the archive also failed.
 
 **Restore.** One host script:
 

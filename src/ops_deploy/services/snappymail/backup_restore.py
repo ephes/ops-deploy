@@ -7,7 +7,7 @@ writes them. Either tool restores the other's archives.
 
 Backup and restore run on the host as one bash script each (``files/``), so
 the role's ``block``/``always``/``rescue`` structure keeps its meaning: units
-a backup stopped start again whatever the archive did; a restore validates
+active before backup get a start attempt even on failure; a restore validates
 the archive in a staging directory next to the data directory before it
 stops nginx and PHP-FPM, keeps the live data as a pre-restore copy
 (ops-library's ``restore_preserve_internal``, vendored as
@@ -50,9 +50,9 @@ Deliberate differences from the roles:
 - ``retain`` counts regular ``<prefix>-YYYYMMDDTHHMMSS.tar.gz`` and
   ``.tar.zst`` files only: the role's ``<prefix>-*.tar.*`` glob also
   counts the ``.tar.gz.yml`` manifests, so it kept about half as many.
-- The backup restarts the units it found active and stopped (a failed stop
-  included); the role's "changed or failed" rule does the same, except that
-  it also tries to start a unit whose stop failed because it does not exist.
+- With ``stop_services`` the backup checks both units before stopping either.
+  A failed stop prevents archiving. Every previously running unit gets a
+  start attempt, and any failed start fails the backup.
 
 ``required_mount`` keeps the backup root and the restore's staging directory
 (next to the data directory) on the encrypted disk

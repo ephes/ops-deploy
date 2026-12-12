@@ -10,6 +10,10 @@
   the confirmed drive. An incomplete listing or failed mount stops that
   drive before replication and records a failure.
 
+- SnappyMail backups with `stop_services=True` abort before archiving if a
+  service cannot be checked or stopped. They attempt to start all previously
+  running services and report any start failures alongside archive errors.
+
 - Forced and fallback offline Work App backups preserve committed SQLite WAL
   changes even when a reader keeps the WAL open. Commits by another process
   cannot restart the copy.

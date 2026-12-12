@@ -1,7 +1,8 @@
-# snappymail_backup on the host: optionally stop nginx and PHP-FPM, archive
-# the data directory, start the units this run stopped (or failed to stop)
-# again whatever the archive did, then manifest and retention. The caller
-# prepends the settings (see backup_restore.py).
+# snappymail_backup on the host: optionally stop nginx and PHP-FPM.
+# A state check or stop failure aborts before archiving. Once stopping
+# begins, try to start every previously running unit even on failure.
+# A start failure fails the job after publishing, before retention.
+# The caller prepends the settings (see backup_restore.py).
 if [ -n "$REQUIRED_MOUNT" ]; then require_mount "$REQUIRED_MOUNT" "$ROOT"; fi
 
 # The role's PHP-FPM service: from the first <PHP_ETC>/<version>/fpm/.../snappymail.conf.
@@ -15,19 +16,19 @@ php_service() {
     fi
 }
 
-# Running: active, activating or reloading (Ansible's systemd module counts
-# active and activating; a reloading unit is stopped here too).
-running() {
-    case $(systemctl is-active "$1" || true) in active | activating | reloading) return 0 ;; esac
-    return 1
-}
-
 restart=()
 restart_units() {
-    # Reverse stop order (PHP-FPM, then nginx); failures are ignored, as in the role.
-    local index
-    for ((index = ${#restart[@]} - 1; index >= 0; index--)); do systemctl start "${restart[index]}" || true; done
+    local index unit failed=0
+    for ((index = ${#restart[@]} - 1; index >= 0; index--)); do
+        unit=${restart[index]}
+        if ! systemctl start "$unit"; then
+            echo "snappymail_backup: starting $unit failed" >&2
+            failed=1
+        fi
+    done
+    return "$failed"
 }
+
 if [ ! -e "$DATA" ]; then
     echo "SnappyMail data directory not found at $DATA" >&2
     exit 1
@@ -54,7 +55,8 @@ done
 restrict_archives "$ROOT" 0600
 stage=$(mktemp -d "$ROOT/.snappymail-backup-XXXXXXXXXX")
 cleanup() {
-    restart_units
+    # Keep the original exit status even if recovery also fails.
+    restart_units || true
     # Roll back only our own sidecar if the final link failed.
     if [[ "$stage/manifest" -ef "$ARCHIVE.yml" && ! "$stage/archive" -ef "$ARCHIVE" ]]; then
         rm -f -- "$ARCHIVE.yml"
@@ -63,18 +65,38 @@ cleanup() {
 }
 trap cleanup EXIT
 if [ "$STOP" = 1 ]; then
+    # A stop can affect both services, even when systemctl reports failure.
+    # Snapshot both before changing either. is-active also prints states on exit 3.
+    active=()
     for unit in nginx "$(php_service)"; do
-        # Restart what this run stopped or failed to stop; units already stopped stay stopped.
-        if running "$unit"; then
-            restart+=("$unit")
-            systemctl stop "$unit" || echo "snappymail_backup: stopping $unit failed (ignored)" >&2
-        fi
+        status=0
+        state=$(systemctl is-active "$unit") || status=$?
+        case "$status:$state" in
+            [03]:active | [03]:activating | [03]:reloading) active+=("$unit") ;;
+            [03]:inactive | [03]:failed) ;;
+            *) echo "snappymail_backup: cannot determine state of $unit ($state)" >&2; exit 1 ;;
+        esac
+    done
+    # From here on every exit starts the previously running units again.
+    restart=("${active[@]}")
+    for unit in "${restart[@]}"; do
+        systemctl stop "$unit" || {
+            echo "snappymail_backup: stopping $unit failed" >&2
+            exit 1
+        }
     done
 fi
 
 if [ "$ZSTD" = 1 ]; then compress=--zstd; else compress=-z; fi
-tar -C "$PARENT" "$compress" -cf "$stage/archive" "$BASENAME"
-restart_units
+tar -C "$PARENT" "$compress" -cf "$stage/archive" "$BASENAME" || {
+    status=$?
+    echo "snappymail_backup: creating archive $ARCHIVE failed" >&2
+    exit "$status"
+}
+# Keep recovery armed through an interrupted start, but do not retry an
+# ordinary start failure. The archive is complete, so publish it regardless.
+start_status=0
+restart_units || start_status=$?
 restart=()
 
 # Hard links publish complete files without replacing any existing entry.
@@ -90,6 +112,10 @@ fi
 ln -T -- "$stage/archive" "$ARCHIVE"
 # The new names must be durable before pruning removes an older generation.
 sync "$ROOT"
+if [ "$start_status" -ne 0 ]; then
+    echo "SnappyMail backup created: $ARCHIVE, but a service did not start" >&2
+    exit "$start_status"
+fi
 
 if [ "$RETAIN" -gt 0 ]; then
     # Match the exact prefix and timestamp, including older manifestless backups.
