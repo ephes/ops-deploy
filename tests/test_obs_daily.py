@@ -2600,13 +2600,51 @@ def test_timemachine_reports_reach_the_endpoint(tmp_path: Path, capsys: pytest.C
     assert kept == {**tm_report(), "epoch": int(NOW)}
     status = status_mod.Status(status_config(tmp_path))
     section = status.document(NOW + 60)["timemachine"]
-    assert section["age_seconds"] == 60
+    assert section["age_seconds"] == 65
     assert section["tmutil_ok"] is True
     assert section["stalled_seconds"] == 600
     assert section["cross_check_ok"] is True
     assert section["band_age_seconds"] == 960
     assert section["state"] == "running ThinningPostBackup"
     assert (section["phase"], section["bytes"], section["auto_backup"]) == ("ThinningPostBackup", 1000, False)
+
+
+def test_timemachine_delayed_and_replayed_reports(tmp_path: Path) -> None:
+    config = json.loads(ctl_config(tmp_path).read_text())
+    status = status_mod.Status(status_config(tmp_path))
+    measured = int(NOW) - 9000
+    stalled = tm_report(probe_epoch=measured, stalled_seconds=3600)
+    assert ctl.timemachine_report(config, json.dumps(stalled), NOW) == 0
+    assert status.document(NOW)["timemachine"]["age_seconds"] == 9000
+
+    for epoch in (measured - 1, measured, measured):
+        idle = tm_report(probe_epoch=epoch, running=False, stalled_seconds=0)
+        assert ctl.timemachine_report(config, json.dumps(idle), NOW + 60) == 0
+    assert json.loads((tmp_path / "timemachine.json").read_text()) == {**stalled, "epoch": int(NOW)}
+    section = status.document(NOW + 60)["timemachine"]
+    assert (section["stalled_seconds"], section["age_seconds"]) == (3600, 9060)
+
+    idle = tm_report(running=False, stalled_seconds=0)
+    assert ctl.timemachine_report(config, json.dumps(idle), NOW + 61) == 0
+    assert status.document(NOW + 61)["timemachine"]["stalled_seconds"] == 0
+
+
+@pytest.mark.parametrize(
+    "previous",
+    [
+        {"epoch": int(NOW)},
+        {"epoch": int(NOW) - 9000, "probe_epoch": int(NOW)},
+        {"epoch": int(NOW) + 3600, "probe_epoch": int(NOW) + 3600},
+    ],
+)
+def test_timemachine_recovers_after_legacy_state_or_clock_step(tmp_path: Path, previous: dict[str, int]) -> None:
+    config = json.loads(ctl_config(tmp_path).read_text())
+    (tmp_path / "timemachine.json").write_text(json.dumps(previous))
+    status = status_mod.Status(status_config(tmp_path))
+    assert status.document(NOW)["timemachine"] == {"age_seconds": status_mod.NEVER, "state": "no report"}
+    assert ctl.timemachine_report(config, json.dumps(tm_report(probe_epoch=int(NOW) + 60)), NOW) == 0
+    assert status.document(NOW)["timemachine"]["age_seconds"] == 0
+    assert status.document(NOW + 61)["timemachine"]["age_seconds"] == 1
 
 
 def test_timemachine_main_reads_the_report_from_stdin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2680,6 +2718,8 @@ def test_timemachine_texts_are_cut_to_printable_ascii(tmp_path: Path) -> None:
         {"stalled_seconds": True},
         {"cross_check_ok": None},
         {"probe_epoch": None},
+        {"probe_epoch": 0},
+        {"probe_epoch": int(NOW) + 61},
         {"phase": "Copying; rm -rf"},
         {"phase": "x" * 61},
         {"phase": 17},
@@ -2716,7 +2756,10 @@ def test_a_held_timemachine_lock_keeps_nothing(tmp_path: Path, monkeypatch: pyte
 
 def test_a_broken_timemachine_file_never_breaks_the_endpoint(tmp_path: Path) -> None:
     status = status_mod.Status(status_config(tmp_path))
-    raw = '{"epoch": EPOCH, "stalled_seconds": 1e400, "band_newest_epoch": 1e400, "percent": 1e400, "phase": {"a": 1}}'
+    raw = (
+        f'{{"probe_epoch": {int(NOW)}, "epoch": EPOCH,'
+        ' "stalled_seconds": 1e400, "band_newest_epoch": 1e400, "percent": 1e400, "phase": {"a": 1}}'
+    )
     for epoch in ("1e400", "true", '"x"', "-5", str(10**12)):
         (tmp_path / "timemachine.json").write_text(raw.replace("EPOCH", epoch))
         document = status.document(NOW)
@@ -2732,7 +2775,9 @@ def test_a_broken_timemachine_file_never_breaks_the_endpoint(tmp_path: Path) -> 
     assert (section["percent"], section["phase"]) == (None, None)
     # The document with the 1e400 report is strict JSON (no Infinity).
     json.loads(json.dumps(status.document(NOW)), parse_constant=lambda c: pytest.fail(f"non-standard JSON {c}"))
-    (tmp_path / "timemachine.json").write_text(json.dumps({"epoch": int(NOW), "tmutil": {"x": "y" * 4000}}))
+    (tmp_path / "timemachine.json").write_text(
+        json.dumps({"probe_epoch": int(NOW), "epoch": int(NOW), "tmutil": {"x": "y" * 4000}})
+    )
     section = status.document(NOW)["timemachine"]
     assert (section["state"], section["tmutil"], section["tmutil_ok"]) == ("tmutil unknown", None, False)
     (tmp_path / "timemachine.json").write_text("[" * 100_000 + "]" * 100_000)

@@ -10,6 +10,9 @@
   report replaces damaged fields. A launchd or triage file that is no JSON
   object still needs manual repair.
 
+- Nyxmon now measures Time Machine report age from the probe timestamp. A
+  delayed or repeated idle report can no longer clear a newer backup stall.
+
 - The RustFS replica now keeps its parity marker at the last confirmation when
   the heartbeat reports different tolerances from the local job. The probe
   reports the policy mismatch through the existing parity grace period.
