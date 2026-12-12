@@ -93,7 +93,7 @@ def write_report(report, spool):
 
 
 def publish_report(data, report, spool):
-    if len(outbox.entries(spool)) >= outbox.MAX_REPORTS:
+    if len(outbox.recover_entries(spool)) >= outbox.MAX_REPORTS:
         raise ValueError(
             "pilot outbox full; preserve reports and reconcile delivery before cleanup"
         )

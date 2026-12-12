@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The software estate publisher recovers a completed outbox report after a stop
+  between publication and temporary-name cleanup. Ambiguous files stay available
+  for manual reconciliation.
+
 - The Daybook Operations API runs on CPython 3.15.3 (from the series 3.14, a
   fixed `--python 3.14` that the daybook services' move had missed). The new
   `python_version` is installed for the service user from the pinned uv catalog

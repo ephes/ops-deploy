@@ -189,7 +189,7 @@ def send_reports(
     scope = hashlib.sha256((endpoint + "\0" + credential).encode()).digest()
     outcomes = []
     with outbox.locked(spool) as spool:
-        paths = outbox.entries(spool)
+        paths = outbox.recover_entries(spool)
         report_count = sum(outbox.report_id(path.name) is not None for path in paths)
         if report_count > outbox.MAX_REPORTS:
             raise ValueError(
