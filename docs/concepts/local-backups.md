@@ -75,8 +75,9 @@ archives and payload directories by mtime, of its prefix or, with
 `retain_all_prefixes`, every non-hidden one in the root, whoever wrote them.
 SnappyMail's own `retain` (the
 role's, `0` by default and in ops-control) keeps the newest N
-`<prefix>-*.tar.*` archives by mtime and deletes the older ones with their
-`.yml` manifests, whoever wrote them.
+archives by mtime whose name is exactly `<prefix>-YYYYMMDDTHHMMSS.tar.gz` or
+`.tar.zst` and deletes the older ones with their `.yml` manifests, whoever
+wrote them. Other names stay.
 
 The Vaultwarden backup does not use these records: its role's `retain` (the
 playbook's 7) keeps the newest N `<prefix>-*.tar.gz` and `.tar.gz.age`

@@ -78,13 +78,18 @@ restart_units
 restart=()
 
 # Hard links publish complete files without replacing any existing entry.
+# Flush first, so a host crash cannot leave a truncated newest archive.
 set_attrs "$OWNER" "$GROUP" "$MODE" "$stage/archive"
+sync "$stage/archive"
 if [ -n "$MANIFEST" ]; then
     printf '%s' "$MANIFEST" >"$stage/manifest"
     set_attrs "$OWNER" "$GROUP" "$MODE" "$stage/manifest"
+    sync "$stage/manifest"
     ln -T -- "$stage/manifest" "$ARCHIVE.yml"
 fi
 ln -T -- "$stage/archive" "$ARCHIVE"
+# The new names must be durable before pruning removes an older generation.
+sync "$ROOT"
 
 if [ "$RETAIN" -gt 0 ]; then
     # Match the exact prefix and timestamp, including older manifestless backups.
