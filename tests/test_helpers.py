@@ -368,6 +368,17 @@ def test_uv_sync_repairs_a_venv_an_earlier_sync_left_incomplete(answer: str) -> 
     assert again == ([f"Test | Probe again: dependencies of {SITE}"] if answer == FAILED else [])
 
 
+def test_uv_sync_hands_foreign_venv_entries_to_the_service_user_first() -> None:
+    venv = fakehost.venv("/home/app/site/.venv")
+    foreign = {"find -P /home/app/site/.venv ! -user app -print -quit": ["/home/app/site/.venv/lib/__pycache__"]}
+
+    result = run(lambda: uv_sync(SITE, user="app", home=HOME), {**venv, **foreign})
+
+    repair, sync = result.executed_commands
+    assert "find -P /home/app/site/.venv ! -user app -execdir chown -h app -- {} +" in repair
+    assert sync.startswith("cd /home/app/site && runuser -u app ")
+
+
 def test_uv_sync_asks_for_the_lock_state_only_behind_a_closed_gate() -> None:
     venv = fakehost.venv("/home/app/site/.venv")
 

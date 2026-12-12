@@ -45,7 +45,7 @@ from ops_deploy.helpers import (
     wait_port,
 )
 from ops_deploy.helpers.probes import last_line, migrations_state, probe, uv_sync_state, verify_probe, when_present
-from ops_deploy.helpers.python import _as_user, _gate
+from ops_deploy.helpers.python import _as_user, _gate, own_venv
 from ops_deploy.helpers.traefik import Hostname
 from ops_deploy.ops import secret_file, sync_tree
 from ops_deploy.services._echoport import target_code
@@ -428,6 +428,7 @@ def deploy_opaq_app(
     )
     deps_state = probe(deps_check, name="opaq_app dependencies")
     out_of_sync = venv_missing or deps_state != "current"
+    own_venv(cfg.venv_path, user)
     deps = server.shell(
         name=f"uv sync {site} ({cfg.dependency_group})",
         commands=[uv()],

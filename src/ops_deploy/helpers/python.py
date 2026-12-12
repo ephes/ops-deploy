@@ -95,6 +95,27 @@ def gated_sync(
     return sync
 
 
+def own_venv(venv: PurePosixPath, user: str) -> None:
+    """Hand every entry of ``venv`` that another user owns to ``user``, before its ``uv sync``.
+
+    Bytecode that root wrote (its Python once ran a module of the venv) keeps
+    the service user from replacing a package or the venv: the sync then stops
+    with the venv half removed. Planned only when there is such an entry. The
+    service user can rename every directory on the way, so a venv reached
+    through a symlink fails the deploy, and ``-execdir`` names each entry from
+    the directory ``find`` holds open. The group stays: it blocks nothing.
+    """
+
+    path, owner = shlex.quote(str(venv)), shlex.quote(user)
+    symlink = shlex.quote(f"{venv} is reached through a symlink; its ownership is not repaired")
+    foreign = (
+        f'test ! -d {path} || {{ test "$(readlink -f {path})" = {path} || {{ echo {symlink} >&2; exit 1; }}; '
+        f"find -P {path} ! -user {owner} "
+    )
+    if host.get_fact(Command, command=f"{foreign}-print -quit; }}"):
+        server.shell(name=f"Hand {venv} to {user}", commands=[f"{foreign}-execdir chown -h {owner} -- {{}} +; }}"])
+
+
 def uv_sync(
     project_dir: PurePosixPath,
     *,
@@ -116,10 +137,11 @@ def uv_sync(
     --check`` finds the venv out of step (an earlier sync failed). Without it, the
     sync runs on every deploy. ``force=True`` runs it regardless (a venv on
     another Python than ``python``: ``services._python_runtime.venv_python_differs``;
-    ``uv sync --python`` then replaces the venv).
+    ``uv sync --python`` then replaces the venv). :func:`own_venv` runs first.
     """
 
     environment = venv or project_dir / ".venv"
+    own_venv(environment, user)
     argv = [str(uv), "sync", *args, *(["--python", python] if python is not None else [])]
 
     def command(extra: Sequence[str], env: dict[str, str]) -> str:

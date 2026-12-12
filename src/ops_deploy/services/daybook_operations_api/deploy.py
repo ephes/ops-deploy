@@ -21,7 +21,7 @@ from ops_deploy.base.uv_install import UvInstallConfig, deploy_uv_install
 from ops_deploy.core.rsync import RsyncRunner, subprocess_rsync_runner
 from ops_deploy.core.secrets import SecretContent
 from ops_deploy.helpers import http_check, mark_read_only, systemd_unit
-from ops_deploy.helpers.python import _as_user
+from ops_deploy.helpers.python import _as_user, own_venv
 from ops_deploy.infra.postgres_install import DatabaseSpec, deploy_postgres_install
 from ops_deploy.ops import secret_file, secret_stdin, sync_tree
 from ops_deploy.services._gunicorn import require_gunicorn_forwarder_headers
@@ -78,8 +78,8 @@ def site_mode(cfg: OperationsApiConfig) -> str:
     return "0700" if cfg.deploy_method == "rsync" else "0750"
 
 
-def source_ownership_command(cfg: OperationsApiConfig, *, check: bool, root: PurePosixPath | None = None) -> str:
-    path = shlex.quote(str(root or cfg.site_path))
+def source_ownership_command(cfg: OperationsApiConfig, *, check: bool) -> str:
+    path = shlex.quote(str(cfg.site_path))
     owner = shlex.quote(cfg.user)
     selected = f"find -P {path} \\( ! -user {owner} -o ! -group {owner} \\)"
     if check:
@@ -206,16 +206,7 @@ def deploy_daybook_operations_api(
         commands=[source_ownership_command(cfg, check=False)],
         _if=lambda: ownership == "pending",
     )
-    # Bytecode that root wrote into the venv keeps the service user's sync from
-    # replacing it: the sync then stops with the old venv half removed.
-    venv_ownership = host.get_fact(Command, command=source_ownership_command(cfg, check=True, root=cfg.venv_path))
-    if venv_ownership not in {"current", "pending"}:
-        raise DeployError("Operations API environment ownership inspection failed")
-    server.shell(
-        name="Set environment ownership",
-        commands=[source_ownership_command(cfg, check=False, root=cfg.venv_path)],
-        _if=lambda: venv_ownership == "pending",
-    )
+    own_venv(cfg.venv_path, cfg.user)
     # uv 0.13.x's built-in catalog lacks 3.15.3, so the sync could not download
     # it. A failed install leaves the running venv alone; afterwards the
     # dependency check reports a venv on another Python as pending.
@@ -271,15 +262,14 @@ def deploy_daybook_operations_api(
     )
     systemd.daemon_reload(name="Reload Operations API unit definitions", _if=any_changed(*units))
     for name in ("daybook-operations", "daybook-operations-reconcile"):
-        state = systemd.service(
-            name=f"Set explicit {name} state", service=name, enabled=cfg.enabled, running=cfg.enabled
-        )
+        # Two operations: enabling a unit that already runs is not a start, so it still gets its restart.
+        systemd.service(name=f"Set explicit {name} enablement", service=name, running=None, enabled=cfg.enabled)
+        state = systemd.service(name=f"Set explicit {name} state", service=name, running=cfg.enabled)
         if cfg.enabled:
             outdated = host.get_fact(Command, command=running_interpreter_command(cfg, name)) == "outdated"
 
             def should_restart(state: OperationMeta = state, outdated: bool = outdated) -> bool:
-                # Outdated means it was already running, so a change of state was not a start.
-                return outdated or (not state.did_change() and any_changed(code, deps, *configs, *units)())
+                return not state.did_change() and (outdated or any_changed(code, deps, *configs, *units)())
 
             systemd.service(
                 name=f"Restart changed {name}",

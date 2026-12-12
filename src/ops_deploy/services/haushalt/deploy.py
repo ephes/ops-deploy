@@ -55,7 +55,7 @@ from ops_deploy.helpers import (
     wait_port,
 )
 from ops_deploy.helpers.probes import probe, uv_sync_state, verify_probe, when_present
-from ops_deploy.helpers.python import _as_user, _gate
+from ops_deploy.helpers.python import _as_user, _gate, own_venv
 from ops_deploy.helpers.traefik import Hostname
 from ops_deploy.ops import secret_file, sync_tree
 from ops_deploy.services._gunicorn import require_gunicorn_forwarder_headers
@@ -409,6 +409,7 @@ def deploy_haushalt(
     deps_state = probe(deps_check, name="haushalt dependencies")
     out_of_sync = venv_missing or deps_state != "current"
     owed.append(out_of_sync or stale_python)
+    own_venv(cfg.venv_path, user)
     deps = server.shell(
         name=f"uv sync {site} ({cfg.dependency_group})",
         commands=[uv()],

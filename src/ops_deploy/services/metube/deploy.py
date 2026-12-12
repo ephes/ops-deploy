@@ -33,7 +33,7 @@ from ops_deploy.helpers import (
     systemd_unit,
     traefik_route,
 )
-from ops_deploy.helpers.python import _as_user
+from ops_deploy.helpers.python import _as_user, own_venv
 from ops_deploy.services._python_runtime import ensure_python
 from ops_deploy.services._python_security import require_lock_floors, verify_trust
 
@@ -298,6 +298,8 @@ def deploy_metube(cfg: MetubeConfig, basic_auth: BasicAuth | None = None) -> Non
         cwd=cfg.site_path,
         name=f"Install Python {cfg.python_version} for MeTube",
     )
+    for venv in (cfg.build_root / "venv", cfg.venv_path):
+        own_venv(venv, cfg.user)
     _pipeline(name="Stage MeTube source, locked runtime and UI", cfg=cfg, data=data, phase="stage")
     # Stage changes never interrupt the running service. Check the queue only
     # when live source/runtime/UI or env/unit changes would cause a rollout.

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Every service that replaces its venv with uv first takes over venv entries that
+  another user owns (bytecode root wrote into it), as the Daybook Operations API
+  does since c6dff4a: `uv_sync` (archive, echoport, fastdeploy, mailgun_relay,
+  nyxmon, toyweb, weeknotes_home, work_app), metube, opaq_app, haushalt and
+  paperless. Without it a Python change stopped with the venv half removed.
+- The Daybook Operations API restarts a unit that runs but is not enabled when its
+  source, dependencies, configuration or Python change. Enabling it counted as a
+  start before, and the old process kept running.
+
 - Samba Time Machine now checks that the configured `required_dataset` backs
   the share path before planning changes. An unmounted dataset with a leftover
   directory now stops the deploy.
