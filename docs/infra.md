@@ -711,6 +711,8 @@ expected when the source has neither snapshots nor bookmarks. If the source
 has either, the helper stops before updating the rotation record or pruning
 any bookmarks. The helper does not evaluate Syncoid exclusions: an excluded
 dataset that exists empty on the drive stops the run in the same way.
+Declare recursion with the job's `recursive` field. Among raw options the anchor
+step recognizes only `--recursive` and `--r`, no other abbreviation.
 Check for an interrupted receive first. If the drive needs
 reseeding, ensure the source has a snapshot and inspect the target and its
 children. Preserve the old tree on the same pool outside all recursive job
