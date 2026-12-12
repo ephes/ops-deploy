@@ -14,8 +14,8 @@ source mutation. Every entry of the checkout (outside `.venv`) must be a root-ow
 group- or world-writable, ACL-free directory or single-link regular file. The one
 exception is a tracked sibling symlink such as `CLAUDE.md -> AGENTS.md`: a
 root-owned, ACL-free link outside `.git` whose target is a plain name in its own
-directory that is itself such a regular file. Nothing is resolved or followed;
-a target with a `/`, a directory, another link or a missing file, and any link
+directory that is itself such a regular file. Admission reads only the link
+text and the sibling's own metadata and follows no link; a target with a `/`, a directory, another link or a missing file, and any link
 under `.git`, stop the run with `photos_source_checkout_unsafe`. Normal Main updates use the original local-bundle clone/fetch
 and detached checkout, preserving `.git` and the checkout-local `.venv`. Git commands disable implicit
 background pack maintenance for that invocation, so the following protected-tree

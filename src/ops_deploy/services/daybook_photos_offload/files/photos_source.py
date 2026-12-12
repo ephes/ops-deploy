@@ -179,7 +179,7 @@ def sibling_link(root, path, info, probes):
     # Only a tracked link such as CLAUDE.md -> AGENTS.md: a root-owned, ACL-free
     # link outside .git whose target is a plain name in its own directory, which
     # is itself a protected regular file (never a directory such as .git or
-    # .venv, and never another link). Nothing is resolved or followed.
+    # .venv, and never another link). Admission resolves and follows no link.
     if not stat.S_ISLNK(info.st_mode) or info.st_uid != 0 or not probes.acl_free(path):
         return False
     if path.relative_to(root).parts[0].lower() == ".git":
