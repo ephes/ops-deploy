@@ -689,9 +689,18 @@ def test_unconfirmed_save_all_fails_without_an_archive_and_still_saves_on(
     assert not list((tmp_path / "backups" / "minecraft-java").glob("*.tar.gz"))
 
 
-def test_already_disabled_and_already_enabled_confirm_save_state(tmp_path: Path, stubs: Path, rcon: FakeRcon) -> None:
+@pytest.mark.parametrize(
+    ("off", "on"),
+    [
+        ("Saving is already turned off", "Saving is already turned on"),
+        ("Automatic saving is now disabled", "Saved the gameAutomatic saving is now enabled"),
+    ],
+)
+def test_running_backup_accepts_confirmed_save_states(
+    tmp_path: Path, stubs: Path, rcon: FakeRcon, off: str, on: str
+) -> None:
     unit(tmp_path, "active")
-    rcon.answers.update({"save-off": "Saving is already turned off", "save-on": "Saving is already turned on"})
+    rcon.answers.update({"save-off": off, "save-on": on})
     cfg = backup_cfg(tmp_path, server_tree(tmp_path, "one"), rcon_port=rcon.port)
 
     host().backup(cfg)
