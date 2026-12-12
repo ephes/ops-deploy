@@ -151,12 +151,19 @@ def prune(
     source_snapshots = list_snapshots(source)
     source_bookmarks = list_snapshots(source, kind="bookmark")
     target_snapshots = list_snapshots(target)
-    source_names = {snapshot.name for snapshot in source_snapshots}
-    anchor_guids = frozenset(snapshot.guid for snapshot in source_snapshots) | frozenset(
-        bookmark.guid for bookmark in source_bookmarks
+    source_by_name = {snapshot.name: snapshot.guid for snapshot in source_snapshots}
+    bookmark_guids = frozenset(bookmark.guid for bookmark in source_bookmarks)
+    anchor_guids = frozenset(source_by_name.values()) | bookmark_guids
+    common = sum(
+        source_by_name.get(snapshot.name) == snapshot.guid or snapshot.guid in bookmark_guids
+        for snapshot in target_snapshots
     )
-    common = sum(snapshot.guid in anchor_guids for snapshot in target_snapshots)
     if not common:
+        if any(snapshot.guid in anchor_guids for snapshot in target_snapshots):
+            raise RuntimeError(
+                f"refusing retention for {target}: only renamed snapshots match {source}; "
+                "create a source bookmark for a matching GUID before running Syncoid"
+            )
         raise RuntimeError(
             f"refusing retention for {target}: no common snapshot with {source}"
         )
@@ -164,7 +171,7 @@ def prune(
     current_epoch = now_epoch if now_epoch is not None else int(time.time())
     cutoff_epoch = current_epoch - (keep_days * 86400)
     selected = select_prunable_snapshots(
-        source_names=source_names,
+        source_names=set(source_by_name),
         target_snapshots=target_snapshots,
         cutoff_epoch=cutoff_epoch,
         prefixes=prefixes,

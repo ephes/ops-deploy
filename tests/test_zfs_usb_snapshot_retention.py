@@ -289,6 +289,12 @@ def test_rotation_keeps_renamed_source_snapshot(zfs_inventory: Inventory, dry_ru
         replies["tank/data", "bookmark"] = (0, "", "")
     replies["vault/data", "snapshot"] = (0, target, "")
 
+    if not with_bookmark:
+        with pytest.raises(RuntimeError, match="only renamed snapshots.*create a source bookmark"):
+            rotate(dry_run)
+        assert destroyed == []
+        return
+
     assert rotate(dry_run) == ["autosnap_old"]
     assert destroyed == ([] if dry_run else ["vault/data@autosnap_old"])
 
