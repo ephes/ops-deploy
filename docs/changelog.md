@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The daily observability report uses Nyxmon observation times so late-arriving
+  results cannot hide a current failure or revive an old one.
+
 - Manual and Echoport Minecraft restores now share the per-server backup lock through
   rollback and restart. Re-register the Minecraft Echoport runner when updating.
 

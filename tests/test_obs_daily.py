@@ -624,17 +624,25 @@ def test_nyxmon_section_lists_checks_whose_last_result_is_not_ok(tmp_path: Path)
     db.executescript(
         "create table service (id integer primary key, name text);"
         "create table health_check (id integer primary key, name text, service_id int, disabled bool);"
-        "create table check_result (id integer primary key, status text, health_check_id int);"
+        "create table check_result (id integer primary key, status text, health_check_id int, created_at datetime);"
         "insert into service values (1, 'svc');"
-        "insert into health_check values (1, 'good', 1, 0), (2, 'bad', 1, 0), (3, 'off', 1, 1);"
-        "insert into check_result values (1, 'error', 1), (2, 'ok', 1), (3, 'warning', 2), (4, 'error', 3);"
+        "insert into health_check values (1, 'good', 1, 0), (2, 'bad', 1, 0), (3, 'off', 1, 1),"
+        " (4, 'pending', 1, 0), (5, 'tied', 1, 0);"
+        "insert into check_result values"
+        " (1, 'ok', 1, '2026-12-02'), (2, 'error', 1, '2026-12-01'),"
+        " (3, 'error', 2, '2026-12-02'), (4, 'ok', 2, '2026-12-01'),"
+        " (5, 'error', 3, '2026-12-02'),"
+        " (6, 'ok', 5, '2026-12-02'), (7, 'warning', 5, '2026-12-02');"
     )
     db.commit()
     db.close()
     ctx = context(tmp_path, Loki())
     ctx.config["nyxmon_db"] = str(tmp_path / "db.sqlite3")
 
-    assert pack.section_nyxmon(ctx) == [{"service": "svc", "check": "bad", "status": "warning"}]
+    assert pack.section_nyxmon(ctx) == [
+        {"service": "svc", "check": "bad", "status": "error"},
+        {"service": "svc", "check": "tied", "status": "warning"},
+    ]
 
 
 # -- the status endpoint ---------------------------------------------------------------------------

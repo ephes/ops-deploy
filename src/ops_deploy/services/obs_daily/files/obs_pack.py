@@ -1263,7 +1263,8 @@ def section_nyxmon(ctx: Context) -> list[dict[str, str]]:
     try:
         rows = db.execute(
             "select s.name, h.name, r.status from health_check h join service s on s.id = h.service_id"
-            " join check_result r on r.id = (select max(id) from check_result where health_check_id = h.id)"
+            " join check_result r on r.id = (select id from check_result where health_check_id = h.id"
+            " order by created_at desc, id desc limit 1)"
             " where h.disabled = 0 and r.status != 'ok' order by s.name, h.name"
         ).fetchall()
     finally:
