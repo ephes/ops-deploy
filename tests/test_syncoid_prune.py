@@ -123,3 +123,34 @@ def test_prune(
     assert diagnostic in result.stderr
     assert "fast/data/child@common" not in result.stderr
     assert (tmp_path / "destroyed").read_text().splitlines() == [f"tank/data/{name}" for name in destroyed]
+
+
+def test_prune_ignores_source_snapshots_an_earlier_pair_will_destroy(tmp_path: Path) -> None:
+    """In an overlapping job the first target is the source of the next pair."""
+    zfs = r"""#!/usr/bin/env bash
+case "$*" in
+  'list -H -o name '*) echo "${!#}" ;;
+  'list -r -H -t filesystem,volume -o name tank/data/replica') printf '%s\n' tank/data/replica{,/replica} ;;
+  *' tank/data') printf '%s\n' tank/data@base$'\t1' ;;
+  *' tank/data/replica') printf '%s\n' tank/data/replica@base$'\t1' tank/data/replica@extra$'\t5' ;;
+  *' tank/data/replica/replica') printf '%s\n' "${!#}@extra"$'\t5' "${!#}@newer"$'\t6' ;;
+  'destroy '*) echo "$2" >> destroyed ;;
+  *) exit 88 ;;
+esac
+"""
+    for name, script in (("zfs", zfs), ("logger", '#!/bin/sh\necho "$*" >&2\n')):
+        command = tmp_path / name
+        command.write_text(script)
+        command.chmod(0o755)
+    helper = tmp_path / "prune.sh"
+    helper.write_text(ENV.get_template("zfs-syncoid-prune-conflicts.sh.j2").render())
+    result = subprocess.run(
+        ["bash", str(helper), "tank/data", "tank/data/replica", "true", "true"],
+        cwd=tmp_path,
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "destroyed").read_text().splitlines() == ["tank/data/replica@extra"]

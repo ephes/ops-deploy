@@ -82,7 +82,8 @@ _plan_dataset() {
         fail "Invalid snapshot name or GUID in inventory for ${ds}"
       fi
       if [[ "${ds}" == "${src_ds}" ]]; then
-        source_guids["${name}"]=${guid}
+        # A snapshot an earlier pair of an overlapping job will destroy is no anchor.
+        [[ -n "${destroy_reason[${full_name}]:-}" ]] || source_guids["${name}"]=${guid}
       else
         if [[ "${source_guids[${name}]:-}" == "${guid}" ]]; then
           last_common_idx=${#target_names[@]}
