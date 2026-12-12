@@ -443,8 +443,10 @@ allow a small clock adjustment. Later or unusable timestamps fail freshness.
 An invalid launchd loop list or entry trips the launchd freshness warning.
 Recognizable loops still count during their hold, so their critical alert can
 fire alongside that warning. The next launchd report replaces a damaged loop
-list, and drops held sightings more than 60 seconds ahead of receipt. Likewise,
-the next delivered triage replaces a run time stored that far ahead. Other
+list, keeps recognizable loops without their damaged fields, and drops held
+sightings more than 60 seconds ahead of receipt. Likewise, the next delivered
+triage replaces a run time stored that far ahead. A launchd or triage
+file that is no JSON object is never overwritten and needs manual repair. Other
 sections keep their measurements.
 
 `unit_loops` comes from a background thread that queries Loki

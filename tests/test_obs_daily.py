@@ -737,6 +737,7 @@ def test_the_endpoint_reports_ages_and_never_for_missing_files(tmp_path: Path) -
         ("launchd", "loops", {"job": "broken"}),
         ("launchd", "loops", [False]),
         ("launchd", "loops", [{"label": "future", "last_seen": NOW + 61}]),
+        ("launchd", "loops", [{"label": "expired", "last_seen": NOW - 1801, "runs": None}]),
         ("launchd", "errors", False),
         ("pack", "pack_epoch", NOW + 61),
         ("pack", "pack_epoch", 10**400),
@@ -1406,6 +1407,18 @@ def test_new_launchd_report_replaces_damaged_loops(tmp_path: Path, stored: Any) 
     assert ctl.launchd_report(config, json.dumps({"host": "studio", "checked": 2, "loops": []}), NOW) == 0
     section = status_mod.Status(status_config(tmp_path)).document(NOW)["launchd"]
     assert (section["age_seconds"], section["count"]) == (0, 0)
+
+
+def test_new_launchd_report_keeps_a_damaged_loop_by_its_valid_fields(tmp_path: Path) -> None:
+    config = json.loads(ctl_config(tmp_path).read_text())
+    seen = int(NOW) - 60
+    damaged = {"label": "job", "last_seen": seen, "runs": None, "state": "waiting", "last_exit": 1}
+    empty = {"label": "", "last_seen": seen}
+    (tmp_path / "launchd.json").write_text(json.dumps({"loops": [damaged, empty]}))
+    assert ctl.launchd_report(config, json.dumps({"host": "studio", "checked": 2, "loops": []}), NOW) == 0
+    section = status_mod.Status(status_config(tmp_path)).document(NOW)["launchd"]
+    assert section["age_seconds"] == 0
+    assert section["loops"] == [{"label": "job", "last_seen": seen, "state": "waiting"}]
 
 
 def test_a_stored_future_triage_time_does_not_outlast_the_next_result() -> None:

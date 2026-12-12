@@ -512,6 +512,21 @@ def _launchd_locked(
     return 0 if code == 0 else 1
 
 
+def _stored_loop(loop: Any, now: float) -> dict[str, Any] | None:
+    """A stored loop still within its hold, without damaged fields, which would fail ``obs_status.py``'s checks."""
+
+    if not isinstance(loop, dict) or not isinstance(loop.get("label"), str) or not loop["label"]:
+        return None
+    seen = loop.get("last_seen")
+    if type(seen) is not int or not now - LOOP_HOLD < seen <= now + CLOCK_SKEW_SECONDS:
+        return None
+    kept = {"label": loop["label"], "last_seen": seen}
+    if type(loop.get("runs")) is int and 0 <= loop["runs"] < 10**9:
+        kept["runs"] = loop["runs"]
+    kept.update({key: loop[key] for key in ("last_exit", "state") if isinstance(loop.get(key), str)})
+    return kept
+
+
 def _launchd_merge(
     config: dict[str, Any], host: str, checked: int, errors: int, loops: list[dict[str, Any]], now: float
 ) -> None:
@@ -519,16 +534,9 @@ def _launchd_merge(
     path = os.path.join(config["state_dir"], "launchd.json")
     previous = _read_regular(path)
     # Each job's loop stays reported LOOP_HOLD seconds after its last sighting, so Nyxmon's polling sees it.
-    # Damaged entries are dropped: they must not keep this valid report from being stored.
     stored = previous.get("loops")
-    held = {
-        loop["label"]: loop
-        for loop in (stored if isinstance(stored, list) else [])
-        if isinstance(loop, dict)
-        and isinstance(loop.get("label"), str)
-        and type(loop.get("last_seen")) is int
-        and now - LOOP_HOLD < loop["last_seen"] <= now + CLOCK_SKEW_SECONDS
-    }
+    clean = [_stored_loop(loop, now) for loop in (stored if isinstance(stored, list) else [])]
+    held = {loop["label"]: loop for loop in clean if loop}
     for loop in loops:
         held[loop["label"]] = {**loop, "last_seen": int(now)}
     # The merged state stays bounded (newest sightings first) and below what the readers accept.

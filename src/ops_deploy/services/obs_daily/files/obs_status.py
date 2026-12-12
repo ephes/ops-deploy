@@ -350,20 +350,15 @@ def launchd_section(report: dict[str, Any], now: float) -> dict[str, Any]:
             valid = False
             continue
         age = _age(loop.get("last_seen"), now)
-        if age == NEVER:
-            valid = False
-        elif age < LOOP_HOLD:
-            item = {"label": loop["label"], "last_seen": loop["last_seen"]}
-            if "runs" in loop:
-                item["runs"] = _whole(loop["runs"])
-                if item["runs"] is None:
-                    valid = False
-            for key in ("state", "last_exit"):
-                if key in loop:
-                    if isinstance(loop[key], str):
-                        item[key] = loop[key]
-                    else:
-                        valid = False
+        item = {"label": loop["label"], "last_seen": loop.get("last_seen")}
+        if "runs" in loop:
+            item["runs"] = _whole(loop["runs"])
+        for key in ("state", "last_exit"):
+            if key in loop:
+                item[key] = loop[key] if isinstance(loop[key], str) else None
+        # A damaged field fails the section even when the loop no longer counts.
+        valid = valid and age != NEVER and None not in item.values()
+        if age < LOOP_HOLD:
             held.append(item)
     return {
         "host": host if isinstance(host, str) else None,
