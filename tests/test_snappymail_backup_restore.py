@@ -394,6 +394,55 @@ def test_restore_script_keeps_the_live_data_and_restores_the_archive(tmp_path: P
     ]
 
 
+@pytest.mark.parametrize("case", ["corrupt", "wrong-root", "missing-parent", "missing-pool", "unguarded", "ready"])
+def test_restore_check_on_empty_target(tmp_path: Path, case: str) -> None:
+    p = tree(tmp_path)
+    p["root"].mkdir(parents=True)
+    archive = p["root"] / "manual-check.tar.gz"
+    if case == "corrupt":
+        archive.write_bytes(b"invalid")
+    else:
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.add(p["data"], arcname="other" if case == "wrong-root" else "snappymail")
+    p["data"] = p["crypt"] / "new" / "snappymail"
+    if case == "ready":
+        p["data"].parent.mkdir()
+    if case == "missing-pool":
+        shutil.rmtree(p["php"])
+
+    # No live directory, so even the real preservation preflight needs no findmnt.
+    extra = """
+TMPDIR=${LOG%/*}
+require_mount() { echo "guard $*" >>"$LOG"; }
+tar() { echo "extract $stage" >>"$LOG"; command tar "$@"; }
+"""
+    mount = None if case == "unguarded" else str(p["crypt"])
+    done = run_restore(p, tmp_path, extra, dry_run=True, archive=archive.name, required_mount=mount)
+    log = calls(tmp_path)
+    assert log[:-1] == ([f"guard {mount} {p['data']}"] if mount else [])
+    assert log[-1].startswith("extract ")
+    stage = Path(log[-1].removeprefix("extract "))
+    fallback = tmp_path if mount is None else p["crypt"]
+    assert stage.parent == (p["data"].parent if case == "ready" else fallback)
+    assert not stage.exists()
+    assert not p["data"].exists()
+    assert p["data"].parent.exists() == (case == "ready")
+    if case == "ready":
+        assert done.returncode == 0, done.stderr
+        assert "nothing changed" in done.stdout
+        return
+
+    assert done.returncode != 0
+    assert "target preflight incomplete" in done.stderr
+    if case == "corrupt":
+        assert "Could not extract" in done.stderr
+    elif case == "wrong-root":
+        assert "has no snappymail directory" in done.stderr
+    else:
+        assert "archive layout valid" in done.stderr
+        assert ("PHP-FPM pool not found" in done.stderr) == (case == "missing-pool")
+
+
 @needs_gnu
 @needs_findmnt
 def test_restore_script_dry_run_validates_and_changes_nothing(tmp_path: Path) -> None:

@@ -23,8 +23,11 @@ Deliberate differences from the roles:
 - ``dry_run`` (the playbook's check mode) runs the role's checks: the layout
   check, the extraction into staging, the payload and PHP-FPM pool checks and
   the preservation preflight; it then removes the staging directory and stops.
-  Without the data directory's parent it stops before the extraction (it
-  would have to create the parent).
+  Exit 0 requires a complete, successful preflight. If the data parent is
+  missing, check the archive in private staging under the required mount
+  (otherwise the temporary directory), report the archive result separately
+  and check the pool after a valid payload. Exit nonzero without creating
+  the parent or controlling services.
 - An existing data parent keeps its mode (the role's ``file`` task sets
   ``0755``); a missing one is created ``root:root 0755``.
 - A failed stop ends the restore at once and starts the units stopped so far
@@ -55,7 +58,7 @@ Deliberate differences from the roles:
   start attempt, and any failed start fails the backup.
 
 ``required_mount`` keeps the backup root and the restore's staging directory
-(next to the data directory) on the encrypted disk
+on the encrypted disk
 (:mod:`ops_deploy.services._lifecycle.local_backup`).
 """
 

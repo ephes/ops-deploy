@@ -159,8 +159,13 @@ named services in both cases.
    data directory's name at the top, find the PHP-FPM pool (required when
    `restart_services`, so nginx is never stopped without it), run the
    preservation preflight (mounts, free space).
-3. With `dry_run`, stop here (the staging directory goes; without the data
-   parent the dry run stops before unpacking).
+3. With `dry_run`, exit 0 only after all checks pass. If the data parent
+   is missing, the script leaves it absent and reports an incomplete target
+   preflight. It checks the archive in a private directory under
+   `required_mount` (otherwise `$TMPDIR` or `/tmp`), reports the archive
+   result separately and checks the pool after a valid payload. Allow space
+   there for the unpacked data. Even a valid archive yields a nonzero exit
+   in this case. No dry run stops or starts services.
 4. Stop nginx and PHP-FPM (`rsync` is installed with apt before the
    script runs, for a real restore only), keep the live data as
    `<data>.pre-restore-<utc>-<random>` (`preserve.py`; with `clean`, the
@@ -175,7 +180,7 @@ the role. A failed stop ends the restore at once (units it stopped start again;
 the one whose stop failed is left alone). `archive` is never an absolute path, an extracted directory or a
 symlink; an existing data parent keeps its mode.
 `required_mount` (ops-control: `/mnt/cryptdata`) guards the backup root and
-the data directory, next to which the restore stages.
+the data directory, next to which a real restore stages.
 
 Tests: `tests/test_snappymail_backup_restore.py` (planned settings, and both
 scripts end to end with stubbed `systemctl` and the real `preserve.py`).

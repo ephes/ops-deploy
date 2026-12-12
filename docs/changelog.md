@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- SnappyMail restore checks now validate the archive even when the data
+  parent is missing. They report the incomplete target preflight and exit
+  nonzero without creating the parent or touching services.
+
 - Manual SnappyMail backups publish the archive only after packing, permissions
   and any manifest succeed. Concurrent writers and name collisions fail
   without replacing a backup. Retention matches the exact generation names.

@@ -1,5 +1,5 @@
 # snappymail_restore on the host: resolve and validate the archive in a
-# staging directory next to the data directory, then (unless a dry run) stop
+# private staging directory, then (unless a dry run) stop
 # nginx and PHP-FPM, keep the live data as a pre-restore copy, restore the
 # payload and restart the units. The staging directory always goes; a
 # pre-restore copy is never removed. The caller prepends the settings (see
@@ -54,28 +54,42 @@ fi
 preserve --validate-layout "$DATA" --source "$source"
 
 # -- validate in staging ----------------------------------------------------------
+stage_parent=$PARENT
+incomplete=0
 if [ ! -d "$PARENT" ]; then
     if [ "$DRY_RUN" = 1 ]; then
-        echo "Dry run: $PARENT does not exist yet; the restore would create it." >&2
-        exit 0
+        echo "Dry run: target preflight incomplete, missing directory $PARENT" >&2
+        incomplete=1
+        # Keep extracted mail on the guarded volume when one is configured.
+        stage_parent=${REQUIRED_MOUNT:-${TMPDIR:-/tmp}}
+    else
+        ensure_dir root root 0755 "$PARENT"
     fi
-    ensure_dir root root 0755 "$PARENT"
 fi
-stage=$(mktemp -d "$PARENT/.snappymail-restore-XXXXXXXXXX")
+stage=$(mktemp -d "$stage_parent/.snappymail-restore-XXXXXXXXXX")
 case $source in
     *.tar.zst) tar --use-compress-program=unzstd -xf "$source" -C "$stage" ;;
     *) tar -xzf "$source" -C "$stage" ;;
-esac
+esac || {
+    status=$?
+    echo "Could not extract SnappyMail archive $source" >&2
+    exit "$status"
+}
 payload="$stage/$BASENAME"
 if [ ! -d "$payload" ] || [ -L "$payload" ]; then
     echo "The archive has no $BASENAME directory at its top" >&2
     exit 1
+fi
+if [ "$incomplete" = 1 ]; then
+    echo "Dry run: archive layout valid for $source" >&2
 fi
 pool=$(find "$PHP_ETC" -type f -name snappymail.conf 2>/dev/null | LC_ALL=C sort | head -n 1 || true)
 if [ "$RESTART" = 1 ] && [ -z "$pool" ]; then
     echo "SnappyMail PHP-FPM pool not found; refusing to stop nginx." >&2
     exit 1
 fi
+# A fallback extraction cannot verify staging next to the live data.
+if [ "$incomplete" = 1 ]; then exit 1; fi
 if [[ $pool =~ ^$PHP_ETC/([^/]+)/fpm/ ]]; then php="php${BASH_REMATCH[1]}-fpm"; else php=php-fpm; fi
 keep=()
 [ "$CLEAN" = 1 ] || keep=(--keep-live)
