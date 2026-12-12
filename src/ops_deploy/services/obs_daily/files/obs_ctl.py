@@ -86,8 +86,8 @@ LOCK_WAIT = 60
 MAX_PACK = 4 * 1024 * 1024
 READ_TIMEOUT = 20
 # A launchd loop stays reported this long after its last sighting, so Nyxmon's polling sees it.
-CLOCK_SKEW_SECONDS = 60  # as obs_status.py
 LOOP_HOLD = 1800
+CLOCK_SKEW_SECONDS = 60  # as obs_status.py
 MAX_STORED_LOOPS = 500  # each with its own last sighting; the endpoint shows at most 20
 MAX_STATE = 1024 * 1024  # as obs_status.py reads it
 LOCK = "/run/obs-daily-ctl.lock"
