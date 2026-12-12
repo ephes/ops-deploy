@@ -147,19 +147,7 @@ if [ "$DRY_RUN" = 1 ]; then
 fi
 
 # -- restore --------------------------------------------------------------------
-# Keep the descriptor open through verification and EXIT cleanup. The kernel
-# releases the lock on exit, including an interrupted restore.
-# One lock per host: every Homelab restore writes the same kind of targets.
-# Root-only, so no other user can hold it.
-umask_before=$(umask)
-umask 077
-exec 9>>"$RESTORE_LOCK"
-umask "$umask_before"
-chmod 0600 "$RESTORE_LOCK"
-if ! flock -n 9; then
-    echo "Cannot lock $RESTORE_LOCK for the $SERVICE restore; retry when the running restore finishes." >&2
-    exit 1
-fi
+lock_homelab restore
 # Reserve this run's pre-restore copy before any service call; never reuse an
 # earlier copy with the same timestamp.
 if [ "$SAFETY" = 1 ]; then

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Homelab backups share the restore lock. Offline backups leave an inactive
+  or failed service down and attempt to restart a previously active service
+  even after a stop or SQLite copy error.
+
 - The manual Home Assistant backup and restore commands now exclude each other
   during source copies, writing restores, health checks and rollback. Dry runs
   remain independent. Schedule Echoport runs separately because its runner

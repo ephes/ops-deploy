@@ -1,6 +1,14 @@
-# homelab_backup on the host: directories, SQLite copy (hot, or offline with
-# the service stopped and always started again), files, metadata
-# and checksum manifest. The caller supplies settings and packs the snapshot afterward.
+# Hold the lock from the first site check through the last snapshot write.
+lock_homelab backup
+if [ ! -e "$SITE" ]; then
+    echo "homelab_backup: homelab_site_path ($SITE) must exist on the target host" >&2
+    exit 1
+fi
+commit=unknown
+if [ "$GIT_CHECK" = 1 ] && [ -e "$SITE/.git" ]; then
+    commit=$(git -C "$SITE" rev-parse --verify --quiet HEAD 2>/dev/null) || commit=unknown
+fi
+METADATA=${METADATA/@SOURCE_COMMIT@/$commit}
 if [ -n "$REQUIRED_MOUNT" ]; then require_mount "$REQUIRED_MOUNT" "$ROOT"; fi
 if [ "$RECORD" = 1 ]; then require_new_snapshot "$ROOT" "${DIR##*/}"; fi
 ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$ROOT"
@@ -30,7 +38,7 @@ if [ -e "$DB" ]; then
         # The role's retried `sqlite3 .backup`; when every attempt fails, the offline copy.
         hot=0
         for ((attempt = 1; attempt <= SQLITE_ATTEMPTS; attempt++)); do
-            if verified_sqlite_backup "$DB" "$target" 30000; then
+            if verified_sqlite_backup "$DB" "$target" 30000 9>&-; then
                 hot=1
                 break
             fi
@@ -42,15 +50,24 @@ if [ -e "$DB" ]; then
         fi
     fi
     if [ "$mode" = offline ]; then
-        # The role's block/always: homelab is started again whatever the copy did.
-        restart_service() {
-            systemctl start "$SERVICE" || { echo "homelab_backup: failed to restart $SERVICE" >&2; return 1; }
-        }
-        trap restart_service EXIT
-        systemctl stop "$SERVICE"
-        verified_sqlite_backup "$DB" "$target" 30000
-        trap - EXIT
-        restart_service
+        status=0
+        state=$(systemctl is-active "$SERVICE") || status=$?
+        case "$state:$status" in
+            active:0)
+                restart_service() {
+                    systemctl start "$SERVICE" || { echo "homelab_backup: failed to restart $SERVICE" >&2; return 1; }
+                }
+                trap restart_service EXIT
+                systemctl stop "$SERVICE" || { echo "homelab_backup: failed to stop $SERVICE" >&2; exit 1; }
+                ;;
+            inactive:3|failed:3) ;;
+            *) echo "homelab_backup: cannot copy $SERVICE offline in state '$state' (status $status)" >&2; exit 1 ;;
+        esac
+        verified_sqlite_backup "$DB" "$target" 30000 9>&-
+        if [ "$state" = active ]; then
+            trap - EXIT
+            restart_service
+        fi
     fi
 fi
 ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$DIR/database"

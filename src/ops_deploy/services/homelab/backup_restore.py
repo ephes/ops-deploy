@@ -8,8 +8,8 @@ archive's only top-level entry, exactly as the role writes it. Either tool
 restores the other's archives.
 
 The host scripts in ``files/`` copy and restore the snapshot. A separate
-pack step publishes the archive. As in the role, an offline
-SQLite copy starts homelab again whatever the copy did, and the restore's
+pack step publishes the archive. An offline SQLite copy restarts a service it stopped,
+even after a failed copy. The restore's
 per-run staging directory is removed by default. As with the role, a failed restore leaves the
 pre-restore copy of the site (``<site>.pre-restore-<timestamp>``) in place and
 does not roll back by itself.
@@ -55,7 +55,7 @@ from pyinfra.operations import files, python, server
 from ops_deploy.base._common import output
 from ops_deploy.core.config import ServiceName, UnixUser
 from ops_deploy.helpers.traefik import route_guard_command
-from ops_deploy.services._lifecycle import CHECKSUM_MANIFEST, exists, flag, private_local_dir, script
+from ops_deploy.services._lifecycle import CHECKSUM_MANIFEST, flag, private_local_dir, script
 from ops_deploy.services._lifecycle.canonical import (
     ArchiveName,
     CanonicalPath,
@@ -69,6 +69,7 @@ from ops_deploy.services._lifecycle.local_backup import MountGuard, SnapshotRete
 
 FILES = Path(__file__).parent / "files"
 SLUG = "homelab"
+RESTORE_LOCK = "/run/ops-deploy-homelab-restore.lock"
 
 
 class _Site(MountGuard):
@@ -250,15 +251,6 @@ def _stamp(role: str) -> str:
 def deploy_homelab_backup(cfg: HomelabBackupConfig) -> None:
     """Copy homelab's database, directories and config into a backup directory, pack and fetch it."""
 
-    if not exists(cfg.site_path):
-        raise DeployError(f"homelab_backup: homelab_site_path ({cfg.site_path}) must exist on the target host")
-    commit = "unknown"
-    if cfg.git_check_enabled and exists(f"{cfg.site_path}/.git"):
-        # The role's ``rc == 0`` check: an empty repository prints ``HEAD`` and fails.
-        found = output(
-            f"git -C {shlex.quote(cfg.site_path)} rev-parse --verify --quiet HEAD 2>/dev/null || true"
-        ).strip()
-        commit = found or "unknown"
     stamp = _stamp("homelab_backup")
     name = f"{cfg.prefix}-{stamp}"
     backup_dir = f"{cfg.root}/{name}"
@@ -270,6 +262,9 @@ def deploy_homelab_backup(cfg: HomelabBackupConfig) -> None:
                 {
                     "REQUIRED_MOUNT": cfg.required_mount or "",
                     "RECORD": flag(cfg.retention),
+                    "RESTORE_LOCK": RESTORE_LOCK,
+                    "SITE": cfg.site_path,
+                    "GIT_CHECK": flag(cfg.git_check_enabled),
                     "ROOT": cfg.root,
                     "DIR": backup_dir,
                     "OWNER": cfg.owner,
@@ -292,10 +287,12 @@ def deploy_homelab_backup(cfg: HomelabBackupConfig) -> None:
                         f"{flag(cfg.include_systemd)}:{cfg.systemd_unit_path}:configs/homelab.service",
                         f"{flag(cfg.include_traefik)}:{cfg.traefik_config_path}:configs/traefik.yml",
                     ),
-                    "METADATA": backup_metadata(cfg, stamp=stamp, commit=commit, sqlite_mode="@SQLITE_MODE@"),
+                    "METADATA": backup_metadata(
+                        cfg, stamp=stamp, commit="@SOURCE_COMMIT@", sqlite_mode="@SQLITE_MODE@"
+                    ),
                     "MANIFEST": flag(cfg.manifest_enabled),
                 },
-                helpers=(CHECKSUM_MANIFEST,),
+                helpers=(CHECKSUM_MANIFEST, FILES / "lock.sh"),
             )
         ],
         _shell_executable="bash",
@@ -336,7 +333,7 @@ def deploy_homelab_restore(cfg: HomelabRestoreConfig) -> None:
                     "SEARCH_ROOT": cfg.search_root,
                     "STAGING": cfg.staging_dir,
                     "STAGING_MODE": cfg.staging_mode,
-                    "RESTORE_LOCK": "/run/ops-deploy-homelab-restore.lock",
+                    "RESTORE_LOCK": RESTORE_LOCK,
                     "REQUIRED_FIELDS": cfg.required_fields,
                     "VALIDATE": flag(cfg.validate_checksums),
                     "DRY_RUN": flag(cfg.dry_run),
@@ -371,6 +368,7 @@ def deploy_homelab_restore(cfg: HomelabRestoreConfig) -> None:
                     "HEALTH_DELAY": str(cfg.healthcheck_delay),
                     "EXPECTED": cfg.expected_content,
                 },
+                helpers=(FILES / "lock.sh",),
                 call=(FILES / "restore.sh").read_text(),
             )
         ],

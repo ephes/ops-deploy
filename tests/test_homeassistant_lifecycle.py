@@ -427,7 +427,7 @@ def restore_command(p: dict[str, Path], *, stamp: str = LATER, **extra: Any) -> 
 def test_missing_data_aborts_before_creating_snapshot(tmp_path: Path) -> None:
     p = tree(tmp_path)
     shutil.rmtree(p["site"] / "data")
-    cfg = HomeAssistantBackupConfig(host_name="macmini", root=str(p["backups"]), **path_settings(p))
+    cfg = HomeAssistantBackupConfig(host_name="macmini", root=str(p["backups"]), fetch_local=False, **path_settings(p))
     script, _, _ = split(backup(cfg))
     done = run_script(script, "backup.sh", tmp_path)
     assert done.returncode != 0

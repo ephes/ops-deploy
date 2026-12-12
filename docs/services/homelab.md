@@ -263,9 +263,13 @@ restricts older archives in the root to `0600`, and copies the database with
 `sqlite3 .backup` (4 attempts, 2 s apart). `sqlite3` and `runuser` must be
 installed; without them the backup fails before homelab is stopped. The
 `database` directory stays `root:root 0700` until the snapshot is verified.
-When every attempt fails, or with
-`force_stop`, it stops `homelab`, takes a fresh SQLite snapshot and attempts to restart
-`homelab` even if the copy failed. The database owner creates a private snapshot in `/var/tmp` (allow space
+The backup holds the host's Homelab restore lock from its first site check
+through the snapshot. A competing backup or writing restore fails immediately
+on lock contention. Packing and fetching use the completed snapshot.
+When all hot attempts fail, or with `force_stop`, the backup checks the
+service state. It copies offline while an inactive or failed service stays down. For
+an active service it stops the service and attempts to restart it even if
+the stop or SQLite copy fails. An unexpected state or failed stop aborts the copy. The database owner creates a private snapshot in `/var/tmp` (allow space
 for one database copy) before it is copied into the backup tree.
 Both modes include committed WAL data and
 require `PRAGMA integrity_check` on the copy to return exactly `ok`. A failed

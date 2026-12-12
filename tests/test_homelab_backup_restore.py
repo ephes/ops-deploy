@@ -48,14 +48,8 @@ LATER = "20261104T130000"
 SITE = "/home/homelab/site"
 
 
-def backup(cfg: HomelabBackupConfig, *, site: bool = True, git: str | None = None) -> FakeRun:
-    responses: dict[str, Any] = {"date +%Y%m%dT%H%M%S": [STAMP]}
-    if site:
-        responses[f"test -e {cfg.site_path} &&"] = ["yes"]
-    if git is not None:
-        responses[f"test -e {cfg.site_path}/.git &&"] = ["yes"]
-        responses["rev-parse --verify --quiet HEAD"] = [git]
-    return run_deploy_fake(deploy_homelab_backup, cfg, responses=responses)
+def backup(cfg: HomelabBackupConfig) -> FakeRun:
+    return run_deploy_fake(deploy_homelab_backup, cfg, responses={"date +%Y%m%dT%H%M%S": [STAMP]})
 
 
 def restore(cfg: HomelabRestoreConfig) -> FakeRun:
@@ -75,7 +69,7 @@ def test_archive_publication(tmp_path: Path) -> None:
 def test_backup_plans_the_role_steps(tmp_path: Path) -> None:
     cfg = HomelabBackupConfig(host_name="macmini", local_dir=tmp_path / "local", ops_library_version="2.60.0")
 
-    result = backup(cfg, git="abc123")
+    result = backup(cfg)
 
     assert result.succeeded, result.error
     script = result.executed_commands[0]
@@ -88,16 +82,19 @@ def test_backup_plans_the_role_steps(tmp_path: Path) -> None:
         f"(1:{SITE}/.env:env/.env 1:/etc/systemd/system/homelab.service:configs/homelab.service "
         "1:/etc/traefik/dynamic/homelab.yml:configs/traefik.yml)"
     )
-    assert 'source_commit: "abc123"' in script
+    assert values["GIT_CHECK"] == "1"
     assert "homelab backup | Fetch the backup archive" in result.changed_ops
     assert (tmp_path / "local").stat().st_mode & 0o777 == 0o700
 
 
-def test_backup_refuses_a_host_without_the_site() -> None:
-    result = backup(HomelabBackupConfig(host_name="macmini"), site=False)
-
-    assert "must exist on the target host" in str(result.error)
-    assert result.executed_commands == []
+def test_backup_refuses_a_host_without_the_site(tmp_path: Path) -> None:
+    cfg = HomelabBackupConfig(
+        host_name="macmini", site_path=str(tmp_path / "absent"), root=str(tmp_path / "backup"), fetch_local=False
+    )
+    done = run_backup(backup(cfg).executed_commands[0], tmp_path)
+    assert done.returncode != 0
+    assert "must exist on the target host" in done.stderr
+    assert not Path(cfg.root).exists()
 
 
 def test_backup_retention_records_and_prunes() -> None:
@@ -224,10 +221,10 @@ def take_backup(p: dict[str, Path], tmp_path: Path, *, stubs: str = "", stamp: s
     result = run_deploy_fake(
         deploy_homelab_backup,
         cfg,
-        responses={"date +%Y%m%dT%H%M%S": [stamp], f"test -e {cfg.site_path} &&": ["yes"]},
+        responses={"date +%Y%m%dT%H%M%S": [stamp]},
     )
     assert result.succeeded, result.error
-    done = run_script(result.executed_commands[0], FILES / "backup.sh", tmp_path, stubs=SQLITE_READER + stubs)
+    done = run_backup(result.executed_commands[0], tmp_path, stubs=stubs)
     assert done.returncode == 0, done.stderr
     if cfg.create_archive:
         subprocess.run(
@@ -253,6 +250,11 @@ def minimal_archive(p: dict[str, Path]) -> Path:
     payload.mkdir(parents=True)
     (payload / "metadata.yml").write_text('slug: "homelab"\ntimestamp: now\nhost: m\nops_library_version: "2.60.0"\n')
     return repack(payload)
+
+
+def run_backup(command: str, tmp_path: Path, *, stubs: str = "") -> subprocess.CompletedProcess[str]:
+    command = command.replace("RESTORE_LOCK=/run/", f"RESTORE_LOCK={shlex.quote(str(tmp_path))}/")
+    return run_script(command, FILES / "backup.sh", tmp_path, stubs=lock_stub() + SQLITE_READER + stubs)
 
 
 def run_restore(command: str, tmp_path: Path, *, stubs: str = "", **env: str) -> subprocess.CompletedProcess[str]:
@@ -363,6 +365,14 @@ systemctl() {
             assert second.returncode != 0
             assert "Cannot lock" in second.stderr
             assert calls(tmp_path) == ["systemctl stop homelab"]
+            cfg = HomelabBackupConfig(
+                host_name="m", site_path=str(tmp_path / "absent"), root=str(tmp_path / "backup"), fetch_local=False
+            )
+            blocked = run_backup(backup(cfg).executed_commands[0], tmp_path)
+            assert blocked.returncode != 0
+            assert "Cannot lock" in blocked.stderr
+            assert not Path(cfg.root).exists()
+            assert calls(tmp_path) == ["systemctl stop homelab"]
             assert marker.is_file()
         finally:
             (tmp_path / "calls.log.release").touch()
@@ -466,6 +476,46 @@ def test_backup_script_writes_the_role_layout(tmp_path: Path) -> None:
     assert calls(tmp_path) == []
 
 
+@needs_sqlite
+@needs_rsync
+@pytest.mark.parametrize("state", ["inactive", "failed"])
+def test_offline_backup_keeps_stopped_service_down(tmp_path: Path, state: str) -> None:
+    p = tree(tmp_path)
+    stub = f'systemctl() {{ echo "systemctl $*" >>"$LOG"; echo {state}; return 3; }}\n'
+    (p["site"] / ".git").mkdir()
+    directory = take_backup(
+        p, tmp_path, force_stop=True, manifest_enabled=False, stubs=stub + "git() { echo abc123; }\n"
+    )
+    metadata = yaml.safe_load((directory / "metadata.yml").read_text())
+    assert metadata["source_commit"] == "abc123"
+    assert metadata["sqlite_mode"] == "offline"
+    assert calls(tmp_path) == ["systemctl is-active homelab"]
+
+
+@needs_sqlite
+@pytest.mark.parametrize(("state", "status", "stop_requested"), [("unknown", 4, False), ("active", 0, True)])
+def test_offline_backup_aborts_on_state_or_stop_error(
+    tmp_path: Path, state: str, status: int, stop_requested: bool
+) -> None:
+    p = tree(tmp_path)
+    cfg = HomelabBackupConfig(
+        host_name="m", root=str(p["backups"]), fetch_local=False, force_stop=True, **site_settings(p)
+    )
+    stub = f"""systemctl() {{
+        echo "systemctl $*" >>"$LOG"
+        if [ "$1" = is-active ]; then echo {state}; return {status}; fi
+        [ "$1" = start ]
+    }}
+"""
+    done = run_backup(backup(cfg).executed_commands[0], tmp_path, stubs=stub)
+    assert done.returncode != 0
+    assert ("failed to stop" if stop_requested else "state 'unknown'") in done.stderr
+    assert calls(tmp_path) == ["systemctl is-active homelab"] + (
+        ["systemctl stop homelab", "systemctl start homelab"] if stop_requested else []
+    )
+    assert not list(p["backups"].glob("*/database/*"))
+
+
 @needs_gnu
 def test_backup_script_offline_copy_starts_homelab_again(tmp_path: Path) -> None:
     p = tree(tmp_path)
@@ -473,7 +523,7 @@ def test_backup_script_offline_copy_starts_homelab_again(tmp_path: Path) -> None
     directory = take_backup(p, tmp_path, force_stop=True)
 
     assert yaml.safe_load((directory / "metadata.yml").read_text())["sqlite_mode"] == "offline"
-    assert calls(tmp_path) == ["systemctl stop homelab", "systemctl start homelab"]
+    assert calls(tmp_path) == ["systemctl is-active homelab", "systemctl stop homelab", "systemctl start homelab"]
 
 
 @needs_gnu
@@ -637,7 +687,11 @@ sleep() { :; }
     assert_archived_commit(directory, tmp_path)
     assert yaml.safe_load((directory / "metadata.yml").read_text())["sqlite_mode"] == "offline"
     log = calls(tmp_path)
-    assert log == ["sqlite3 backup"] * 4 + ["systemctl stop homelab", "systemctl start homelab"]
+    assert log == ["sqlite3 backup"] * 4 + [
+        "systemctl is-active homelab",
+        "systemctl stop homelab",
+        "systemctl start homelab",
+    ]
     copy = sqlite3.connect(directory / "database" / "db.sqlite3")
     assert copy.execute("SELECT v FROM t").fetchall() == [("original",)]
     copy.close()
@@ -729,12 +783,15 @@ def test_failed_offline_backup_attempts_restart_and_stops_before_archiving(tmp_p
     stub = (
         'sqlite3() { if [[ "$*" == *integrity_check* ]]; then echo corrupt; else command sqlite3 "$@"; fi; }'
         if failure == "integrity"
-        else 'systemctl() { echo "systemctl $*" >>"$LOG"; [ "$1" != start ]; }'
+        else """systemctl() {
+            echo "systemctl $*" >>"$LOG"
+            if [ "$1" = is-active ]; then echo active; else [ "$1" != start ]; fi
+        }"""
     )
-    done = run_script(result.executed_commands[0], FILES / "backup.sh", tmp_path, stubs=SQLITE_READER + stub + "\n")
+    done = run_backup(result.executed_commands[0], tmp_path, stubs=stub + "\n")
 
     assert done.returncode != 0
-    assert calls(tmp_path) == ["systemctl stop homelab", "systemctl start homelab"]
+    assert calls(tmp_path) == ["systemctl is-active homelab", "systemctl stop homelab", "systemctl start homelab"]
     assert not list(p["backups"].glob("*.tar.gz"))
     if failure == "integrity":
         assert "integrity check: corrupt" in done.stderr
