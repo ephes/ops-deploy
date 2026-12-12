@@ -489,6 +489,18 @@ def test_inaccessible_media_fails_its_critical_rule(tmp_path: Path, extra: str, 
     assert failed_rules(cfg, report) == [("$.mounts.mnt_cryptdata_media.ok", "critical")]
 
 
+@pytest.mark.parametrize(("parent", "ok"), [("31", True), ("73", False)], ids=["PID 1's root", "covering tree"])
+def test_a_mount_over_the_root_does_not_move_the_lookup(tmp_path: Path, parent: str, ok: bool) -> None:
+    covering = "72 29 0:81 / / rw - tmpfs tmpfs rw\n73 72 0:82 / /mnt/cryptdata rw - tmpfs tmpfs rw"
+    nfs = MOUNTED.replace("512 31 ", f"512 {parent} ")
+    mountinfo = f"{BASE_MOUNTS}\n{covering}\n{nfs}"
+    report = run_exporter(tmp_path, client_cfg(), units=ACTIVE, certificates=VALID, mountinfo=mountinfo)
+
+    mount = report["mounts"]["mnt_cryptdata_media"]
+    assert mount["present"] is mount["ok"] is ok
+    assert mount["problems"] == ([] if ok else ["mount hidden by an overmounted ancestor"])
+
+
 def test_an_autofs_trigger_without_the_nfs_mount_is_not_enough(tmp_path: Path) -> None:
     autofs = "500 31 0:70 / /mnt/cryptdata/media rw,relatime shared:299 - autofs systemd-1 rw,fd=50"
     cfg = client_cfg()

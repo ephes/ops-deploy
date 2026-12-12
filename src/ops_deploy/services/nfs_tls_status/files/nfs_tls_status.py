@@ -147,6 +147,8 @@ def visible_mount(where: str, mounts: list[dict[str, Any]]) -> tuple[dict[str, A
                 parent = by_id[parent]["parent"]
             attached.update(chain)
         ancestors = attached
+        if prefix == "/":  # lookups start at PID 1's root itself, beneath anything mounted over it later
+            continue
         while children := [row for row in rows if row["parent"] == current["id"] and row is not current]:
             if len(children) != 1:
                 return None, f"ambiguous mount hierarchy at {prefix}"
