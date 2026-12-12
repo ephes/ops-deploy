@@ -403,6 +403,10 @@ def test_restore_check_on_empty_target(tmp_path: Path, case: str) -> None:
         archive.write_bytes(b"invalid")
     else:
         with tarfile.open(archive, "w:gz") as tar:
+            # A "." entry must not open the private staging directory.
+            top = tarfile.TarInfo(".")
+            top.type, top.mode = tarfile.DIRTYPE, 0o755
+            tar.addfile(top)
             tar.add(p["data"], arcname="other" if case == "wrong-root" else "snappymail")
     p["data"] = p["crypt"] / "new" / "snappymail"
     if case == "ready":
@@ -414,7 +418,13 @@ def test_restore_check_on_empty_target(tmp_path: Path, case: str) -> None:
     extra = """
 TMPDIR=${LOG%/*}
 require_mount() { echo "guard $*" >>"$LOG"; }
-tar() { echo "extract $stage" >>"$LOG"; command tar "$@"; }
+tar() {
+    echo "extract $stage" >>"$LOG"
+    local status=0
+    command tar "$@" || status=$?
+    ls -ld "$stage" >"${LOG%/*}/stage-mode"
+    return "$status"
+}
 """
     mount = None if case == "unguarded" else str(p["crypt"])
     done = run_restore(p, tmp_path, extra, dry_run=True, archive=archive.name, required_mount=mount)
@@ -424,6 +434,7 @@ tar() { echo "extract $stage" >>"$LOG"; command tar "$@"; }
     stage = Path(log[-1].removeprefix("extract "))
     fallback = tmp_path if mount is None else p["crypt"]
     assert stage.parent == (p["data"].parent if case == "ready" else fallback)
+    assert (tmp_path / "stage-mode").read_text().startswith("drwx------")
     assert not stage.exists()
     assert not p["data"].exists()
     assert p["data"].parent.exists() == (case == "ready")

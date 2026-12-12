@@ -67,15 +67,17 @@ if [ ! -d "$PARENT" ]; then
     fi
 fi
 stage=$(mktemp -d "$stage_parent/.snappymail-restore-XXXXXXXXXX")
+# Extract one level down: an archive's "." entry could widen the mode of its target.
+mkdir -- "$stage/archive"
 case $source in
-    *.tar.zst) tar --use-compress-program=unzstd -xf "$source" -C "$stage" ;;
-    *) tar -xzf "$source" -C "$stage" ;;
+    *.tar.zst) tar --use-compress-program=unzstd -xf "$source" -C "$stage/archive" ;;
+    *) tar -xzf "$source" -C "$stage/archive" ;;
 esac || {
     status=$?
     echo "Could not extract SnappyMail archive $source" >&2
     exit "$status"
 }
-payload="$stage/$BASENAME"
+payload="$stage/archive/$BASENAME"
 if [ ! -d "$payload" ] || [ -L "$payload" ]; then
     echo "The archive has no $BASENAME directory at its top" >&2
     exit 1
