@@ -242,8 +242,10 @@ verified_sqlite_backup() {
             src=${src//\?/%3f}
             src=${src//#/%23}
             cd "$work"
+            # Without one read transaction around the copy, a commit by another
+            # connection restarts .backup from page one, without limit.
             sqlite3 -init /dev/null "file:$src?mode=rw" ".timeout $2" ".dbconfig no_ckpt_on_close on" \
-                "PRAGMA query_only=ON;" ".backup snapshot" >&2
+                "PRAGMA query_only=ON;" "BEGIN;" "SELECT 1 FROM sqlite_master WHERE 0;" ".backup snapshot" >&2
             cat snapshot
         ' bash "$source" "$timeout" >"$target") &&
         [ -s "$target" ] && check=$(sqlite3 "$target" 'PRAGMA integrity_check;') && [ "$check" = ok ]; then

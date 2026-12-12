@@ -39,6 +39,14 @@ time.sleep(float(sys.argv[2]))
 conn.execute("COMMIT")
 """
 
+KEEP_COMMITTING = """
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1], isolation_level=None, timeout=30)
+print("ready", flush=True)
+while True:
+    conn.execute("UPDATE t SET v = 'again' WHERE id = 1")
+"""
+
 
 def make_db(path: Path) -> Path:
     conn = sqlite3.connect(path)
@@ -262,6 +270,26 @@ def test_work_app_offline_locked_writer_fails_within_timeout(tmp_path: Path, mon
     assert systemctl_calls(tmp_path) == ["stop work-app.service", "start work-app.service"]
     assert not (tmp_path / "copy.sqlite3").exists()
     assert mode(tmp_path) is None
+
+
+def test_work_app_offline_snapshot_ends_while_another_connection_keeps_committing(tmp_path: Path) -> None:
+    db = make_db(tmp_path / "db.sqlite3")
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.executemany("INSERT INTO t(v) VALUES (?)", [("x" * 3000,) for _ in range(20_000)])
+        conn.commit()
+    writer = subprocess.Popen([sys.executable, "-c", KEEP_COMMITTING, str(db)], stdout=subprocess.PIPE, text=True)
+    try:
+        assert writer.stdout is not None
+        writer.stdout.readline()
+        result = work_app(tmp_path, stubs(tmp_path), force_stop=True)
+        assert writer.poll() is None
+    finally:
+        writer.kill()
+        writer.wait()
+
+    assert result.returncode == 0, result.stderr
+    assert integrity(tmp_path / "copy.sqlite3").strip() == "ok"
 
 
 @pytest.mark.parametrize("failure", ["copy", "restart"])
