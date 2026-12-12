@@ -50,6 +50,10 @@ if [ -d "$SITE" ]; then
 fi
 
 ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$ROOT"
+# A host crash bypasses the EXIT trap. Another capture can still be active,
+# so report earlier reservations without touching them.
+find "$ROOT" -mindepth 1 -maxdepth 1 -type d -name '.*-????????T??????.work' \
+    -exec printf 'Mastodon backup work directory (active or interrupted): %s\n' {} \; >&2
 name=${DIR##*/}
 # mkdir claims this prefix and timestamp for both output modes. Only its
 # creator arms cleanup. Hidden work is outside latest, fetch and retention.

@@ -190,6 +190,12 @@ timestamp. Packing happens inside that work directory. Only a completed
 archive is linked into the backup root for restore, fetch and retention.
 Directory-only backups likewise publish their payload after capture.
 
+A host crash or forced kill can leave `.<prefix>-<timestamp>.work` under the
+backup root, holding a dump, media, configuration and a partial archive.
+Subsequent backups report these paths; retention skips them. Confirm the
+backup process for that generation has ended and inspect the contents before
+removing that exact work directory to reclaim the space.
+
 With `stop_services` it records the state of each configured unit before
 stopping the active ones. Dump and media copy require every unit to report
 `inactive` or `failed` (an absent optional unit reports `inactive`). A failed stop,

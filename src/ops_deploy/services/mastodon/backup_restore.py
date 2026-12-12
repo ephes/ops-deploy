@@ -288,6 +288,12 @@ def report(op: OperationMeta) -> None:
         logger.info(f"{host.print_prefix}{line}")
 
 
+def _report_work_dirs(op: OperationMeta) -> None:
+    for line in op.stderr_lines:
+        if line.startswith("Mastodon backup work directory (active or interrupted): "):
+            logger.warning(f"{host.print_prefix}{line}")
+
+
 def _restrict_local(path: str) -> None:
     # ``fetch`` writes the copy with the controller's umask; the archive holds the env file and the dump.
     if os.path.exists(path):
@@ -311,7 +317,7 @@ def deploy_mastodon_backup(cfg: MastodonBackupConfig, secrets: SecretValues | No
     stamp = _stamp()
     name = f"{cfg.prefix}-{stamp}"
     backup_dir = f"{cfg.root}/{name}"
-    _run(
+    capture = _run(
         f"Back up Mastodon into {backup_dir}",
         FILES / "backup.sh",
         {
@@ -353,6 +359,7 @@ def deploy_mastodon_backup(cfg: MastodonBackupConfig, secrets: SecretValues | No
         },
         password,
     )
+    mark_read_only(python.call(name="Report unfinished Mastodon backups", function=_report_work_dirs, op=capture))
     if cfg.create_archive and cfg.fetch_local:
         local_dir = str(cfg.local_dir or Path.home() / "backups" / SLUG)
         local = f"{local_dir}/{name}.tar.gz"

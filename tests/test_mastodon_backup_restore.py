@@ -126,6 +126,7 @@ def test_backup_plans_one_script_with_the_password_on_stdin(tmp_path: Path) -> N
     assert values["EXCLUDES"] == "('/cache/***')"
     assert result.changed_ops == [
         f"Mastodon backup | Back up Mastodon into /opt/backups/mastodon/manual-{STAMP}",
+        "Mastodon backup | Report unfinished Mastodon backups",
         f"Mastodon backup | Ensure {tmp_path / 'local'} (0700)",
         "Mastodon backup | Fetch the backup archive",
         "Mastodon backup | Restrict the local archive copy (0600)",
@@ -636,7 +637,7 @@ def test_backup_claim_precedes_service_stop(tmp_path: Path, existing: str) -> No
 
     cfg = MastodonBackupConfig(root=str(root), fetch_local=False, **site(p))
     script, stdin = body(backup(cfg))
-    done = run_script(script, FILES / "backup.sh", tmp_path, stubs=STUBS, stdin=stdin, **env(p, tmp_path))
+    done = run_script(script, FILES / "backup.sh", tmp_path, stubs=BACKUP_STUBS, stdin=stdin, **env(p, tmp_path))
     assert done.returncode != 0
     assert events(tmp_path) == []
     assert list(root.iterdir()) == [path]
@@ -663,7 +664,9 @@ tar() {
     return 17
 }
 """
-    done = run_script(script, FILES / "backup.sh", tmp_path, stubs=STUBS + short_write, stdin=stdin, **env(p, tmp_path))
+    done = run_script(
+        script, FILES / "backup.sh", tmp_path, stubs=BACKUP_STUBS + short_write, stdin=stdin, **env(p, tmp_path)
+    )
     assert done.returncode == 17
     assert set((tmp_path / "calls.log.visible").read_text().splitlines()) == {str(old), str(archive)}
     prune = prune_command(p["backups"], retain=1, retain_all_prefixes=True)
@@ -674,7 +677,7 @@ tar() {
     assert selected.returncode == 0, selected.stderr
     assert f"Restore archive: {archive}" in selected.stdout
 
-    done = run_script(script, FILES / "backup.sh", tmp_path, stubs=STUBS, stdin=stdin, **env(p, tmp_path))
+    done = run_script(script, FILES / "backup.sh", tmp_path, stubs=BACKUP_STUBS, stdin=stdin, **env(p, tmp_path))
     assert done.returncode == 0, done.stderr
 
     def fetch(self: FakeConnector, remote_filename: str, filename_or_io: str, **kwargs: Any) -> bool:
@@ -702,12 +705,27 @@ tar() {
 }
 """
     done = run_script(
-        script, FILES / "backup.sh", tmp_path, stubs=STUBS + competing_archive, stdin=stdin, **env(p, tmp_path)
+        script, FILES / "backup.sh", tmp_path, stubs=BACKUP_STUBS + competing_archive, stdin=stdin, **env(p, tmp_path)
     )
     assert done.returncode != 0
     archive = p["backups"] / f"manual-{STAMP}.tar.gz"
     assert list(p["backups"].iterdir()) == [archive]
     assert archive.read_bytes() == b"other generation"
+
+
+@needs_tools
+def test_backup_reports_leftover_work_without_disturbing_it(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    leftover = p["backups"] / f".manual-{STAMP}.work"
+    leftover.mkdir(parents=True)
+    (leftover / "payload").write_text("interrupted or still active")
+    cfg = MastodonBackupConfig(root=str(p["backups"]), fetch_local=False, **site(p))
+    script, stdin = body(backup(cfg, stamp=LATER))
+    done = run_script(script, FILES / "backup.sh", tmp_path, stubs=BACKUP_STUBS, stdin=stdin, **env(p, tmp_path))
+    assert done.returncode == 0, done.stderr
+    assert str(leftover) in done.stderr
+    assert (leftover / "payload").read_text() == "interrupted or still active"
+    assert (p["backups"] / f"manual-{LATER}.tar.gz").is_file()
 
 
 @needs_tools
