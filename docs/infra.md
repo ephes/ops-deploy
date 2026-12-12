@@ -709,7 +709,9 @@ Recursive USB bookmark jobs skip empty target-only containers and honor
 Syncoid’s `--skip-parent`. For each remaining dataset pair, an empty target is
 expected when the source has neither snapshots nor bookmarks. If the source
 has either, the helper stops before updating the rotation record or pruning
-any bookmarks. Check for an interrupted receive first. If the drive needs
+any bookmarks. The helper does not evaluate Syncoid exclusions: an excluded
+dataset that exists empty on the drive stops the run in the same way.
+Check for an interrupted receive first. If the drive needs
 reseeding, ensure the source has a snapshot and inspect the target and its
 children. Preserve the old tree on the same pool outside all recursive job
 targets so its snapshots stay outside the anchor scan. With the destination
