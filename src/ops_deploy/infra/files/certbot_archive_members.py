@@ -7,9 +7,11 @@ hardlink; a top-level entry itself must be a directory. Symlink and hardlink
 targets, resolved through all symlinks in the archive, must stay inside the
 member's own top-level directory, no hardlink may point (directly or through
 other hardlinks) at a symlink, and no member may be stored below a symlink
-member. Compressed streams must pass their integrity checks through EOF.
-Under live/<lineage>/, cert.pem, chain.pem, fullchain.pem and privkey.pem
-must each resolve to a regular archive member when present.
+member. The tar must end with its end marker and nothing but padding, and
+compressed streams must pass their integrity checks through EOF.
+live/ and each live/<lineage> that is a symlink must resolve to a member; in
+every lineage, cert.pem, chain.pem, fullchain.pem and privkey.pem must each
+resolve to a regular archive member when present.
 Prints ``ARCHIVE_TOPS <json list>`` with the top-level directories present.
 """
 import argparse
@@ -19,6 +21,8 @@ import posixpath
 import sys
 import tarfile
 import zlib
+
+CERTIFICATES = ("cert.pem", "chain.pem", "fullchain.pem", "privkey.pem")
 
 
 def clean(name):
@@ -110,10 +114,16 @@ def validate(path, allowed):
             names.add(name)
             if top not in tops:
                 tops.append(top)
-        # Tar iteration stops at its end marker, before the compression footer.
+        # tarfile also ends quietly at a damaged or missing header, and bz2/xz
+        # at a damaged further stream. Only the end marker proves that no member
+        # is lost. Reading on to EOF checks the compression footer.
         try:
-            while archive.fileobj.read(1024 * 1024):
-                pass
+            archive.fileobj.seek(archive.offset)
+            if archive.fileobj.read(1024) != bytes(1024):
+                raise ValueError("archive does not end with a tar end marker")
+            while block := archive.fileobj.read(1024 * 1024):
+                if any(block):
+                    raise ValueError("data after the tar end marker")
         except (EOFError, OSError, lzma.LZMAError, zlib.error) as error:
             raise ValueError("incomplete or corrupt archive stream") from error
     for name in names:
@@ -142,12 +152,23 @@ def validate(path, allowed):
         if target in links:
             raise ValueError(f"hardlink to a symlink: {name!r}")
     directories.difference_update(regular, hardlink_targets, links)
-    for name in names:
-        parts = name.split("/")
-        if (len(parts) == 4 and parts[1] == "live"
-                and parts[3] in {"cert.pem", "chain.pem", "fullchain.pem", "privkey.pem"}):
-            if resolve(name, links, directories=directories) not in regular:
-                raise ValueError(f"certificate reference does not resolve to a regular file: {name!r}")
+    present = directories | regular
+
+    def certificate_path(name):
+        target = resolve(name, links, directories=directories)
+        if name in links and target not in present:
+            raise ValueError(f"certificate directory link has no target in the archive: {name!r}")
+        return target
+
+    for top in tops:
+        live = certificate_path(f"{top}/live")
+        # An archive may hold a certificate without its directory's own entry.
+        for lineage in sorted(name for name in names | directories if posixpath.dirname(name) == live):
+            directory = certificate_path(lineage)
+            for certificate in CERTIFICATES:
+                name = f"{directory}/{certificate}"
+                if name in names and resolve(name, links, directories=directories) not in regular:
+                    raise ValueError(f"certificate reference does not resolve to a regular file: {name!r}")
     if not tops:
         raise ValueError("archive has no members")
     return tops

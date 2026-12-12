@@ -32,13 +32,16 @@ or root-relative archive is also accepted. `directory` defaults
 `/etc/letsencrypt`. The archive validator checks relative
 members, the exact directory basename, duplicate paths, internal link graphs,
 unsupported entries, members stored under symlinks and hardlinks to symlinks
-before extraction. Restore validation reads gzip, bzip2 and xz tar streams through their
-compression footers. Plain tar has no compression footer and a truncation
-at a member boundary can go undetected. Allow time to read and decompress the whole archive on
-each check, including the validation preceding extraction. Under
-`live/<lineage>/`, each present `cert.pem`, `chain.pem`, `fullchain.pem` and
-`privkey.pem` must resolve within the archive to a regular file. Installations
-without lineages and optional dangling links elsewhere remain supported.
+before extraction. The tar must end with its end marker, followed only by
+padding, so a cut or damaged archive fails instead of losing its later
+members. gzip, bzip2 and xz streams are read through their footers. Allow time
+to decompress the whole archive on each check, including the validation
+preceding extraction.
+
+In every `live/<lineage>`, each present `cert.pem`, `chain.pem`, `fullchain.pem`
+and `privkey.pem` must resolve within the archive to a regular file. A `live`
+or lineage that is itself a symlink is followed and must exist in the archive.
+Installations without lineages and dangling links elsewhere remain supported.
 
 Quiesce writers before normal restoration, as required by the original
 preservation include. Extraction stages beside the live directory. The original

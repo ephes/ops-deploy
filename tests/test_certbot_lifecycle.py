@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import bz2
+import gzip
 import importlib.util
 import io
 import json
+import lzma
 import os
+import shutil
 import stat
 import sys
 import tarfile
@@ -488,4 +492,59 @@ def test_live_certificate_hardlink_requires_prior_file(tmp_path: Path, target_fi
         assert host.restore_validate(restore)["tops"] == [source.name]
     else:
         with pytest.raises(ValueError, match="regular file"):
+            host.restore_validate(restore)
+
+
+def tar_bytes(source: Path) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        archive.add(source, arcname=source.name)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("defect", ["header", "bz2", "xz", "cut", "appended"])
+def test_restore_rejects_archive_that_silently_loses_members(tmp_path: Path, defect: str) -> None:
+    host, backup, restore, source = payloads(tmp_path)
+    root = Path(backup["root"])
+    root.mkdir()
+    data = tar_bytes(source)
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        second = archive.getmembers()[1].offset
+    if defect == "header":
+        damaged = bytearray(data)
+        damaged[second] ^= 1
+        content = gzip.compress(bytes(damaged))
+    elif defect == "cut":
+        content = gzip.compress(data[:second])
+    elif defect == "appended":
+        content = gzip.compress(data + data)
+    else:
+        compress = bz2.compress if defect == "bz2" else lzma.compress
+        tail = bytearray(compress(data[second:]))
+        tail[10] ^= 1  # Checksum in the bz2 block / xz stream header.
+        content = compress(data[:second]) + bytes(tail)
+    (root / "cert.tar.gz").write_bytes(content)
+    with pytest.raises(ValueError, match=r"end marker|archive stream"):
+        host.restore_validate(restore)
+
+
+@pytest.mark.parametrize("linked", ["live", "live/example"])
+@pytest.mark.parametrize("state", ["valid", "dangling", "absent"])
+def test_restore_follows_linked_certificate_directories(tmp_path: Path, linked: str, state: str) -> None:
+    host, backup, restore, source = payloads(tmp_path)
+    moved = source / linked
+    other = moved.with_name("other") if linked == "live" else source / "other"
+    moved.rename(other)
+    moved.symlink_to("other" if linked == "live" else "../other")
+    certificate = other / ("example/cert.pem" if linked == "live" else "cert.pem")
+    certificate.unlink()
+    depth = "../../" if linked == "live" else "../"
+    certificate.symlink_to(depth + "archive/example/" + ("cert1.pem" if state == "valid" else "absent.pem"))
+    if state == "absent":
+        shutil.rmtree(other)
+    host.backup_apply(backup)
+    if state == "valid":
+        assert host.restore_validate(restore)["tops"] == [source.name]
+    else:
+        with pytest.raises(ValueError, match="certificate"):
             host.restore_validate(restore)

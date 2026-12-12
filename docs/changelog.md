@@ -12,8 +12,9 @@
   source, dependencies, configuration or Python change. Enabling it counted as a
   start before, and the old process kept running.
 
-- Certbot restore checks compressed tar streams to the end and verifies that
-  live certificate references resolve to archived files before staging.
+- Certbot restore refuses a cut or damaged archive (missing tar end marker,
+  broken compression footer) and live certificate references that do not resolve
+  to archived files, before staging.
 
 - Samba Time Machine now checks that the configured `required_dataset` backs
   the share path before planning changes. An unmounted dataset with a leftover
