@@ -16,7 +16,7 @@ from ops_deploy.core.git_source import SourceTree
 from ops_deploy.helpers import BasicAuth
 from ops_deploy.services.metube import MetubeConfig, deploy_metube
 from ops_deploy.services.metube.deploy import PACKAGE, render, render_env, render_unit, template_vars
-from ops_deploy.testing import run_deploy_fake
+from ops_deploy.testing import FakeRun, run_deploy_fake
 from tests import fakehost
 from tests.goldens import assert_golden
 
@@ -232,38 +232,82 @@ def test_pipeline_failure_stops_live_configuration_and_rollout(tmp_path: Path) -
     assert not any(path == "/etc/traefik/dynamic/metube.yml" for path, _data in run.uploads)
 
 
-@pytest.mark.parametrize("drift", ["none", "env-content", "env-mode", "mounts-added"])
-def test_rollout_guard_only_queries_busy_queue_for_actual_live_drift(drift: str) -> None:
-    from pyinfra.api import deploy
+def config_rollout(tmp_path: Path, cfg: MetubeConfig, responses: dict[str, Any]) -> FakeRun:
+    (tmp_path / "uv.lock").write_text("version = 1\n")
+    with patch("ops_deploy.services.metube.deploy.fetch_source", return_value=SourceTree(tmp_path, "a" * 40)):
+        return run_deploy_fake(
+            deploy_metube,
+            cfg,
+            responses={
+                **responses,
+                "status stage": ["current"],
+                "status live": ["current"],
+                "node --version": ["v24.22.1"],
+                **fakehost.directory("/etc/systemd/system"),
+                **fakehost.directory(str(cfg.env_dir)),
+                **fakehost.service("metube.service"),
+                **fakehost.UBUNTU,
+            },
+        )
 
-    from ops_deploy.services.metube.deploy import _rollout_guard, pipeline_config
 
-    deployed = MetubeConfig(extra_groups=())
-    # Adding a required mount changes the unit: a rollout, guarded like any other.
-    cfg = (
-        deployed.model_copy(update={"mounts_required": ("/mnt/cryptdata/media",)})
-        if drift == "mounts-added"
-        else deployed
-    )
-    env = render_env(cfg) if drift != "env-content" else "owned changed environment\n"
-    responses = {
-        "status live": ["current"],
-        **fakehost.file(str(cfg.env_file), env, mode="-rw-------" if drift == "env-mode" else "-rw-r--r--"),
-        **fakehost.file("/etc/systemd/system/metube.service", render_unit(deployed)),
+@pytest.mark.parametrize("drift", ["env-content", "env-mode", "unit-mounts"])
+def test_interrupted_config_rollout(tmp_path: Path, drift: str) -> None:
+    cfg = MetubeConfig(extra_groups=(), traefik_enabled=False)
+    unit_change = drift == "unit-mounts"
+    env_path = str(cfg.env_file)
+    unit_path = "/etc/systemd/system/metube.service"
+    current = {
+        **fakehost.file(env_path, render_env(cfg)),
+        **fakehost.file(unit_path, render_unit(cfg)),
     }
-
-    @deploy("Guard fixture")
-    def guard() -> None:
-        _rollout_guard(cfg=cfg, data=pipeline_config(cfg, "a" * 40, "b" * 64))
-
-    run = run_deploy_fake(guard, responses=responses)
-    assert run.succeeded
-    commands = [command for command in run.executed_commands if "quiet live" in command]
-    if drift == "none":
-        assert commands == []
+    before = dict(current)
+    if unit_change:
+        before.update(
+            fakehost.file(unit_path, render_unit(cfg.model_copy(update={"mounts_required": ("/mnt/media",)})))
+        )
+    elif drift == "env-content":
+        before.update(fakehost.file(env_path, "DEFAULT_THEME=dark\n"))
     else:
-        assert len(commands) == 1
-        assert "systemctl is-active --quiet metube" in commands[0]
+        before.update(fakehost.file(env_path, render_env(cfg), mode="-rw-------"))
+
+    marker = str(cfg.env_dir / (".ops-deploy-reload-pending" if unit_change else ".ops-deploy-restart-pending"))
+    record, clear = f"touch -- {marker}", f"rm -f -- {marker}"
+    restart, reload = "systemctl restart metube.service", "systemctl daemon-reload"
+    failure = {"success": False, "stderr": "fixture interruption"}
+    interrupted = config_rollout(tmp_path, cfg, {**before, (reload if unit_change else restart): failure})
+    assert not interrupted.succeeded
+    commands = interrupted.executed_commands
+    guard = next(cmd for cmd in commands if "quiet live" in cmd)
+    assert "systemctl is-active --quiet metube" in guard
+    target = unit_path if unit_change else env_path
+    write = next(i for i, cmd in enumerate(commands) if target in cmd)
+    assert commands.index(guard) < commands.index(record) < write < commands.index(reload if unit_change else restart)
+    assert clear not in commands
+
+    pending = {**current, **fakehost.file(marker, "")}
+    busy = config_rollout(tmp_path, cfg, {**pending, "quiet live": failure})
+    assert not busy.succeeded
+    assert not {record, restart, reload, clear}.intersection(busy.executed_commands)
+
+    unhealthy = config_rollout(tmp_path, cfg, {**pending, "%{http_code}": failure})
+    assert not unhealthy.succeeded
+    assert restart in unhealthy.executed_commands
+    assert clear not in unhealthy.executed_commands
+
+    retry = config_rollout(tmp_path, cfg, pending)
+    assert retry.succeeded
+    commands = retry.executed_commands
+    health = next(cmd for cmd in commands if "%{http_code}" in cmd)
+    assert commands.index(guard) < commands.index(restart) < commands.index(health) < commands.index(clear)
+    if unit_change:
+        assert commands.index(guard) < commands.index(reload) < commands.index(restart)
+    else:
+        assert reload not in commands
+    assert not any("apply live" in cmd for cmd in commands)
+    settled = config_rollout(tmp_path, cfg, current)
+    assert settled.succeeded
+    assert not {guard, record, restart, reload, clear}.intersection(settled.executed_commands)
 
 
 def test_explicit_metube_uv_pin_keeps_its_matching_checksums(tmp_path: Path) -> None:

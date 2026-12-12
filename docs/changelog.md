@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- MeTube retries interrupted environment and unit changes after the download queue clears,
+  reloading systemd before activation when the unit changed.
+
 - Manual Minecraft Java backups require RCON confirmation that automatic saving
   is disabled before archiving. If the server does not confirm saving is enabled
   again, the job reports a failure and keeps any completed archive. Concurrent

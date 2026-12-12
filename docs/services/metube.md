@@ -20,9 +20,10 @@ Existing commit-only stamps trigger a one-time rebuild and publication. The
 live Git checkout, UI and frozen runtime converge before the role-compatible
 environment/unit and Traefik route are written. Source, UI, runtime,
 environment or unit changes trigger
-the systemd rollout. An incomplete rollout retains its pending marker so a retry
-cannot incorrectly skip the restart. The marker is removed after HTTP health
-passes. The route reuses a matching bcrypt hash and Traefik's watched provider.
+the systemd rollout. After the queue check and before writing either host file, the deploy
+records any pending restart (environment) or daemon-reload and restart (unit)
+in the configuration directory. A retry checks the queue again, even if both
+files already match. Pending markers are cleared only after HTTP health passes. The route reuses a matching bcrypt hash and Traefik's watched provider.
 
 The current supported runtime selection uses checksum-pinned uv 0.13.10. Python
 is selected explicitly (default 3.15.3) without leading zeros. A release pin

@@ -10,7 +10,7 @@ import tempfile
 from collections.abc import Generator
 from importlib.resources import files as resources
 from io import StringIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import jinja2
@@ -129,8 +129,21 @@ def _pipeline(cfg: MetubeConfig, data: dict[str, Any], phase: str) -> Generator[
     yield StringCommand(pipeline_command(cfg, data, "apply", phase))
 
 
+def _needs_activation(path: PurePosixPath, text: str, marker: PurePosixPath) -> bool:
+    if host.get_fact(File, path=str(marker)):
+        return True
+    info = host.get_fact(File, path=str(path))
+    return (
+        not info
+        or (info["user"], info["group"], info["mode"]) != ("root", "root", 644)
+        or host.get_fact(Sha256File, path=str(path)) != hashlib.sha256(text.encode()).hexdigest()
+    )
+
+
 @operation()
-def _rollout_guard(cfg: MetubeConfig, data: dict[str, Any]) -> Generator[StringCommand, None, None]:
+def _rollout_guard(
+    cfg: MetubeConfig, data: dict[str, Any], config_pending: bool
+) -> Generator[StringCommand, None, None]:
     """Busy downloads allow an unchanged deploy; guard only an actual rollout."""
     current = host.get_fact(
         Command,
@@ -139,19 +152,7 @@ def _rollout_guard(cfg: MetubeConfig, data: dict[str, Any]) -> Generator[StringC
             f"{pipeline_command(cfg, data, 'status', 'live')}; else echo changed; fi"
         ),
     )
-    changed = current != "current"
-    for path, text in (
-        (str(cfg.env_file), render_env(cfg)),
-        (f"/etc/systemd/system/{cfg.service_name}.service", render_unit(cfg)),
-    ):
-        info = host.get_fact(File, path=path)
-        metadata = (info["user"], info["group"], info["mode"]) if info else None
-        changed |= host.get_fact(Sha256File, path=path) != hashlib.sha256(text.encode()).hexdigest() or metadata != (
-            "root",
-            "root",
-            644,
-        )
-    if changed:
+    if current != "current" or config_pending:
         command = (
             f"if systemctl is-active --quiet {shlex.quote(cfg.service_name)}; then "
             f"{pipeline_command(cfg, data, 'quiet', 'live')}; fi"
@@ -303,19 +304,34 @@ def deploy_metube(cfg: MetubeConfig, basic_auth: BasicAuth | None = None) -> Non
     _pipeline(name="Stage MeTube source, locked runtime and UI", cfg=cfg, data=data, phase="stage")
     # Stage changes never interrupt the running service. Check the queue only
     # when live source/runtime/UI or env/unit changes would cause a rollout.
+    restart_marker = cfg.env_dir / ".ops-deploy-restart-pending"
+    reload_marker = cfg.env_dir / ".ops-deploy-reload-pending"
+    env_text, unit_text = render_env(cfg), render_unit(cfg)
+    restart = _needs_activation(cfg.env_file, env_text, restart_marker)
+    reload = _needs_activation(
+        PurePosixPath(f"/etc/systemd/system/{cfg.service_name}.service"), unit_text, reload_marker
+    )
     if cfg.protect_queue:
-        mark_read_only(_rollout_guard(name="Protect active MeTube rollout", cfg=cfg, data=data))
+        mark_read_only(
+            _rollout_guard(name="Protect active MeTube rollout", cfg=cfg, data=data, config_pending=restart or reload)
+        )
     code = _pipeline(name="Publish MeTube native source/runtime/UI", cfg=cfg, data=data, phase="live")
     verify_trust(cfg.venv_path / "bin/python", user=cfg.user, home=cfg.home, name="MeTube")
+    pending = [str(path) for path, needed in ((restart_marker, restart), (reload_marker, reload)) if needed]
+    units = []
+    restarts = []
+    if pending:
+        intent = server.shell(name="Record pending MeTube activation", commands=[shlex.join(["touch", "--", *pending])])
+        (units if reload else restarts).append(intent)
     env = files.put(
         name="Write MeTube environment",
-        src=StringIO(render_env(cfg)),
+        src=StringIO(env_text),
         dest=str(cfg.env_file),
         user="root",
         group="root",
         mode="0644",
     )
-    unit = systemd_unit(cfg.service_name, render_unit(cfg))
+    unit = systemd_unit(cfg.service_name, unit_text)
     if cfg.traefik_enabled:
         route = TraefikRoute(
             name=cfg.service_name,
@@ -332,6 +348,10 @@ def deploy_metube(cfg: MetubeConfig, basic_auth: BasicAuth | None = None) -> Non
             ),
             restart="none",
         )
-    service_rollout(cfg.service_name, units=[unit], restart_when=[code, env])
+    service_rollout(cfg.service_name, units=[unit, *units], restart_when=[code, env, *restarts])
     http_check(cfg.health_url, retries=15, delay=2)
     files.file(name="Complete MeTube rollout", path=str(cfg.site_path / ".ops-deploy-metube-pending"), present=False)
+    if pending:
+        server.shell(
+            name="Complete MeTube configuration activation", commands=[shlex.join(["rm", "-f", "--", *pending])]
+        )
