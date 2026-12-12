@@ -298,9 +298,14 @@ case $name in
         fi
         ;;
     psql)
-        if [ -n "${PSQL_FAILS:-}" ]; then echo "psql: error: connection refused" >&2; exit 2; fi
-        [ "$db" = postgres ]
-        if [ -e "$PGDATA_DIR/$target.db" ]; then echo "${PSQL_PRESENT_REPLY-t}"; else echo f; fi
+        if [ -n "${target:-}" ]; then
+            [ "$db" = postgres ]
+            if [ -e "$PGDATA_DIR/$target.db" ]; then echo t; else echo "${PSQL_ABSENT_REPLY-f}"; fi
+        else
+            if [ -n "${PSQL_FAILS:-}" ]; then echo "psql: error: connection refused" >&2; exit 2; fi
+            [ -e "$PGDATA_DIR/$db.db" ] || { echo "psql: error: FATAL:  database \"$db\" does not exist" >&2; exit 2; }
+            echo "${PSQL_PRESENT_REPLY-1}"
+        fi
         ;;
     dropdb) rm -f "$PGDATA_DIR/$last.db" ;;
     createdb)
@@ -758,6 +763,21 @@ def test_restore_script_refuses_an_unexpected_database_probe(tmp_path: Path) -> 
     assert "Unexpected response" in done.stderr
     assert db.read_bytes() == before
     assert not any(line.startswith(("systemctl", "dropdb")) for line in events(tmp_path))
+
+
+@needs_tools
+def test_restore_script_requires_catalog_confirmation_of_absence(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    take_backup(p, tmp_path)
+    db = p["pgdata"] / "mastodon.db"
+    db.unlink()
+
+    done = run_restore(p, tmp_path, env_extra={"PSQL_ABSENT_REPLY": "unexpected"})
+
+    assert done.returncode != 0
+    assert "Could not confirm absence" in done.stderr
+    assert not db.exists()
+    assert not any(line.startswith(("systemctl", "dropdb", "createdb")) for line in events(tmp_path))
 
 
 @needs_tools

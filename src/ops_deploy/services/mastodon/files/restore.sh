@@ -392,16 +392,31 @@ ensure_dir "$USER_NAME" "$GROUP_NAME" 0750 "$MEDIA"
 step="Ensure site directory exists"
 ensure_dir "$USER_NAME" "$GROUP_NAME" 0750 "$SITE"
 
-# Inspect the catalog on the same connection used to drop/create the database.
+# Probe with the same endpoint and role as pg_dump and pg_restore, before downtime.
 step="Check whether the live database exists"
-probe=$(with_pgpass "$PG_BECOME" "$PG_PSQL" "${ADMIN_ARGS[@]}" --dbname=postgres --no-psqlrc \
-    --tuples-only --no-align --set=ON_ERROR_STOP=1 "--set=target=$PG_DATABASE" \
-    <<<"SELECT EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname = :'target');")
-case "$probe" in
-    t) db_exists=1 ;;
-    f) db_exists=0 ;;
-    *) echo "Unexpected response checking whether the live database exists; aborting restore." >&2; exit 1 ;;
-esac
+probe_err="$STAGING/.db-exists.err"
+if probe=$(with_pgpass "$PG_BECOME" "$PG_PSQL" "${CONN_ARGS[@]}" "--dbname=$PG_DATABASE" --no-psqlrc \
+    --tuples-only --no-align --command="SELECT 1" 2>"$probe_err"); then
+    if [ "$probe" != 1 ]; then
+        echo "Unexpected response checking whether the live database exists; aborting restore." >&2
+        exit 1
+    fi
+    db_exists=1
+else
+    if ! grep -qF "database \"$PG_DATABASE\" does not exist" "$probe_err"; then
+        cat "$probe_err" >&2
+        exit 1
+    fi
+    # Confirm absence on the endpoint used by createdb before skipping the dump.
+    probe=$(with_pgpass "$PG_BECOME" "$PG_PSQL" "${ADMIN_ARGS[@]}" --dbname=postgres --no-psqlrc \
+        --tuples-only --no-align --set=ON_ERROR_STOP=1 "--set=target=$PG_DATABASE" \
+        <<<"SELECT EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname = :'target');")
+    if [ "$probe" != f ]; then
+        echo "Could not confirm absence of the live database; aborting restore." >&2
+        exit 1
+    fi
+fi
+rm -f "$probe_err"
 
 installed=()
 for service in "${SERVICES[@]}"; do

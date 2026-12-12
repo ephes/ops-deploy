@@ -237,9 +237,10 @@ the live media holds files outside the excludes, unless `empty_media_confirmed`.
    confirmed), and exits 0.
 2. A Traefik route in the archive that differs from the live one needs a free
    Traefik transaction lock, checked before anything changes.
-3. Ensure the media and site directories (`mastodon:mastodon 0750`) and ask
-   the PostgreSQL catalog in the `postgres` maintenance database whether the
-   target exists. A failed query or unexpected answer aborts before the stop.
+3. Ensure the media and site directories (`mastodon:mastodon 0750`) and probe
+   the target database with the restore login. If PostgreSQL reports it missing,
+   confirm its absence in the `postgres` maintenance database using the
+   administrative connection. Any other error or unexpected reply aborts before the stop.
 4. Stop the installed units and require each to be `inactive` or `failed`;
    take the safety copies below a UTC timestamp: `pg_dump -Fc` of the live
    database into `/var/backups/mastodon-pre-restore/<ts>/database/` (checked
