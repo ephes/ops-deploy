@@ -725,6 +725,29 @@ def test_unconfirmed_save_off_only_attempts_recovery(
     assert not Path(cfg["archive"]).exists()
 
 
+def test_save_off_timeout_with_late_confirmation_during_recovery(
+    tmp_path: Path, stubs: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    unit(tmp_path, "active")
+    cfg = backup_cfg(tmp_path, server_tree(tmp_path, "one"))
+    module = host()
+    commands = []
+
+    def delayed_reply(cfg: dict[str, Any], password: str, command: str, timeout: int) -> str:
+        commands.append(command)
+        if command == "save-off":
+            raise module.Failure("RCON save-off failed: timed out")
+        return "Automatic saving is now disabledAutomatic saving is now enabled"
+
+    monkeypatch.setattr(module, "rcon", delayed_reply)
+    with pytest.raises(module.Failure, match="save-off failed: timed out"):
+        module.backup(cfg)
+
+    assert commands == ["save-off", "save-on"]
+    assert not Path(cfg["archive"]).exists()
+    assert "run save-on over RCON" not in capsys.readouterr().out
+
+
 def test_failed_archive_still_saves_on(tmp_path: Path, stubs: Path, rcon: FakeRcon) -> None:
     unit(tmp_path, "active")
     cfg = backup_cfg(tmp_path, server_tree(tmp_path, "one"), rcon_port=rcon.port)

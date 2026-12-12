@@ -207,8 +207,14 @@ def set_auto_save(cfg, password, command):
         "save-on": ("Automatic saving is now enabled", "Saving is already turned on"),
     }
     answer = rcon(cfg, password, command, cfg["save_timeout"])
-    # RCON can prepend delayed output from a flush to the state confirmation.
-    state = answer.strip().removeprefix("Saving the game (this may take a moment!)").lstrip()
+    # Earlier commands can finish late. Consume their known messages in command order.
+    state = answer.strip()
+    if command == "save-on":
+        for previous in confirmations["save-off"]:
+            if state.startswith(previous):
+                state = state[len(previous):].lstrip()
+                break
+    state = state.removeprefix("Saving the game (this may take a moment!)").lstrip()
     state = state.removeprefix("Saved the game").lstrip()
     if state not in confirmations[command]:
         raise Failure(f"{command} did not confirm the requested state: {answer!r}")
