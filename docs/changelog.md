@@ -3,8 +3,8 @@
 ## Unreleased
 
 - Forced and fallback offline Work App backups preserve committed SQLite WAL
-  changes even when a reader keeps the WAL open. These snapshots, also those of
-  Nyxmon and Homelab, no longer start over each time another process commits.
+  changes even when a reader keeps the WAL open. Commits by another process
+  cannot restart the copy.
 
 - APT maintenance now reports failed kernel checks through the Python and Rust
   endpoints and Nyxmon. Rust hosts need a metrics-httpd artifact containing

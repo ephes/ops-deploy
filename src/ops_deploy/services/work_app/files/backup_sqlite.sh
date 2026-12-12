@@ -37,4 +37,4 @@ finish_offline() {
 }
 trap finish_offline EXIT
 systemctl stop "$unit"
-verified_sqlite_backup "$db" "$tgt" "$busy_ms"
+verified_sqlite_backup "$db" "$tgt" "$busy_ms" pinned

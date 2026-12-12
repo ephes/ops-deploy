@@ -222,6 +222,9 @@ pgpass_line() {
 
 # One attempt in a database directory reserved by this snapshot. Discard all
 # SQLite output from a failed attempt before retrying or going offline.
+# A fourth argument copies inside one read transaction, for a stopped service:
+# a commit by another connection then cannot restart .backup from page one,
+# without limit. A rollback-journal database takes no commits meanwhile.
 verified_sqlite_backup() {
     local source=$1 target=$2 timeout=$3 check=""
     # The reader can create WAL sidecars. Keep it under the database owner's
@@ -242,12 +245,10 @@ verified_sqlite_backup() {
             src=${src//\?/%3f}
             src=${src//#/%23}
             cd "$work"
-            # Without one read transaction around the copy, a commit by another
-            # connection restarts .backup from page one, without limit.
             sqlite3 -init /dev/null "file:$src?mode=rw" ".timeout $2" ".dbconfig no_ckpt_on_close on" \
-                "PRAGMA query_only=ON;" "BEGIN;" "SELECT 1 FROM sqlite_master WHERE 0;" ".backup snapshot" >&2
+                "PRAGMA query_only=ON;" ${3:+"BEGIN;" "SELECT 1 FROM sqlite_master WHERE 0;"} ".backup snapshot" >&2
             cat snapshot
-        ' bash "$source" "$timeout" >"$target") &&
+        ' bash "$source" "$timeout" "${4:-}" >"$target") &&
         [ -s "$target" ] && check=$(sqlite3 "$target" 'PRAGMA integrity_check;') && [ "$check" = ok ]; then
         return 0
     fi
