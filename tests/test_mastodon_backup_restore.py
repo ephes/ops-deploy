@@ -850,7 +850,8 @@ def test_restore_script_dry_run_changes_nothing(tmp_path: Path) -> None:
     listed, checked = [line for line in log if line.startswith("pg_restore")]
     dump = Path(listed.removeprefix("pg_restore --list "))
     workspace = dump.parents[2]
-    assert workspace.parent == p["staging"].parent and workspace.name.startswith(p["staging"].name + ".")
+    assert workspace.parent == p["staging"].parent
+    assert workspace.name.startswith(p["staging"].name + ".")
     assert dump == workspace / f"manual-{STAMP}" / "database" / "mastodon.dump"
     assert checked == f"pg_restore --file=/dev/null {dump}"
     assert not any(line.startswith(("systemctl", "psql", "pg_dump", "dropdb", "createdb")) for line in log)
