@@ -75,7 +75,7 @@ if managed_safety:
             sys.exit("Nyxmon database sidecars must be owned by the executing Nyxmon user, mode 0600")
 
 os.umask(0o077)
-uri = pathlib.PurePosixPath(db_path).as_uri() + ("?mode=rw" if apply else "?mode=ro")
+uri = pathlib.Path(db_path).as_uri() + ("?mode=rw" if apply else "?mode=ro")
 conn = sqlite3.connect(uri, uri=True, timeout=10)
 cur = conn.cursor()
 if apply:
