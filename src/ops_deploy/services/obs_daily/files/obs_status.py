@@ -229,11 +229,33 @@ def active_hosts(loki: Any, exclude: str, seconds: int, now: float, selector: st
 
     query = f"sum by (host) (count_over_time({selector}{exclude} [{seconds}s]))"
     data = loki("query", {"query": query, "time": str(int(now * pack.NS))})
-    return sorted(
-        str(item["metric"].get("host"))
-        for item in data.get("result", [])
-        if item.get("metric", {}).get("host") and float(item["value"][1]) > 0
-    )
+    if data["resultType"] != "vector" or not isinstance(data["result"], list):
+        raise ValueError("invalid Loki host result")
+    # A sample without its labels or value raises; lines without a host label form one sample with no labels.
+    counts = [(item["metric"].get("host"), float(item["value"][1])) for item in data["result"]]
+    return sorted(str(host) for host, count in counts if host and count > 0)
+
+
+def _restart_counts(data: Any, host: str) -> tuple[Counter[tuple[str, str, str]], int]:
+    """Count a host's events only after its complete range response can be read."""
+    if data["resultType"] != "streams" or not isinstance(data["result"], list):
+        raise ValueError("invalid Loki stream result")
+    counts: Counter[tuple[str, str, str]] = Counter()
+    lines = 0
+    for stream in data["result"]:
+        if stream["stream"]["host"] != host or not isinstance(stream["values"], list):
+            raise ValueError("invalid Loki restart stream")
+        for row in stream["values"]:
+            if not isinstance(row, list) or len(row) != 2:
+                raise ValueError("invalid Loki restart row")
+            timestamp, raw = row
+            if not isinstance(timestamp, str) or not re.fullmatch(r"[0-9]+", timestamp) or not isinstance(raw, str):
+                raise ValueError("invalid Loki restart row")
+            lines += 1
+            event = pack.systemd_event(raw)
+            if event is not None:
+                counts[(host, event[0], event[1])] += 1
+    return counts, lines
 
 
 def unit_loops(config: dict[str, Any], now: float, loki: Any) -> dict[str, Any]:
@@ -275,18 +297,12 @@ def unit_loops(config: dict[str, Any], now: float, loki: Any) -> dict[str, Any]:
             "end": end,
             "limit": str(pack.MAX_LINES),
         }
-        lines = 0
         try:
-            streams = loki("query_range", params).get("result", [])
+            host_counts, lines = _restart_counts(loki("query_range", params), host)
         except Exception:  # noqa: BLE001 - one host's failure must not hide the others' loops
             failed.append(host)
             continue
-        for stream in streams:
-            for _ts, raw in stream.get("values", []):
-                lines += 1
-                event = pack.systemd_event(raw)
-                if event is not None:
-                    counts[(host, event[0], event[1])] += 1
+        counts.update(host_counts)
         if lines >= pack.MAX_LINES:
             truncated.append(host)
     per_unit: dict[tuple[str, str], dict[str, Any]] = {}

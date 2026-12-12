@@ -254,7 +254,7 @@ class Loki:
         host = query.split('host="')[1].split('"')[0] if 'host="' in query else None
         if path == "query" and query.startswith("sum by (host)"):
             hosts = sorted({*self.problem, *self.restarts, *(h for d in self.volume.values() for h in d)})
-            return {"result": [{"metric": {"host": h}, "value": [0, "5"]} for h in hosts]}
+            return {"resultType": "vector", "result": [{"metric": {"host": h}, "value": [0, "5"]} for h in hosts]}
         if path == "query" and "[1h]" in query:
             return {"result": [{"metric": {}, "value": [0, "5"]}]}
         if path == "query":
@@ -283,7 +283,7 @@ class Loki:
                 newest = sorted((v for vs in streams.values() for v in vs), key=lambda v: -int(v[0]))[:limit]
                 streams = {k: [v for v in vs if v in newest] for k, vs in streams.items()}
             result += [{"stream": {"host": h, "service": k}, "values": vs} for k, vs in streams.items()]
-        return {"result": result}
+        return {"resultType": "streams", "result": result}
 
 
 def journald(message: str, identifier: str = "app", pid: str = "77", unit: str = "app.service") -> str:
@@ -670,7 +670,7 @@ def test_unit_loops_are_not_ok_without_full_host_coverage(tmp_path: Path) -> Non
         def __call__(self, path: str, params: dict[str, str]) -> Any:
             if path == "query" and params["query"].startswith("sum by (host)"):
                 hosts = ["atlas", "db", "web"] if "[86400s]" in params["query"] else ["web"]
-                return {"result": [{"metric": {"host": h}, "value": [0, "3"]} for h in hosts]}
+                return {"resultType": "vector", "result": [{"metric": {"host": h}, "value": [0, "3"]} for h in hosts]}
             return super().__call__(path, params)
 
     status = status_mod.Status(status_config(tmp_path))
@@ -682,7 +682,7 @@ def test_unit_loops_are_not_ok_without_full_host_coverage(tmp_path: Path) -> Non
     class Empty(Loki):
         def __call__(self, path: str, params: dict[str, str]) -> Any:
             if path == "query" and params["query"].startswith("sum by (host)"):
-                return {"result": []}
+                return {"resultType": "vector", "result": []}
             return super().__call__(path, params)
 
     status.loki = Empty()
@@ -1506,7 +1506,7 @@ def test_a_host_without_pid1_lines_is_not_covered(tmp_path: Path) -> None:
     class NoInit(Loki):
         def __call__(self, path: str, params: dict[str, str]) -> Any:
             if path == "query" and 'service="init"' in params.get("query", "") and "sum by (host)" in params["query"]:
-                return {"result": []}
+                return {"resultType": "vector", "result": []}
             return super().__call__(path, params)
 
     loki = NoInit()
@@ -1520,7 +1520,7 @@ def test_a_host_without_systemd_is_neither_a_gap_nor_queried(tmp_path: Path) -> 
         def __call__(self, path: str, params: dict[str, str]) -> Any:
             query = params.get("query", "")
             if path == "query" and 'service="init"' in query and "sum by (host)" in query:
-                return {"result": [{"metric": {"host": "web"}, "value": [0, "5"]}]}
+                return {"resultType": "vector", "result": [{"metric": {"host": "web"}, "value": [0, "5"]}]}
             return super().__call__(path, params)
 
     loki = InitOnLinux()
@@ -1789,6 +1789,80 @@ def test_a_failing_host_keeps_the_other_hosts_loops(tmp_path: Path) -> None:
     result = status_mod.unit_loops(status_config(tmp_path), NOW, loki)
     assert result["count"] == 1
     assert result["failed_hosts"]
+
+
+@pytest.mark.parametrize("broken_host", ["a", "z"])
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {},
+        {"resultType": "streams"},
+        {"resultType": "matrix", "result": []},
+        {"resultType": "streams", "result": {}},
+        {"resultType": "streams", "result": [None]},
+        {"resultType": "streams", "result": [{"stream": {}}]},
+    ],
+)
+def test_incomplete_restart_stream_keeps_peer_loop(tmp_path: Path, broken_host: str, broken: Any) -> None:
+    _check_partial_restart_cache(tmp_path, broken_host, broken)
+
+
+@pytest.mark.parametrize("values", [None, {}, [["1"]], ["12"], [["bad", "text"]], [["1", None]]])
+def test_malformed_restart_rows_keep_peer_loop(tmp_path: Path, values: Any) -> None:
+    for host in ("a", "z"):
+        _check_partial_restart_cache(
+            tmp_path, host, {"resultType": "streams", "result": [{"stream": {"host": host}, "values": values}]}
+        )
+
+
+def _check_partial_restart_cache(tmp_path: Path, broken_host: str, broken: Any) -> None:
+    loki = Loki()
+    loki.restarts = {broken_host: [], "peer": [(NOW - 10, pid1("c.service: Start request repeated too quickly."))]}
+
+    def partial(path: str, params: dict[str, str]) -> Any:
+        if path == "query_range" and f'host="{broken_host}"' in params["query"]:
+            return broken
+        return loki(path, params)
+
+    config = status_config(tmp_path)
+    config["log_hosts"] = list(loki.restarts)
+    status = status_mod.Status(config)
+    status.loki = partial
+    status.refresh(NOW)
+    result = status.document(NOW)["unit_loops"]
+    assert result["count"] == 1
+    assert [(entry["host"], entry["unit"]) for entry in result["loops"]] == [("peer", "c.service")]
+    assert (result["ok"], result["failed_hosts"], result["error"]) == (False, [broken_host], None)
+
+    status.loki = loki  # The recovered host answers with a valid empty result.
+    status.refresh(NOW + 1)
+    result = status.document(NOW + 1)["unit_loops"]
+    assert (result["ok"], result["failed_hosts"], result["count"]) == (True, [], 1)
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {},
+        {"result": []},
+        {"resultType": "streams", "result": [{"stream": {"host": "web"}, "values": []}]},
+        {"resultType": "vector", "result": [{"stream": {"host": "web"}}]},
+        {"resultType": "vector", "result": [{"metric": {"host": "web"}}]},
+    ],
+)
+def test_malformed_host_discovery_is_an_error_not_an_empty_host_list(tmp_path: Path, broken: Any) -> None:
+    loki = Loki()
+    loki.restarts = {"web": []}
+
+    def malformed(path: str, params: dict[str, str]) -> Any:
+        return broken if path == "query" and "[86400s]" in params["query"] else loki(path, params)
+
+    status = status_mod.Status({**status_config(tmp_path), "log_hosts": ["web"]})
+    status.loki = malformed
+    status.refresh(NOW)
+    result = status.document(NOW)["unit_loops"]
+    assert result["ok"] is False
+    assert result["error"]
 
 
 def test_long_launchd_labels_stay_distinct(tmp_path: Path) -> None:
