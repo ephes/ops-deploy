@@ -14,6 +14,15 @@ from ops_deploy.services._samba import deploy as common
 from .config import SambaTimeMachineConfig
 from .render import fruit_block, render, snippet
 
+# Look up the mount reached by the opened directory, even when other mounts
+# cover older entries at the same path or at an ancestor.
+_MOUNT_SOURCE = (
+    'awk \'FILENAME == ARGV[1] && $1 == "mnt_id:" { id = $2; next } '
+    "FILENAME == ARGV[2] && $1 == id { for (i = 7; i <= NF; i++) "
+    'if ($i == "-") { print $(i+1), $(i+2); exit } }\' '
+    "/proc/self/fdinfo/3 /proc/self/mountinfo"
+)
+
 
 def validate_secrets(cfg: SambaTimeMachineConfig, secrets: SecretValues) -> None:
     common.secret_users(secrets, cfg.users, strict=True)
@@ -23,14 +32,12 @@ def validate_secrets(cfg: SambaTimeMachineConfig, secrets: SecretValues) -> None
 def deploy_samba_timemachine(cfg: SambaTimeMachineConfig, secrets: SecretValues) -> None:
     credentials = common.secret_users(secrets, cfg.users, strict=True)
     if cfg.required_dataset is not None:
-        command = shlex.join(
-            ["findmnt", "--first-only", "--noheadings", "--raw", "--output", "FSTYPE,SOURCE", "--target", cfg.path]
-        )
+        command = f"{_MOUNT_SOURCE} 3< {shlex.quote(cfg.path)}"
         actual = probe(command, name="Time Machine share mount")
         if actual != f"zfs {cfg.required_dataset}":
             raise DeployError(
                 f"Expected ZFS dataset {cfg.required_dataset} backing {cfg.path}. "
-                f"Check the active mount with {command} and mount the required dataset before retrying."
+                f"Inspect findmnt --target {shlex.quote(cfg.path)} and mount the required dataset before retrying."
             )
     if not host.get_fact(Directory, path=cfg.path):
         raise DeployError("Time Machine directory must already exist; create its dataset separately")

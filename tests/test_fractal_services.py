@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
 from contextlib import nullcontext
 from io import StringIO
 from pathlib import Path
@@ -214,19 +215,32 @@ def test_tm_checks_backing_mount_before_planning(
         raise DeployError("passed storage preflight")
 
     monkeypatch.setattr(common, "prerequisites", reached_prerequisites)
-    command = f"findmnt --first-only --noheadings --raw --output FSTYPE,SOURCE --target {cfg.path}"
+    command = f"/proc/self/fdinfo/3 /proc/self/mountinfo 3< {cfg.path}"
     run = run_deploy_fake(
         deploy_samba_timemachine,
         cfg,
         secrets([{"name": "owned", "password": "owned-value"}]),
         responses={command: [mount], **fakehost.directory(cfg.path)},
     )
-    assert any("findmnt" in fact for fact in run.fact_commands) == (dataset is not None)
+    assert any("/proc/self/mountinfo" in fact for fact in run.fact_commands) == (dataset is not None)
     if accepted:
         assert str(run.error) == "passed storage preflight"
     else:
         assert f"Expected ZFS dataset {dataset} backing {cfg.path}" in str(run.error)
         assert run.ops == []
+
+
+@pytest.mark.parametrize(("active_id", "expected"), [(71, "zfs fast/timemachine"), (72, "ext4 /dev/root"), (99, "")])
+def test_tm_resolves_visible_mount_in_stacked_mount_table(tmp_path: Path, active_id: int, expected: str) -> None:
+    from ops_deploy.services.samba_timemachine.deploy import _MOUNT_SOURCE
+
+    (tmp_path / "fdinfo").write_text(f"pos: 0\nmnt_id: {active_id}\n")
+    (tmp_path / "mountinfo").write_text(
+        "71 1 0:11 / /fast/timemachine rw shared:2 - zfs fast/timemachine rw\n"
+        "72 1 8:1 / /fast/timemachine rw - ext4 /dev/root rw\n"
+    )
+    command = _MOUNT_SOURCE.replace("/proc/self/fdinfo/3", "fdinfo").replace("/proc/self/mountinfo", "mountinfo")
+    assert subprocess.check_output(command, cwd=tmp_path, shell=True, text=True).strip() == expected
 
 
 def test_secret_users_filters_unrelated_material_and_representations() -> None:

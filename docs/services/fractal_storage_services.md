@@ -227,8 +227,8 @@ owner/group `timemachine` (UID/GID 2000), mode0770, browseable, SMB3 and the rol
 `fruit_metadata="stream"`, `fruit_model="MacSamba"`, POSIX rename and Time Machine
 mode enabled. Its directory must already exist. Optional `required_dataset`
 requires the named ZFS filesystem to be actively backing the share directory.
-Before planning changes, the deploy checks the mount type and source with
-`findmnt --target`. If the check fails, verify the mount for the share path,
+Before planning changes, the deploy opens the directory and looks up its Linux
+mount ID to verify the filesystem type and source. If the check fails, verify the mount for the share path,
 mount the expected dataset and retry. Omit `required_dataset` to use an
 existing directory on any filesystem.
 
