@@ -96,6 +96,7 @@ def current_dependency_stubs(monkeypatch: pytest.MonkeyPatch, *, role_changed: b
     for name in (
         "require_linux",
         "verify_trust",
+        "own_venv",
         "deploy_uv_install",
         "deploy_redis_install",
         "deploy_postgres_install",
@@ -149,6 +150,7 @@ def test_an_existing_venv_belongs_to_the_service_user_before_it_is_recreated(mon
         calls.append(name)
         return current
 
+    monkeypatch.setattr(MODULE, "own_venv", lambda venv, user: record(f"own {venv} {user}"))
     monkeypatch.setattr(MODULE.assets, "python_assets", lambda *a, **k: record(k["action"]))
     monkeypatch.setattr(MODULE.python_runtime, "ensure_venv", lambda *a, **k: record("venv"))
 
@@ -158,7 +160,7 @@ def test_an_existing_venv_belongs_to_the_service_user_before_it_is_recreated(mon
     monkeypatch.setattr(MODULE.operations, "release", stop)
     cfg = PaperlessConfig(traefik_domain="home.example.test")
     run_deploy_fake(deploy_paperless, cfg, credentials(), responses=fakehost.UBUNTU)
-    assert calls == ["ownership", "venv", "ownership"]
+    assert calls == ["own /home/paperless/site/.venv paperless", "venv", "ownership"]
 
 
 @pytest.mark.parametrize("change", ["migration", "static", "release", "packages", "env", "unit", "gunicorn", "ocr"])

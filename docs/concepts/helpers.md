@@ -131,8 +131,8 @@ cd <project_dir> && runuser -u <user> -- env HOME=<home> UV_PROJECT_ENVIRONMENT=
   change. Files keep their owner (removing one needs only its directory). The
   step is planned, and shown in a dry run, only when there is such a directory;
   it restarts nothing and refuses a venv reached through a symlink. metube,
-  opaq_app, haushalt and daybook_operations_api call it before their own syncs.
-  paperless, homelab, graphyard and django_site repair the venv or the whole site
+  opaq_app, haushalt, paperless and daybook_operations_api call it before their
+  own uv steps. homelab, graphyard and django_site repair the whole site
   themselves, and chesslab's audit refuses a foreign entry before any change.
 - With `when_changed`, the sync only runs if one of those operations changed,
   if `<venv>/bin/python` is not executable (first deploy, a venv removed by

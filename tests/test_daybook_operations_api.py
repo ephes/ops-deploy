@@ -271,7 +271,7 @@ def test_actual_sdk_existing_repeat_keeps_explicit_state_and_genuine_management(
     elif drift == "ownership":
         responses[backend.source_ownership_command(cfg, check=True)] = ["pending"]
     elif drift == "venv ownership":
-        responses["find -P /home/daybook-operations/venv -type d ! -user daybook-operations -print -quit"] = [
+        responses["find -P /home/daybook-operations/venv/ -type d ! -user daybook-operations -print -quit"] = [
             "venv/lib"
         ]
         responses["if " + dependency_command(cfg, check=True)] = ["pending"]

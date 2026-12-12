@@ -108,8 +108,8 @@ def own_venv(venv: PurePosixPath, user: str) -> None:
     """
 
     path, owner = shlex.quote(str(venv)), shlex.quote(user)
-    # An account this deploy still has to create owns nothing yet.
-    known = f"if id -u {owner} >/dev/null 2>&1; then find -P {path} -type d ! -user {owner} -print -quit"
+    # An account this deploy still has to create owns nothing yet. The slash looks behind a symlinked venv.
+    known = f"if id -u {owner} >/dev/null 2>&1; then find -P {path}/ -type d ! -user {owner} -print -quit"
     if host.get_fact(Command, command=f"test ! -d {path} || {known}; else echo pending; fi"):
         refused = shlex.quote(f"{venv} is reached through a symlink: not repaired")
         enter = f'cd {path} && {{ test "$(pwd -P)" = {path} || {{ echo {refused} >&2; exit 1; }}; }}'

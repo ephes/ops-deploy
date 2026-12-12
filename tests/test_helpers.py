@@ -371,7 +371,7 @@ def test_uv_sync_repairs_a_venv_an_earlier_sync_left_incomplete(answer: str) -> 
 def test_uv_sync_hands_foreign_venv_entries_to_the_service_user_first() -> None:
     venv = fakehost.venv("/home/app/site/.venv")
     foreign = {
-        "find -P /home/app/site/.venv -type d ! -user app -print -quit": ["/home/app/site/.venv/lib/__pycache__"]
+        "find -P /home/app/site/.venv/ -type d ! -user app -print -quit": ["/home/app/site/.venv/lib/__pycache__"]
     }
 
     result = run(lambda: uv_sync(SITE, user="app", home=HOME), {**venv, **foreign})
