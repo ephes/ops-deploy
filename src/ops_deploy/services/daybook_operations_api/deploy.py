@@ -89,7 +89,11 @@ def source_ownership_command(cfg: OperationsApiConfig, *, check: bool, root: Pur
             f"out=$({selected} -print -quit) || exit 1; "
             'if test -z "$out"; then echo current; else echo pending; fi; fi'
         )
-    return f"test ! -d {path} || " + selected + " -exec chown -h " + shlex.quote(cfg.user + ":" + cfg.user) + " -- {} +"
+    # -execdir: chown gets ./name in the directory find holds open, so the service
+    # user cannot swap a parent directory for a symlink in between.
+    return (
+        f"test ! -d {path} || " + selected + " -execdir chown -h " + shlex.quote(cfg.user + ":" + cfg.user) + " -- {} +"
+    )
 
 
 def management_command() -> str:
