@@ -392,19 +392,16 @@ ensure_dir "$USER_NAME" "$GROUP_NAME" 0750 "$MEDIA"
 step="Ensure site directory exists"
 ensure_dir "$USER_NAME" "$GROUP_NAME" 0750 "$SITE"
 
-# Same endpoint and role as the restore itself, so the safety dump below
-# always covers the database that is about to be replaced.
+# Inspect the catalog on the same connection used to drop/create the database.
 step="Check whether the live database exists"
-probe_err="$STAGING/.db-exists.err"
-probe_rc=0
-probe=$(with_pgpass "$PG_BECOME" "$PG_PSQL" "${CONN_ARGS[@]}" "--dbname=$PG_DATABASE" --no-psqlrc \
-    --tuples-only --no-align --command="SELECT 1" 2>"$probe_err") || probe_rc=$?
-if [ "$probe_rc" != 0 ] && ! grep -qF "database \"$PG_DATABASE\" does not exist" "$probe_err"; then
-    cat "$probe_err" >&2
-    exit 1
-fi
-rm -f "$probe_err"
-if [ "$probe_rc" = 0 ] && [ "$(printf '%s' "$probe" | tr -d '[:space:]')" = 1 ]; then db_exists=1; fi
+probe=$(with_pgpass "$PG_BECOME" "$PG_PSQL" "${ADMIN_ARGS[@]}" --dbname=postgres --no-psqlrc \
+    --tuples-only --no-align --set=ON_ERROR_STOP=1 "--set=target=$PG_DATABASE" \
+    <<<"SELECT EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname = :'target');")
+case "$probe" in
+    t) db_exists=1 ;;
+    f) db_exists=0 ;;
+    *) echo "Unexpected response checking whether the live database exists; aborting restore." >&2; exit 1 ;;
+esac
 
 installed=()
 for service in "${SERVICES[@]}"; do
@@ -445,6 +442,7 @@ if [ "$db_exists" = 1 ]; then
     with_pgpass "$PG_BECOME" "$PG_DUMP" "${CONN_ARGS[@]}" --format=custom "--file=$SAFETY_DUMP" "--dbname=$PG_DATABASE"
     step="Check the safety dump"
     as_user "$PG_BECOME" "$PG_RESTORE" --list "$SAFETY_DUMP" >/dev/null
+    as_user "$PG_BECOME" "$PG_RESTORE" --file=/dev/null "$SAFETY_DUMP"
 fi
 
 step="Snapshot media and config files"
@@ -485,8 +483,10 @@ echo "Pre-restore config files: $files"
 
 # -- overwrite; any failure rolls back to the safety copies -----------------------
 phase=restore
-step="Drop Mastodon database"
-with_pgpass "$PG_BECOME" "$PG_DROPDB" "${ADMIN_ARGS[@]}" --if-exists "$PG_DATABASE"
+if [ "$db_exists" = 1 ]; then
+    step="Drop Mastodon database"
+    with_pgpass "$PG_BECOME" "$PG_DROPDB" "${ADMIN_ARGS[@]}" --if-exists "$PG_DATABASE"
+fi
 step="Recreate Mastodon database"
 with_pgpass "$PG_BECOME" "$PG_CREATEDB" "${ADMIN_ARGS[@]}" "--owner=$PG_USER" "$PG_DATABASE"
 step="Restore PostgreSQL dump"

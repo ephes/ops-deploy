@@ -264,6 +264,7 @@ for ((i = 0; i < ${#args[@]}; i++)); do
         --dbname=*) db=${args[i]#--dbname=} ;;
         --file=*) file=${args[i]#--file=} ;;
         --file) file=${args[i + 1]}; i=$((i + 1)) ;;
+        --set=target=*) target=${args[i]#--set=target=} ;;
         --list) list=1 ;;
         --*) ;;
         *) last=${args[i]} ;;
@@ -276,6 +277,7 @@ case $name in
         [ -n "$db" ] || db=$last
         [ -e "$PGDATA_DIR/$db.db" ] || { echo "pg_dump: database \"$db\" does not exist" >&2; exit 1; }
         { echo PGDMP; cat "$PGDATA_DIR/$db.db"; } >"$file"
+        if [ -n "${CORRUPT_SAFETY_DUMP:-}" ]; then echo TRUNCATED >>"$file"; fi
         ;;
     pg_restore)
         dump=$last
@@ -283,6 +285,9 @@ case $name in
         if [ "$list" = 1 ]; then
             echo ";"
             [ -n "${NO_TABLE_DATA:-}" ] || echo "4123; 0 16385 TABLE DATA public statuses mastodon"
+        elif [ "$(tail -n 1 "$dump")" = TRUNCATED ]; then
+            echo "pg_restore: unexpected end of data" >&2
+            exit 1
         elif [ -n "$db" ]; then
             if [ -n "${PG_RESTORE_FAILS_FOR:-}" ] && [[ $dump == *"$PG_RESTORE_FAILS_FOR"* ]]; then
                 [ -z "${ACTIVE_AFTER_FAILURE:-}" ] || echo active >"$LOG.state"
@@ -294,8 +299,8 @@ case $name in
         ;;
     psql)
         if [ -n "${PSQL_FAILS:-}" ]; then echo "psql: error: connection refused" >&2; exit 2; fi
-        [ -e "$PGDATA_DIR/$db.db" ] || { echo "psql: error: FATAL:  database \"$db\" does not exist" >&2; exit 2; }
-        echo 1
+        [ "$db" = postgres ]
+        if [ -e "$PGDATA_DIR/$target.db" ]; then echo "${PSQL_PRESENT_REPLY-t}"; else echo f; fi
         ;;
     dropdb) rm -f "$PGDATA_DIR/$last.db" ;;
     createdb)
@@ -740,6 +745,39 @@ def test_restore_script_refuses_a_bad_dump_before_anything_stops(tmp_path: Path,
 
 
 @needs_tools
+def test_restore_script_refuses_an_unexpected_database_probe(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    take_backup(p, tmp_path)
+    make_site(p, "changed")
+    db = p["pgdata"] / "mastodon.db"
+    before = db.read_bytes()
+
+    done = run_restore(p, tmp_path, env_extra={"PSQL_PRESENT_REPLY": "unexpected"})
+
+    assert done.returncode != 0
+    assert "Unexpected response" in done.stderr
+    assert db.read_bytes() == before
+    assert not any(line.startswith(("systemctl", "dropdb")) for line in events(tmp_path))
+
+
+@needs_tools
+def test_restore_script_refuses_a_truncated_safety_dump(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    take_backup(p, tmp_path)
+    make_site(p, "changed")
+    db = p["pgdata"] / "mastodon.db"
+    before = db.read_bytes()
+
+    done = run_restore(p, tmp_path, env_extra={"CORRUPT_SAFETY_DUMP": "1"})
+
+    assert done.returncode != 0
+    assert "unexpected end of data" in done.stderr
+    assert "Check the safety dump" in done.stderr
+    assert db.read_bytes() == before
+    assert not any(line.startswith("dropdb") for line in events(tmp_path))
+
+
+@needs_tools
 def test_restore_script_a_failed_stop_drops_nothing(tmp_path: Path) -> None:
     p = tree(tmp_path)
     take_backup(p, tmp_path)
@@ -817,7 +855,7 @@ def test_restore_script_without_a_live_database_skips_the_safety_dump(tmp_path: 
     assert done.returncode == 0, done.stderr
     assert (p["pgdata"] / "mastodon.db").read_text() == "rows original\n"
     assert "Pre-restore database dump: none (no live database)" in done.stdout
-    assert not any(line.startswith("pg_dump") for line in events(tmp_path))
+    assert not any(line.startswith(("pg_dump", "dropdb")) for line in events(tmp_path))
 
 
 @needs_tools

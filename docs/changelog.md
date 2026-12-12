@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Mastodon restore stops before service downtime when it cannot confirm whether
+  the target database exists. It reads the entire safety dump before dropping
+  an existing database and skips the drop on a first restore.
+
 - Photos offload: the protected-checkout check admits a tracked sibling
   symlink (target a plain name in the same directory that is a protected
   regular file)

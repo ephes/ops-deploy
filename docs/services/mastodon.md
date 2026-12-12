@@ -238,17 +238,18 @@ the live media holds files outside the excludes, unless `empty_media_confirmed`.
 2. A Traefik route in the archive that differs from the live one needs a free
    Traefik transaction lock, checked before anything changes.
 3. Ensure the media and site directories (`mastodon:mastodon 0750`) and ask
-   PostgreSQL whether the live database exists (only "does not exist" counts
-   as no database; any other error stops the restore).
+   the PostgreSQL catalog in the `postgres` maintenance database whether the
+   target exists. A failed query or unexpected answer aborts before the stop.
 4. Stop the installed units and require each to be `inactive` or `failed`;
    take the safety copies below a UTC timestamp: `pg_dump -Fc` of the live
    database into `/var/backups/mastodon-pre-restore/<ts>/database/` (checked
-   with `pg_restore --list`), a hard-link snapshot (`cp -al`, a full copy across
+   with `pg_restore --list` and fully read with `pg_restore --file=/dev/null`
+   while the services are stopped), a hard-link snapshot (`cp -al`, a full copy across
    filesystems) of the media into `/home/mastodon/media-pre-restore/<ts>` and
    copies of the env file, the route, the nginx config and the units the archive
    replaces under `<ts>/files/`. A failure here drops nothing and reports that
    the services may be stopped.
-5. Drop and recreate the database (as `postgres`; the host only when
+5. Drop the database if it was present, then create it (as `postgres`; the host only when
    remote), `pg_restore --single-transaction --clean --if-exists --no-owner`,
    `rsync -a --delete --ignore-times` the media with its excludes (local storage), copy the env
    file (`0600`), the units, the route and the nginx config (`0644`), reload
