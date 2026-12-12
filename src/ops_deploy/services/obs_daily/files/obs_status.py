@@ -229,13 +229,11 @@ def active_hosts(loki: Any, exclude: str, seconds: int, now: float, selector: st
 
     query = f"sum by (host) (count_over_time({selector}{exclude} [{seconds}s]))"
     data = loki("query", {"query": query, "time": str(int(now * pack.NS))})
-    if not isinstance(data["result"], list):
+    if data["resultType"] != "vector" or not isinstance(data["result"], list):
         raise ValueError("invalid Loki host result")
-    return sorted(
-        str(item["metric"].get("host"))
-        for item in data["result"]
-        if item.get("metric", {}).get("host") and float(item["value"][1]) > 0
-    )
+    # A sample without its labels or value raises; lines without a host label form one sample with no labels.
+    counts = [(item["metric"].get("host"), float(item["value"][1])) for item in data["result"]]
+    return sorted(str(host) for host, count in counts if host and count > 0)
 
 
 def _restart_counts(data: Any, host: str) -> tuple[Counter[tuple[str, str, str]], int]:
