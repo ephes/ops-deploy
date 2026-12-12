@@ -25,6 +25,7 @@ def test_backup_object_keys(name: str, tmp_path: Path) -> None:
     runner.mongo_dump = Mock()
     runner.read_mongo_credentials = lambda: {"database": "unifi"}
     runner.CONFIG_PATH = str(tmp_path)
+    runner.SERVER_DIR = runner.BACKUP_LOCK_DIR = str(tmp_path)
     runner.ZIGBEE_DB_PATH = str(tmp_path / "absent")
     runner.sqlite_backup = lambda source, dest: dest.write_bytes(b"fixture")
     runner.run_cmd = Mock()

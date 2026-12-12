@@ -584,7 +584,7 @@ def test_backup_refuses_a_world_member_the_restore_cannot_name(tmp_path: Path, s
     server = server_tree(tmp_path, "one")
     write(server / WORLD / r"region\old", "old region")
     cfg = backup_cfg(tmp_path, server)
-    module = host()
+    module = host(tmp_path)
     with pytest.raises(module.Failure, match="unsafe path"):
         module.backup(cfg)
     assert not list(Path(cfg["root"]).iterdir())
@@ -600,7 +600,7 @@ def test_backup_requires_regular_level_dat_in_configured_world(tmp_path: Path, s
     elif metadata == "symlink":
         level.symlink_to(server / "world_forge_test" / "level.dat")
     cfg = backup_cfg(tmp_path, server)
-    module = host()
+    module = host(tmp_path)
     with pytest.raises(module.Failure, match=r"regular level\.dat"):
         module.backup(cfg)
     assert not Path(cfg["root"]).exists()
@@ -612,7 +612,7 @@ def test_backup_publishes_nothing_the_restore_refuses_after_a_late_change(
 ) -> None:
     server = server_tree(tmp_path, "one")
     cfg = backup_cfg(tmp_path, server)
-    module = host()
+    module = host(tmp_path)
     ensure_root = module.ensure_root
 
     def change_after_the_checks(path: str) -> None:
