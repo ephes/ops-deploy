@@ -164,34 +164,51 @@ def commit_link(root: Path, name: str, target: str) -> None:
     git(root, "-c", "user.name=Owned", "-c", "user.email=owned@example.test", "commit", "-qm", "link")
 
 
-def test_tracked_relative_link_to_a_protected_checkout_file_is_admitted(checkout: Any) -> None:
+def test_tracked_sibling_link_to_a_protected_checkout_file_is_admitted(checkout: Any) -> None:
     c = checkout
     (c.root / "docs").mkdir()
-    commit_link(c.root, "docs/CLAUDE.md", "../source.py")
+    (c.root / "docs/AGENTS.md").write_text("owned\n")
+    git(c.root, "add", "docs/AGENTS.md")
+    commit_link(c.root, "docs/CLAUDE.md", "AGENTS.md")
     c.data["revision"] = git(c.root, "rev-parse", "HEAD")
     assert MODULE["check_checkout"](c.data, c.probes) is True
 
 
 @pytest.mark.parametrize(
     "target",
-    ["absolute", "outside", "git", "venv", "directory", "dangling"],
+    ["absolute", "parent", "nested", "trailing-slash", "venv", "git", "directory", "dangling", "chain", "link-acl"],
 )
-def test_tracked_links_leaving_the_protected_checkout_files_are_refused(checkout: Any, target: str) -> None:
+def test_links_other_than_a_sibling_regular_file_are_refused(checkout: Any, target: str) -> None:
     c = checkout
     (c.root / "docs").mkdir()
     (c.root / "docs/README.md").write_text("owned\n")
-    (c.root.parent / "outside").write_text("owned outside fixture\n")
+    git(c.root, "add", "docs/README.md")
     (c.root / ".venv").mkdir()
-    (c.root / ".venv/file").write_text("owned environment fixture\n")
     link = {
         "absolute": str(c.root / "source.py"),
-        "outside": "../outside",
-        "git": ".git/HEAD",
-        "venv": ".venv/file",
+        "parent": "../source.py",
+        "nested": "docs/README.md",
+        "trailing-slash": "source.py/",
+        "venv": ".VENV",
+        "git": ".git",
         "directory": "docs",
         "dangling": "missing.md",
+        "chain": "LINK.md",
+        "link-acl": "source.py",
     }[target]
+    if target == "chain":
+        commit_link(c.root, "LINK.md", "source.py")
+    if target == "link-acl":
+        c.probes.acls.add(str(c.root / "CLAUDE.md"))
     commit_link(c.root, "CLAUDE.md", link)
     c.data["revision"] = git(c.root, "rev-parse", "HEAD")
+    with pytest.raises(MODULE["PhotosSourceError"], match="photos_source_checkout_unsafe"):
+        MODULE["check_checkout"](c.data, c.probes)
+
+
+def test_links_under_git_metadata_are_refused(checkout: Any) -> None:
+    c = checkout
+    (c.root / ".git/AGENTS.md").write_text("owned\n")
+    (c.root / ".git/CLAUDE.md").symlink_to("AGENTS.md")
     with pytest.raises(MODULE["PhotosSourceError"], match="photos_source_checkout_unsafe"):
         MODULE["check_checkout"](c.data, c.probes)

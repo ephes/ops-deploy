@@ -175,19 +175,19 @@ def attest(path, probes, *, required):
         os.close(fd)
 
 
-def in_tree_link(root, path, info, probes):
-    # A tracked relative link such as CLAUDE.md -> AGENTS.md: root-owned, and
-    # resolving to a protected regular file of the checkout itself, never into
-    # .git, the GUI-owned .venv or anywhere outside the checkout.
-    if not stat.S_ISLNK(info.st_mode) or info.st_uid != 0 or os.path.isabs(os.readlink(path)):
+def sibling_link(root, path, info, probes):
+    # Only a tracked link such as CLAUDE.md -> AGENTS.md: a root-owned, ACL-free
+    # link outside .git whose target is a plain name in its own directory, which
+    # is itself a protected regular file (never a directory such as .git or
+    # .venv, and never another link). Nothing is resolved or followed.
+    if not stat.S_ISLNK(info.st_mode) or info.st_uid != 0 or not probes.acl_free(path):
         return False
-    try:
-        target = path.resolve(strict=True)
-    except (OSError, RuntimeError):
+    if path.relative_to(root).parts[0].lower() == ".git":
         return False
-    if not target.is_relative_to(root) or any(target.is_relative_to(root / name) for name in (".git", ".venv")):
+    target = os.readlink(path)
+    if "/" in target or target in ("", ".", ".."):
         return False
-    return protected(probes.info(target)) and probes.acl_free(target)
+    return protected(probes.info(path.parent / target))
 
 
 def checkout_tree(root, probes):
@@ -200,7 +200,7 @@ def checkout_tree(root, probes):
             if path == excluded:
                 continue
             info = probes.info(path)
-            if info is not None and in_tree_link(root, path, info, probes):
+            if info is not None and sibling_link(root, path, info, probes):
                 continue
             if info is None or not protected(info, directory=stat.S_ISDIR(info.st_mode)) or not probes.acl_free(path):
                 raise PhotosSourceError("photos_source_checkout_unsafe")
