@@ -781,6 +781,9 @@ def restore_files(backup_dir: Path, backup_files: list) -> tuple[int, str | None
     return files_restored, None
 
 
+{% include '_action.py.j2' %}
+
+
 def main() -> int:
     """Main entry point - dispatch to backup or restore."""
     # Read configuration to determine action
@@ -807,7 +810,7 @@ def main() -> int:
             context = {}
 
     cenv = context.get("env", {})
-    action = cenv.get("ECHOPORT_ACTION", "backup")
+    action = requested_action(cenv)
 
     if action == "restore":
         return main_restore(config, context, cenv)

@@ -987,6 +987,9 @@ def restore_flow(cenv: Dict) -> int:
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
+{% include '_action.py.j2' %}
+
+
 def main() -> int:
     config = read_config_file()
     if config:
@@ -998,7 +1001,7 @@ def main() -> int:
         context = json.loads(context_raw)
 
     cenv = context.get("env", {})
-    action = cenv.get("ECHOPORT_ACTION", "backup")
+    action = requested_action(cenv)
     if action == "restore":
         return restore_flow(cenv)
     return backup_flow(cenv)

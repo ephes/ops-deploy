@@ -1172,6 +1172,9 @@ def restore(
     return 1  # Should not reach here, but return failure as safety
 
 
+{% include '_action.py.j2' %}
+
+
 def main() -> int:
     """Main entry point - dispatch to backup or restore."""
     # Read configuration to determine action
@@ -1189,7 +1192,7 @@ def main() -> int:
             context = {}
 
     cenv = context.get("env", {})
-    action = cenv.get("ECHOPORT_ACTION", "backup")
+    action = requested_action(cenv)
 
     # Get common configuration
     # Security: remote_host and remote_user are locked to the deploy defaults

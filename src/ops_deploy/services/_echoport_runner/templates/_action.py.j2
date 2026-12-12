@@ -1,0 +1,10 @@
+def requested_action(env, supported=("backup", "restore")) -> str:
+    """The job's ECHOPORT_ACTION; only a missing key means backup.
+
+    Compared exactly: an unknown action, an empty or differently spelled one
+    and another type fail the job before anything is touched.
+    """
+    action = env.get("ECHOPORT_ACTION", "backup")
+    if action not in supported:
+        raise ValueError("ECHOPORT_ACTION must be " + " or ".join(supported))
+    return action

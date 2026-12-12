@@ -407,6 +407,9 @@ def restore(bucket: str, key_prefix: str, expected_checksum: str, credentials: D
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
+{% include '_action.py.j2' %}
+
+
 def main() -> int:
     # Runner-created files (rclone config, manifest) are 0600 in 0700 dirs.
     # Objects go S3 <-> MinIO directly and never touch the local disk.
@@ -424,7 +427,7 @@ def main() -> int:
             context = {}
     cenv = context.get("env", {})
 
-    action = cenv.get("ECHOPORT_ACTION", "backup")
+    action = requested_action(cenv)
     bucket = cenv.get("ECHOPORT_BUCKET", DEST_BUCKET_DEFAULT)
     try:
         credentials = load_credentials()

@@ -1154,6 +1154,9 @@ def restore(cenv: Dict) -> int:
         emit_step("cleanup", "success", "Cleanup completed")
 
 
+{% include '_action.py.j2' %}
+
+
 def main() -> int:
     try:
         config = read_config_file() or {}
@@ -1169,7 +1172,7 @@ def main() -> int:
                 return str(env_context[key])
             return os.environ.get(key, default)
 
-        action = get_ctx("ECHOPORT_ACTION", "backup").strip().lower()
+        action = requested_action({**os.environ, **env_context})
         cenv = {
             "ECHOPORT_ACTION": action,
             "ECHOPORT_TARGET": get_ctx("ECHOPORT_TARGET", "paperless"),
@@ -1182,8 +1185,6 @@ def main() -> int:
 
         if action == "restore":
             return restore(cenv)
-        if action != "backup":
-            raise ValueError(f"Unsupported ECHOPORT_ACTION: {action}")
         return backup(cenv)
 
     except Exception as exc:

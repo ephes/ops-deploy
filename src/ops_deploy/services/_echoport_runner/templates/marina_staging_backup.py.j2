@@ -1122,6 +1122,9 @@ def restore(
 {% include '_restore_scratch.py.j2' %}
 
 
+{% include '_action.py.j2' %}
+
+
 def main() -> int:
     """Main entry point - dispatch to backup or restore."""
     # Read configuration to determine action
@@ -1139,7 +1142,7 @@ def main() -> int:
             context = {}
 
     cenv = context.get("env", {})
-    action = cenv.get("ECHOPORT_ACTION", "backup")
+    action = requested_action(cenv, ("backup", "restore", SCRATCH_ACTION))
 
     # Get common configuration
     # Security: remote_host and remote_user are locked to the deploy defaults

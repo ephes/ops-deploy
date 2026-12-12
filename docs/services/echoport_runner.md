@@ -55,6 +55,7 @@ mutating operation.
 ## Runner templates (`render`)
 
 `templates/` holds the role's `templates/*.py.j2` with the includes
+`_action.py.j2`, `_backup_key.py.j2`, `_restore_scratch.py.j2`,
 `_work_dir.py.j2` and `_sqlite_backup.py.j2`; ops-deploy is their source
 since ops-library was archived (2026-11-17), and later fixes (for example
 the FastDeploy restore recovery below) change them here only. The ones in
@@ -66,6 +67,16 @@ staging services is armed before the first stop and tries every service,
 so a failed Django stop or start no longer leaves Next.js down), and
 `marina_staging_backup.py.j2` (2026-12-06, below). The copies in ops-deploy
 are the ones used for deployment.
+
+### Selecting a job (`ECHOPORT_ACTION`)
+
+Every runner template reads the action through `_action.py.j2`. In the job's
+`context.env`, omit `ECHOPORT_ACTION` for the default backup, or set it to the
+exact string `backup` or `restore`; the marina and villakunterbunt runners
+also take `restore-scratch` (below). An empty string, JSON null, another type,
+another spelling (`RESTORE`) or an unknown action fails the job: the runner
+reports the input error in `ECHOPORT_RESULT` before either flow starts. The
+change reaches a host when its runner is registered again.
 
 ### Retention of external work directories
 
@@ -378,13 +389,6 @@ steps:
   (`RequiredFile`), a missing `/usr/local/bin/mcrcon` refuses while
   planning with the playbook's message (the `minecraft_java` deploy
   installs it).
-
-### Selecting a Delve, Minecraft Java or UniFi job
-
-In the job's `context.env`, omit `ECHOPORT_ACTION` for the default backup,
-or set it to the exact string `backup` or `restore`. An empty string, JSON
-null, another type or an unknown action fails the job. The runner reports
-the input error in `ECHOPORT_RESULT` before either flow starts.
 
 ### The unifi runner's MongoDB password (never on argv)
 

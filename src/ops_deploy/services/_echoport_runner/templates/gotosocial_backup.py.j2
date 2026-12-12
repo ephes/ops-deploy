@@ -585,6 +585,9 @@ def wait_ready(timeout: int = 180) -> None:
     raise StepFailure("start_service", f"{READY_URL} not ready after {timeout}s")
 
 
+{% include '_action.py.j2' %}
+
+
 def main() -> int:
     config = read_config_file()
     if config:
@@ -596,7 +599,7 @@ def main() -> int:
         except json.JSONDecodeError:
             context = {}
     cenv = context.get("env", {})
-    action = cenv.get("ECHOPORT_ACTION", "backup")
+    action = requested_action(cenv)
     bucket = cenv.get("ECHOPORT_BUCKET", DEFAULT_BUCKET)
 
     if action == "restore":

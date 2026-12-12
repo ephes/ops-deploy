@@ -1008,6 +1008,9 @@ def restore(cenv: Dict) -> int:
         emit_step("cleanup", "success", "Temporary workspace cleaned")
 
 
+{% include '_action.py.j2' %}
+
+
 def main() -> int:
     """Main entry point."""
     config = read_config_file()
@@ -1031,7 +1034,7 @@ def main() -> int:
             context = {}
 
     cenv = context.get("env", {})
-    action = cenv.get("ECHOPORT_ACTION", "backup")
+    action = requested_action(cenv)
 
     if action == "restore":
         return restore(cenv)

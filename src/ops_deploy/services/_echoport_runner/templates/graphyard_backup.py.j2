@@ -1111,6 +1111,9 @@ def restore_flow(cenv: Dict[str, str]) -> int:
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
+{% include '_action.py.j2' %}
+
+
 def build_context(config: Dict[str, Any]) -> Dict[str, str]:
     context = config.get("context", {}) if isinstance(config, dict) else {}
     env_context = context.get("env", {}) if isinstance(context, dict) else {}
@@ -1126,7 +1129,7 @@ def build_context(config: Dict[str, Any]) -> Dict[str, str]:
             value = os.environ.get(key, default)
         return "" if value is None else str(value)
 
-    action = get_ctx("ECHOPORT_ACTION", "backup").strip().lower()
+    action = requested_action({**os.environ, **env_context})
     context = {
         "ECHOPORT_ACTION": action,
         "ECHOPORT_TARGET": get_ctx("ECHOPORT_TARGET", "graphyard"),
@@ -1138,8 +1141,6 @@ def build_context(config: Dict[str, Any]) -> Dict[str, str]:
         "ECHOPORT_KEY": get_ctx("ECHOPORT_KEY", ""),
         "ECHOPORT_CHECKSUM": get_ctx("ECHOPORT_CHECKSUM", ""),
     }
-    if action not in {"backup", "restore"}:
-        raise ValueError(f"Unsupported ECHOPORT_ACTION: {action}")
     return context
 
 

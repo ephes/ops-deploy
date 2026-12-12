@@ -30,7 +30,9 @@ from jinja2 import meta
 
 PACKAGE = "ops_deploy.services._echoport_runner"
 # The role's templates that are no runner of their own.
-INCLUDES = frozenset({"_backup_key.py.j2", "_work_dir.py.j2", "_sqlite_backup.py.j2", "_restore_scratch.py.j2"})
+INCLUDES = frozenset(
+    {"_action.py.j2", "_backup_key.py.j2", "_work_dir.py.j2", "_sqlite_backup.py.j2", "_restore_scratch.py.j2"}
+)
 # Runner templates changed here after the registration moved to pyinfra
 # (2026-11-09: restores onto a fresh install); ops-library's copies are the
 # Ansible rollback's and stay as they were.
