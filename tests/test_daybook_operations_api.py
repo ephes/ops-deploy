@@ -229,6 +229,8 @@ def test_actual_sdk_existing_repeat_keeps_explicit_state_and_genuine_management(
         name = "daybook-operations" + ("-reconcile" if kind == "reconcile" else "")
         responses.update(fakehost.file("/etc/systemd/system/" + name + ".service", render_unit(cfg, kind)))
         responses.update(fakehost.service(name + ".service", running=enabled, enabled=enabled))
+        if drift == "interpreter" and kind == "reconcile":  # running, not enabled: the state step changes
+            responses.update(fakehost.service(name + ".service", running=enabled, enabled=False))
     responses.update(fakehost.file(cfg.traefik_path, render_route(cfg)))
     responses["if " + dependency_command(cfg, check=True)] = ["current"]
     if drift == "interpreter":

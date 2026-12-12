@@ -264,7 +264,8 @@ def deploy_daybook_operations_api(
             outdated = host.get_fact(Command, command=running_interpreter_command(cfg, name)) == "outdated"
 
             def should_restart(state: OperationMeta = state, outdated: bool = outdated) -> bool:
-                return not state.did_change() and (outdated or any_changed(code, deps, *configs, *units)())
+                # Outdated means it was already running, so a change of state was not a start.
+                return outdated or (not state.did_change() and any_changed(code, deps, *configs, *units)())
 
             systemd.service(
                 name=f"Restart changed {name}",
