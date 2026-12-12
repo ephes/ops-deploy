@@ -604,6 +604,31 @@ def test_backup_requires_regular_level_dat_in_configured_world(tmp_path: Path, s
     assert not Path(cfg["root"]).exists()
 
 
+@pytest.mark.parametrize("changed", ["properties", "configured level.dat", "other level.dat"])
+def test_backup_publishes_nothing_the_restore_refuses_after_a_late_change(
+    tmp_path: Path, stubs: Path, monkeypatch: pytest.MonkeyPatch, changed: str
+) -> None:
+    server = server_tree(tmp_path, "one")
+    cfg = backup_cfg(tmp_path, server)
+    module = host()
+    ensure_root = module.ensure_root
+
+    def change_after_the_checks(path: str) -> None:
+        ensure_root(path)
+        if changed == "properties":
+            write(server / "server.properties", "level-name=world_forge_test\n")
+            return
+        level = server / (WORLD if changed == "configured level.dat" else "world_forge_test") / "level.dat"
+        level.unlink()
+        level.mkdir()
+
+    monkeypatch.setattr(module, "ensure_root", change_after_the_checks)
+    reason = {"properties": "selects level-name", "configured level.dat": "not found in archive"}
+    with pytest.raises(module.Failure, match=reason.get(changed, "Worlds changed during backup")):
+        module.backup(cfg)
+    assert not list(Path(cfg["root"]).iterdir())
+
+
 def test_backup_refuses_an_inactive_unit_while_a_server_answers(tmp_path: Path, stubs: Path) -> None:
     server_dir = server_tree(tmp_path, "one")
     cfg = backup_cfg(tmp_path, server_dir)

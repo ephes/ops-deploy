@@ -242,7 +242,9 @@ Files sharing an inode are stored in full at each path, including across worlds.
 This can increase archive size. Hidden names, pre-restore copies
 (`*.pre-restore-*`) and links are not worlds, and a link or special file
 inside a world fails the backup before an archive exists. The same applies to
-names containing a backslash, which the restore rejects. While the unit is
+names containing a backslash, which the restore rejects. Before the archive gets
+its final name, the restore's own check reads it back in full; auto-save stays off
+until then. While the unit is
 `active` (or `reloading`) the archive is bracketed with RCON `save-off`, `save-all flush`
 (whose answer must end with "Saved the game") and, always, `save-on`; a stopped server
 is never started, and a stopped unit while something answers on the game or

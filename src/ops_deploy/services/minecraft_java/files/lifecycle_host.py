@@ -275,14 +275,13 @@ def add_backup_file(packed, path, name):
             member.size = os.fstat(source.fileno()).st_size
         if member is None or not member.isfile():
             raise Failure(f"{path} is a link or special file")
-        member_name(member)
         packed.addfile(member, source)
 
 
 def write_archive(cfg, worlds, optional):
     """The role's archive, with every world: each world tree (without its own entry) and the files,
-    relative to the server directory. Written to a private temporary name and linked into place, so a
-    failed run never leaves a partial archive and an existing archive is never replaced."""
+    relative to the server directory. Written to a private temporary name, read back with the restore's
+    check and linked into place, so a failed run never leaves a partial archive and an existing archive is never replaced."""
 
     server_dir, archive = cfg["server_dir"], cfg["archive"]
     root = os.path.dirname(archive)
@@ -293,8 +292,6 @@ def write_archive(cfg, worlds, optional):
                 for world in worlds:
                     top = os.path.join(server_dir, world)
                     for current, dirs, files in os.walk(top, topdown=True, onerror=raise_error):
-                        if current == top and "level.dat" not in files:
-                            raise Failure(f"{top} must contain a regular level.dat")
                         for name in sorted(dirs + files):
                             full = os.path.join(current, name)
                             kind = os.lstat(full).st_mode
@@ -306,7 +303,6 @@ def write_archive(cfg, worlds, optional):
                                 member = packed.gettarinfo(full, relative)
                                 if member is None or not member.isdir():
                                     raise Failure(f"Directory changed during backup: {full}")
-                                member_name(member)
                                 packed.addfile(member)
                             else:
                                 add_backup_file(packed, full, relative)
@@ -314,6 +310,10 @@ def write_archive(cfg, worlds, optional):
                     add_backup_file(packed, os.path.join(server_dir, name), name)
             handle.flush()
             os.fsync(handle.fileno())
+        # The restore's own check of the written bytes: files may have changed since the checks before writing.
+        archived = inspect(cfg, partial)["worlds"]
+        if archived != worlds:
+            raise Failure(f"Worlds changed during backup: expected {', '.join(worlds)}, archived {', '.join(archived)}")
         os.chown(partial, ROOT_UID, ROOT_GID)
         os.chmod(partial, 0o600)
         try:
