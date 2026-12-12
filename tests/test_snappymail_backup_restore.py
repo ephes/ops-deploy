@@ -9,6 +9,8 @@ from __future__ import annotations
 import os
 import shutil
 import tarfile
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -164,6 +166,126 @@ def run_restore(p: dict[str, Path], tmp_path: Path, extra: str = "", **settings:
 
 def copies(p: dict[str, Path]) -> list[Path]:
     return sorted(p["crypt"].glob("snappymail.pre-restore-*"))
+
+
+# Exercise the Linux script on macOS too. Keep find's predicates, replacing
+# just GNU -printf, and implement flock and no-clobber ln with the same syscalls.
+PORTABLE = r"""
+if ! command -v flock >/dev/null; then
+    flock() { python3 -c 'import fcntl, sys; fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)' "$2"; }
+fi
+if [ "$(uname)" = Darwin ]; then
+    ln() { python3 -c 'import os, sys; os.link(*sys.argv[1:])' "$3" "$4"; }
+    find() {
+        if [[ ${*: -2:1} == -printf ]]; then
+            command find "${@:1:$#-2}" -exec python3 -c '
+import os, sys
+for path in sys.argv[1:]:
+    print(os.stat(path).st_mtime, path)' {} +
+        else
+            command find "$@"
+        fi
+    }
+fi
+"""
+
+
+def backup_command(p: dict[str, Path], **settings: Any) -> str:
+    cfg = SnappyMailBackupConfig(
+        host_name="macmini", data_dir=str(p["data"]), root=str(p["root"]), fetch_local=False, **settings
+    )
+    result = backup(cfg)
+    assert result.succeeded, result.error
+    return result.executed_commands[0]
+
+
+def test_partial_backup_leaves_previous_manifestless_latest(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    p["root"].mkdir(parents=True)
+    old = p["root"] / "manual-20261103T120000.tar.gz"
+    with tarfile.open(old, "w:gz") as tar:
+        tar.add(p["data"], arcname="snappymail")
+    os.utime(old, (100, 100))
+    fail = 'tar() { printf partial >"$5"; return 2; }\n'
+    done = run_script(backup_command(p, retain=1), FILES / "backup.sh", tmp_path, stubs=PORTABLE + fail)
+    assert done.returncode == 2, done.stderr
+    assert list(p["root"].iterdir()) == [old]
+
+    # Only the Linux mount preflight needs a double. Extract the selected archive for real.
+    done = run_restore(p, tmp_path, PORTABLE + "PRESERVE=(true)\n", dry_run=True)
+    assert done.returncode == 0, done.stderr
+    assert f"{old} is valid" in done.stdout
+
+
+def test_same_generation_has_one_writer(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    command = backup_command(p)
+    archive = p["root"] / f"manual-{STAMP}.tar.gz"
+    pause = r"""
+tar() {
+    command tar "$@" || return 1
+    touch "$LOG.ready"
+    for ((i=0; i<500; i++)); do
+        if [ -e "$LOG.resume" ]; then return 0; fi
+        sleep 0.02
+    done
+    return 1
+}
+"""
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(run_script, command, FILES / "backup.sh", tmp_path, stubs=PORTABLE + pause)
+        try:
+            for _ in range(500):
+                if (tmp_path / "calls.log.ready").exists() or first.done():
+                    break
+                time.sleep(0.01)
+            assert not first.done(), first.result().stderr
+            assert (tmp_path / "calls.log.ready").exists()
+            assert not archive.exists()
+            second = run_script(command, FILES / "backup.sh", tmp_path, stubs=PORTABLE + 'tar() { touch "$LOG"; }\n')
+            assert second.returncode != 0
+            assert not (tmp_path / "calls.log").exists()
+        finally:
+            (tmp_path / "calls.log.resume").touch()
+        assert first.result().returncode == 0, first.result().stderr
+
+    manifest = Path(f"{archive}.yml")
+    assert set(p["root"].iterdir()) == {archive, manifest}
+    before = archive.read_bytes(), manifest.read_bytes()
+    retry = run_script(command, FILES / "backup.sh", tmp_path, stubs=PORTABLE)
+    assert retry.returncode != 0
+    assert (archive.read_bytes(), manifest.read_bytes()) == before
+    with tarfile.open(archive) as tar:
+        assert tar.getmember("snappymail/logs").isdir()
+
+
+def test_failed_archive_link_rolls_back_only_own_manifest(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    command = backup_command(p)
+    race = r"""
+tar() {
+    command tar "$@"
+    echo other >"$ARCHIVE"
+}
+"""
+    done = run_script(command, FILES / "backup.sh", tmp_path, stubs=PORTABLE + race)
+    assert done.returncode != 0
+    archive = p["root"] / f"manual-{STAMP}.tar.gz"
+    assert list(p["root"].iterdir()) == [archive]
+    assert archive.read_text() == "other\n"
+
+
+def test_retention_only_prunes_exact_generations(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    p["root"].mkdir(parents=True)
+    foreign = {"manual-extra-20261101T120000.tar.gz", "manual-20261101T120000.tar.gz.new"}
+    for name in foreign | {"manual-20261101T120000.tar.zst", "manual-20261101T120000.tar.zst.yml"}:
+        path = p["root"] / name
+        path.touch()
+        os.utime(path, (100, 100))
+    done = run_script(backup_command(p, retain=1, manifest=False), FILES / "backup.sh", tmp_path, stubs=PORTABLE)
+    assert done.returncode == 0, done.stderr
+    assert {path.name for path in p["root"].iterdir()} == foreign | {f"manual-{STAMP}.tar.gz"}
 
 
 @needs_gnu

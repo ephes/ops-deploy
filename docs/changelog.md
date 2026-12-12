@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Manual SnappyMail backups publish the archive only after packing, permissions
+  and any manifest succeed. Concurrent writers and name collisions fail
+  without replacing a backup. Retention matches the exact generation names.
+
 - Forced and fallback offline Work App backups preserve committed SQLite WAL
   changes even when a reader keeps the WAL open. Commits by another process
   cannot restart the copy.

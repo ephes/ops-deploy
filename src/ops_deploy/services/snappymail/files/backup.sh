@@ -28,7 +28,35 @@ restart_units() {
     local index
     for ((index = ${#restart[@]} - 1; index >= 0; index--)); do systemctl start "${restart[index]}" || true; done
 }
-trap restart_units EXIT
+if [ ! -e "$DATA" ]; then
+    echo "SnappyMail data directory not found at $DATA" >&2
+    exit 1
+fi
+ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$ROOT"
+# Reserve the generation before stopping services. Serialize through pruning
+# so another writer cannot rotate the pair while it is being published.
+exec 9<"$ROOT"
+if ! flock -n 9; then
+    echo "SnappyMail backup already running or cannot lock $ROOT" >&2
+    exit 1
+fi
+for target in "$ARCHIVE" "$ARCHIVE.yml"; do
+    if [ -e "$target" ] || [ -L "$target" ]; then
+        echo "SnappyMail backup already exists: $target" >&2
+        exit 1
+    fi
+done
+restrict_archives "$ROOT" 0600
+stage=$(mktemp -d "$ROOT/.snappymail-backup-XXXXXXXXXX")
+cleanup() {
+    restart_units
+    # Roll back only our own sidecar if the final link failed.
+    if [[ "$stage/manifest" -ef "$ARCHIVE.yml" && ! "$stage/archive" -ef "$ARCHIVE" ]]; then
+        rm -f -- "$ARCHIVE.yml"
+    fi
+    rm -rf -- "$stage"
+}
+trap cleanup EXIT
 if [ "$STOP" = 1 ]; then
     for unit in nginx "$(php_service)"; do
         # Restart what this run stopped or failed to stop; units already stopped stay stopped.
@@ -39,30 +67,30 @@ if [ "$STOP" = 1 ]; then
     done
 fi
 
-if [ ! -e "$DATA" ]; then
-    echo "SnappyMail data directory not found at $DATA" >&2
-    exit 1
-fi
-ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$ROOT"
-restrict_archives "$ROOT" 0600
 if [ "$ZSTD" = 1 ]; then compress=--zstd; else compress=-z; fi
-tar -C "$PARENT" "$compress" -cf "$ARCHIVE" "$BASENAME"
-set_attrs "$OWNER" "$GROUP" "$MODE" "$ARCHIVE"
+tar -C "$PARENT" "$compress" -cf "$stage/archive" "$BASENAME"
 restart_units
-trap - EXIT
+restart=()
 
+# Hard links publish complete files without replacing any existing entry.
+set_attrs "$OWNER" "$GROUP" "$MODE" "$stage/archive"
 if [ -n "$MANIFEST" ]; then
-    # A hidden temporary name: retention's <prefix>-*.tar.* never sees it.
-    manifest_tmp="$ROOT/.${ARCHIVE##*/}.yml.new"
-    printf '%s' "$MANIFEST" >"$manifest_tmp"
-    copy_file "$OWNER" "$GROUP" "$MODE" "$manifest_tmp" "$ARCHIVE.yml"
-    rm -f "$manifest_tmp"
+    printf '%s' "$MANIFEST" >"$stage/manifest"
+    set_attrs "$OWNER" "$GROUP" "$MODE" "$stage/manifest"
+    ln -T -- "$stage/manifest" "$ARCHIVE.yml"
 fi
+ln -T -- "$stage/archive" "$ARCHIVE"
+
 if [ "$RETAIN" -gt 0 ]; then
-    # The role's pruning: keep the newest RETAIN <prefix>-*.tar.* (by mtime), with their manifests.
-    { ls -1t "$ROOT/$PREFIX"-*.tar.* 2>/dev/null || true; } | { grep -v '\.yml$' || true; } |
-        tail -n +"$((RETAIN + 1))" | while read -r old; do
-            rm -f "$old" "$old.yml"
+    # Match the exact prefix and timestamp, including older manifestless backups.
+    digit='[0-9]'
+    day=$digit$digit$digit$digit$digit$digit$digit$digit
+    time=$digit$digit$digit$digit$digit$digit
+    pattern="$PREFIX-${day}T$time.tar"
+    find "$ROOT" -mindepth 1 -maxdepth 1 -type f \
+        \( -name "$pattern.gz" -o -name "$pattern.zst" \) -printf '%T@ %p\n' |
+        LC_ALL=C sort -rn | cut -d' ' -f2- | tail -n +"$((RETAIN + 1))" | while read -r old; do
+            rm -f -- "$old" "$old.yml"
         done
 fi
 echo "SnappyMail backup created: $ARCHIVE"

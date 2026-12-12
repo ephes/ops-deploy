@@ -122,14 +122,23 @@ backup's `owner`, `group`, `mode`, `dir_mode`, `manifest`), plus `host_name`
 backup's `prefix` and `fetch_local` default to the playbook's `manual` and
 `true`; its root must lie outside the data directory.
 
-**Backup.** One host script: optionally stop nginx and the SnappyMail PHP-FPM
-service (from `/etc/php/<version>/fpm/.../snappymail.conf`), fail without the
-data directory, ensure the backup root (`root:root 0700`), restrict older
-archives to `0600`, pack `<root>/<prefix>-<timestamp>.tar.gz` (or `.tar.zst`)
-with the data directory as its only top-level entry (`0600`), start the units
-it stopped again whatever happened, write `<archive>.yml`, and with `retain`
-keep only the newest N archives (with their manifests). The archive is fetched
-into `~/backups/snappymail` (`0700`, the copy `0600`).
+**Backup.** The host script requires the data directory and locks the backup
+root (default `root:root 0700`) with `flock` through retention. A concurrent
+backup in that root or an existing archive or manifest with the requested
+name fails before any service stop. Retry with a fresh timestamp.
+
+The script restricts older archives to `0600` and optionally stops nginx and
+the SnappyMail PHP-FPM service (from `/etc/php/<version>/fpm/.../snappymail.conf`).
+It packs the data directory as the only top-level entry in private staging
+under the root and attempts to restart stopped units even on failure. After
+setting permissions (default `0600`), it links the optional `<archive>.yml`
+first and the finished `<prefix>-YYYYMMDDTHHMMSS.tar.gz` or `.tar.zst` last.
+The filesystem must support hard links. A failed tar leaves the previous
+`latest` available. Restore still accepts archives without manifests.
+
+Positive `retain` keeps the newest N regular archives by mtime matching that
+exact prefix, timestamp pattern and either format, with their manifests.
+The controller fetches the archive into `~/backups/snappymail` (`0700`, copy `0600`).
 
 **Restore.** One host script:
 
