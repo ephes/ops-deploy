@@ -22,7 +22,7 @@ from ops_deploy.services.work_app import (
 )
 from ops_deploy.testing import FakeRun, run_deploy_fake
 from tests import fakehost
-from tests.lifecycle_scripts import needs_sqlite
+from tests.lifecycle_scripts import needs_rsync, needs_sqlite
 
 STAMP = "20261015T101500"
 BACKUP = f"/opt/backups/work_app/manual-{STAMP}"
@@ -416,7 +416,10 @@ def test_archive_without_a_database_leaves_it_alone(dry_run: bool) -> None:
     assert "sqlite3" not in commands
 
 
-@pytest.mark.parametrize("source", ["disabled", "missing", "empty", "populated"])
+@pytest.mark.parametrize(
+    "source",
+    ["disabled", "missing", pytest.param("empty", marks=needs_rsync), pytest.param("populated", marks=needs_rsync)],
+)
 def test_static_backup_restore_round_trip(tmp_path: Path, source: str) -> None:
     site = tmp_path / "source"
     static = site / "staticfiles"
