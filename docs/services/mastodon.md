@@ -183,13 +183,18 @@ The fields are the roles' variables without `mastodon_`, `mastodon_backup_` or
 (empty without the file, as the role's ignored `cat`), creates
 `/opt/backups/mastodon/<prefix>-<timestamp>/` with `database`, `media`,
 `config`, `systemd`, `traefik` and `nginx` (`root:root 0700`) and restricts
-older archives in the root to `0600`. With `stop_services` it stops the four
-units, then dumps the database (`pg_dump --format=custom --compress=9` as
+older archives in the root to `0600`. With `stop_services` it records the state of each configured unit before
+stopping the active ones. Dump and media copy require every unit to report
+`inactive` or `failed` (an absent optional unit reports `inactive`). A failed stop,
+unreadable state or transition aborts the backup. With `stop_services=False`
+it skips systemd entirely. The script dumps the database (`pg_dump --format=custom --compress=9` as
 `backup_owner`, connecting as `mastodon` on `localhost:5432`), copies the
 local media with `rsync -a --delete --exclude=/cache/***`, the env file (a
 missing one fails the backup), the unit files, the Traefik route and the
-nginx config that exist (`0600`), and starts the units again with a daemon
-reload whatever the capture did. It writes the role's `manifest.yml`, packs
+nginx config that exist (`0600`). After a stop attempt it reloads systemd and
+starts only the previously active units, including on capture failure. If a
+unit fails to resume, the script names it, attempts the remaining starts and
+fails the backup. After successful capture and recovery it writes the role's `manifest.yml`, packs
 `<dir>.tar.gz` (`0600`), fetches it into `~/backups/mastodon` (`0700`, the copy
 `0600`) and then keeps the newest `retain` (`7`) archives and payload
 directories by mtime: those with the prefix, or every non-hidden one with

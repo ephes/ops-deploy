@@ -1,22 +1,32 @@
 # mastodon_backup on the host: version, directories, the payload (database
 # dump, media, env file, units, Traefik and nginx config) with the services
-# stopped and always started again, manifest and archive. The caller prepends
+# temporarily stopped when requested, manifest and archive. The caller prepends
 # the settings (see backup_restore.py) and sends the database password on
 # stdin (postgres.sh, sent in front of this script, reads it); it never
 # reaches a command line.
 
-capturing=0
-start_services() {
-    # The role's always: started with a daemon reload, failures ignored.
-    systemctl daemon-reload || true
-    local service
-    for service in "${SERVICES[@]}"; do systemctl start "$service" || true; done
+active_services=()
+resume_needed=0
+active_state() {
+    systemctl show --property=ActiveState --value "$1"
+}
+resume_services() {
+    local service state rc=0
+    resume_needed=0
+    systemctl daemon-reload || rc=1
+    for service in "${active_services[@]}"; do
+        if ! systemctl start "$service" || ! state=$(active_state "$service") || [ "$state" != active ]; then
+            echo "Could not restart $service" >&2
+            rc=1
+        fi
+    done
+    return "$rc"
 }
 on_exit() {
     local rc=$?
     set +e
     drop_pgpass
-    if [ "$capturing" = 1 ] && [ "$STOP" = 1 ]; then start_services; fi
+    if [ "$resume_needed" = 1 ]; then resume_services || rc=1; fi
     exit "$rc"
 }
 trap on_exit EXIT
@@ -39,9 +49,28 @@ done
 restrict_archives "$ROOT" 0600
 
 # -- the payload (the role's block; on_exit is its always) ----------------------
-capturing=1
 if [ "$STOP" = 1 ]; then
-    for service in "${SERVICES[@]}"; do systemctl stop "$service" || true; done
+    for service in "${SERVICES[@]}"; do
+        state=$(active_state "$service") || state=unknown
+        case $state in
+            active) active_services+=("$service") ;;
+            inactive|failed) ;;  # A missing optional unit is also inactive.
+            *) echo "Cannot back up with $service in state '$state'" >&2; exit 1 ;;
+        esac
+    done
+    if [ "${#active_services[@]}" -gt 0 ]; then
+        resume_needed=1
+        for service in "${active_services[@]}"; do
+            systemctl stop "$service" || { echo "Could not stop $service" >&2; exit 1; }
+        done
+    fi
+    for service in "${SERVICES[@]}"; do
+        state=$(active_state "$service") || state=unknown
+        case $state in
+            inactive|failed) ;;
+            *) echo "Cannot confirm $service is stopped (state '$state')" >&2; exit 1 ;;
+        esac
+    done
 fi
 
 dump_args=()
@@ -63,8 +92,7 @@ if [ "$INCLUDE_SYSTEMD" = 1 ]; then
 fi
 if [ "$INCLUDE_TRAEFIK" = 1 ]; then copy_present "$TRAEFIK" "$DIR/traefik/${TRAEFIK##*/}"; fi
 if [ "$INCLUDE_NGINX" = 1 ]; then copy_present "$NGINX" "$DIR/nginx/${NGINX##*/}"; fi
-if [ "$STOP" = 1 ]; then start_services; fi
-capturing=0
+if [ "$resume_needed" = 1 ]; then resume_services; fi
 
 # -- manifest and archive --------------------------------------------------------
 if [ "$MANIFEST" = 1 ]; then

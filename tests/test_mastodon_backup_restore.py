@@ -332,6 +332,31 @@ systemctl() {
 """
 
 
+BACKUP_STUBS = (
+    STUBS
+    + r"""
+systemctl() {
+    printf 'systemctl %s\n' "$*" >>"$LOG"
+    local unit=${!#} state="$LOG.${!#}"
+    case $1 in
+        show)
+            [ "$2" = "--property=ActiveState" ] && [ "$3" = "--value" ] || return 1
+            if [ -f "$state" ]; then cat "$state"; else echo inactive; fi ;;
+        stop)
+            [ "$unit" != "${STOP_FAILS:-}" ] || return 1
+            [ "$unit" = "${STAYS_ACTIVE:-}" ] || echo inactive >"$state" ;;
+        start)
+            [ "$unit" != "${START_FAILS:-}" ] && [ -f "$state" ] || return 1
+            echo active >"$state" ;;
+        daemon-reload) ;;
+        *) return 1 ;;
+    esac
+}
+rsync() { printf 'rsync %s\n' "$*" >>"$LOG"; command rsync "$@"; }
+"""
+)
+
+
 def tools(tmp_path: Path) -> Path:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -359,6 +384,7 @@ def tree(tmp_path: Path) -> dict[str, Path]:
     stubs.install(p["rbenv"] / "bin" / "bundle", FAKE_TOOL)
     make_site(p, "original")
     for name in SERVICES:
+        (tmp_path / f"calls.log.{name}").write_text("active\n")
         (p["units"] / f"{name}.service").write_text(f"[Service]\n# {name}\n")
     (p["etc"] / "mastodon.yml").write_text("http: {}\n")
     (p["etc"] / "nginx.conf").write_text("events {}\n")
@@ -385,7 +411,7 @@ def take_backup(p: dict[str, Path], tmp_path: Path, *, stamp: str = STAMP, **ext
     result = backup(cfg, stamp=stamp)
     assert result.succeeded, result.error
     script, stdin = body(result)
-    done = run_script(script, FILES / "backup.sh", tmp_path, stubs=STUBS, stdin=stdin, **env(p, tmp_path))
+    done = run_script(script, FILES / "backup.sh", tmp_path, stubs=BACKUP_STUBS, stdin=stdin, **env(p, tmp_path))
     assert done.returncode == 0, done.stderr
     return p["backups"] / f"manual-{stamp}"
 
@@ -467,9 +493,11 @@ def test_backup_script_writes_the_role_layout(tmp_path: Path) -> None:
     log = events(tmp_path)
     stops = [f"systemctl stop {s}" for s in SERVICES]
     starts = [f"systemctl start {s}" for s in SERVICES]
-    assert log[:4] == stops
-    assert log[4].startswith("pg_dump --host=localhost --port=5432 --username=mastodon --format=custom --compress=9")
-    assert log[5:] == ["systemctl daemon-reload", *starts]
+    shows = [f"systemctl show --property=ActiveState --value {s}" for s in SERVICES]
+    assert log[:12] == [*shows, *stops, *shows]
+    assert log[12].startswith("pg_dump --host=localhost --port=5432 --username=mastodon --format=custom --compress=9")
+    assert log[13].startswith("rsync ")
+    assert log[14:] == ["systemctl daemon-reload", *(line for pair in zip(starts, shows, strict=True) for line in pair)]
     # The password went through a private passfile only, removed afterwards.
     assert (tmp_path / "calls.log.pgpass").read_text() == "*:*:*:*:fixture\\:pass\\\\word\n"
     (passfile,) = (tmp_path / "calls.log.passfiles").read_text().split()
@@ -497,12 +525,58 @@ def test_backup_script_starts_the_services_again_after_a_failure(tmp_path: Path,
     script, stdin = body(backup(cfg))
 
     extra = {"PG_DUMP_FAILS": "1"} if failure == "dump" else {}
-    done = run_script(script, FILES / "backup.sh", tmp_path, stubs=STUBS, stdin=stdin, **env(p, tmp_path, **extra))
+    done = run_script(
+        script, FILES / "backup.sh", tmp_path, stubs=BACKUP_STUBS, stdin=stdin, **env(p, tmp_path, **extra)
+    )
 
     assert done.returncode != 0
     log = events(tmp_path)
-    assert log[-5:] == ["systemctl daemon-reload", *(f"systemctl start {s}" for s in SERVICES)]
+    assert [line for line in log if line.startswith("systemctl start")] == [f"systemctl start {s}" for s in SERVICES]
     assert not (p["backups"] / f"manual-{STAMP}.tar.gz").exists()
+
+
+@needs_tools
+@pytest.mark.parametrize("failure", ["none", "partial-stop", "still-active", "initial-unknown", "dump", "restart"])
+def test_backup_preserves_mixed_service_states(tmp_path: Path, failure: str) -> None:
+    p = tree(tmp_path)
+    web, worker, streaming, nginx = SERVICES
+    (tmp_path / f"calls.log.{streaming}").write_text("inactive")
+    (tmp_path / f"calls.log.{nginx}").unlink()  # Optional unit missing.
+    extra = {}
+    if failure == "partial-stop":
+        extra["STOP_FAILS"] = worker
+    elif failure == "still-active":
+        extra["STAYS_ACTIVE"] = worker
+    elif failure == "initial-unknown":
+        (tmp_path / f"calls.log.{worker}").write_text("activating")
+    elif failure == "dump":
+        extra["PG_DUMP_FAILS"] = "1"
+    elif failure == "restart":
+        extra["START_FAILS"] = web
+
+    cfg = MastodonBackupConfig(root=str(p["backups"]), fetch_local=False, retain=0, **site(p))
+    script, stdin = body(backup(cfg))
+    done = run_script(
+        script, FILES / "backup.sh", tmp_path, stubs=BACKUP_STUBS, stdin=stdin, **env(p, tmp_path, **extra)
+    )
+    log = events(tmp_path)
+    assert (done.returncode == 0) == (failure == "none")
+    assert (p["backups"] / f"manual-{STAMP}.tar.gz").exists() == (failure == "none")
+    if failure in ("partial-stop", "still-active", "initial-unknown"):
+        assert not any(line.startswith(("pg_dump ", "rsync ")) for line in log)
+        assert worker in done.stderr
+    if failure == "initial-unknown":
+        assert not any(line.startswith(("systemctl stop ", "systemctl start ")) for line in log)
+    else:
+        assert [line for line in log if line.startswith("systemctl start ")] == [
+            f"systemctl start {web}",
+            f"systemctl start {worker}",
+        ]
+        assert (tmp_path / f"calls.log.{worker}").read_text().strip() == "active"
+    if failure == "restart":
+        assert web in done.stderr
+    assert (tmp_path / f"calls.log.{streaming}").read_text() == "inactive"
+    assert not (tmp_path / f"calls.log.{nginx}").exists()
 
 
 @needs_tools
