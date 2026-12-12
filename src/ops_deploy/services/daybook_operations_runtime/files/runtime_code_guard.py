@@ -24,6 +24,7 @@ class RuntimeCodeProbes(SourceProbes):
                        'PYTHONDONTWRITEBYTECODE': '1', 'UV_NO_PROGRESS': '1',
                        'UV_PYTHON_PREFERENCE': 'only-managed',
                        'UV_PROJECT_ENVIRONMENT': self.data['checkout'] + '/.venv'}
+        environment.pop('UV_PYTHON_DOWNLOADS_JSON_URL', None)  # only the install reads the declared catalog
         if install:
             # uv 0.13.x lacks newer releases (3.15.3): the install reads the pinned catalog.
             environment['UV_PYTHON_DOWNLOADS_JSON_URL'] = self.data['python_downloads_json_url']

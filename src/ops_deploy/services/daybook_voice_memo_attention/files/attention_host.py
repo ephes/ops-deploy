@@ -26,7 +26,8 @@ class AttentionError(RuntimeError):
 def run(argv, *, env=None, cwd="/", pure=False, content=None):
     try:
         result = subprocess.run(argv, capture_output=True, cwd=cwd, input=content,
-                                env={**os.environ, **(env or {})}, timeout=30 if pure else None)
+                                env={**{k: v for k, v in os.environ.items() if k != "UV_PYTHON_DOWNLOADS_JSON_URL"},
+                                     **(env or {})}, timeout=30 if pure else None)
     except (OSError, subprocess.TimeoutExpired):
         raise AttentionError("attention_command_unavailable") from None
     return result

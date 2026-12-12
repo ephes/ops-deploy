@@ -38,7 +38,8 @@ def root_environment(data, *, downloads=False):
 
 
 def managed(data, argv, *, cwd=None, downloads=False):
-    environment = {**os.environ, **root_environment(data, downloads=downloads),
+    inherited = {key: value for key, value in os.environ.items() if key != 'UV_PYTHON_DOWNLOADS_JSON_URL'}
+    environment = {**inherited, **root_environment(data, downloads=downloads),
                    'PYTHONDONTWRITEBYTECODE': '1'}
     # No invented outer deadline for original managed Python install/sync.
     result = subprocess.run(argv, cwd=cwd, env=environment, capture_output=True)

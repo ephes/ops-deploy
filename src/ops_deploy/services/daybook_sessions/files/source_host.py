@@ -45,6 +45,7 @@ class SourceProbes(NativeProbes):
                "PYTHONDONTWRITEBYTECODE": "1", "UV_PROJECT_ENVIRONMENT": self.data["checkout"] + "/.venv",
                "UV_PYTHON_PREFERENCE": "only-managed", "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1",
                "PATH": self.data["path"]}
+        env.pop("UV_PYTHON_DOWNLOADS_JSON_URL", None)  # only uv reads the declared catalog
         keys = ["GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
                 "PYTHONDONTWRITEBYTECODE", "UV_PROJECT_ENVIRONMENT", "UV_PYTHON_PREFERENCE",
                 "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "PATH"]

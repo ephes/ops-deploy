@@ -44,7 +44,9 @@ class Archive:
         env = {**os.environ, "HOME": self.data["service_home"], "PATH": self.data["path"],
                "UV_PYTHON_PREFERENCE": "only-managed", "UV_PROJECT_ENVIRONMENT": str(self.venv),
                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
-               "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", **(extra or {})}
+               "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
+        env.pop("UV_PYTHON_DOWNLOADS_JSON_URL", None)  # only the installing sync reads the declared catalog
+        env.update(extra or {})
         try:
             result = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, timeout=None if managed else 30)
         except (OSError, subprocess.TimeoutExpired):

@@ -593,14 +593,17 @@ def test_only_uv_commands_carry_the_pinned_catalog(monkeypatch: pytest.MonkeyPat
         "python_downloads_json_url": "https://owned.example/uv/download-metadata.json",
     }
     probes = MODULE["SourceProbes"](data)
-    seen: list[list[str]] = []
+    seen: list[tuple[list[str], dict[str, str]]] = []
+    monkeypatch.setenv("UV_PYTHON_DOWNLOADS_JSON_URL", "https://inherited.example/other.json")
     monkeypatch.setattr(
         MODULE["subprocess"],
         "run",
-        lambda argv, **kwargs: seen.append(argv) or subprocess.CompletedProcess(argv, 0, b"", b""),
+        lambda argv, **kwargs: seen.append((argv, kwargs["env"])) or subprocess.CompletedProcess(argv, 0, b"", b""),
     )
     probes.managed(["/owned/uv", "sync", "--frozen"])
     probes.managed(["/usr/bin/git", "status"])
-    catalog = "UV_PYTHON_DOWNLOADS_JSON_URL=https://owned.example/uv/download-metadata.json"
-    assert catalog in seen[0]
-    assert not any(item.startswith("UV_PYTHON_DOWNLOADS_JSON_URL=") for item in seen[1])
+    catalog = "https://owned.example/uv/download-metadata.json"
+    assert "UV_PYTHON_DOWNLOADS_JSON_URL=" + catalog in seen[0][0]
+    assert seen[0][1]["UV_PYTHON_DOWNLOADS_JSON_URL"] == catalog
+    assert not any(item.startswith("UV_PYTHON_DOWNLOADS_JSON_URL=") for item in seen[1][0])
+    assert "UV_PYTHON_DOWNLOADS_JSON_URL" not in seen[1][1]

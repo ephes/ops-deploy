@@ -190,3 +190,20 @@ def test_observation_never_opens_ledger_photo_database_folder_map_or_logs(
 
     monkeypatch.setattr(module.os, "open", guarded)
     assert all(archive.status().values())
+
+
+def test_only_the_installing_sync_child_sees_the_declared_catalog(
+    module: Any, archive: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("UV_PYTHON_DOWNLOADS_JSON_URL", "https://inherited.example/other.json")
+    environments: list[dict[str, str]] = []
+
+    def run(argv: list[str], **kwargs: Any) -> Any:
+        environments.append(kwargs["env"])
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(module.subprocess, "run", run)
+    archive.run(["/usr/bin/git", "status"])
+    archive.require(["/owned/uv", "sync"], extra={"UV_PYTHON_DOWNLOADS_JSON_URL": "https://owned.example/catalog.json"})
+    assert "UV_PYTHON_DOWNLOADS_JSON_URL" not in environments[0]
+    assert environments[1]["UV_PYTHON_DOWNLOADS_JSON_URL"] == "https://owned.example/catalog.json"
