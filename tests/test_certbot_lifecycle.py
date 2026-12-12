@@ -524,7 +524,8 @@ def test_restore_rejects_archive_that_silently_loses_members(tmp_path: Path, def
         tail[10] ^= 1  # Checksum in the bz2 block / xz stream header.
         content = compress(data[:second]) + bytes(tail)
     (root / "cert.tar.gz").write_bytes(content)
-    with pytest.raises(ValueError, match=r"end marker|archive stream"):
+    # Python 3.15 reports the damaged bz2/xz stream itself, already while listing members.
+    with pytest.raises((ValueError, OSError, lzma.LZMAError)):
         host.restore_validate(restore)
 
 
