@@ -23,12 +23,15 @@ def validate_secrets(cfg: SambaTimeMachineConfig, secrets: SecretValues) -> None
 def deploy_samba_timemachine(cfg: SambaTimeMachineConfig, secrets: SecretValues) -> None:
     credentials = common.secret_users(secrets, cfg.users, strict=True)
     if cfg.required_dataset is not None:
-        actual = probe(
-            shlex.join(["zfs", "list", "-H", "-o", "name", cfg.required_dataset]),
-            name="Required Time Machine dataset metadata",
+        command = shlex.join(
+            ["findmnt", "--first-only", "--noheadings", "--raw", "--output", "FSTYPE,SOURCE", "--target", cfg.path]
         )
-        if actual != cfg.required_dataset:
-            raise DeployError("Required Time Machine dataset must already exist")
+        actual = probe(command, name="Time Machine share mount")
+        if actual != f"zfs {cfg.required_dataset}":
+            raise DeployError(
+                f"Expected ZFS dataset {cfg.required_dataset} backing {cfg.path}. "
+                f"Check the active mount with {command} and mount the required dataset before retrying."
+            )
     if not host.get_fact(Directory, path=cfg.path):
         raise DeployError("Time Machine directory must already exist; create its dataset separately")
     common.prerequisites(cfg)

@@ -187,6 +187,48 @@ def secrets(rows: Any) -> SecretValues:
     return SecretValues(SecretRef("secrets/owned.yml"), {"users": json.dumps(rows)})
 
 
+@pytest.mark.parametrize(
+    ("dataset", "mount", "accepted"),
+    [
+        ("fast/timemachine", "ext4 /dev/root", False),  # leftover directory
+        ("fast/timemachine", "zfs fast/other", False),
+        ("fast/timemachine", "nfs fast/timemachine", False),
+        ("fast/timemachine", "ops-deploy-probe-failed", False),
+        ("fast/timemachine", "zfs fast/timemachine", True),
+        (None, "ext4 /dev/root", True),
+    ],
+)
+def test_tm_checks_backing_mount_before_planning(
+    monkeypatch: pytest.MonkeyPatch, dataset: str | None, mount: str, accepted: bool
+) -> None:
+    from pyinfra.api import DeployError
+
+    from ops_deploy.services._samba import deploy as common
+    from ops_deploy.services.samba_timemachine import deploy_samba_timemachine
+    from ops_deploy.testing import run_deploy_fake
+    from tests import fakehost
+
+    cfg = SambaTimeMachineConfig(users=("owned",), required_dataset=dataset)
+
+    def reached_prerequisites(cfg: SambaTimeMachineConfig) -> None:
+        raise DeployError("passed storage preflight")
+
+    monkeypatch.setattr(common, "prerequisites", reached_prerequisites)
+    command = f"findmnt --first-only --noheadings --raw --output FSTYPE,SOURCE --target {cfg.path}"
+    run = run_deploy_fake(
+        deploy_samba_timemachine,
+        cfg,
+        secrets([{"name": "owned", "password": "owned-value"}]),
+        responses={command: [mount], **fakehost.directory(cfg.path)},
+    )
+    assert any("findmnt" in fact for fact in run.fact_commands) == (dataset is not None)
+    if accepted:
+        assert str(run.error) == "passed storage preflight"
+    else:
+        assert f"Expected ZFS dataset {dataset} backing {cfg.path}" in str(run.error)
+        assert run.ops == []
+
+
 def test_secret_users_filters_unrelated_material_and_representations() -> None:
     marker = "synthetic-secret-value"
     value = secret_users(

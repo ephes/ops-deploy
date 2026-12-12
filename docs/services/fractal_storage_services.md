@@ -226,8 +226,11 @@ Time Machine defaults retain `/fast/timemachine`, share `timemachine`, quota `6T
 owner/group `timemachine` (UID/GID 2000), mode0770, browseable, SMB3 and the role's
 `fruit_metadata="stream"`, `fruit_model="MacSamba"`, POSIX rename and Time Machine
 mode enabled. Its directory must already exist. Optional `required_dataset`
-adds the original caller's explicit native ZFS-name existence preflight; the
-public default is none. This is a metadata query, not a no-I/O assertion.
+requires the named ZFS filesystem to be actively backing the share directory.
+Before planning changes, the deploy checks the mount type and source with
+`findmnt --target`. If the check fails, verify the mount for the share path,
+mount the expected dataset and retry. Omit `required_dataset` to use an
+existing directory on any filesystem.
 
 The generic API accepts a nonempty batch of distinct `SambaShare` rows. Each row
 requires `name` and `path`; defaults are browseable, writable, nonguest, no
