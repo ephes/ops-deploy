@@ -32,7 +32,7 @@ directory, for FastDeploy also the safety backup's root) must lie below:
 | Config | Guarded fields |
 |---|---|
 | `NyxmonBackupConfig`, `WorkAppBackupConfig`, `TraefikBackupConfig`, `FastdeployBackupConfig`, `HomelabBackupConfig`, `SnappyMailBackupConfig`, `VaultwardenBackupConfig`, `PostfixAdminBackupConfig`, `PaperlessBackupConfig`, `UnifiBackupConfig`, `MinecraftJavaBackupConfig` | `root` |
-| `SnappyMailRestoreConfig` | `data_dir` (the restore stages next to it) |
+| `SnappyMailRestoreConfig` | `data_dir` (a real restore stages next to it) |
 | `MetubeBackupConfig`, `JellyfinBackupConfig`, `NavidromeBackupConfig`, `WagtailBackupConfig` | `root` (mount check only: these keep their roles' own `retain` pruning instead of `retain_count`/`retain_days`) |
 | `NyxmonRestoreConfig`, `WorkAppRestoreConfig`, `TraefikRestoreConfig`, `HomelabRestoreConfig`, `VaultwardenRestoreConfig`, `PaperlessRestoreConfig` | `staging_dir` |
 | `FastdeployRestoreConfig` | `temp_dir`, `safety_backup_root` |
@@ -102,11 +102,16 @@ Traefik extracts in a private child of `staging_dir`, removes its child on
 success or exception, and preserves the base and any interrupted runs.
 The homelab restore is one bash script with an `EXIT` trap set after the
 mount check (with `cleanup`, the default); so is the Vaultwarden restore,
-which creates its staging directory fresh. The SnappyMail restore stages in a
-fresh `mktemp` directory `.snappymail-restore-*` next to the data directory
-and removes it in its `EXIT` trap; one left by an interrupted run (a copy of
-the SnappyMail data) is not reused and must be removed by hand. The Mastodon
-restore is one bash script whose `EXIT` trap removes `staging_dir` (with
+which creates its staging directory fresh.
+
+SnappyMail creates a private `.snappymail-restore-*` directory next to the
+data directory and removes it in its `EXIT` trap. A dry run with a missing
+data parent stages directly under `required_mount` instead. Without a
+configured mount it uses the host's `$TMPDIR` or `/tmp`. After an interruption,
+check the location used by that run and remove its leftover directory by
+hand. It can contain mail data and secrets and will never be reused.
+
+The Mastodon restore is one bash script whose `EXIT` trap removes `staging_dir` (with
 `cleanup`) after its rollback ran. The UniFi restore (a Python program on
 the host) unpacks each archive into its own fresh `mkdtemp` directory below
 `work_dir`, removes it in a `finally` block whatever the restore did, then
