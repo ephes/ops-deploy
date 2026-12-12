@@ -262,10 +262,15 @@ as its library in `/usr/local/lib/rustfs-replication-monitor`), the jobs file
   tolerances. Missing measurements or a missing boolean flag yield
   `parity_evidence_incomplete`. A conflicting positive claim yields
   `parity_evidence_conflicts`. Both leave an existing parity marker untouched.
-  The next confirmed heartbeat refreshes it.
+  During a staggered rollout the writer and replica can have different object,
+  percentage or byte tolerances. The probe reports `parity_policy_mismatch`
+  for otherwise valid evidence and leaves the existing parity marker in place.
+  The same warning and critical grace thresholds apply. The next positive
+  heartbeat with matching tolerances refreshes the marker.
   `status.json` lists the deciding reasons in `critical_reasons`, the
   tolerated causes (`replication_queue_nonzero`,
-  `object_delta_exceeds_tolerance`, `size_delta_exceeds_tolerance`) in
+  `object_delta_exceeds_tolerance`, `size_delta_exceeds_tolerance`,
+  `parity_policy_mismatch`) in
   `warning_reasons`, and the breach age in
   `parity_breach_seconds`; the journal gets one line per job that is not ok
   or has a warning reason. The service exits 2 when a required job is
