@@ -100,6 +100,17 @@ def archive_reader(source):
     return zipfile.ZipFile(source) if zipped else tarfile.open(fileobj=source, mode="r:*")
 
 
+def reject_json_constant(_value):
+    # Python accepts NaN and infinities by default, unlike Traefik's JSON reader.
+    raise ValueError("Invalid ACME JSON number")
+
+
+def validate_acme(stream):
+    state = json.loads(stream.read().decode("utf-8"), parse_constant=reject_json_constant)
+    if not isinstance(state, dict):
+        raise ValueError("ACME state must be a JSON object")
+
+
 def members(handle, request):
     entries = []
     seen = set()
@@ -136,9 +147,12 @@ def members(handle, request):
         raise ValueError("ACME state absent from payload")
     # Verify every stored regular payload without exporting or retaining its
     # contents. Corrupt compression/ZIP CRC fails before staging mutation.
-    for member, _ in entries:
+    for member, path in entries:
         if not directory(member):
             with contents(handle, member) as stream:
+                if request["include_acme"] and path == wanted:
+                    validate_acme(stream)
+                    continue
                 while stream.read(1024 * 1024):
                     pass
     if not isinstance(handle, zipfile.ZipFile):

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Traefik ACME restore now rejects an unreadable JSON store or a non-object
+  before staging in both dry runs and restores, preserving the live file.
+
 - Certbot and Traefik publish controller-side backup archives atomically after download.
   An interrupted fetch leaves the previous restore candidates intact.
 

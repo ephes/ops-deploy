@@ -28,6 +28,7 @@ HOST = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(HOST)
 TarWriteMode = Literal["w", "w:gz", "w:bz2", "w:xz"]
 BODY = b'{"synthetic": "fixture-only ACME state"}\n'
+SECOND_BODY = b'{ "custom-resolver": {} }\n'
 
 
 def request(tmp_path: Path, **values: Any) -> dict[str, Any]:
@@ -86,6 +87,45 @@ def test_supported_original_archive_formats_validate_without_any_publication(
     assert not Path(cfg["acme_path"]).exists()
 
 
+@pytest.mark.parametrize("suffix", ["zip", "tar.gz"])
+@pytest.mark.parametrize("body", [b"", b'{"fixture-marker":', b'["fixture-marker"]', b'{"x": NaN}', b'{"x":"\xff"}'])
+def test_invalid_acme_refused_before_staging_or_publication(tmp_path: Path, suffix: str, body: bytes) -> None:
+    archive(tmp_path, suffix=suffix, body=body)
+    cfg = request(tmp_path, archive_extension=suffix)
+    live = Path(cfg["acme_path"])
+    live.parent.mkdir()
+    live.write_bytes(BODY)
+    live.chmod(0o640)
+    before = identity(live)
+    for action in ("validate", "apply"):
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", RESTORE_SCRIPT, action],
+            input=json.dumps(cfg),
+            text=True,
+            capture_output=True,
+        )
+        assert result.returncode == 1
+        assert result.stdout == ""
+        assert result.stderr.splitlines() in (
+            ["Traefik restore failed: JSONDecodeError"],
+            ["Traefik restore failed: UnicodeDecodeError"],
+            ["Traefik restore failed: ValueError"],
+        )
+        assert live.read_bytes() == BODY
+        assert identity(live) == before
+        assert not Path(cfg["staging_dir"]).exists()
+
+
+@pytest.mark.parametrize("suffix", ["zip", "tar.gz"])
+@pytest.mark.parametrize("body", [b"{}\n", SECOND_BODY])
+def test_acme_json_object_restored_verbatim(tmp_path: Path, suffix: str, body: bytes) -> None:
+    archive(tmp_path, suffix=suffix, body=body)
+    cfg = request(tmp_path, archive_extension=suffix)
+    assert HOST.restore(cfg, "validate")["valid"]
+    assert HOST.restore(cfg, "apply")["acme_published"]
+    assert Path(cfg["acme_path"]).read_bytes() == body
+
+
 def test_apply_is_acme_only_and_repeat_keeps_published_inode_and_metadata(tmp_path: Path) -> None:
     archive(tmp_path)
     cfg = request(tmp_path)
@@ -107,8 +147,9 @@ def test_apply_is_acme_only_and_repeat_keeps_published_inode_and_metadata(tmp_pa
 
 
 def test_default_disabled_acme_stages_then_cleans_without_looking_up_unused_owner(tmp_path: Path) -> None:
-    archive(tmp_path)
+    archive(tmp_path, body=b"unreadable ACME")
     cfg = request(tmp_path, include_acme=False, acme_owner="unused-missing-user")
+    assert HOST.restore(cfg, "validate")["valid"]
     assert HOST.restore(cfg, "apply") == {"staged": True, "acme_published": False}
     assert list(Path(cfg["staging_dir"]).iterdir()) == []
     assert not Path(cfg["acme_path"]).exists()
@@ -273,7 +314,7 @@ def test_overlapping_extractions_preserve_each_others_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupt: bool
 ) -> None:
     first = archive(tmp_path)
-    second = archive(tmp_path, suffix="zip", body=b"second archive")
+    second = archive(tmp_path, suffix="zip", body=SECOND_BODY)
     cfg = request(tmp_path, archive=str(first))
     base = Path(cfg["staging_dir"])
     base.mkdir()
@@ -286,7 +327,7 @@ def test_overlapping_extractions_preserve_each_others_work(
         assert work.parent == base
         assert stat.S_IMODE(work.stat().st_mode) == 0o700
         if config["archive"] == str(second):
-            assert source.read_bytes() == b"second archive"
+            assert source.read_bytes() == SECOND_BODY
             if interrupt:
                 raise InterruptedError
         else:
@@ -296,7 +337,7 @@ def test_overlapping_extractions_preserve_each_others_work(
                     HOST.restore(second_config, "apply")
             else:
                 HOST.restore(second_config, "apply")
-                assert Path(cfg["acme_path"]).read_bytes() == b"second archive"
+                assert Path(cfg["acme_path"]).read_bytes() == SECOND_BODY
             assert set(base.iterdir()) == {work, marker}
             assert source.read_bytes() == BODY
         publish(source, config)
@@ -309,7 +350,7 @@ def test_overlapping_extractions_preserve_each_others_work(
 
 def test_busy_publication_refuses_before_changing_live_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     first = archive(tmp_path)
-    second = archive(tmp_path, suffix="zip", body=b"second archive")
+    second = archive(tmp_path, suffix="zip", body=SECOND_BODY)
     cfg = request(tmp_path, archive=str(first))
     rival = {**cfg, "archive": str(second), "staging_dir": str(tmp_path / "other-stage")}
     destination = Path(cfg["acme_path"])
@@ -329,7 +370,7 @@ def test_busy_publication_refuses_before_changing_live_state(tmp_path: Path, mon
         HOST.restore(cfg, "apply")
     assert destination.read_bytes() == BODY
     HOST.restore(rival, "apply")
-    assert destination.read_bytes() == b"second archive"
+    assert destination.read_bytes() == SECOND_BODY
 
 
 @pytest.mark.parametrize("kind", ["file", "link", "writable"])
@@ -364,7 +405,7 @@ def test_disabled_publication_still_refuses_staging_on_the_acme_path(tmp_path: P
 
 def test_busy_publication_creates_no_custom_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     first = archive(tmp_path)
-    second = archive(tmp_path, suffix="zip", body=b"second archive")
+    second = archive(tmp_path, suffix="zip", body=SECOND_BODY)
     cfg = request(tmp_path, archive=str(first))
     custom = tmp_path / "live/custom"
     rival = {**cfg, "archive": str(second), "staging_dir": str(tmp_path / "other-stage"), "acme_dir": str(custom)}
