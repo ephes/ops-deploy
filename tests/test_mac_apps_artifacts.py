@@ -419,3 +419,58 @@ def test_control_runtime_status_requires_selected_extras(tmp_path: Path, monkeyp
     }
     assert module.runtime_current(cfg)
     assert not module.runtime_current({**cfg, "tts_language_routing_enabled": True})
+
+
+@pytest.mark.parametrize(("pin", "installed"), [("3.15.3", "3.13.12"), ("3.13", "3.15.3")])
+def test_parakeet_release_pin_installs_a_managed_python_from_the_pinned_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pin: str, installed: str
+) -> None:
+    from ops_deploy.helpers.python import PYTHON_CATALOG_URL
+    from ops_deploy.services.voxhelm_remote_worker import VoxhelmRemoteWorkerConfig
+    from ops_deploy.services.voxhelm_remote_worker.render import payload
+
+    module = host_module("voxhelm_remote_worker")
+    data = payload(VoxhelmRemoteWorkerConfig(voxhelm_remote_worker_enabled=False), {})
+    assert data["voxhelm_remote_worker_python_downloads_json_url"] == PYTHON_CATALOG_URL
+    calls: list[tuple[list[str], dict[str, str]]] = []
+    monkeypatch.setattr(module, "tool_version", lambda c, binary, package: ("0.5.3", installed))
+    monkeypatch.setattr(
+        module, "run", lambda argv, c, user=None, check=True, extra=None: calls.append((argv, extra or {}))
+    )
+    model = tmp_path / "model"
+    model.mkdir()
+    # A current model: the step ends after the CLI install.
+    (model / "config.json").write_text("{}")
+    (model / "model.safetensors").write_text("weights")
+    (model / "VOXHELM_MODEL_REVISION").write_text(
+        f"repo=owned/repo\nrevision=rev\nmodel.safetensors sha256={'0' * 64}\n"
+    )
+    c = {
+        "parakeet_enabled": True,
+        "parakeet_bin": "/unused",
+        "parakeet_package_version": "0.5.3",
+        "parakeet_python_version": pin,
+        "parakeet_model_repo": "owned/repo",
+        "parakeet_model_revision": "rev",
+        "parakeet_model_sha256": "0" * 64,
+        "parakeet_model_dir": str(model),
+        "uv_bin": "/usr/local/bin/uv",
+        "public_index_url": "https://pypi.org/simple",
+        "service_user": "owned",
+        "python_downloads_json_url": PYTHON_CATALOG_URL,
+    }
+    assert not module.parakeet(c)
+    assert calls == []
+    # It reports the step as changed (the CLI was not current before the install).
+    assert not module.parakeet(c, apply=True)
+    tool = ["/usr/local/bin/uv", "tool", "install"]
+    if pin == "3.15.3":
+        assert calls[0] == (
+            ["/usr/local/bin/uv", "python", "install", "--no-bin", "3.15.3"],
+            {"UV_PYTHON_DOWNLOADS": "manual", "UV_PYTHON_DOWNLOADS_JSON_URL": PYTHON_CATALOG_URL},
+        )
+        assert calls[1][0][:5] == [*tool, "--managed-python", "--python"]
+        assert calls[1][0][5] == "3.15.3"
+    else:
+        assert calls[0][0][:5] == [*tool, "--python", "3.13"]
+        assert len(calls) == 1

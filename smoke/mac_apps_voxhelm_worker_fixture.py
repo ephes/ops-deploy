@@ -247,7 +247,8 @@ def main() -> None:
         assert tool(cfg.voxhelm_remote_worker_binary_path, "voxhelm") == ["0.1.11", "3.14.8"]
         parakeet_version = tool(cfg.voxhelm_remote_worker_parakeet_bin, "parakeet-mlx")
         assert parakeet_version[0] == "0.5.3"
-        assert parakeet_version[1].startswith("3.13.")
+        # A release pin: the managed interpreter installed from the pinned uv catalog.
+        assert parakeet_version[1] == cfg.voxhelm_remote_worker_parakeet_python_version == "3.15.3"
         assert sha256(parakeet / "model.safetensors") == PARAKEET_SHA
         assert (parakeet / "VOXHELM_MODEL_REVISION").read_text().endswith("sha256=" + PARAKEET_SHA + "\n")
         link = cache / TINY_EN[0]

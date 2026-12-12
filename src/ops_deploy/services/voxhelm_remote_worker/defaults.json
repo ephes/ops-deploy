@@ -64,7 +64,7 @@
   "voxhelm_remote_worker_model_cache_dir": "{{ voxhelm_remote_worker_service_home }}/Library/Caches/voxhelm/models",
   "voxhelm_remote_worker_parakeet_enabled": false,
   "voxhelm_remote_worker_parakeet_package_version": "0.5.3",
-  "voxhelm_remote_worker_parakeet_python_version": "3.13",
+  "voxhelm_remote_worker_parakeet_python_version": "3.15.3",
   "voxhelm_remote_worker_parakeet_bin": "{{ voxhelm_remote_worker_service_home }}/.local/bin/parakeet-mlx",
   "voxhelm_remote_worker_parakeet_model_repo": "mlx-community/parakeet-tdt-0.6b-v3",
   "voxhelm_remote_worker_parakeet_model_revision": "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15",

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The Voxhelm remote worker's Parakeet CLI (parakeet-mlx 0.5.3) defaults to
+  CPython 3.15.3 (from 3.13). A release pin is installed into the service
+  user's managed uv store from the pinned uv catalog, and an install or
+  replacement of the tool runs `uv tool install --managed-python`, so it does
+  not land on Homebrew's python@3.15 (a tool already there is kept). All its dependencies (mlx, numba, librosa) have cp315 wheels;
+  a transcription with the pinned model matched the 3.13 output.
+
 - MeTube defaults to CPython 3.15.3. Before staging, `ensure_python` installs
   the release for the `metube` user from the pinned uv catalog, which uv
   0.13.10's built-in catalog lacks. The stage and live syncs then use it, and

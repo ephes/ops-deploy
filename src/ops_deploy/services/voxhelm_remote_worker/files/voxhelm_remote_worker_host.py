@@ -217,7 +217,15 @@ def parakeet(c, apply=False):
     version, python = tool_version(c, c["parakeet_bin"], "parakeet-mlx")
     cli_current = version == c["parakeet_package_version"] and (python == c["parakeet_python_version"] or python.startswith(c["parakeet_python_version"] + "."))
     if not cli_current and apply:
-        run([c["uv_bin"], "tool", "install", "--python", c["parakeet_python_version"], "--default-index", c["public_index_url"], "parakeet-mlx==" + c["parakeet_package_version"]], c, user=c["service_user"])
+        pin = c["parakeet_python_version"]
+        # A release pin (3.15.3) newer than uv's built-in catalog: install it into
+        # the service user's managed store from the pinned catalog, and keep the
+        # tool off a Homebrew interpreter of the same release.
+        managed = ["--managed-python"] if re.fullmatch(r"3\.[0-9]+\.[0-9]+", pin) else []
+        if managed:
+            run([c["uv_bin"], "python", "install", "--no-bin", pin], c, user=c["service_user"],
+                extra={"UV_PYTHON_DOWNLOADS": "manual", "UV_PYTHON_DOWNLOADS_JSON_URL": c["python_downloads_json_url"]})
+        run([c["uv_bin"], "tool", "install", *managed, "--python", pin, "--default-index", c["public_index_url"], "parakeet-mlx==" + c["parakeet_package_version"]], c, user=c["service_user"])
     destination = Path(c["parakeet_model_dir"])
     marker = "repo=" + c["parakeet_model_repo"] + "\nrevision=" + c["parakeet_model_revision"] + "\nmodel.safetensors sha256=" + c["parakeet_model_sha256"] + "\n"
     recorded = destination / "VOXHELM_MODEL_REVISION"

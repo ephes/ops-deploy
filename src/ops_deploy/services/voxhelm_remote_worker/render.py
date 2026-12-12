@@ -11,6 +11,8 @@ from typing import Any
 
 import jinja2
 
+from ops_deploy.helpers.python import PYTHON_CATALOG_URL
+
 from .config import PACKAGE, VoxhelmRemoteWorkerConfig
 
 SECRET_DEFAULTS: dict[str, str] = json.loads(files(PACKAGE).joinpath("secret_defaults.json").read_text())
@@ -18,6 +20,8 @@ SECRET_DEFAULTS: dict[str, str] = json.loads(files(PACKAGE).joinpath("secret_def
 
 def payload(cfg: VoxhelmRemoteWorkerConfig, secrets: Mapping[str, str]) -> dict[str, Any]:
     data = cfg.model_dump(mode="json")
+    # The catalog a release Parakeet Python is installed from (uv's own lacks 3.15.3).
+    data["voxhelm_remote_worker_python_downloads_json_url"] = PYTHON_CATALOG_URL
     if not cfg.voxhelm_remote_worker_enabled:
         return data
     if set(secrets) - set(SECRET_DEFAULTS):
