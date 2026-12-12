@@ -728,16 +728,16 @@ def test_backup_publishes_the_archive_before_the_payload(tmp_path: Path, failure
     done = run_script(script, FILES / "backup.sh", tmp_path, stubs=BACKUP_STUBS + stub, stdin=stdin, **env(p, tmp_path))
     assert done.returncode != 0
     archive = directory.with_suffix(".tar.gz")
+    # The complete archive is visible and stays; retention keeps the older payload.
+    with tarfile.open(archive) as packed:
+        assert f"manual-{LATER}/database/mastodon.dump" in packed.getnames()
     if failure == "killed":
-        # Only the complete archive is visible; retention keeps the older payload.
-        with tarfile.open(archive) as packed:
-            assert f"manual-{LATER}/database/mastodon.dump" in packed.getnames()
         assert not directory.exists()
         prune = prune_command(p["backups"], retain=1)
         assert run_script(prune, FILES / "prune.sh", tmp_path, PATH=PATH).returncode == 0
         assert old.is_dir()
     else:
-        assert not archive.exists()
+        assert "Could not publish the backup directory" in done.stderr
         assert list(directory.iterdir()) == []
 
 

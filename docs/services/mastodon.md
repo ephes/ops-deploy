@@ -188,6 +188,8 @@ reserves the prefix and timestamp in a hidden work directory. A collision
 with a reservation, payload or archive fails the backup; retry with a new
 timestamp. Packing happens inside that work directory. Only a completed
 archive is linked into the backup root for restore, fetch and retention.
+It is published before its payload directory and kept if publishing the
+directory fails.
 Directory-only backups likewise publish their payload after capture.
 
 A host crash or forced kill can leave `.<prefix>-<timestamp>.work` under the

@@ -129,12 +129,11 @@ if [ "$ARCHIVE" = 1 ]; then
     tar -C "$work" -czf "$temp_archive" -- "$name"
     chmod 0600 "$temp_archive"
 fi
-# The archive first: a kill between the two steps leaves a complete archive,
-# never a payload directory that retention would count as a generation.
+# The archive first, and it stays once linked: whatever happens to the payload
+# directory, a complete archive is a valid generation for retention.
 if [ "$ARCHIVE" = 1 ]; then ln -T -- "$temp_archive" "$DIR.tar.gz"; fi
 # GNU mv -n reports a skipped, occupied destination as success before coreutils 9.2.
 if ! mv -nT -- "$payload" "$DIR" || [ -d "$payload" ]; then
-    echo "Backup directory already exists: $DIR" >&2
-    if [ "$ARCHIVE" = 1 ]; then rm -f -- "$DIR.tar.gz"; fi
+    echo "Could not publish the backup directory $DIR" >&2
     exit 1
 fi
