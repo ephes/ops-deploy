@@ -66,11 +66,14 @@ from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal, Self
 
 from pydantic import Field, StrictBool, model_validator
+from pyinfra import host, logger
 from pyinfra.api import DeployError, deploy
+from pyinfra.api.operation import OperationMeta
 from pyinfra.operations import apt, files, python, server
 
 from ops_deploy.base._common import output
 from ops_deploy.core.config import UnixUser
+from ops_deploy.helpers import mark_read_only
 from ops_deploy.services._lifecycle import flag, private_local_dir, script
 from ops_deploy.services._lifecycle.canonical import CanonicalPath, FileMode, Hostname, Prefix
 from ops_deploy.services._lifecycle.local_backup import MountGuard
@@ -154,6 +157,12 @@ def backup_manifest(cfg: SnappyMailBackupConfig, *, stamp: str, archive: str) ->
     )
 
 
+def _report_staging(op: OperationMeta) -> None:
+    for line in op.stderr_lines:
+        if line.startswith("Check possible interrupted SnappyMail backup staging directory: "):
+            logger.warning(f"{host.print_prefix}{line}")
+
+
 def _restrict_local(path: str) -> None:
     # ``fetch`` writes the copy with the controller's umask; the archive holds the SnappyMail secrets.
     if os.path.exists(path):
@@ -167,7 +176,7 @@ def deploy_snappymail_backup(cfg: SnappyMailBackupConfig) -> None:
     stamp = _stamp()
     archive = f"{cfg.root}/{cfg.prefix}-{stamp}.{cfg.archive_format}"
     data = PurePosixPath(cfg.data_dir)
-    server.shell(
+    capture = server.shell(
         name="Back up SnappyMail",
         commands=[
             script(
@@ -194,6 +203,7 @@ def deploy_snappymail_backup(cfg: SnappyMailBackupConfig) -> None:
         ],
         _shell_executable="bash",
     )
+    mark_read_only(python.call(name="Report unfinished SnappyMail backups", function=_report_staging, op=capture))
     if cfg.fetch_local:
         local_dir = str(cfg.fetch_dir or Path.home() / "backups" / "snappymail")
         local = f"{local_dir}/{PurePosixPath(archive).name}"

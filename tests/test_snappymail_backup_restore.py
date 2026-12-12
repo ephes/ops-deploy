@@ -6,6 +6,7 @@ as on the Linux targets).
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import tarfile
@@ -58,6 +59,19 @@ def test_backup_plans_the_role_steps(tmp_path: Path) -> None:
     assert f'archive: "{archive}"' in result.executed_commands[0]
     assert "SnappyMail backup | Fetch the backup archive" in result.changed_ops
     assert (tmp_path / "local").stat().st_mode & 0o777 == 0o700
+
+
+def test_successful_backup_logs_interrupted_staging(caplog: pytest.LogCaptureFixture) -> None:
+    warning = "Check possible interrupted SnappyMail backup staging directory: /root/.snappymail-backup-1234567890"
+    result = run_deploy_fake(
+        deploy_snappymail_backup,
+        SnappyMailBackupConfig(host_name="macmini", fetch_local=False),
+        responses={"date +%Y%m%dT%H%M%S": [STAMP], "snappymail_backup on the host": {"stderr": [warning, "other"]}},
+    )
+    assert result.succeeded, result.error
+    warnings = [r.getMessage() for r in caplog.records if r.name == "pyinfra" and r.levelno == logging.WARNING]
+    assert any(line.endswith(warning) for line in warnings)
+    assert not any(line.endswith("other") for line in warnings)
 
 
 def test_backup_manifest_matches_the_role_template() -> None:
