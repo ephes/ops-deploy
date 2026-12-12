@@ -316,6 +316,8 @@ def unit_loops(config: dict[str, Any], now: float, loki: Any) -> dict[str, Any]:
     }
 
 
+TM_CLOCK_SKEW = 60  # seconds; same limit in obs_ctl.py
+
 TM_INFO = (
     "host", "tmutil", "tmutil_detail", "running", "stopping", "phase", "percent", "bytes", "files",
     "total_bytes", "total_files", "auto_backup", "band_check", "band_detail",
@@ -374,7 +376,8 @@ def timemachine_section(report: dict[str, Any], now: float) -> dict[str, Any]:
     """The Time Machine probe report for Nyxmon; a missing report fails every rule (age, booleans absent)."""
 
     epoch = _whole(report.get("epoch"))
-    if epoch is None:
+    measured = _whole(report.get("probe_epoch"))
+    if not epoch or not measured or measured > min(epoch, int(now)) + TM_CLOCK_SKEW:
         return {"age_seconds": NEVER, "state": "no report"}
 
     def plain(value: Any) -> Any:
@@ -394,7 +397,7 @@ def timemachine_section(report: dict[str, Any], now: float) -> dict[str, Any]:
     section["cross_check_ok"] = report.get("cross_check_ok") is True
     band = _whole(report.get("band_newest_epoch"))
     section["band_age_seconds"] = None if band is None else int(now - band)
-    section["age_seconds"] = int(now - epoch)
+    section["age_seconds"] = max(0, int(now - measured))
     if not section["tmutil_ok"]:
         tmutil = report.get("tmutil")
         section["state"] = f"tmutil {tmutil}" if tmutil in ("timeout", "hung", "error") else "tmutil unknown"

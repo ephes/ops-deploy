@@ -73,7 +73,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from pathlib import Path
@@ -92,6 +92,7 @@ MAX_STORED_LOOPS = 500  # each with its own last sighting; the endpoint shows at
 MAX_STATE = 1024 * 1024  # as obs_status.py reads it
 LOCK = "/run/obs-daily-ctl.lock"
 LAUNCHD_LOCK = "/run/obs-daily-launchd.lock"
+TM_CLOCK_SKEW = 60  # seconds; same limit in obs_status.py
 TIMEMACHINE_LOCK = "/run/obs-daily-timemachine.lock"
 WEEKNOTES_LOGIN_LOCK = "/run/obs-daily-login-weeknotes.lock"
 OPENCLAW_LOGIN_LOCK = "/run/obs-daily-login-openclaw.lock"
@@ -248,7 +249,9 @@ def wait_child(pid: int, seconds: float, grace: float | None = None) -> int | No
         time.sleep(0.05)
 
 
-def write_as(user: str, path: str, data: Any, grace: float | None = None) -> None:
+def write_as(
+    user: str, path: str, data: Any, grace: float | None = None, *, writer: Callable[[str, Any], None] | None = None
+) -> None:
     """``_write_json`` in a child that dropped to ``user`` (creating the parent directory); raises on failure.
 
     With ``grace`` the child may be left behind (``wait_child``), so it first
@@ -267,7 +270,7 @@ def write_as(user: str, path: str, data: Any, grace: float | None = None) -> Non
                 os.closerange(3, os.sysconf("SC_OPEN_MAX"))
             drop_privileges(user)
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            _write_json(path, data)
+            (writer or _write_json)(path, data)
         except BaseException:
             code = 1
         finally:
@@ -636,18 +639,40 @@ def parse_timemachine(raw: str) -> dict[str, Any]:
     }
 
 
+def _write_newer_timemachine(path: str, report: dict[str, Any]) -> None:
+    try:
+        previous = _read_regular(path)
+    except (Unreadable, OSError, RecursionError):
+        # No usable measurement to order against. Atomic replacement also repairs a bad file.
+        previous = {}
+    received = previous.get("epoch")
+    measured = previous.get("probe_epoch")
+    if (
+        type(received) is int and 0 < received < 10**10
+        and type(measured) is int and report["probe_epoch"] <= measured < 10**10
+        and measured <= min(received, report["epoch"]) + TM_CLOCK_SKEW
+    ):
+        return  # Duplicate or late delivery; retain the original receipt time too.
+    _write_json(path, report)
+
+
 def timemachine_report(config: dict[str, Any], raw: str, now: float) -> int:
     """Keep one probe report as ``timemachine.json`` (the newest report replaces the last one)."""
 
     try:
         report = parse_timemachine(raw)
+        if not 0 < report["probe_epoch"] <= int(now) + TM_CLOCK_SKEW:
+            raise ValueError("probe_epoch is zero or too far in the future")
     except (ValueError, TypeError) as error:
         print(f"obs-ctl: unusable timemachine report: {error}", file=sys.stderr)
         return 2
-    return keep_probe_report(config, "timemachine", TIMEMACHINE_LOCK, report, now)
+    return keep_probe_report(config, "timemachine", TIMEMACHINE_LOCK, report, now, writer=_write_newer_timemachine)
 
 
-def keep_probe_report(config: dict[str, Any], name: str, lock: str, report: dict[str, Any], now: float) -> int:
+def keep_probe_report(
+    config: dict[str, Any], name: str, lock: str, report: dict[str, Any], now: float,
+    *, writer: Callable[[str, Any], None] | None = None,
+) -> int:
     """Keep one report at a time, recording when it was received on this host."""
 
     report["epoch"] = int(now)
@@ -655,7 +680,7 @@ def keep_probe_report(config: dict[str, Any], name: str, lock: str, report: dict
         with exclusive(lock):
             # A writer stuck in I/O is killed and left behind after 5 s: the lock never waits for it.
             path = os.path.join(config["state_dir"], f"{name}.json")
-            write_as(config["sender"]["user"], path, report, grace=5.0)
+            write_as(config["sender"]["user"], path, report, grace=5.0, writer=writer)
     except Busy as busy:
         print(f"obs-ctl: {name} report not kept: {busy}", file=sys.stderr)
         return 3

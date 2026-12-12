@@ -321,17 +321,25 @@ database's directory first (see `login-openclaw` below).
   and `probe_epoch`. Every field is type- and range-checked before it is used
   (texts must be strings and are cut to printable ASCII, 200 characters;
   numbers are range-checked before any conversion); a report whose `tmutil`
-  answered needs `running`. It replaces `timemachine.json` (one report at a
+  answered needs `running`. Only a newer measurement replaces `timemachine.json` (one report at a
   time, `/run/obs-daily-timemachine.lock`, written as the Nyxmon user by a
   child that is killed after 20 seconds and, if it still does not exit,
   left behind 5 seconds later, so a writer stuck in I/O never holds the
   lock; a child that may be left behind first closes every inherited
   descriptor, the lock and the SSH streams included) with its arrival time.
-  The endpoint reads the times from it only as plain integers: an unusable
-  arrival `epoch` reads as no report, an unusable `stalled_seconds` as
+  Under the lock, older and equal probe timestamps leave the stored report
+  and its arrival time unchanged. The endpoint measures `age_seconds` from
+  `probe_epoch`. It tolerates a probe clock up to 60 seconds ahead of receipt
+  and clamps the displayed age to zero until the receiver catches up. The
+  receiver rejects zero timestamps and probes farther ahead. A legacy record
+  without a probe timestamp, an invalid arrival time, or a measurement more
+  than 60 seconds ahead of receipt or the current clock reads as `no report`.
+  The next valid measurement replaces such a record, including after a
+  backward receiver clock step. A valid measurement also replaces an unreadable
+  or malformed state file. An unusable `stalled_seconds` reads as
   `999999999` (its rules fail), an unusable `band_newest_epoch` as a null
   `band_age_seconds`; the other fields pass only as strings, booleans or
-  finite numbers (anything else becomes null). Exit 0 kept, 1 not
+  finite numbers (anything else becomes null). Exit 0 kept or already superseded, 1 not
   written, 2 unusable input, 3 another report held the lock.
 - `login-weeknotes` reads the Studio's `weeknotes auth-expiry` JSON on
   standard input (up to 256 KiB) and replaces `login-weeknotes.json`.
