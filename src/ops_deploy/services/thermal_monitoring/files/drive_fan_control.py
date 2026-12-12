@@ -72,6 +72,7 @@ import os
 import re
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -965,11 +966,42 @@ def write_metrics(paths: Paths, values: dict[str, float | int | None]) -> None:
 
 
 def read_control(paths: Paths) -> dict[str, Any]:
+    path = paths.control_file
     try:
-        data = json.loads(paths.control_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            return {"control": False, "managed": [], "identity": {}}
+        if not stat.S_ISREG(mode):
+            raise ConfigError("expected a regular file")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or type(data.get("control")) is not bool:
+            raise ConfigError("expected a boolean control flag")
+        managed = _list(data.get("managed"), "managed")
+        for position in managed:
+            _int(position, "managed position", 0, POSITIONS - 1)
+        if len(set(managed)) != len(managed) or (data["control"] and not managed):
+            raise ConfigError("duplicate or missing held positions")
+        identity = data.get("identity", {})
+        if data["control"] or identity != {}:
+            if not isinstance(identity, dict) or not all(
+                isinstance(identity.get(key), str) and identity[key].strip()
+                for key in ("board_vendor", "board_name", "firmware")
+            ):
+                raise ConfigError("incomplete board or firmware identity")
+            _int(identity.get("manufacturer_id"), "manufacturer_id", 0, 0xFFFFFF)
+            _int(identity.get("product_id"), "product_id", 0, 0xFFFF)
+    except (OSError, ValueError, RecursionError, ConfigError) as exc:
+        raise ConfigError(f"unusable control record {path}: {exc}") from exc
+    return data
+
+
+def report_unknown_control(paths: Paths, reason: Exception) -> None:
+    log(3, f"{reason}; fans may still be in manual mode and require supervised intervention")
+    try:
+        write_metrics(paths, {"healthy": 0})
+    except OSError as exc:
+        log(4, f"cannot write metrics: {exc}")
 
 
 def write_control(
@@ -1036,33 +1068,21 @@ class Controller:
         # demand treats an unknown scan as none, the calibration refuses to run on it.
         self.scan_unknown = ""
 
-    def release_unmanaged(self, held: Sequence[int], recorded: Mapping[str, Any]) -> None:
+    def release_unmanaged(self, held: Sequence[int]) -> None:
         """Before ``active`` takes control: positions an earlier run still holds (``held``, its
-        record) that are not managed now go back to BMC auto, read back.
-
-        Claiming the managed positions overwrites the record the stop helper acts
-        on, so a position left out of it would stay under a control nobody
-        records. The release is refused (:class:`ConfigError`, nothing written)
-        when that record is from another board, BMC or firmware than the one
-        validated at this start, like the stop helper refuses then. The record
-        keeps only what is still held, so a failure after the release never puts
-        a released position back under control.
+        record) that are not managed now go back to BMC auto, read back. The
+        caller has verified the record against the current board. Keep only
+        what is still held so a failure cannot reclaim a released position.
         """
-
         managed = self.config.managed_positions
         others = [p for p in held if p not in managed]
         if not others:
             return
-        if not recorded or dict(recorded) != self.identity:
-            raise ConfigError(
-                f"positions {others} are still held by an earlier run whose record is from another board, "
-                "BMC or firmware; refusing to take control"
-            )
         log(4, f"positions {others} are still under an earlier run's control and not managed now; restoring BMC auto")
         restore_auto(self.bmc, others)
         kept = [p for p in held if p in managed]
         write_control(
-            self.paths, control=bool(kept), managed=kept, note="released positions not managed now", identity=recorded
+            self.paths, control=bool(kept), managed=kept, note="released positions not managed now", identity=self.identity
         )
         log(6, f"positions {others} are back in BMC auto mode (read back)")
 
@@ -1521,24 +1541,32 @@ def cmd_run(config: Config, paths: Paths, run: Runner, controller: Controller | 
 def _run(controller: Controller) -> int:
     config = controller.config
     paths = controller.paths
-    previous = read_control(paths)
-    held = [p for p in previous.get("managed", []) if isinstance(p, int) and 0 <= p < POSITIONS]
-    held = held if previous.get("control") else []
-    recorded = previous.get("identity") if isinstance(previous.get("identity"), dict) else {}
+    try:
+        previous = read_control(paths)
+    except ConfigError as exc:
+        report_unknown_control(paths, exc)
+        return EXIT_CONFIG
+    held = previous["managed"] if previous["control"] else []
     try:
         controller.identity = read_identity(controller.bmc, paths)
         check_board(config, controller.identity)
+        if held and previous["identity"] != controller.identity:
+            raise ConfigError("the board, BMC or firmware differs from the control record")
     except ConfigError as exc:
         if held:
-            log(3, f"positions {held} stay as an earlier run left them: this board is not the configured one")
-        log(3, f"refusing to start: {exc}")
+            report_unknown_control(paths, exc)
+        else:
+            log(3, f"refusing to start: {exc}")
         return EXIT_CONFIG
     except BmcError as exc:
-        log(3, f"cannot read the BMC identity yet: {exc}")
+        if held:
+            report_unknown_control(paths, exc)
+        else:
+            log(3, f"cannot read the BMC identity yet: {exc}")
         return EXIT_BMC
     try:
         if config.mode == "active":
-            controller.release_unmanaged(held, recorded)
+            controller.release_unmanaged(held)
             controller.take_control()
         elif held:
             # An earlier active or calibrate run still holds these positions (its stop did not
@@ -1607,24 +1635,28 @@ def _calibrate_once(controller: Controller) -> None:
 def cmd_stop_post(paths: Paths, run: Runner, service_result: str, sleep: Callable[[float], None] = time.sleep) -> int:
     """ExecStopPost: act only when this controller held the BMC (whatever the config says now)."""
 
-    state = read_control(paths)
-    managed = [p for p in state.get("managed", []) if isinstance(p, int) and 0 <= p < POSITIONS]
     try:
-        write_metrics(paths, {"healthy": 0, "failsafe": 0, "bmc_control": int(bool(state.get("control")))})
+        state = read_control(paths)
+    except ConfigError as exc:
+        report_unknown_control(paths, exc)
+        return 1
+    managed = state["managed"]
+    try:
+        write_metrics(paths, {"healthy": 0, "failsafe": 0, "bmc_control": int(state["control"])})
     except OSError as exc:
         log(4, f"cannot write metrics: {exc}")
-    if not state.get("control") or not managed:
+    if not state["control"]:
         log(6, f"stop ({service_result or 'unknown'}): no BMC control held; nothing to restore")
         return 0
     bmc = Bmc(run, sleep)
-    recorded = state.get("identity") or {}
+    recorded = state["identity"]
     try:
         found = read_identity(bmc, paths)
     except (ConfigError, BmcError) as exc:
-        log(3, f"stop: cannot read the board and BMC identity ({exc}); positions {managed} are left as they are")
+        report_unknown_control(paths, exc)
         return 1
-    if not recorded or found != recorded:
-        log(3, f"stop: the board, BMC or firmware is not the one control was taken on; positions {managed} are left")
+    if found != recorded:
+        report_unknown_control(paths, ConfigError("stop: the board, BMC or firmware differs from the control record"))
         return 1
     if service_result == "success":
         try:

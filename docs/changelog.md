@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Drive fan control refuses to start or stop on an unreadable or malformed ownership
+  record. It preserves the file and reports unknown BMC control for supervised recovery.
+
 - Sanoid timers explicitly target the configured snapshot service. Deploys check
   the loaded target and reject timer names that they would also disable.
 

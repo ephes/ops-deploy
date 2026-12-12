@@ -739,14 +739,15 @@ def test_a_release_that_does_not_read_back_keeps_the_whole_record(host: FakeHost
     assert host.control()["control"] is True
 
 
-def test_held_positions_from_another_firmware_record_are_not_released(host: FakeHost) -> None:
+@pytest.mark.parametrize("managed", [TWO_MANAGED, config_dict()["managed"]])
+def test_held_positions_from_another_firmware_record_are_not_released(host: FakeHost, managed: list[Any]) -> None:
     firmware = {**config_dict()["board"], "bmc_firmware": ["6.09", "6.10"]}
     run(host, config(mode="active", board=firmware), 2)
     host.update(mc_info=host.load()["mc_info"].replace("6.09", "6.10"))
     before = len(host.bmc_writes())
     record = host.control()
 
-    code, _ = run(host, config(mode="active", board=firmware, managed=TWO_MANAGED), 1)
+    code, _ = run(host, config(mode="active", board=firmware, managed=managed), 1)
 
     assert code == DFC.EXIT_CONFIG
     assert len(host.bmc_writes()) == before
@@ -799,6 +800,64 @@ def test_an_unreadable_bmc_identity_is_retried_not_refused(host: FakeHost) -> No
 
 
 # -- stop helper ---------------------------------------------------------------------
+
+
+def assert_unknown_control(host: FakeHost, capsys: pytest.CaptureFixture[str]) -> None:
+    before = host.bmc_writes()
+    assert run(host, config(mode="active"), 1)[0] == DFC.EXIT_CONFIG
+    assert "supervised intervention" in capsys.readouterr().err
+    for result in ("success", "watchdog"):
+        assert DFC.cmd_stop_post(host.paths, host.runner(), result, sleep=host.clock.sleep) == 1
+        assert "supervised intervention" in capsys.readouterr().err
+    assert host.bmc_writes() == before
+    assert host.metric("healthy") == "0"
+    assert host.metric("bmc_control") == "na"
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        '{"control":',
+        "[]",
+        "{}",
+        '{"control": 0, "managed": []}',
+        '{"control": true, "managed": []}',
+        '{"control": false, "managed": [0, 16]}',
+        '{"control": true, "managed": [0, true]}',
+        '{"control": true, "managed": [0, 0]}',
+        '{"control": true, "managed": "0"}',
+        '{"control": true, "managed": [0], "identity": {}}',
+    ],
+)
+def test_invalid_control_record_is_preserved(host: FakeHost, contents: str, capsys: pytest.CaptureFixture[str]) -> None:
+    path = host.paths.control_file
+    path.parent.mkdir(parents=True)
+    path.write_text(contents)
+    assert_unknown_control(host, capsys)
+    assert path.read_text() == contents
+
+
+def test_read_failure_and_recovery_with_valid_record(
+    host: FakeHost, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(host, config(mode="active"), 1)[0] == 0
+    path = host.paths.control_file
+    saved = path.read_bytes()
+    read_text = Path.read_text
+
+    def fail_record_read(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self == path:
+            raise PermissionError("control record unreadable")
+        return read_text(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", fail_record_read)
+        assert_unknown_control(host, capsys)
+        assert path.read_bytes() == saved
+
+    assert DFC.cmd_stop_post(host.paths, host.runner(), "success", sleep=host.clock.sleep) == 0
+    assert host.load()["mode"] == MODE0
+    assert host.control()["control"] is False
 
 
 def test_stop_without_control_touches_nothing(host: FakeHost) -> None:

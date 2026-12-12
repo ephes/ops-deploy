@@ -409,6 +409,24 @@ disjoint, curves rising in temperature and never falling in duty, duties
   change of the (would-be) duty, the target or the fail-safe state, and a
   summary every 20 cycles.
 
+### Recovering an unknown fan control state
+
+A missing `/run/drive-fan-control/control.json` is normal on first start.
+If an existing record cannot be read, contains invalid positions or fails to
+identify the board that holds them, start and stop fail before writing to the
+BMC. The journal calls for supervised intervention. Fans can still be in
+manual mode. The controller keeps the record and reports `healthy=0` and
+`bmc_control=na`.
+
+Monitor temperatures and fan RPM throughout recovery. Preserve a copy of the
+record and the service journal. Check the actual board, BMC IDs and firmware,
+then compare the current mode of each fan header with the last verified
+ownership record. Correct a read error or restore a verified record for those
+positions on this board. A clean stop can then return those positions to auto.
+If ownership cannot be reconstructed, have the operator restore and verify
+safe cooling at the board before clearing the damaged record and restarting.
+Deleting it to clear the error makes the next start assume first use.
+
 ### Calibration (`mode: calibrate`)
 
 Once per `calibration.id` (recorded in
