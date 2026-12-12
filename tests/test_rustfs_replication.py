@@ -1027,6 +1027,57 @@ def test_probe_keeps_minio_status_contract_and_markers(monitor: types.ModuleType
 
 
 @pytest.mark.parametrize(
+    ("attested", "local", "measurements"),
+    [
+        ({"object_delta_tolerance": 2}, {"parity_object_delta_tolerance": 0},
+         {"source_objects": 7, "destination_objects": 6, "object_delta": 1}),
+        ({"parity_tolerance_percent": 2}, {"parity_tolerance_percent": 0.1},
+         {"source_size_bytes": 100, "destination_size_bytes": 99, "size_diff_bytes": 1, "size_diff_percent": 1}),
+        ({"parity_size_delta_tolerance_bytes": 1}, {"parity_size_delta_tolerance_bytes": 0},
+         {"source_size_bytes": 100, "destination_size_bytes": 99, "size_diff_bytes": 1, "size_diff_percent": 1}),
+    ],
+)  # fmt: skip
+def test_replica_waits_for_matching_heartbeat_policy(
+    monitor: types.ModuleType,
+    tmp_path: Path,
+    attested: dict[str, Any],
+    local: dict[str, Any],
+    measurements: dict[str, int],
+) -> None:
+    job = {**rows()[0], **local}
+    key = (job["heartbeat_bucket"], job["heartbeat_key"])
+    FakeApi.objects = {key: (heartbeat_object("backups", **attested, **measurements), stamp(timedelta()))}
+    marker = tmp_path / "backups/parity.marker"
+    marker.parent.mkdir()
+    marker.touch()
+    args = (monitor.library(), "http://100.64.0.10:9020", str(tmp_path), [job])
+    status_file = marker.with_name("status.json")
+    for minutes, level in [(5, "ok"), (35, "warning"), (65, "critical")]:
+        prior = int(datetime.now(UTC).timestamp()) - minutes * 60
+        os.utime(marker, (prior, prior))
+        assert monitor.probe(*args) == (2 if level == "critical" else 0)
+        status = json.loads(status_file.read_text())
+        assert status["level"] == level
+        assert status["parity_ok"] is False
+        reasons = "critical_reasons" if level == "critical" else "warning_reasons"
+        assert status[reasons] == ["parity_policy_mismatch"]
+        assert marker.stat().st_mtime == prior
+
+    recovered = heartbeat_object(
+        "backups",
+        object_delta_tolerance=job["parity_object_delta_tolerance"],
+        parity_tolerance_percent=job["parity_tolerance_percent"],
+        parity_size_delta_tolerance_bytes=job["parity_size_delta_tolerance_bytes"],
+    )
+    FakeApi.objects[key] = (recovered, stamp(timedelta()))
+    assert monitor.probe(*args) == 0
+    status = json.loads(status_file.read_text())
+    assert status["parity_ok"] is True
+    assert status["level"] == "ok"
+    assert marker.stat().st_mtime > prior
+
+
+@pytest.mark.parametrize(
     ("missing", "changes", "reason"),
     [
         ("object_delta", {}, "parity_evidence_incomplete"),
@@ -1292,7 +1343,8 @@ def test_a_delta_during_a_backup_burst_escalates_with_its_duration(
     payload = {**json.loads(heartbeat_object("backups")), "parity_ok": False, "object_delta": 9,
                "size_diff_bytes": 1204861190, "size_diff_percent": 0.4926,
                "parity_size_delta_tolerance_bytes": 1073741824}  # fmt: skip
-    assert monitor.evaluate(rows()[0], payload, 852, breach_minutes * 60)[:3] == (level, reasons, warnings)
+    job = {**rows()[0], "parity_size_delta_tolerance_bytes": 1073741824}
+    assert monitor.evaluate(job, payload, 852, breach_minutes * 60)[:3] == (level, reasons, warnings)
 
 
 def test_probe_records_a_missing_or_foreign_heartbeat(monitor: types.ModuleType, tmp_path: Path) -> None:

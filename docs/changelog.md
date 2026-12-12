@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The RustFS replica now keeps its parity marker at the last confirmation when
+  the heartbeat reports different tolerances from the local job. The probe
+  reports the policy mismatch through the existing parity grace period.
+
 - The RustFS replication monitor stops a bucket listing on a repeated continuation
   token. It reports the side and page, skips that heartbeat and continues with
   the next job.

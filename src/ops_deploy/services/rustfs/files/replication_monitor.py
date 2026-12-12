@@ -427,9 +427,19 @@ def evaluate(job, payload, lag_seconds, breach_seconds=0):
             or measured_size != (payload["size_diff_bytes"], payload["size_diff_percent"])
         ):
             return "critical", [*reasons, "parity_evidence_conflicts", *causes], warnings, False
-    else:
+    elif not causes:
+        return "critical", reasons or ["parity_not_ok"], warnings, False
+
+    policy_matches = (
+        payload["object_delta_tolerance"] == job["parity_object_delta_tolerance"]
+        and payload["parity_tolerance_percent"] == job["parity_tolerance_percent"]
+        and payload["parity_size_delta_tolerance_bytes"] == job["parity_size_delta_tolerance_bytes"]
+    )
+    if not policy_matches:
+        causes.append("parity_policy_mismatch")
+    if causes:
         # The same threshold as the status endpoint's parity_marker_stale.
-        if causes and breach_seconds < job["parity_critical_hours"] * 3600:
+        if breach_seconds < job["parity_critical_hours"] * 3600:
             warnings.extend(causes)
             # A jobs file written before queue_warning_minutes existed: its default.
             if breach_seconds >= int(job.get("queue_warning_minutes", 30) * 60) and level == "ok":
@@ -437,9 +447,7 @@ def evaluate(job, payload, lag_seconds, breach_seconds=0):
         else:
             level = "critical"
             reasons.extend(causes)
-            if not reasons:
-                reasons.append("parity_not_ok")
-    return level, reasons, warnings, payload["parity_ok"]
+    return level, reasons, warnings, not causes
 
 
 NUMBERS = {
