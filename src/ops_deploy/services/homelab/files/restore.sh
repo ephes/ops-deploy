@@ -199,7 +199,7 @@ for spec in ${planned_dirs[@]+"${planned_dirs[@]}"}; do
     if [ "$name" = static ] && [ "$REBUILD_STATIC" = 1 ]; then
         rebuild_static=1
     else
-        rsync -a ${delete[@]+"${delete[@]}"} "$payload/$name/" "$dest/"
+        rsync -a --checksum ${delete[@]+"${delete[@]}"} "$payload/$name/" "$dest/"
         ensure_dir "$USER_NAME" "$GROUP_NAME" "$mode" "$dest"
     fi
 done

@@ -305,7 +305,7 @@ root manifest. Older archives can omit nested files of that name.
    finishes, starts `homelab` and then fails, keeping the pre-restore copy.
 4. Stop `homelab` (a failure stops the restore), copy the site to
    `<site>.pre-restore-<timestamp>`, put back static, media and cache
-   (`rsync -a --delete`), the database (copied beside the live file, then the stale
+   (`rsync -a --checksum`, with `--delete` when configured), the database (copied beside the live file, then the stale
    `-wal`/`-shm`/`-journal` go and the copy is renamed into place), `.env`, the unit and the route, fix ownership, reload systemd and
    Traefik when their files changed, run `manage.py check --deploy` and
    `showmigrations` as `homelab`, check the database's integrity, restart
@@ -326,7 +326,8 @@ refuses before it unpacks anything. The same refusal follows when another user c
 first (for example the default `/tmp/homelab-restore`); remove it or set
 `staging_dir` to a root-controlled path. Keep it
 outside the site and restored paths. It must not contain those paths or the search root.
-The plan restores static, media and cache only when the corresponding
+Comparing file contents catches same-size changes with matching timestamps. Reading large
+media trees can prolong downtime. The plan restores static, media and cache only when the corresponding
 `include_*` value is explicitly true and the archive contains a real
 directory. This includes an empty tree, which clears the destination when
 `use_rsync_delete` is enabled (static only without `rebuild_static`, which

@@ -39,6 +39,7 @@ from tests.lifecycle_scripts import (
     needs_sqlite,
     repack,
     run_script,
+    write_restore_pair,
 )
 from tests.sqlite_restore_archive import ERROR_ROWS, NO_SQLITE, make_archive
 
@@ -820,6 +821,32 @@ def test_restore_optional_media(tmp_path: Path, flag_value: str) -> None:
         else:
             assert list(dest.iterdir()) == []
             assert dest.stat().st_mode & 0o777 == 0o755
+
+
+@needs_rsync
+@pytest.mark.parametrize("delete", [False, True])
+def test_restore_compares_file_contents(tmp_path: Path, delete: bool) -> None:
+    p = tree(tmp_path)
+    archive = minimal_archive(p)
+    payload = archive.parent / "manual"
+    with (payload / "metadata.yml").open("a") as metadata:
+        metadata.write("include_media: true\n")
+    media = p["site"] / "media"
+    write_restore_pair(payload / "media/logo", media / "logo")
+    stable = media / "unchanged"
+    stable.write_bytes(b"same")
+    shutil.copy2(stable, payload / "media/unchanged")
+    inode = stable.stat().st_ino
+    (media / "extra").touch()
+    repack(payload)
+    command = restore_command(p, archive=archive.name, use_rsync_delete=delete, create_safe_snapshot=False)
+    done = run_restore(command, tmp_path)
+
+    assert done.returncode == 0, done.stderr
+    assert (media / "logo").read_bytes() == b"saved"
+    assert stable.read_bytes() == b"same"
+    assert stable.stat().st_ino == inode
+    assert (media / "extra").exists() == (not delete)
 
 
 def test_restore_refuses_media_inside_skipped_cache(tmp_path: Path) -> None:

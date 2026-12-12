@@ -340,11 +340,11 @@ restore_files() {
     done
     for spec in "${DIRS[@]}"; do
         IFS=: read -r name dest optional <<<"$spec"
-        if [ -e "$snapshot/$name" ]; then rsync -a --delete "$snapshot/$name/" "$dest/"; fi
+        if [ -e "$snapshot/$name" ]; then rsync -a --checksum --delete "$snapshot/$name/" "$dest/"; fi
     done
     for spec in "${EXTRAS[@]}"; do
         IFS=: read -r name dest owner group mode <<<"$spec"
-        if [ -e "$snapshot/$name" ]; then rsync -a --delete "$snapshot/$name/" "$dest/"; fi
+        if [ -e "$snapshot/$name" ]; then rsync -a --checksum --delete "$snapshot/$name/" "$dest/"; fi
     done
     if [ "$SYSTEM_FILES" = 1 ]; then
         local reload=0

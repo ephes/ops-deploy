@@ -1202,10 +1202,12 @@ included Thread/Matter directories and (with `restore_system_files`) the unit an
 route as they are now, then stops Home Assistant, the Matter server (with
 `manage_matter_server`, the inventory's `homeassistant_manage_matter_server`) and
 `otbr-agent` where systemd knows them, rsyncs `config`, `data` (both required)
-and `logs` and the included Thread/Matter directories back with `--delete`,
+and `logs` and the included Thread/Matter directories back with `--checksum --delete`,
 optionally restores the unit and route (`restore_system_files`, default off), fixes
 the site's ownership, starts the services in the role's order and waits for each
 to become active, with an optional HTTP health check (`verify_http`, default off).
+Comparing file contents also catches changes with the same size and timestamp.
+The extra reads can prolong downtime for large trees.
 The staging directory always goes; the safety snapshot goes after success.
 Because `config` is restored with `--delete`, a database's stale `-wal`/`-shm`
 files go with it, and restoring an archive taken before GPS Timeline was

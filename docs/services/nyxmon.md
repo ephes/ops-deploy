@@ -283,9 +283,10 @@ symlinks or descending into snapshot directories.
 5. Put back the database (`nyxmon 0600`): copy it beside the live file,
    then remove the replaced database's `-wal`, `-shm` and `-journal` files
    (the safety copy keeps them) and rename the copy into place. Run its
-   integrity check, then the directories (`rsync --delete`), config files and
+   integrity check, then the directories (`rsync -a --checksum --delete`), config files and
    units. Restore destination directory modes to `0755` after rsync, fix
-   ownership of the copied directories and start both services.
+   ownership of the copied directories and start both services. The content comparison
+   catches same-size changes with matching timestamps. Reading large trees can prolong downtime.
 6. Enable and start `nyxmon.service`, run the Django checks when `manage.py`
    exists, and run the configured HTTP probe. Resume a previously active digest timer.
 

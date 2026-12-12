@@ -36,6 +36,7 @@ from tests.lifecycle_scripts import (
     needs_sqlite,
     repack,
     run_script,
+    write_restore_pair,
 )
 from tests.sqlite_restore_archive import ERROR_ROWS, NO_SQLITE, committed_wal_bytes, make_archive
 
@@ -574,6 +575,7 @@ def test_restore_snapshot_survives_failure(tmp_path: Path, failure: str) -> None
     db = site / "db.sqlite3"
     db.write_text("before")
     archive_root = tmp_path / "backup"
+    write_restore_pair(archive_root / "media/logo", site / "media/logo")
     (archive_root / "database").mkdir(parents=True)
     (archive_root / "database/db.sqlite3").write_text("after!")
     (archive_root / "metadata.yml").write_text("timestamp: now\nhost: test\nsite_path: site\n")
@@ -673,6 +675,7 @@ curl() {
         assert (tmp_path / "probed").read_text() == "after!"
     assert db.read_text() == ("after!" if failure in ("none", "rollback") else "before")
     if failure == "none":
+        assert (site / "media/logo").read_bytes() == b"saved"
         assert not snapshot.exists()
     else:
         assert str(snapshot) in result.stderr

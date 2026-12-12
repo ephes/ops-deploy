@@ -31,7 +31,7 @@ from ops_deploy.services.homeassistant import (
 )
 from ops_deploy.services.homeassistant.lifecycle import FILES, backup_metadata
 from ops_deploy.testing import FakeRun, run_deploy_fake
-from tests.lifecycle_scripts import check_archive_publication
+from tests.lifecycle_scripts import check_archive_publication, needs_rsync, repack, write_restore_pair
 
 STAMP = "20261103T120000"
 LATER = "20261103T130000"
@@ -546,13 +546,31 @@ def test_restore_dry_run_allows_missing_optional_directories(tmp_path: Path) -> 
     assert calls(tmp_path) == []
 
 
+@needs_restore_bash
+@needs_rsync
+def test_restore_compares_file_contents(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    snapshot = p["backups"] / "snapshot"
+    config = p["site"] / "config"
+    write_restore_pair(snapshot / "config/configuration.yaml", config / "configuration.yaml")
+    write_restore_pair(snapshot / "thread/settings", p["thread"] / "settings")
+    (snapshot / "data").mkdir()
+    (snapshot / "metadata.yml").write_text("host: macmini\ntimestamp: now\nconfig_path: config\ndata_path: data\n")
+    archive = repack(snapshot)
+    command = restore_command(p, archive=archive.name, validate_checksums=False)
+    done = run_script(command, "restore.sh", tmp_path)
+
+    assert done.returncode == 0, done.stderr
+    assert (config / "configuration.yaml").read_bytes() == b"saved"
+    assert (p["thread"] / "settings").read_bytes() == b"saved"
+    assert (p["site"] / "logs/home-assistant.log").read_text() == "original\n"
+
+
 @needs_gnu
 def test_restore_script_puts_the_snapshot_back_and_starts_the_services(tmp_path: Path) -> None:
     p = tree(tmp_path)
     take_backup(p, tmp_path)
     make_site(p["site"], "changed")
-    # rsync's quick check compares size and mtime: date the same-size change back.
-    os.utime(p["site"] / "config" / "home-assistant_v2.db", (1_000_000_000, 1_000_000_000))
     (p["site"] / "config" / "new.yaml").write_text("x\n")
     (p["thread"] / "settings").write_text("thread-changed\n")
     (tmp_path / "calls.log").unlink(missing_ok=True)
@@ -655,7 +673,6 @@ def test_restore_script_reads_an_archive_whose_metadata_the_role_wrote(tmp_path:
 def test_rollback_cleanup_requires_every_step(tmp_path: Path, failure: str) -> None:
     p = tree(tmp_path)
     snapshot = tmp_path / "snapshot"
-    # A different size than "original", so the restore's rsync installs it.
     make_site(snapshot, "archived-from-backup")
     (snapshot / "metadata.yml").write_text("timestamp: backup\nhost: macmini\nconfig_path: config\ndata_path: data\n")
     (snapshot / "homeassistant.service").write_text("[Service]\n# archived\n")

@@ -166,7 +166,7 @@ restore() {
     for spec in ${planned_dirs[@]+"${planned_dirs[@]}"}; do
         dest=${spec#*:}
         ensure_dir "$OWNER" "$GROUP" 0755 "$dest"
-        rsync -a --delete "$content/${spec%%:*}/" "$dest/"
+        rsync -a --checksum --delete "$content/${spec%%:*}/" "$dest/"
         ensure_dir "$OWNER" "$GROUP" 0755 "$dest"
         if [ "$FIX_OWNERSHIP" = 1 ]; then chown_tree "$OWNER" "$GROUP" "$dest"; fi
     done

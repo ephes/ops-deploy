@@ -179,6 +179,14 @@ def assert_archived_commit(directory: Path, tmp_path: Path) -> None:
         assert conn.execute("SELECT value FROM backup_probe").fetchall() == [("last commit",)]
 
 
+def write_restore_pair(archived: Path, live: Path) -> None:
+    """Different bytes that rsync's size and timestamp check considers identical."""
+    for path, content in ((archived, b"saved"), (live, b"local")):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        os.utime(path, (1_000_000_000, 1_000_000_000))
+
+
 def repack(directory: Path) -> Path:
     """Pack an edited backup directory again as ``<directory>.tar.gz`` (the only top-level entry)."""
 
