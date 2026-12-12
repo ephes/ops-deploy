@@ -44,6 +44,29 @@ carrier_state() {
 
 default_route_state() {
     local routes
+{% if netplan_config_single_static_default %}
+    if ! routes="$(ip -j -4 route show default)"; then
+        printf '%s\n' probe-error
+        return
+    fi
+    python3 -c '
+import json, sys
+routes = json.load(sys.stdin)
+device, gateway = sys.argv[1:]
+if not isinstance(routes, list) or any(not isinstance(row, dict) for row in routes):
+    sys.exit(1)
+if not routes:
+    print("missing")
+elif len(routes) == 1 and (
+    routes[0].get("dev") == device
+    and routes[0].get("gateway") == gateway
+    and routes[0].get("protocol") != "dhcp"
+):
+    print("present")
+else:
+    print("mismatch")
+' "$1" {{ expected_gateway | quote }} <<<"${routes}" || printf '%s\n' probe-error
+{% else %}
     if ! routes="$(ip -4 route show default dev "$1")"; then
         printf '%s\n' probe-error
     elif [[ -n "${routes}" ]]; then
@@ -51,6 +74,7 @@ default_route_state() {
     else
         printf '%s\n' missing
     fi
+{% endif %}
 }
 
 {% for interface in netplan_config_route_guard_interfaces %}
@@ -76,13 +100,38 @@ elif [[ "${current_carrier_state}" == "1" ]]; then
             "unable to read IPv4 routes for ${interface}"
         failed=1
     fi
+{% if netplan_config_single_static_default %}
+    initial_route_state="${current_route_state}"
+    if [[ "${current_route_state}" == "mismatch" ]] || { [[ "${current_route_state}" == "missing" ]] && [[ "${current_setup_state}" =~ ^(configured|unmanaged|linger)$ ]]; }; then
+        if (( CONFIRMATION_DELAY > 0 )); then
+            sleep "${CONFIRMATION_DELAY}"
+        fi
+        if ! confirmed_carrier="$(carrier_state "${interface}")"; then
+            logger --tag {{ netplan_config_route_guard_service_name | quote }} "carrier state is unreadable for ${interface}"
+            exit 1
+        elif [[ "${confirmed_carrier}" != "1" ]]; then
+            exit "${failed}"
+        fi
+{% else %}
     if [[ "${current_route_state}" == "missing" ]] && [[ "${current_setup_state}" != "failed" ]] && { [[ "${current_setup_state}" == "configured" ]] || [[ "${current_setup_state}" == "unmanaged" ]] || [[ "${current_setup_state}" == "linger" ]]; } && (( CONFIRMATION_DELAY > 0 )); then
         sleep "${CONFIRMATION_DELAY}"
+{% endif %}
         if ! current_setup_state="$(setup_state "${interface}")"; then
             current_setup_state="probe-error"
             failed=1
         fi
         current_route_state="$(default_route_state "${interface}")"
+{% if netplan_config_single_static_default %}
+        if [[ "${initial_route_state}" == "mismatch" && "${current_route_state}" == "missing" ]]; then
+            # A newly missing route needs its own confirmation before recovery.
+            current_route_state=mismatch
+        fi
+        if [[ "${current_route_state}" == "mismatch" ]]; then
+            logger --tag {{ netplan_config_route_guard_service_name | quote }} \
+                "expected exactly one non-DHCP IPv4 default via {{ expected_gateway }} dev ${interface}"
+            failed=1
+        fi
+{% endif %}
         if [[ "${current_route_state}" == "probe-error" ]]; then
             failed=1
         fi

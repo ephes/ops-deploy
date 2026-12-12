@@ -35,4 +35,8 @@ def render(cfg: NetplanConfig, template: str) -> str:
     values.update(
         {"netplan_config_route_guard_" + name: value for name, value in cfg.route_guard.model_dump(mode="json").items()}
     )
+    if cfg.single_static_default:
+        values["expected_gateway"] = next(
+            route.via for route in cfg.interfaces[0].routes if route.to in {"default", "0.0.0.0/0"}
+        )
     return ENV.get_template(template + ".j2").render(**values)

@@ -42,7 +42,13 @@ setup state. DHCP observed before or after apply invokes the original
 networkd-restart recovery. Fixture substitutions do not attest physical LAN,
 boot/initramfs recovery, hardware or real inventory continuity.
 
-The four templates were vendored byte for byte from source role cf3a0c7; the
+The periodic guard also checks the strict route contract while carrier is up.
+It samples again after the confirmation delay before reporting drift. A present
+but incorrect route alone never triggers reconfiguration. Missing routes and
+failed networkd setup retain their existing recovery paths. The general guard
+continues to check route presence separately on each interface.
+
+The templates originate from source role cf3a0c7. The
 rendered netplan YAML and the route guard's files are pinned by
 `tests/test_netplan.py` (literal and golden renders). Model, controller
 failure and owned native tests are separate evidence. Inventory adoption and

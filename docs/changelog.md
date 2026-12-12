@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fractal’s periodic Netplan guard reports a persistent wrong gateway, device,
+  DHCP default or extra IPv4 default in the service journal. Route drift alone
+  does not restart networkd.
+
 - Graphyard ingress: `POST /v1/metrics` from outside `internal_ip_ranges` has its
   own router (`graphyard-ingest-ext`), still behind basic auth, that closes the
   connection after each response. A Vector producer that connected to the public
