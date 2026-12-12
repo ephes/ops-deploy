@@ -773,10 +773,11 @@ a replica dataset, so that they never overlap the Syncoid unit. It removes
 same-name conflicts. Optional target-only pruning starts after the newest
 same-name, same-GUID snapshot, preserving older offsite anchors. A confirmed
 missing target skips pruning on the first run. A recursive job also skips a
-target child when ZFS confirms its source child is absent. The helper checks the inventories for the entire job before deleting the
-first snapshot. If enumeration or a GUID read fails, or a listing prints a ZFS
-diagnostic or a snapshot name outside letters, digits and `_.: -`, all snapshots
-of that job are preserved. If a planned deletion fails, earlier deletions remain
+target child when ZFS confirms its source child is absent. The helper checks the
+inventories for the entire job before deleting the first snapshot. If
+enumeration or a GUID read fails, or a listing prints a ZFS diagnostic or a
+snapshot name outside letters, digits and `_.: -`, all target snapshots of that
+job are preserved. If a planned deletion fails, earlier deletions remain
 in effect and the helper skips the remaining deletions. In either case systemd
 stops before that job's transfer. Check the unit journal, resolve the reported
 error and retry.
