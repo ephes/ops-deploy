@@ -209,7 +209,11 @@ recorded in the selected archive's `metadata.yml`.
 The remaining steps follow the former role's order. Check `required_mount`
 (when set), reset and fill `staging_dir`
 (default `/tmp/work-app-restore`, `0700`), check
-`manifest.sha256`, stop work-app (a failing stop aborts), copy the site to
+`manifest.sha256` when enabled and present, then validate any staged database
+with the target’s `sqlite3`. The database file must contain a table and pass
+SQLite’s full integrity check on its own. An invalid file aborts both restore
+modes here. An archive without a database leaves the installed database and
+its journals in place. After these checks, a live restore will stop work-app (a failing stop aborts), copy the site to
 `<site>.pre-restore-<timestamp>`, restore static files (`rsync --delete`),
 remove stale `-wal`/`-shm`/`-journal` files, restore the database (`0600
 work`) and `.env`, restore the unit and the Traefik config when they differ

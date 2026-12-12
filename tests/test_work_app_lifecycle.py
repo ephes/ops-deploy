@@ -1,6 +1,9 @@
 """work_app backup, restore and remove against the fake connector."""
 
 import shlex
+import sqlite3
+import subprocess
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -250,6 +253,40 @@ def test_dry_run_unpacks_and_checks_but_changes_nothing_else() -> None:
     assert commands[-1] == "rm -rf /tmp/work-app-restore"
 
 
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("contents", ["empty", "no tables", "damaged", "healthy"])
+def test_restore_checks_the_staged_database(tmp_path: Path, dry_run: bool, contents: str) -> None:
+    staging = tmp_path / "stage"
+    db = staging / PAYLOAD / "database" / "db.sqlite3"
+    db.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(db)) as conn:
+        if contents != "empty":
+            conn.execute("VACUUM")
+        if contents in {"damaged", "healthy"}:
+            conn.execute("CREATE TABLE jobs (id INTEGER PRIMARY KEY)")
+    if contents == "damaged":
+        # The schema on page one survives, but the table's b-tree page does not.
+        with db.open("r+b") as stream:
+            stream.seek(db.stat().st_size // 2)  # start of the second of two pages
+            stream.write(b"\x00")
+
+    cfg = cfg_restore(dry_run=dry_run, staging_dir=str(staging))
+    commands = restore(cfg).executed_commands
+    check = next(c for c in commands if "sqlite_schema" in c)
+    assert commands.index(next(c for c in commands if "sha256sum -c" in c)) < commands.index(check)
+    result = subprocess.run(["sh", "-c", check], capture_output=True, text=True)
+    valid = contents == "healthy"
+    assert (result.returncode == 0) is valid, result.stderr
+    assert staging.exists() is valid
+
+    run = restore(cfg, restore_responses(**{check: {"success": valid}}))
+    assert run.succeeded is valid
+    if not valid:
+        assert run.executed_commands[-1] == check
+    for action in ("systemctl stop", "db.sqlite3-wal", "install -o work -g work -m 0600"):
+        assert any(action in c for c in run.executed_commands) is (valid and not dry_run)
+
+
 def test_the_pre_restore_copy_is_kept_unless_deletion_is_asked_for() -> None:
     snapshot = "/home/work/site.pre-restore-20261015T120000"
 
@@ -347,14 +384,15 @@ def test_payload_falls_back_to_the_first_directory() -> None:
     assert any("cd /tmp/work-app-restore/other-name && sha256sum -c" in c for c in run.executed_commands)
 
 
-def test_archive_without_a_database_leaves_it_alone() -> None:
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_archive_without_a_database_leaves_it_alone(dry_run: bool) -> None:
     listing = [line for line in LISTING if "database" not in line]
-    run = restore(cfg_restore(), restore_responses(**{f"tar -tzf {ARCHIVE}": listing}))
+    run = restore(cfg_restore(dry_run=dry_run), restore_responses(**{f"tar -tzf {ARCHIVE}": listing}))
 
     assert run.succeeded, run.error
     commands = " ".join(run.executed_commands)
     assert "db.sqlite3" not in commands
-    assert "PRAGMA" not in commands
+    assert "sqlite3" not in commands
 
 
 def test_env_and_static_options() -> None:

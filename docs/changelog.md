@@ -6,6 +6,9 @@
   changes even when a reader keeps the WAL open. Commits by another process
   cannot restart the copy.
 
+- Manual Work App restores now validate the staged SQLite database during a
+  dry run and before stopping the service for a live restore.
+
 - APT maintenance now reports failed kernel checks through the Python and Rust
   endpoints and Nyxmon. Rust hosts need a metrics-httpd artifact containing
   this change and its updated ops-control pin (0.1.2 omits the error). The reboot marker still works during a query failure.

@@ -3,9 +3,8 @@
 Unpacks a backup archive (made by this module's backup or by Ansible's
 ``work_app_backup``) into a staging directory, checks it, and then, with the
 service stopped, puts the database, static files, ``.env``, unit and Traefik
-config back. Everything that can be wrong with the archive (missing, wrong
-slug, missing metadata fields, an ops-library version mismatch) is found while
-planning from the archive's listing and metadata, before any change.
+config back. Planning checks the listing and metadata. After extraction, the
+restore checks the manifest and any staged database before stopping the service.
 
 The staging directory goes as soon as the last file has been taken from it,
 and with ``cleanup`` (the default) every step that runs while it exists
@@ -21,6 +20,7 @@ import posixpath
 import shlex
 from pathlib import PurePosixPath
 from typing import Annotated
+from urllib.parse import quote
 
 import yaml
 from pydantic import Field
@@ -199,6 +199,22 @@ def deploy_work_app_restore(cfg: WorkAppRestoreConfig) -> None:
     if cfg.validate_checksums and has["manifest"]:
         step("Validate the checksum manifest", f"cd {payload} && sha256sum -c manifest.sha256")
 
+    source = f"{cfg.staging_dir}/{payload_name}/database/{posixpath.basename(cfg.database_path)}"
+    if has["database"]:
+        step(
+            "Check sqlite3 is available",
+            "command -v sqlite3 >/dev/null || "
+            "{ echo 'sqlite3 is required on the target to verify the restored database' >&2; exit 1; }",
+        )
+        # Only the main file is installed. Ignore journal sidecars when checking it.
+        uri = shlex.quote(f"file:{quote(source)}?immutable=1")
+        query = "SELECT 1 FROM sqlite_schema WHERE type='table' LIMIT 1; PRAGMA integrity_check;"
+        step(
+            "Verify the staged SQLite database",
+            f"test -f {shlex.quote(source)} && result=$(sqlite3 -readonly {uri} {shlex.quote(query)}) && "
+            '[ "$result" = "1\nok" ] || { echo "Staged SQLite database is empty or invalid" >&2; exit 1; }',
+        )
+
     def cleanup() -> None:
         if cfg.cleanup:
             server.shell(name="Remove the staging directory", commands=[f"rm -rf {staging}"])
@@ -207,12 +223,6 @@ def deploy_work_app_restore(cfg: WorkAppRestoreConfig) -> None:
         cleanup()
         return
 
-    if has["database"]:
-        step(
-            "Check sqlite3 is available",
-            "command -v sqlite3 >/dev/null || "
-            "{ echo 'sqlite3 is required on the target to verify the restored database' >&2; exit 1; }",
-        )
     site = shlex.quote(cfg.site_path)
     snapshot = ""
     if cfg.create_safe_snapshot:
@@ -238,8 +248,7 @@ def deploy_work_app_restore(cfg: WorkAppRestoreConfig) -> None:
             "Remove stale SQLite journal files",
             "rm -f " + " ".join(shlex.quote(cfg.database_path + s) for s in ("-wal", "-shm", "-journal")),
         )
-        source = shlex.quote(f"{cfg.staging_dir}/{payload_name}/database/{posixpath.basename(cfg.database_path)}")
-        step("Restore the SQLite database", f"install -o {cfg.user} -g {cfg.group} -m 0600 {source} {db}")
+        step("Restore the SQLite database", f"install -o {cfg.user} -g {cfg.group} -m 0600 {shlex.quote(source)} {db}")
     if cfg.restore_env and has["env"]:
         step(
             "Restore .env",
