@@ -147,8 +147,9 @@ checks both states first. An unknown state or failed stop aborts before tar.
 Once stopping begins, even a failed stop or archive triggers a start attempt
 for each previously running unit, PHP-FPM before nginx. Inactive and failed
 units stay untouched. Each start failure names the unit and fails the job
-before retention and fetch. The finished archive and its manifest still appear
-in the backup root. Check the named services even if the archive also failed.
+before retention and fetch. If tar succeeded, the backup root still receives the
+archive with any manifest. If tar failed too, it receives nothing new. Check the
+named services in both cases.
 
 **Restore.** One host script:
 

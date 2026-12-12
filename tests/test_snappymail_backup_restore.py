@@ -512,13 +512,17 @@ systemctl() {
             echo active ;;
         stop)
             touch "$LOG.$2"
-            [ "$2" != "${STOP_FAIL:-}" ] ;;
+            [ "$2" != "${STOP_FAIL:-}" ] || return 5 ;;
         start)
             if [ "$2" = "${INTERRUPT_START:-}" ]; then
                 unset INTERRUPT_START
                 exit 23
             fi
-            [ "$2" != "${START_FAIL:-}" ] || return 1
+            if [ "$2" = "${TERM_START:-}" ]; then
+                kill -TERM $$
+                sleep 0.1
+            fi
+            [ "$2" != "${START_FAIL:-}" ] || return 6
             rm -f "$LOG.$2" ;;
     esac
 }
@@ -541,7 +545,7 @@ def test_backup_checks_both_units_before_stopping_either(tmp_path: Path) -> None
 @pytest.mark.parametrize("unit", ["nginx", "php8.3-fpm"])
 def test_backup_recovers_even_when_stop_takes_effect_then_fails(tmp_path: Path, unit: str) -> None:
     done = run_service_backup(tmp_path, STOP_FAIL=unit)
-    assert done.returncode != 0
+    assert done.returncode == 5
     assert f"stopping {unit} failed" in done.stderr
     assert "tar" not in calls(tmp_path)
     assert calls(tmp_path)[-2:] == ["systemctl start php8.3-fpm", "systemctl start nginx"]
@@ -551,7 +555,7 @@ def test_backup_recovers_even_when_stop_takes_effect_then_fails(tmp_path: Path, 
 @pytest.mark.parametrize("tar_fail", ["", "yes"])
 def test_backup_reports_start_failure_and_still_starts_nginx(tmp_path: Path, tar_fail: str) -> None:
     done = run_service_backup(tmp_path, START_FAIL="php8.3-fpm", TAR_FAIL=tar_fail)
-    assert done.returncode == (17 if tar_fail else 1)
+    assert done.returncode == (17 if tar_fail else 6)
     assert "starting php8.3-fpm failed" in done.stderr
     assert ("creating archive" in done.stderr) == bool(tar_fail)
     assert "SnappyMail backup created" not in done.stdout
@@ -565,6 +569,14 @@ def test_backup_keeps_recovery_armed_during_start(tmp_path: Path) -> None:
     done = run_service_backup(tmp_path, INTERRUPT_START="php8.3-fpm")
     assert done.returncode == 23
     assert calls(tmp_path)[-2:] == ["systemctl start php8.3-fpm", "systemctl start nginx"]
+    assert not list(tmp_path.glob("calls.log.*"))
+
+
+@pytest.mark.parametrize("tar_fail", ["", "yes"])
+def test_backup_signal_during_start_still_starts_both(tmp_path: Path, tar_fail: str) -> None:
+    done = run_service_backup(tmp_path, TERM_START="php8.3-fpm", TAR_FAIL=tar_fail)
+    assert done.returncode != 0
+    assert calls(tmp_path)[-1] == "systemctl start nginx"
     assert not list(tmp_path.glob("calls.log.*"))
 
 

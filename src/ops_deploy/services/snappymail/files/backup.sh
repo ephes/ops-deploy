@@ -18,13 +18,15 @@ php_service() {
 
 restart=()
 restart_units() {
-    local index unit failed=0
+    local index unit status failed=0
     for ((index = ${#restart[@]} - 1; index >= 0; index--)); do
         unit=${restart[index]}
-        if ! systemctl start "$unit"; then
+        systemctl start "$unit" || {
+            status=$?
             echo "snappymail_backup: starting $unit failed" >&2
-            failed=1
-        fi
+            # Report the first failure.
+            if [ "$failed" -eq 0 ]; then failed=$status; fi
+        }
     done
     return "$failed"
 }
@@ -55,6 +57,8 @@ done
 restrict_archives "$ROOT" 0600
 stage=$(mktemp -d "$ROOT/.snappymail-backup-XXXXXXXXXX")
 cleanup() {
+    # A second signal must not cut the recovery short.
+    trap '' HUP INT TERM
     # Keep the original exit status even if recovery also fails.
     restart_units || true
     # Roll back only our own sidecar if the final link failed.
@@ -81,8 +85,9 @@ if [ "$STOP" = 1 ]; then
     restart=("${active[@]}")
     for unit in "${restart[@]}"; do
         systemctl stop "$unit" || {
+            status=$?
             echo "snappymail_backup: stopping $unit failed" >&2
-            exit 1
+            exit "$status"
         }
     done
 fi
