@@ -43,6 +43,16 @@ returns zero on success or the failed step's exit code on failure. The daily
 refresh skips a busy lock with exit zero and a journal message. Initialization
 waits for the lock and creates the placeholder only if state is still missing.
 
+The weekly service records its systemd `INVOCATION_ID` in `invocation_id`.
+If the service ends with its own status still `running` (for example after a
+signal or start timeout), the stop hook takes the same lock and records
+`last_status=failed`, the finish time and systemd's result in `last_error`.
+The endpoint then returns `summary.overall_ok=false` even after a recent
+success. The previous success time and all recorded steps remain available.
+A completed run, a different invocation and older state without an ID are
+left intact. A concurrent index refresh can delay finalization until it
+releases the lock.
+
 Unlike the Ansible role's unconditional daemon reloads, systemd reloads only
 when a unit or implementation drop-in changes. A changed timer restarts that
 timer; changed endpoint code, credentials, unit or implementation restarts the

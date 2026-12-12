@@ -4,6 +4,8 @@ import fcntl
 import json
 import multiprocessing
 import runpy
+import sys
+import time
 from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import Any
@@ -114,3 +116,90 @@ def test_concurrent_state_writers(
         parent.close()
         process.join(timeout=20)
         assert not process.is_alive()
+
+
+@pytest.mark.parametrize(("result", "status"), [("signal", "TERM"), ("timeout", "KILL"), ("success", "TERM")])
+def test_stop_hook_finalizes_interrupted_owner(
+    result: str, status: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = runner(tmp_path)
+    state_file = script["STATE_FILE"]
+    previous = {"last_success_epoch": int(time.time()), "last_success_at": script["iso_now"]()}
+    state_file.write_text(json.dumps(previous))
+    monkeypatch.setenv("INVOCATION_ID", "weekly-owner")
+    script["STEPS"].append({"id": "dist_upgrade", "enabled": True, "argv": ["interrupted"]})
+
+    def run_step(argv: list[str]) -> dict[str, Any]:
+        if argv == ["interrupted"]:
+            raise KeyboardInterrupt
+        return {"status": "success", "exit_code": 0}
+
+    script["run_command"] = run_step
+    with pytest.raises(KeyboardInterrupt):
+        script["run_maintenance"]()
+    before = json.loads(state_file.read_bytes())
+    assert before["last_status"] == "running"
+    assert before["steps"]["update_cache"]["status"] == "success"
+    monkeypatch.setattr(sys, "argv", ["runner", "--finalize-unit"])
+    monkeypatch.setenv("SERVICE_RESULT", result)
+    monkeypatch.setenv("EXIT_STATUS", status)
+    # A refresh can acquire the lock between runner exit and ExecStopPost.
+    # Release it on the hook's first retry, without relying on wall-clock timing.
+    with script["LOCK_FILE"].open("a") as refresh_lock:
+        fcntl.flock(refresh_lock, fcntl.LOCK_EX)
+
+        def finish_refresh(delay: float) -> None:
+            assert state_file.read_bytes() == snapshot
+            fcntl.flock(refresh_lock, fcntl.LOCK_UN)
+
+        snapshot = state_file.read_bytes()
+        monkeypatch.setattr(time, "sleep", finish_refresh)
+        assert script["main"]() == 0
+    after = json.loads(state_file.read_bytes())
+    assert after["last_status"] == "failed"
+    assert after["summary"]["last_run_ok"] is False
+    assert result in after["last_error"]
+    assert status in after["last_error"]
+    assert after["last_run_finished_at"] == after["generated_at"]
+    assert after["last_run_finished_epoch"] >= previous["last_success_epoch"]
+    assert after["steps"] == before["steps"]
+    assert all(after[k] == v for k, v in previous.items())
+
+
+@pytest.mark.parametrize(
+    ("state", "invocation"),
+    [
+        ({"last_status": "failed", "invocation_id": "owner", "last_error": "apt error"}, "owner"),
+        ({"last_status": "success", "invocation_id": "owner"}, "owner"),
+        ({"last_status": "running", "invocation_id": "successor"}, "owner"),
+        ({"last_status": "running"}, "owner"),
+        ({"last_status": "running"}, ""),
+    ],
+)
+def test_stop_hook_ignores_other_state(
+    state: dict[str, str], invocation: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = runner(tmp_path)
+    snapshot = json.dumps(state).encode()
+    script["STATE_FILE"].write_bytes(snapshot)
+    monkeypatch.setenv("INVOCATION_ID", invocation)
+    with script["maintenance_lock"]():
+        assert script["finalize_unit"]() == 0
+    assert script["STATE_FILE"].read_bytes() == snapshot
+
+
+def test_stop_hook_rechecks_owner_after_taking_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = runner(tmp_path)
+    state = script["STATE_FILE"]
+    monkeypatch.setenv("INVOCATION_ID", "owner")
+    state.write_text(json.dumps({"last_status": "running", "invocation_id": "owner"}))
+    successor = b'{"last_status":"running","invocation_id":"successor"}'
+    flock = fcntl.flock
+
+    def successor_wins(fd: int, flags: int) -> None:
+        state.write_bytes(successor)
+        flock(fd, flags)
+
+    monkeypatch.setattr(fcntl, "flock", successor_wins)
+    assert script["finalize_unit"]() == 0
+    assert state.read_bytes() == successor

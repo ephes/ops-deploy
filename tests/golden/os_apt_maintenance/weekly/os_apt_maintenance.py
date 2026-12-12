@@ -385,6 +385,7 @@ def run_maintenance() -> int:
                 "last_run_finished_epoch": None,
                 "last_exit_code": None,
                 "last_status": "running",
+                "invocation_id": os.environ.get("INVOCATION_ID"),
                 "last_error": None,
                 "steps": {},
             }
@@ -449,6 +450,41 @@ def run_maintenance() -> int:
         return exit_code
 
 
+def finalize_unit() -> int:
+    invocation_id = os.environ.get("INVOCATION_ID")
+    if not invocation_id:
+        return 0
+
+    def unfinished(state: dict[str, Any]) -> bool:
+        return state.get("invocation_id") == invocation_id and state.get("last_status") == "running"
+
+    # A lock loser or a completed run has nothing to finalize. In particular,
+    # do not wait for another maintenance run to finish just to find that out.
+    while unfinished(read_previous_state()):
+        with maintenance_lock() as acquired:
+            if acquired:
+                state = read_previous_state()
+                if unfinished(state):
+                    result = os.environ.get("SERVICE_RESULT", "unknown")
+                    status = os.environ.get("EXIT_STATUS")
+                    finished_at = iso_now()
+                    finished_epoch = epoch_now()
+                    state.update(
+                        last_status="failed",
+                        last_error=f"systemd unit ended before completion ({result}{', ' + status if status else ''})",
+                        generated_at=finished_at,
+                        generated_epoch=finished_epoch,
+                        last_run_finished_at=finished_at,
+                        last_run_finished_epoch=finished_epoch,
+                    )
+                    state["summary"]["last_run_ok"] = False
+                    atomic_write_json(STATE_FILE, state)
+                return 0
+        # A concurrent index refresh may hold the lock without replacing state.
+        time.sleep(0.25)
+    return 0
+
+
 def run_refresh() -> int:
     """Refresh apt indexes only, without changing a single installed package.
 
@@ -489,11 +525,14 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Run apt-get update only; do not upgrade, remove or write state",
     )
+    parser.add_argument("--finalize-unit", action="store_true", help="Record an unfinished systemd run as failed")
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
+    if args.finalize_unit:
+        return finalize_unit()
     if args.init_state:
         return init_state()
     if args.refresh_only:

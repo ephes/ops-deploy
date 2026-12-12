@@ -6,6 +6,9 @@
   and store hardlinked files as independent regular entries that restore can read.
   The restore check reads each archive before it gets its final name.
 
+- Interrupted systemd APT maintenance runs now report failure to monitoring, even
+  with a recent successful run. Recorded step results and the last success are retained.
+
 - The OS lifecycle collector reports APT as unknown when it cannot read an
   installation line and preserves the age of pending security and third-party updates.
 

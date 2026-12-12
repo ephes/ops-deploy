@@ -18,9 +18,13 @@ ExecStartPre=/bin/chmod 0750 /srv/apt-state
 # successful run - masking the failure it had just recorded.  ExecStopPost=
 # runs on success and on failure alike; the leading '-' keeps a missing file
 # from turning a successful run into a failed unit.
+ExecStopPost=/usr/local/sbin/fixture-apt --finalize-unit
 ExecStopPost=-/bin/chown root:fixturemetrics /srv/apt-state/custom.json
 ExecStopPost=-/bin/chmod 0640 /srv/apt-state/custom.json
 TimeoutStartSec=7500
+
+# Allow the finalizer to acquire the lock after a concurrent index refresh.
+TimeoutStopSec=1020
 
 # Keep apt/dpkg visibility while reducing accidental filesystem access.
 # Kernel packages need write access to /lib/modules, so do not use
