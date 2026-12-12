@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The backup collector keeps publishing snapshots and USB rotation ages when a
+  USB replication result is corrupt. The report identifies the invalid field.
+
 - The daily observability report uses Nyxmon observation times so late-arriving
   results cannot hide a current failure or revive an old one.
 

@@ -649,3 +649,83 @@ def test_retired_mc_refuses_anything_else_at_the_path(monkeypatch: pytest.Monkey
     run = _retired_mc_run(monkeypatch, enabled=True, mc=mc)
     assert not run.succeeded
     assert run.executed_commands == []
+
+
+def test_backup_collector_isolates_corrupt_replication_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    device = tmp_path / "drive"
+    state_path = tmp_path / "history.json"
+    cfg = BackupEndpointConfig(
+        local_datasets=("tank/a",),
+        usb_enabled=True,
+        usb_device=str(device),
+        usb_rotation_device_names=("a",),
+        usb_protection_max_age_hours=1,
+        usb_replication_status_path=str(state_path),
+        cache_json_path=str(tmp_path / "cache.json"),
+    )
+    collector = ModuleType("backup_collector")
+    monkeypatch.syspath_prepend(str(FILES))
+    exec(render(cfg, "backup_metrics_exporter.py"), collector.__dict__)
+
+    def run(argv: list[str], timeout: int) -> tuple[int, str, str]:
+        if argv[:2] == ["zfs", "list"]:
+            return 0, "tank/a@latest\t200", ""
+        if argv[:2] == ["zpool", "list"]:
+            return 1, "", "pool offline"
+        assert argv[:2] == ["systemctl", "show"]
+        active = "failed" if device.exists() and argv[2] == "zfs-usb-replication.service" else "active"
+        return 0, f"LoadState=loaded\nActiveState={active}", ""
+
+    monkeypatch.setattr(collector, "_run", run)
+    success = "1970-01-01T00:15:00Z"
+    history = {
+        "last_present_attempt_result": [],
+        "last_attempt_result": "skipped_absent",
+        "devices": {"a": {"last_success_at": success}},
+        "last_success_at": success,
+        "usage_device_path": str(device),
+        "last_known_used_ratio": 0.5,
+    }
+
+    def collect(epoch: int) -> dict[str, Any]:
+        before = json.dumps(history).encode()
+        state_path.write_bytes(before)
+        monkeypatch.setattr(collector, "_now_epoch", lambda: epoch)
+        assert collector.main() == 0
+        report = json.loads(capsys.readouterr().out)
+        assert report["ts"] == epoch
+        assert report["summary"]["local_snapshots_ok"] is True
+        assert report["snapshots"]["local"][0]["snapshot"] == "tank/a@latest"
+        assert state_path.read_bytes() == before
+        usb: dict[str, Any] = report["usb_replication"]
+        assert usb["rotation_fresh"] is True
+        assert usb["capacity_critical_ok"] is True
+        return usb
+
+    usb = collect(1000)
+    assert usb["ok"] is False
+    assert usb["last_present_attempt_ok"] is None
+    assert usb["last_present_attempt_result"] is None
+    assert usb["last_attempt_result"] == "skipped_absent"
+    assert "last_present_attempt_result" in usb["state_error"]
+
+    history["last_present_attempt_result"] = "success"
+    history["last_attempt_result"] = "unexpected"
+    usb = collect(1001)
+    assert usb["ok"] is False
+    assert usb["last_present_attempt_ok"] is True
+    assert usb["last_attempt_result"] is None
+    assert "last_attempt_result" in usb["state_error"]
+
+    history["last_attempt_result"] = "skipped_absent"
+    usb = collect(1002)
+    assert usb["ok"] is True
+    assert usb["state_error"] is None
+
+    device.touch()
+    usb = collect(1003)
+    assert usb["ok"] is False
+    assert usb["last_present_attempt_ok"] is False
+    assert usb["last_present_attempt_source"] == "live_unit_failure"

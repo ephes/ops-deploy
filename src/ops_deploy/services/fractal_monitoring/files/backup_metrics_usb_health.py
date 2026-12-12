@@ -119,6 +119,16 @@ def build_usb_replication_health(
     protection_max_age_hours: float,
     now_epoch: int,
 ) -> dict[str, Any]:
+    present_results = ("success", "failed")
+    invalid_fields = [
+        field for field, allowed in (
+            ("last_attempt_result", (*present_results, "skipped_absent")),
+            ("last_present_attempt_result", present_results),
+        )
+        if field in state and state[field] not in allowed
+    ]
+    if invalid_fields:
+        state_error = "state_file_invalid: invalid " + ", ".join(invalid_fields)
     last_present_result = state.get("last_present_attempt_result")
     if device_present is True and unit_ok is False:
         # A current attached-drive failure is newer operational evidence than a
@@ -126,10 +136,10 @@ def build_usb_replication_health(
         # interrupted). Missing-drive skips cannot take this path.
         last_present_attempt_ok = False
         last_present_source = "live_unit_failure"
-    elif last_present_result in {"success", "failed"}:
+    elif last_present_result in present_results:
         last_present_attempt_ok: bool | None = last_present_result == "success"
         last_present_source = "durable_state"
-    elif device_present is True and isinstance(unit_ok, bool):
+    elif "last_present_attempt_result" not in state and device_present is True and isinstance(unit_ok, bool):
         # Migration fallback: surface an already-failed live unit before the
         # first run has written the newly introduced durable state file.
         last_present_attempt_ok = unit_ok
@@ -154,6 +164,8 @@ def build_usb_replication_health(
 
     issues: list[str] = []
     if enabled:
+        if invalid_fields:
+            issues.append("invalid_attempt_result")
         if last_present_attempt_ok is not True:
             issues.append("last_present_attempt_not_successful")
         if capacity_critical_ok is not True:
@@ -170,10 +182,10 @@ def build_usb_replication_health(
         "issues": issues,
         "state_error": state_error,
         "last_attempt_at": state.get("last_attempt_at"),
-        "last_attempt_result": state.get("last_attempt_result"),
+        "last_attempt_result": None if "last_attempt_result" in invalid_fields else state.get("last_attempt_result"),
         "last_attempt_exit_code": state.get("last_attempt_exit_code"),
         "last_present_attempt_at": state.get("last_present_attempt_at"),
-        "last_present_attempt_result": last_present_result,
+        "last_present_attempt_result": last_present_result if last_present_result in present_results else None,
         "last_present_attempt_exit_code": state.get("last_present_attempt_exit_code"),
         "last_present_attempt_ok": last_present_attempt_ok,
         "last_present_attempt_source": last_present_source,

@@ -135,6 +135,12 @@ unparseable time, or one without a timezone, yields a `null` age and fails an
 active freshness check. The report retains the original `last_success_at` for
 diagnosis. A subsequent valid success updates the affected drive.
 
+An invalid `last_attempt_result` or `last_present_attempt_result` appears as
+`null` in the USB replication summary. `state_error` names the field, and
+enabled USB replication reports `ok: false`. An attached drive's current unit
+failure still sets `last_present_attempt_ok` to `false`. Collection preserves
+the job's state file and continues publishing snapshot and rotation measurements.
+
 The replication summary records the attempt's drive. A live capacity measurement
 identifies its imported pool separately in `usb_replication.usage_pool_guid`.
 A stored sample keeps the GUID of the pool it was read from
