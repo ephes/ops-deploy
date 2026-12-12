@@ -442,8 +442,10 @@ A damaged pack, triage or launchd report also sets its own freshness age to
 allow a small clock adjustment. Later or unusable timestamps fail freshness.
 An invalid launchd loop list or entry trips the launchd freshness warning.
 Recognizable loops still count during their hold, so their critical alert can
-fire alongside that warning. The next launchd report drops held sightings more
-than 60 seconds ahead of receipt. Other sections keep their measurements.
+fire alongside that warning. The next launchd report replaces a damaged loop
+list, and drops held sightings more than 60 seconds ahead of receipt. Likewise,
+the next delivered triage replaces a run time stored that far ahead. Other
+sections keep their measurements.
 
 `unit_loops` comes from a background thread that queries Loki
 every `cache_seconds` (60, at least 30) for the last `loop_window_seconds`

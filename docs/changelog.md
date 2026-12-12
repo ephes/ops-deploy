@@ -6,7 +6,8 @@
   covers the path to the configured share or the mount hierarchy is ambiguous.
 
 - Nyxmon now reports a damaged local pack, triage or launchd measurement as stale
-  while continuing to serve the other observability checks.
+  while continuing to serve the other observability checks. The next valid
+  report replaces the damaged one.
 
 - The RustFS replica now keeps its parity marker at the last confirmation when
   the heartbeat reports different tolerances from the local job. The probe

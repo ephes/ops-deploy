@@ -383,7 +383,8 @@ def _ok_epoch(before: Any, result: dict[str, Any], now: float) -> Any:
     """When the newest triage that ran (status ok) and reached the owner ran: a delivered ok
     result counts with its own run time, so a replayed old result never moves it forward."""
 
-    best = before if isinstance(before, int) else None
+    # A stored time ahead of the clock (a clock step) would outlast every later result.
+    best = before if type(before) is int and before <= now + CLOCK_SKEW_SECONDS else None
     ran = result.get("ran_at")
     if result["status"] == "ok" and isinstance(ran, int) and not isinstance(ran, bool) and 0 < ran < 4_000_000_000:
         ran = min(ran, int(now))
@@ -518,11 +519,14 @@ def _launchd_merge(
     path = os.path.join(config["state_dir"], "launchd.json")
     previous = _read_regular(path)
     # Each job's loop stays reported LOOP_HOLD seconds after its last sighting, so Nyxmon's polling sees it.
+    # Damaged entries are dropped: they must not keep this valid report from being stored.
+    stored = previous.get("loops")
     held = {
-        str(loop.get("label")): loop
-        for loop in previous.get("loops") or []
+        loop["label"]: loop
+        for loop in (stored if isinstance(stored, list) else [])
         if isinstance(loop, dict)
-        and isinstance(loop.get("last_seen"), int)
+        and isinstance(loop.get("label"), str)
+        and type(loop.get("last_seen")) is int
         and now - LOOP_HOLD < loop["last_seen"] <= now + CLOCK_SKEW_SECONDS
     }
     for loop in loops:

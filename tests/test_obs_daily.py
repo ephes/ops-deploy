@@ -1397,6 +1397,24 @@ def test_new_launchd_report_recovers_after_a_clock_step(tmp_path: Path) -> None:
     assert (section["age_seconds"], section["count"]) == (0, 0)
 
 
+@pytest.mark.parametrize(
+    "stored", [7, {"job": "broken"}, [False, {"last_seen": int(NOW)}, {"label": 3, "last_seen": 0}]]
+)
+def test_new_launchd_report_replaces_damaged_loops(tmp_path: Path, stored: Any) -> None:
+    config = json.loads(ctl_config(tmp_path).read_text())
+    (tmp_path / "launchd.json").write_text(json.dumps({"loops": stored}))
+    assert ctl.launchd_report(config, json.dumps({"host": "studio", "checked": 2, "loops": []}), NOW) == 0
+    section = status_mod.Status(status_config(tmp_path)).document(NOW)["launchd"]
+    assert (section["age_seconds"], section["count"]) == (0, 0)
+
+
+def test_a_stored_future_triage_time_does_not_outlast_the_next_result() -> None:
+    now = int(NOW)
+    result = {"status": "ok", "ran_at": now - 10}
+    assert ctl._ok_epoch(now + 61, result, now) == now - 10
+    assert ctl._ok_epoch(now - 5, result, now) == now - 5
+
+
 def test_each_launchd_loop_is_held_on_its_own(tmp_path: Path) -> None:
     config = json.loads(ctl_config(tmp_path).read_text())
 
