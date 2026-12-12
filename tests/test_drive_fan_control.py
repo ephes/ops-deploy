@@ -108,6 +108,7 @@ def test_the_example_config_parses() -> None:
         ({"calibration": {**CALIBRATION, "steps_pct": [100, 20]}}, "steps_pct"),
         ({"calibration": {**CALIBRATION, "settle_s": 30}}, "settle_s"),
         ({"board": {"dmi_board_vendor": "x"}}, "board"),
+        ({"board": {**config_dict()["board"], "dmi_board_name": "  "}}, "board"),
         ({"floor_pct": True}, "floor_pct"),
     ],
 )
@@ -827,6 +828,7 @@ def assert_unknown_control(host: FakeHost, capsys: pytest.CaptureFixture[str]) -
         '{"control": true, "managed": [0, 0]}',
         '{"control": true, "managed": "0"}',
         '{"control": true, "managed": [0], "identity": {}}',
+        '{"control": true, "control": false, "managed": [], "identity": {}}',
     ],
 )
 def test_invalid_control_record_is_preserved(host: FakeHost, contents: str, capsys: pytest.CaptureFixture[str]) -> None:

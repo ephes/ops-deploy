@@ -339,7 +339,7 @@ def parse_config(raw: Any) -> Config:
     firmware = _list(board_raw["bmc_firmware"], "board.bmc_firmware")
     if not firmware or not all(isinstance(f, str) and re.fullmatch(r"[0-9A-Za-z.]{1,16}", f) for f in firmware):
         raise ConfigError("board.bmc_firmware must list firmware revisions")
-    text = re.compile(r"^[ -~]{1,64}$")
+    text = re.compile(r"^(?=.*[!-~])[ -~]{1,64}$")  # never blank: the control record must name the board
     board = Board(
         _str(board_raw["dmi_board_vendor"], "board.dmi_board_vendor", text).strip(),
         _str(board_raw["dmi_board_name"], "board.dmi_board_name", text).strip(),
@@ -965,6 +965,13 @@ def write_metrics(paths: Paths, values: dict[str, float | int | None]) -> None:
         atomic_write(paths.metrics_dir / name, text + "\n")
 
 
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ConfigError("duplicate keys")
+    return data
+
+
 def read_control(paths: Paths) -> dict[str, Any]:
     path = paths.control_file
     try:
@@ -974,7 +981,7 @@ def read_control(paths: Paths) -> dict[str, Any]:
             return {"control": False, "managed": [], "identity": {}}
         if not stat.S_ISREG(mode):
             raise ConfigError("expected a regular file")
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_keys)
         if not isinstance(data, dict) or type(data.get("control")) is not bool:
             raise ConfigError("expected a boolean control flag")
         managed = _list(data.get("managed"), "managed")
