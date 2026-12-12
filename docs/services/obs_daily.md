@@ -470,7 +470,7 @@ units before the line limit applies; user managers
 with at least `loop_events` (5) restart jobs or failures, or once systemd
 gave up on it ("Start request repeated too quickly"). Unit names are
 reported as logged. `ok` is false while
-nothing was checked yet, after a failed query, when the last result is
+nothing was checked yet, after a failed query or a malformed host list, when the last result is
 older than three refresh rounds, when a host's query failed or returned malformed streams or rows
 (`failed_hosts`; the count still includes loops from hosts with valid responses,
 including when coverage is incomplete; an empty result list is valid), when no host
