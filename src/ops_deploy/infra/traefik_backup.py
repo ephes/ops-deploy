@@ -233,7 +233,12 @@ def deploy_traefik_backup(cfg: TraefikBackupConfig) -> None:
     preflight = backup_preflight(cfg, root_dir, name)
     if preflight:
         server.shell(name="Check the backup root and name", commands=[preflight], _shell_executable="bash")
-    for path in (root_dir, backup_dir, f"{backup_dir}/acme", f"{backup_dir}/dynamic"):
+    directory(root_dir, user="root", group="root", mode="0700")
+    server.shell(
+        name="Claim the backup directory",
+        commands=[f"mkdir -m 0700 -- {shlex.quote(backup_dir)}"],
+    )
+    for path in (backup_dir, f"{backup_dir}/acme", f"{backup_dir}/dynamic"):
         directory(path, user="root", group="root", mode="0700")
     if cfg.include_acme:
         dest = f"{backup_dir}/acme/{PurePosixPath(cfg.acme_path).name}"

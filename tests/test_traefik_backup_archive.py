@@ -317,6 +317,27 @@ def test_unsafe_backup_root_never_writes(tmp_path: Path) -> None:
     assert not (tmp_path / "local").exists()
 
 
+@pytest.mark.parametrize("create_archive", [True, False])
+def test_only_the_run_that_claims_the_directory_can_write_payload(tmp_path: Path, create_archive: bool) -> None:
+    root = tmp_path / "backups"
+    root.mkdir()
+    cfg = TraefikBackupConfig(root=str(root), local_dir=tmp_path / "local", create_archive=create_archive)
+    payload = root / f"{cfg.prefix}-{STAMP}"
+    claim = f"mkdir -m 0700 -- {payload}"
+    losing_run = backup(cfg, {claim: {"success": False}})
+    assert not losing_run.succeeded
+    assert losing_run.executed_commands[-1] == claim
+    assert not any("cp -a " in cmd for cmd in losing_run.executed_commands)
+    assert not (tmp_path / "local").exists()
+
+    subprocess.run(["sh", "-c", claim], check=True)
+    assert stat.S_IMODE(payload.stat().st_mode) == 0o700
+    marker = payload / "route.yml"
+    marker.write_bytes(b"first run")
+    assert subprocess.run(["sh", "-c", claim], capture_output=True).returncode != 0
+    assert marker.read_bytes() == b"first run"
+
+
 def test_archive_failure_never_fetches_or_creates_controller_destination(tmp_path: Path) -> None:
     result = backup(TraefikBackupConfig(local_dir=tmp_path / "local"), {"tar -czf": {"success": False}})
     assert not result.succeeded

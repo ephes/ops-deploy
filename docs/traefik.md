@@ -923,7 +923,9 @@ aliased ancestor is resolved too; this needs GNU coreutils, and an unresolvable
 answer refuses). Link checks apply to the path with trailing `/` and `.`
 components removed, so `link/` or `link/.` still counts as a link. The backup
 root must be a real directory (or absent); an existing payload/archive attempt, including
-a dangling link, refuses before writes rather than overwriting history. Use a trusted source
+a dangling link, refuses before writes rather than overwriting history.
+Each run claims its payload directory with an exclusive `mkdir` before copying.
+Concurrent runs with the same prefix and timestamp cannot mix their payloads. Use a trusted source
 tree: unlike the role's recursive copy, this implementation refuses symlinks
 and special entries rather than following them outside the chosen tree, and
 rechecks the copied tree before allowing an archive. A failed copy never packs
