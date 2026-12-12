@@ -3,6 +3,12 @@
 # runs this with bash. Home Assistant keeps running, as with the role.
 
 if [ -n "$REQUIRED_MOUNT" ]; then require_mount "$REQUIRED_MOUNT" "$ROOT"; fi
+for src in "$CONFIG" "$DATA"; do
+    if [ ! -d "$src" ]; then
+        echo "homeassistant_backup: required source directory missing or not a directory: $src" >&2
+        exit 1
+    fi
+done
 if [ "$RECORD" = 1 ]; then require_new_snapshot "$ROOT" "${DIR##*/}"; fi
 ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$ROOT"
 restrict_archives "$ROOT" 0600
@@ -10,11 +16,7 @@ restrict_archives "$ROOT" 0600
 # timestamp stops here instead of writing into this run's snapshot.
 mkdir -m 0700 "$DIR"
 ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$DIR"
-for sub in config data; do ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$DIR/$sub"; done
-if [ "$INCLUDE_LOGS" = 1 ]; then ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$DIR/logs"; fi
-for spec in "${EXTRAS[@]}"; do
-    ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$DIR/${spec%%:*}"
-done
+ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$DIR/config"
 
 # `.timeout` waits for a committing writer instead of failing with "database
 # is locked"; like the role, three attempts five seconds apart.
@@ -48,12 +50,23 @@ if [ "$SQLITE_BACKUP" = 1 ]; then
         for suffix in "" -wal -shm -journal; do exclude+=(--exclude "/$rel$suffix"); done
     done
 fi
-if [ -e "$CONFIG" ]; then rsync -a "${delete[@]}" "${exclude[@]}" "$CONFIG/" "$DIR/config/"; fi
-if [ -e "$DATA" ]; then rsync -a "${delete[@]}" "$DATA/" "$DIR/data/"; fi
-if [ "$INCLUDE_LOGS" = 1 ] && [ -e "$LOGS" ]; then rsync -a "${delete[@]}" "$LOGS/" "$DIR/logs/"; fi
+# Directory entries identify copied trees. Record an empty result explicitly
+# outside the payload, so restore never installs a marker into the live tree.
+copy_tree() {
+    local name=$1 src=$2 first
+    shift 2
+    ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$DIR/$name"
+    rsync -a "${delete[@]}" "$@" "$src/" "$DIR/$name/"
+    first=$(find "$DIR/$name" -mindepth 1 -maxdepth 1 -print -quit)
+    if [ -z "$first" ]; then printf '%s\n' "$name" >>"$DIR/empty-directories"; fi
+}
+
+copy_tree config "$CONFIG" "${exclude[@]}"
+copy_tree data "$DATA"
+if [ "$INCLUDE_LOGS" = 1 ]; then EXTRAS+=("logs:$LOGS"); fi
 for spec in "${EXTRAS[@]}"; do
     src=${spec#*:}
-    if [ -e "$src" ]; then rsync -a "${delete[@]}" "$src/" "$DIR/${spec%%:*}/"; fi
+    if [ -e "$src" ] || [ -L "$src" ]; then copy_tree "${spec%%:*}" "$src"; fi
 done
 
 for spec in "${COPIES[@]}"; do

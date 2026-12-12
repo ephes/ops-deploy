@@ -363,8 +363,10 @@ def path_settings(p: dict[str, Path]) -> dict[str, Any]:
     }
 
 
-def take_backup(p: dict[str, Path], tmp_path: Path) -> Path:
-    cfg = HomeAssistantBackupConfig(host_name="macmini", root=str(p["backups"]), fetch_local=False, **path_settings(p))
+def take_backup(p: dict[str, Path], tmp_path: Path, **extra: Any) -> Path:
+    cfg = HomeAssistantBackupConfig(
+        host_name="macmini", root=str(p["backups"]), fetch_local=False, **path_settings(p), **extra
+    )
     result = run_deploy_fake(
         deploy_homeassistant_backup,
         cfg,
@@ -419,6 +421,137 @@ def restore_command(p: dict[str, Path], **extra: Any) -> str:
     assert result.succeeded, result.error
     (command,) = result.executed_commands
     return command
+
+
+def test_missing_data_aborts_before_creating_snapshot(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    shutil.rmtree(p["site"] / "data")
+    cfg = HomeAssistantBackupConfig(host_name="macmini", root=str(p["backups"]), **path_settings(p))
+    script, _, _ = split(backup(cfg))
+    done = run_script(script, "backup.sh", tmp_path)
+    assert done.returncode != 0
+    assert str(p["site"] / "data") in done.stderr
+    assert not p["backups"].exists()
+
+
+@needs_restore_bash
+@needs_gnu
+@pytest.mark.parametrize("legacy", [False, True])
+def test_restore_preserves_unconfirmed_empty_directories(tmp_path: Path, legacy: bool) -> None:
+    p = tree(tmp_path)
+    shutil.rmtree(p["thread"])
+    matter = tmp_path / "matter"
+    matter.mkdir()
+    chip = tmp_path / "chip"
+    chip.mkdir()
+    (chip / ".settings").write_text("archived")
+    settings = dict(matter_server_storage_path=str(matter), matter_server_chip_factory_dir=str(chip))
+    (p["site"] / "data" / "state.json").unlink()
+
+    directory = take_backup(p, tmp_path, **settings)
+    archive = directory.with_suffix(".tar.gz")
+    if legacy:
+        (directory / "empty-directories").unlink(missing_ok=True)
+        (directory / "thread").mkdir(exist_ok=True)
+        with tarfile.open(archive, "w:gz") as packed:
+            packed.add(directory, arcname=directory.name)
+    else:
+        assert not (directory / "thread").exists()
+        assert set((directory / "empty-directories").read_text().splitlines()) == {"data", "matter-server"}
+        assert "./empty-directories" in (directory / "manifest.sha256").read_text()
+
+    p["thread"].mkdir()
+    for dest in (p["thread"], matter, chip, p["site"] / "data"):
+        (dest / "live").write_text("keep")
+    (chip / ".settings").unlink()
+    done = run_script(
+        restore_command(p, archive=archive.name, validate_checksums=not legacy, **settings), "restore.sh", tmp_path
+    )
+    assert done.returncode == 0, done.stderr
+    assert (p["thread"] / "live").read_text() == "keep"
+    assert (matter / "live").exists() == legacy
+    assert (p["site"] / "data" / "live").exists() == legacy
+    assert not (chip / "live").exists()
+    assert (chip / ".settings").read_text() == "archived"
+
+
+@needs_restore_bash
+def test_restore_rejects_copy_over_skipped_nested_thread(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    archive = preflight_archive(p)
+    p["thread"] = p["site"] / "config" / "thread"
+    p["thread"].mkdir()
+    (p["thread"] / "state").touch()
+    done = run_script(restore_command(p, archive=archive, validate_checksums=False), "restore.sh", tmp_path)
+    assert done.returncode != 0
+    assert "overlapping directory" in done.stderr
+    assert (p["thread"] / "state").exists()
+    assert calls(tmp_path) == []
+
+
+@needs_restore_bash
+def test_restore_creates_missing_site_with_skipped_nested_thread(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    archive = preflight_archive(p)
+    shutil.rmtree(p["site"])
+    p["thread"] = p["site"] / "config" / "thread"
+    done = run_script(restore_command(p, archive=archive, validate_checksums=False), "restore.sh", tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert (p["site"] / "logs").is_dir()
+    assert (p["site"] / "data").is_dir()
+    assert (p["site"] / "config" / "payload").is_file()
+
+
+@needs_restore_bash
+def test_rollback_removes_nested_thread_installed_by_parent_copy(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    archive = preflight_archive(p)
+    snapshot = p["backups"] / "snapshot"
+    archived_thread = snapshot / "config" / "thread"
+    archived_thread.mkdir()
+    (archived_thread / "state").write_text("archived")
+    with tarfile.open(p["backups"] / archive, "w:gz") as packed:
+        packed.add(snapshot, arcname=snapshot.name)
+    p["thread"] = p["site"] / "config" / "thread"
+
+    done = run_script(
+        restore_command(
+            p, archive=archive, validate_checksums=False, verify_http=True, health_forwarded_for="", health_retries=0
+        ),
+        "restore.sh",
+        tmp_path,
+        HTTP_STATUS="503",
+        INSTALLED=str(p["thread"] / "state"),
+    )
+    assert done.returncode == 1
+    assert (tmp_path / "calls.log.installed").read_text() == "archived"
+    assert "rollback: complete" in done.stdout
+    assert not p["thread"].exists()
+
+
+@needs_restore_bash
+@pytest.mark.parametrize("target", ["thread", "data", "logs"])
+def test_failed_restore_preserves_writes_to_skipped_trees(tmp_path: Path, target: str) -> None:
+    p = tree(tmp_path)
+    archive = preflight_archive(p)
+    dest = p["thread"] if target == "thread" else p["site"] / target
+    if target == "logs":
+        # Neither the archive nor the live site has logs; the restore creates them.
+        shutil.rmtree(dest)
+    written = dest / "new-state"
+    done = run_script(
+        restore_command(
+            p, archive=archive, validate_checksums=False, verify_http=True, health_forwarded_for="", health_retries=0
+        ),
+        "restore.sh",
+        tmp_path,
+        HTTP_STATUS="503",
+        TAMPER=str(written),
+        TAMPER_REF=str(dest),
+    )
+    assert done.returncode == 1
+    assert "rollback: complete" in done.stdout
+    assert written.read_text() == "name: TAMPERED\n"
 
 
 @needs_gnu
@@ -694,6 +827,10 @@ def test_restore_script_reads_an_archive_whose_metadata_the_role_wrote(tmp_path:
 def test_restore_preserves_shutdown_state(tmp_path: Path, failure: str) -> None:
     p = tree(tmp_path)
     archive = preflight_archive(p)
+    # Only a tree the archive contains is copied to the safety snapshot.
+    (p["backups"] / "snapshot" / "thread").mkdir()
+    (p["backups"] / "snapshot" / "thread" / "settings").write_text("archived\n")
+    repack(p["backups"] / "snapshot")
     last_write = p["site"] / "config" / "configuration.yaml"
     thread = p["thread"] / "settings"
     if failure == "copy":
@@ -971,6 +1108,11 @@ def test_rollback_keeps_thread_state_nested_in_separate_matter_storage(tmp_path:
     (p["thread"] / "settings").write_text("thread-original\n")
     snapshot = tmp_path / "snapshot"
     make_site(snapshot, "archived-from-backup")
+    for sub in ("thread", "matter-server"):
+        (snapshot / sub).mkdir()
+        (snapshot / sub / "state").touch()
+    (snapshot / "matter-server" / "thread").mkdir()
+    (snapshot / "matter-server" / "thread" / "settings").touch()
     (snapshot / "metadata.yml").write_text("timestamp: backup\nhost: macmini\nconfig_path: config\ndata_path: data\n")
     p["backups"].mkdir()
     with tarfile.open(p["backups"] / "snapshot.tar.gz", "w:gz") as archive:

@@ -188,13 +188,62 @@ check_snapshot_dir() {
         exit 1
     fi
 }
+empty_dirs="$snapshot/empty-directories"
+if [ -L "$empty_dirs" ] || { [ -e "$empty_dirs" ] && [ ! -f "$empty_dirs" ]; }; then
+    echo "Expected a regular empty-directories file in $snapshot" >&2
+    exit 1
+fi
+copies=()
+declare -A copied
+skipped=()
+site_excludes=()
+plan_tree() {
+    local name=$1 dest=$2 required=$3 first
+    check_snapshot_dir "$name" "$required"
+    if [ -d "$snapshot/$name" ]; then
+        first=$(find "$snapshot/$name" -mindepth 1 -maxdepth 1 -print -quit)
+        if [ -n "$first" ] || { [ -f "$empty_dirs" ] && grep -Fxq -- "$name" "$empty_dirs"; }; then
+            copied[$name]=1
+            copies+=("$name:$dest:$4:$5:$6")
+            return
+        fi
+    fi
+    echo "Skipping sync to $dest: no confirmed backup contents for $name."
+    skipped+=("$dest")
+}
 for spec in "${DIRS[@]}"; do
-    IFS=: read -r name _ optional <<<"$spec"
-    if [ "$optional" = 1 ]; then check_snapshot_dir "$name" 0; else check_snapshot_dir "$name" 1; fi
+    IFS=: read -r name dest optional <<<"$spec"
+    plan_tree "$name" "$dest" "$((1 - optional))" "$OWNER" "$GROUP" 0750
 done
 for spec in "${EXTRAS[@]}"; do
-    IFS=: read -r name _ <<<"$spec"
-    check_snapshot_dir "$name" 0
+    IFS=: read -r name dest owner group mode <<<"$spec"
+    plan_tree "$name" "$dest" 0 "$owner" "$group" "$mode"
+done
+# A parent sync with --delete could erase a skipped nested tree, so that is refused.
+# A rollback leaves a skipped tree below the site alone, also one the services
+# created meanwhile; only one a parent copy can install is removed with the parent.
+for path in "${skipped[@]}"; do
+    nested=0
+    for spec in "${copies[@]}"; do
+        IFS=: read -r _ dest _ <<<"$spec"
+        if [[ "$path/" != "$dest/"* && "$dest/" != "$path/"* ]]; then continue; fi
+        nested=1
+        if [ -e "$path" ] || [ -L "$path" ]; then
+            echo "Cannot preserve $path while restoring overlapping directory $dest" >&2
+            exit 1
+        fi
+    done
+    if [ "$nested" = 1 ] || [[ "$path" != "$SITE/"* ]]; then continue; fi
+    rel=${path#"$SITE/"}
+    # Quote rsync wildcards in the literal path (chip factory is configurable).
+    if [[ "$rel" == *['*?[']* ]]; then
+        esc=$'\x5c'
+        rel=${rel//"$esc"/"$esc$esc"}
+        rel=${rel//\*/"$esc*"}
+        rel=${rel//\?/"$esc?"}
+        rel=${rel//\[/"$esc["}
+    fi
+    site_excludes+=(--exclude "/$rel")
 done
 
 # -- prepare ----------------------------------------------------------------
@@ -257,6 +306,7 @@ done
 if [ "$SAFETY" = 1 ]; then
     for spec in "${EXTRAS[@]}"; do
         IFS=: read -r name dest _ <<<"$spec"
+        if [ -z "${copied[$name]:-}" ]; then continue; fi
         if [ -e "$dest" ]; then rsync -a "$dest/" "$safety_extra/dirs/$name/"; else : >"$safety_extra/absent/$name"; fi
     done
     if [ "$SYSTEM_FILES" = 1 ]; then
@@ -309,17 +359,19 @@ rollback() {
     if [ "$held" = 1 ]; then
         rollback_failed "restore $SITE skipped while a service may still run"
     elif [ -d "$safety" ]; then
-        ensure_dir "$OWNER" "$GROUP" 0750 "$SITE" && rsync -a --checksum --delete "$safety/" "$SITE/" || rollback_failed "restore $SITE"
+        ensure_dir "$OWNER" "$GROUP" 0750 "$SITE" && rsync -a --checksum --delete "${site_excludes[@]}" "$safety/" "$SITE/" || rollback_failed "restore $SITE"
         if [ "$FIX_OWNERSHIP" = 1 ]; then chown_tree "$OWNER" "$GROUP" "$SITE" || rollback_failed "ownership of $SITE"; fi
     elif [ -e "$SITE" ]; then
         rollback_failed "inspect newly created $SITE (no prior site snapshot)"
     fi
     for spec in "${DIRS[@]}"; do
         IFS=: read -r name dest _ <<<"$spec"
+        if [ -z "${copied[$name]:-}" ]; then continue; fi
         case "$dest/" in "$SITE/"*) ;; *) rollback_failed "inspect $dest (outside site snapshot)" ;; esac
     done
     for spec in "${EXTRAS[@]}"; do
         IFS=: read -r name dest _ <<<"$spec"
+        if [ -z "${copied[$name]:-}" ]; then continue; fi
         if [ "$held" = 1 ]; then
             rollback_failed "restore $dest skipped while a service may still run"
         elif [ -d "$safety_extra/dirs/$name" ]; then
@@ -365,22 +417,16 @@ rollback() {
 }
 
 restore_files() {
-    local spec name dest optional owner group mode
-    for spec in "${DIRS[@]}"; do
-        IFS=: read -r name dest optional <<<"$spec"
-        ensure_dir "$OWNER" "$GROUP" 0750 "$dest"
-    done
-    for spec in "${EXTRAS[@]}"; do
+    local spec name dest owner group mode
+    for spec in "${copies[@]}"; do
         IFS=: read -r name dest owner group mode <<<"$spec"
         ensure_dir "$owner" "$group" "$mode" "$dest"
+        rsync -a --checksum --delete "$snapshot/$name/" "$dest/"
     done
+    # The units need their configured directories even on a fresh host.
     for spec in "${DIRS[@]}"; do
-        IFS=: read -r name dest optional <<<"$spec"
-        if [ -e "$snapshot/$name" ]; then rsync -a --checksum --delete "$snapshot/$name/" "$dest/"; fi
-    done
-    for spec in "${EXTRAS[@]}"; do
-        IFS=: read -r name dest owner group mode <<<"$spec"
-        if [ -e "$snapshot/$name" ]; then rsync -a --checksum --delete "$snapshot/$name/" "$dest/"; fi
+        IFS=: read -r name dest _ <<<"$spec"
+        if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then ensure_dir "$OWNER" "$GROUP" 0750 "$dest"; fi
     done
     if [ "$SYSTEM_FILES" = 1 ]; then
         local reload=0

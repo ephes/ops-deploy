@@ -1180,6 +1180,17 @@ to `0600`. Home Assistant keeps running, as with the role. `required_mount`,
 `retain_count` and `retain_days` work as for the other lifecycle ports
 ([local backups](../concepts/local-backups.md)).
 
+Backup requires both the config and data source directories. Missing optional
+logs, Thread and separate Matter directories are omitted. Matter storage below
+data travels in the data tree. The snapshot records the names of copied trees
+that were empty in the top-level `empty-directories` file. Restore synchronizes
+a populated tree or an explicitly recorded empty tree with `--delete`. An
+absent tree or an empty directory in an older archive leaves the corresponding
+destination contents alone, including during rollback. Restore creates missing
+config, data and log directories for the services. If a tree selected for copying overlaps
+an existing destination to preserve, preflight stops before touching services. The `extra_paths` metadata lists
+configured paths and supplies no evidence that a source was present.
+
 With checksums enabled, the backup hashes every regular payload file, including
 nested files named `manifest.sha256`. A listing, sort or checksum failure stops
 the backup before packing. Restore checks the entries recorded in the archive's
@@ -1202,7 +1213,7 @@ Home Assistant, the managed Matter server and the managed Thread agent before
 copying any state. If a unit is deactivating, retry once it has stopped or
 restarted. A managed unit that systemd could not start again (masked, a broken unit
 file, or running although the file is gone) ends the restore at this point. The interruption includes the time to copy the site to
-`<site>.pre-restore-<timestamp>` and the selected Thread/Matter directories
+`<site>.pre-restore-<timestamp>` and the Thread/Matter directories selected for copying
 and system files to its `.extra` sibling. If a stop or safety copy fails, the
 script leaves live files in place and resumes previously running services.
 Only a complete safety copy can be used for automatic rollback.
