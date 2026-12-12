@@ -734,10 +734,25 @@ initial replication. An incomplete inventory or a failed abort stops the job
 before Syncoid starts. Check the service journal and the target's ZFS state
 before retrying. Earlier successful aborts remain effective.
 
-For Syncoid jobs with conflict pruning enabled, the pre-start helper lists the
+The local Syncoid oneshot unit processes jobs in inventory order. For each job,
+systemd runs the enabled receive-abort and conflict-pruning helpers as ordered
+`ExecStart` commands, then runs the transfer. If any command fails, the unit
+fails and later jobs receive no commands. Completed transfers remain in place.
+Configured spindown runs only after every transfer succeeds. The configuration
+rejects a later pruning job whose target datasets overlap an earlier transfer,
+including overlap through recursion. For an earlier `host:pool/dataset` transfer,
+the check considers both the literal name and the dataset after the host prefix.
+The check understands the recursion flag, `--recursive` (or `--r`),
+`--skip-parent`, `--no-rollback` and `--no-sync-snap`. With these options,
+a recursive transfer that skips its parent may precede root-only pruning.
+If the earlier transfer uses other raw options, reserve its whole target tree
+when configuring later pruning. An option can change the transfer scope or
+consume the following token as its value.
+
+For Syncoid jobs with conflict pruning enabled, the pruning helper lists the
 target and then the source snapshots and their GUIDs for each dataset pair.
 It relies on the unit's own Syncoid run being the only writer to the target,
-which starts only after the pre-start step. Schedule jobs that write snapshots
+which starts only after pruning for that job. Schedule jobs that write snapshots
 to that target, for example USB replication with `sync_snapshot` anchors from
 a replica dataset, so that they never overlap the Syncoid unit. It removes
 same-name conflicts. Optional target-only pruning starts after the newest
@@ -745,7 +760,7 @@ same-name, same-GUID snapshot, preserving older offsite anchors. A confirmed
 missing target skips pruning on the first run. A recursive job also skips a
 target child when ZFS confirms its source child is absent. If enumeration, a GUID read
 or a deletion fails, or a listing prints a ZFS diagnostic or a snapshot name
-outside letters, digits and `_.: -`, systemd stops before replication. Check the unit journal,
+outside letters, digits and `_.: -`, systemd stops before that job's transfer. Check the unit journal,
 resolve the reported ZFS error and retry. Earlier deletions can already have
 completed.
 

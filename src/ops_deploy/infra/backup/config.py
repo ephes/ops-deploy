@@ -105,7 +105,35 @@ class SyncoidConfig(BackupConfig):
         if self.enabled and not self.jobs:
             raise ValueError("enabled original syncoid policy requires jobs")
         SyncoidJob(source="validation/source", target="validation/target", extra_args=self.default_args)
+        if self.enabled:
+            for index, job in enumerate(self.jobs):
+                if not job.prune_conflicting_snapshots:
+                    continue
+                for earlier in self.jobs[:index]:
+                    if self._prunes_replica(job, earlier):
+                        raise ValueError(f"pruning {job.target} overlaps earlier Syncoid transfer to {earlier.target}")
         return self
+
+    def _prunes_replica(self, prune: SyncoidJob, transfer: SyncoidJob) -> bool:
+        # Syncoid resolves host:pool at runtime. The host can alias this machine,
+        # or the literal pool name can contain a colon. Consider both readings.
+        targets = [transfer.target]
+        if ":" in transfer.target.partition("/")[0]:
+            targets.append(transfer.target.partition(":")[2])
+
+        options = {arg.lower() for arg in self.default_args + transfer.extra_args}
+        # Unknown options may send children or consume a following flag as a
+        # value. Assume the whole tree in that case, without parsing Syncoid's CLI.
+        unknown = options - {"--no-rollback", "--no-sync-snap", "--skip-parent", "--recursive", "--r"}
+        recursive = transfer.recursive or bool(options & {"--recursive", "--r"})
+        skips_root = not unknown and recursive and "--skip-parent" in options
+        children = recursive or bool(unknown)
+        return any(
+            (prune.target == target and (not skips_root or prune.recursive))
+            or (children and prune.target.startswith(target + "/"))
+            or (prune.recursive and target.startswith(prune.target + "/"))
+            for target in targets
+        )
 
 
 class UsbDrive(RoleConfig):

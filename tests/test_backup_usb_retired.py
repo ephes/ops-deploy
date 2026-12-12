@@ -503,7 +503,7 @@ def test_partial_receive_preflight(
         assert any(f"--result {'success' if success else 'failed'} " in line for line in lines)
     else:
         unit = render(cfg, "zfs-syncoid-replication.service")
-        (pre,) = [line.removeprefix("ExecStartPre=") for line in unit.splitlines() if line.startswith("ExecStartPre=")]
+        pre = next(line.removeprefix("ExecStart=") for line in unit.splitlines() if line.startswith("ExecStart="))
         assert shlex.split(pre) == [str(helper), job.target, str(recursive).lower()]
         stubs.install(tmp_path / "zfs", ZFS)
         stubs.install(tmp_path / "logger", LOGGER)

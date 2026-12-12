@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Local Syncoid replication prepares each job immediately before its transfer.
+  After a failed transfer systemd runs no preparation or transfer command of the
+  later jobs, and a later preparation failure keeps the transfers that already
+  completed. Configuration now rejects pruning that would overlap an earlier
+  transfer in the same unit.
+
 - USB snapshot retention preserves a target snapshot when its source snapshot
   has been renamed and stops before pruning if Syncoid needs the matching name restored.
 

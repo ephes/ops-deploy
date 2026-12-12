@@ -46,7 +46,7 @@
             "recursive": false,
             "readonly": false,
             "force_delete": false,
-            "prune_conflicting_snapshots": false,
+            "prune_conflicting_snapshots": true,
             "prune_target_only_snapshots": false,
             "abort_partial_receive": false,
             "extra_args": []
