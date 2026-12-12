@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
 from contextlib import nullcontext
 from io import StringIO
 from pathlib import Path
@@ -185,6 +186,61 @@ def test_samba_preserves_unowned_globals_and_deduplicates_explicit_includes() ->
 
 def secrets(rows: Any) -> SecretValues:
     return SecretValues(SecretRef("secrets/owned.yml"), {"users": json.dumps(rows)})
+
+
+@pytest.mark.parametrize(
+    ("dataset", "mount", "accepted"),
+    [
+        ("fast/timemachine", "ext4 /dev/root", False),  # leftover directory
+        ("fast/timemachine", "zfs fast/other", False),
+        ("fast/timemachine", "nfs fast/timemachine", False),
+        ("fast/timemachine", "ops-deploy-probe-failed", False),
+        ("fast/timemachine", "zfs fast/timemachine", True),
+        (None, "ext4 /dev/root", True),
+    ],
+)
+def test_tm_checks_backing_mount_before_planning(
+    monkeypatch: pytest.MonkeyPatch, dataset: str | None, mount: str, accepted: bool
+) -> None:
+    from pyinfra.api import DeployError
+
+    from ops_deploy.services._samba import deploy as common
+    from ops_deploy.services.samba_timemachine import deploy_samba_timemachine
+    from ops_deploy.testing import run_deploy_fake
+    from tests import fakehost
+
+    cfg = SambaTimeMachineConfig(users=("owned",), required_dataset=dataset)
+
+    def reached_prerequisites(cfg: SambaTimeMachineConfig) -> None:
+        raise DeployError("passed storage preflight")
+
+    monkeypatch.setattr(common, "prerequisites", reached_prerequisites)
+    command = f"/proc/self/fdinfo/3 /proc/self/mountinfo 3< {cfg.path}/."
+    run = run_deploy_fake(
+        deploy_samba_timemachine,
+        cfg,
+        secrets([{"name": "owned", "password": "owned-value"}]),
+        responses={command: [mount], **fakehost.directory(cfg.path)},
+    )
+    assert any("/proc/self/mountinfo" in fact for fact in run.fact_commands) == (dataset is not None)
+    if accepted:
+        assert str(run.error) == "passed storage preflight"
+    else:
+        assert f"Expected ZFS dataset {dataset} backing {cfg.path}" in str(run.error)
+        assert run.ops == []
+
+
+@pytest.mark.parametrize(("active_id", "expected"), [(71, "zfs fast/timemachine"), (72, "ext4 /dev/root"), (99, "")])
+def test_tm_resolves_visible_mount_in_stacked_mount_table(tmp_path: Path, active_id: int, expected: str) -> None:
+    from ops_deploy.services.samba_timemachine.deploy import _MOUNT_SOURCE
+
+    (tmp_path / "fdinfo").write_text(f"pos: 0\nmnt_id: {active_id}\n")
+    (tmp_path / "mountinfo").write_text(
+        "71 1 0:11 / /fast/timemachine rw shared:2 - zfs fast/timemachine rw\n"
+        "72 1 8:1 / /fast/timemachine rw - ext4 /dev/root rw\n"
+    )
+    command = _MOUNT_SOURCE.replace("/proc/self/fdinfo/3", "fdinfo").replace("/proc/self/mountinfo", "mountinfo")
+    assert subprocess.check_output(command, cwd=tmp_path, shell=True, text=True).strip() == expected
 
 
 def test_secret_users_filters_unrelated_material_and_representations() -> None:

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Samba Time Machine now checks that the configured `required_dataset` backs
+  the share path before planning changes. An unmounted dataset with a leftover
+  directory now stops the deploy.
+
 - The Daybook Operations API runs on CPython 3.15.3 (from the series 3.14, a
   fixed `--python 3.14` that the daybook services' move had missed). The new
   `python_version` is installed for the service user from the pinned uv catalog
