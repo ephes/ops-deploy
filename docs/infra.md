@@ -803,6 +803,18 @@ belongs to another drive or its identity cannot be checked, the service skips
 unmount and export, records a drive failure and preserves any earlier error.
 Check the pool and its backing device before disconnecting a drive after a failure.
 
+After key loading, retirement and the recursive read-only target policy,
+the service lists filesystems on the confirmed USB pool only. For both new
+and existing imports it mounts eligible job targets, their dataset ancestors
+and descendants of recursive targets in mountpoint order (parents first).
+This preserves the directory hierarchy for Syncoid receives. Snapshot
+retention, partial receive cleanup and bookmark management use dataset names
+and require no additional mounts. Already mounted filesystems, unavailable
+keys, `canmount=off` or `noauto`, and `none` or `legacy` mountpoints are
+skipped. A child can be mountable even when its parent has `canmount=off`.
+A failed, diagnostic or inconsistent listing, or a required mount failure,
+fails that drive before retention and transfer. Normal export rules still apply.
+
 `UsbReplicationConfig.retired_targets` (default empty, which leaves the USB
 script unchanged) names datasets on the rotating drives whose source is gone,
 for example `vault/replica/fast/minio` after a service was retired. Each must

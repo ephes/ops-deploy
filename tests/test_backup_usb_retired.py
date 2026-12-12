@@ -119,7 +119,7 @@ def test_retired_targets_are_destroyed_after_the_import_and_before_any_sync() ->
     order = [
         body.index('zfs load-key -L "file://${key_path}" "${pool}"'),
         body.index("  destroy_retired_targets\n"),
-        body.index("zfs mount -a"),
+        body.index("  mount_transfer_filesystems\n"),
         body.index('"${retention_script}"'),
         body.index('"${syncoid_bin}"'),
     ]
@@ -177,6 +177,31 @@ esac
 ZFS = r"""#!/bin/sh
 echo "zfs $*" >> "$FAKE_LOG"
 case "$*" in
+  "list -r -H -t filesystem -o name,mounted,canmount,keystatus,mountpoint vault")
+    [ "$FAKE_INVENTORY" = missing-root ] || printf 'vault\tno\ton\tavailable\t/vault\n'
+    case "$FAKE_INVENTORY" in
+      partial) exit 7 ;;
+      noisy) echo "iteration failed" >&2 ;;
+      malformed) printf 'vault/photos\tno\ton\tavailable\n' ;;
+      foreign) printf 'vault2/photos\tno\ton\tavailable\t/other\n' ;;
+    esac
+    printf 'vault/photos\tno\ton\tavailable\t/vault/photos\n'
+    printf 'vault/photos/local\tno\ton\tavailable\t/vault/photos/local\n'
+    printf 'vault/replica\tno\toff\tavailable\tnone\n'
+    printf 'vault/replica/fast\tno\toff\tavailable\t/vault/fast\n'
+    for child in late/sub late mounted manual legacy locked locked/sub; do
+      mounted=no canmount=on key=available point="/vault/fast/$child"
+      case "$child" in
+        mounted) mounted=yes ;;
+        manual) canmount=noauto ;;
+        legacy) point=legacy ;;
+        locked*) key=unavailable ;;
+      esac
+      printf 'vault/replica/fast/%s\t%s\t%s\t%s\t%s\n' "$child" "$mounted" "$canmount" "$key" "$point"
+    done
+    exit 0 ;;
+  "mount -a"|"mount vault2/"*) echo "vault2/photos unavailable" >&2; exit 1 ;;
+  "mount "*) [ "$2" != "$FAKE_MOUNT_FAIL" ]; exit $? ;;
   "list -r -H -t filesystem,volume -o name,receive_resume_token vault/photos" | \
   "list -d 0 -H -t filesystem,volume -o name,receive_resume_token vault/photos")
     root=vault/photos
@@ -217,7 +242,7 @@ case "$1 $2 $3 $4 $5" in
     exit 1 ;;
 esac
 case "$1 $2 $3 $4" in
-  "get -H -o value keystatus") echo available ;;
+  "get -H -o value") echo available ;;
   "destroy -r "*) [ -z "$FAKE_DESTROY_FAILS" ] || exit 1; echo "$3" >> "$FAKE_DEVICE.removed" ;;
 esac
 exit 0
@@ -293,6 +318,39 @@ needs_bash4 = pytest.mark.skipif(
 
 
 @needs_bash4
+@pytest.mark.parametrize("needs_import", ["1", ""])
+def test_mount_only_transfer_filesystems_in_mountpoint_order(tmp_path: Path, needs_import: str) -> None:
+    rc, log = run_script(tmp_path, "", FAKE_NEEDS_IMPORT=needs_import)
+
+    assert rc == 0, log
+    assert [line for line in log if line.startswith("zfs mount ")] == [
+        "zfs mount vault",
+        "zfs mount vault/replica/fast/late",
+        "zfs mount vault/replica/fast/late/sub",
+        "zfs mount vault/photos",
+    ]
+    assert log.index("zfs mount vault/photos") < next(
+        i for i, line in enumerate(log) if line.startswith("zfs --source")
+    )
+    assert any(line.startswith("syncoid ") for line in log)
+    assert ("zpool export vault" in log) == bool(needs_import)
+    assert any("--result success" in line for line in log)
+
+
+@needs_bash4
+@pytest.mark.parametrize("scenario", ["partial", "noisy", "malformed", "foreign", "missing-root", "mount"])
+def test_mount_failure_stops_before_retention_and_sync(tmp_path: Path, scenario: str) -> None:
+    rc, log = run_script(tmp_path, "", FAKE_NEEDS_IMPORT="1", FAKE_INVENTORY=scenario, FAKE_MOUNT_FAIL="vault/photos")
+
+    assert rc != 0, log
+    assert any(line.startswith("zfs mount ") for line in log) == (scenario == "mount")
+    assert not any(line.startswith(("zfs --source", "syncoid ")) for line in log)
+    assert "zpool export vault" in log
+    assert any("--result failed" in line for line in log)
+    assert not any("--result success" in line for line in log)
+
+
+@needs_bash4
 def test_an_existing_retired_target_without_source_is_destroyed_and_logged(tmp_path: Path) -> None:
     rc, log = run_script(tmp_path, RETIRED)
 
@@ -300,7 +358,7 @@ def test_an_existing_retired_target_without_source_is_destroyed_and_logged(tmp_p
     destroy = log.index(f"zfs destroy -r {RETIRED}")
     assert f"logger Destroying retired target {RETIRED} on {tmp_path}/usb-owned" in log
     assert f"logger Destroyed retired target {RETIRED} on {tmp_path}/usb-owned" in log
-    assert destroy < log.index("zfs mount -a")
+    assert destroy < log.index("zfs mount vault")
     assert destroy < min(i for i, line in enumerate(log) if line.startswith("syncoid "))
     assert any(line.startswith("state ") and "--result success" in line for line in log)
 

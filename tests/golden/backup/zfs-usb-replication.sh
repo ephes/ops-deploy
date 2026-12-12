@@ -137,6 +137,58 @@ pool_state() {
   echo "${state}"
 }
 
+# Only Syncoid receives need the mount hierarchy. Retention, partial
+# receive cleanup and bookmark management operate on ZFS names.
+transfer_path() {
+  local ds="$1"
+  [[ "vault/owned/" == "${ds}/"* ]] && return 0
+  [[ "${ds}" == "vault/owned/"* ]] && return 0
+  [[ "vault/second/" == "${ds}/"* ]] && return 0
+  return 1
+}
+
+mount_transfer_filesystems() {
+  local err rows ds mounted canmount key point
+  local -a pending=()
+  local -A seen=()
+  err=$(mktemp)
+  # Sort by actual path: mountpoints need not follow dataset names.
+  if ! rows=$(LC_ALL=C zfs list -r -H -t filesystem -o name,mounted,canmount,keystatus,mountpoint "${pool}" 2>"${err}" |
+      LC_ALL=C sort -t $'\t' -k5,5) || [[ -s "${err}" ]]; then
+    logger -t "${log_tag}" "Cannot list filesystems for ${pool} on ${label}: $(<"${err}")"
+    rm -f "${err}"
+    exit 1
+  fi
+  rm -f "${err}"
+
+  while IFS=$'\t' read -r ds mounted canmount key point; do
+    if [[ ( "${ds}" != "${pool}" && "${ds}" != "${pool}/"* ) ||
+          ! "${mounted}" =~ ^(yes|no)$ || ! "${canmount}" =~ ^(on|off|noauto)$ ||
+          ! "${key}" =~ ^(available|unavailable|-)$ || ! "${point}" =~ ^(/.*|none|legacy)$ ||
+          "${point}" == *$'\t'* || -n "${seen[$ds]:-}" ]]; then
+      logger -t "${log_tag}" "Invalid filesystem inventory for ${pool} on ${label}: ${ds}"
+      exit 1
+    fi
+    seen[$ds]=1
+    if [[ "${mounted}" == no && "${canmount}" == on && "${key}" != unavailable &&
+          "${point}" == /* ]] && transfer_path "${ds}"; then
+      pending+=("${ds}")
+    fi
+  done <<< "${rows}"
+  for ds in "${!seen[@]}"; do
+    if [[ -z "${seen[${ds%/*}]:-}" ]]; then
+      logger -t "${log_tag}" "Missing parent of ${ds} in filesystem inventory on ${label}"
+      exit 1
+    fi
+  done
+  for ds in "${pending[@]}"; do
+    if ! zfs mount "${ds}"; then
+      logger -t "${log_tag}" "Failed to mount ${ds} on ${label}"
+      exit 1
+    fi
+  done
+}
+
 # Runs in its own subshell per drive. Its variables are deliberately not local:
 # the EXIT trap (finish) runs after the function returned and still needs them.
 replicate_device() {
@@ -280,7 +332,7 @@ replicate_device() {
     fi
   fi
 
-  zfs mount -a
+  mount_transfer_filesystems
 
   logger -t "${log_tag}" "Applying snapshot retention: vault/owned (60 days)"
   "${retention_script}" --source "tank/owned" --target "vault/owned" --keep-days "60" --prefix "autosnap_" --prefix "syncoid_"

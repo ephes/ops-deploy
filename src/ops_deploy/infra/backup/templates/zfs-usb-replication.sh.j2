@@ -193,6 +193,62 @@ pool_state() {
   echo "${state}"
 }
 
+# Only Syncoid receives need the mount hierarchy. Retention, partial
+# receive cleanup and bookmark management operate on ZFS names.
+transfer_path() {
+  local ds="$1"
+{% for job in zfs_usb_replication_jobs %}
+{% set options = (zfs_usb_replication_default_args | list + job.extra_args | default([]) | list) | map('lower') | list %}
+  [[ "{{ job.target }}/" == "${ds}/"* ]] && return 0
+{% if job.recursive or '--recursive' in options or '--r' in options %}
+  [[ "${ds}" == "{{ job.target }}/"* ]] && return 0
+{% endif %}
+{% endfor %}
+  return 1
+}
+
+mount_transfer_filesystems() {
+  local err rows ds mounted canmount key point
+  local -a pending=()
+  local -A seen=()
+  err=$(mktemp)
+  # Sort by actual path: mountpoints need not follow dataset names.
+  if ! rows=$(LC_ALL=C zfs list -r -H -t filesystem -o name,mounted,canmount,keystatus,mountpoint "${pool}" 2>"${err}" |
+      LC_ALL=C sort -t $'\t' -k5,5) || [[ -s "${err}" ]]; then
+    logger -t "${log_tag}" "Cannot list filesystems for ${pool} on ${label}: $(<"${err}")"
+    rm -f "${err}"
+    exit 1
+  fi
+  rm -f "${err}"
+
+  while IFS=$'\t' read -r ds mounted canmount key point; do
+    if [[ ( "${ds}" != "${pool}" && "${ds}" != "${pool}/"* ) ||
+          ! "${mounted}" =~ ^(yes|no)$ || ! "${canmount}" =~ ^(on|off|noauto)$ ||
+          ! "${key}" =~ ^(available|unavailable|-)$ || ! "${point}" =~ ^(/.*|none|legacy)$ ||
+          "${point}" == *$'\t'* || -n "${seen[$ds]:-}" ]]; then
+      logger -t "${log_tag}" "Invalid filesystem inventory for ${pool} on ${label}: ${ds}"
+      exit 1
+    fi
+    seen[$ds]=1
+    if [[ "${mounted}" == no && "${canmount}" == on && "${key}" != unavailable &&
+          "${point}" == /* ]] && transfer_path "${ds}"; then
+      pending+=("${ds}")
+    fi
+  done <<< "${rows}"
+  for ds in "${!seen[@]}"; do
+    if [[ -z "${seen[${ds%/*}]:-}" ]]; then
+      logger -t "${log_tag}" "Missing parent of ${ds} in filesystem inventory on ${label}"
+      exit 1
+    fi
+  done
+  for ds in "${pending[@]}"; do
+    if ! zfs mount "${ds}"; then
+      logger -t "${log_tag}" "Failed to mount ${ds} on ${label}"
+      exit 1
+    fi
+  done
+}
+
 # Runs in its own subshell per drive. Its variables are deliberately not local:
 # the EXIT trap (finish) runs after the function returned and still needs them.
 replicate_device() {
@@ -344,7 +400,7 @@ replicate_device() {
 {% endfor %}
   fi
 
-  zfs mount -a
+  mount_transfer_filesystems
 
 {% for retention in zfs_usb_replication_snapshot_retention %}
   logger -t "${log_tag}" "Applying snapshot retention: {{ retention.target }} ({{ retention.keep_days }} days)"
