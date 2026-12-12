@@ -241,6 +241,25 @@ def _make_symlink_ignore_func(base_path: str):
     return ignore_func
 
 
+def registration_error(db_path: str, backup_files: list) -> Optional[str]:
+    """Why these paths cannot be archived and restored side by side, or None.
+
+    The archive is flat, and a restore installs the additional paths after the
+    verified database: none of them may hold the database or its sidecars.
+    """
+    names = [Path(path).name for path in ([db_path] if db_path else []) + backup_files]
+    if not names or len(set(names)) != len(names) or "manifest.json" in names:
+        return "The registration must be nonempty with distinct archive names"
+    if db_path:
+        databases = [Path(os.path.abspath(db_path)), Path(os.path.realpath(db_path))]
+        reserved = databases + [Path(f"{db}{suffix}") for db in databases for suffix in ("-wal", "-shm", "-journal")]
+        for path in backup_files:
+            registered = [Path(os.path.abspath(path)), Path(os.path.realpath(path))]
+            if any(file.is_relative_to(directory) for file in reserved for directory in registered):
+                return f"Registered path holds the database or a sidecar: {path}"
+    return None
+
+
 def copy_files(file_list: list, dest_dir: Path) -> list:
     """
     Copy additional files to backup directory.
@@ -645,15 +664,10 @@ def extract_tarball(tarball_path: Path, dest_dir: Path) -> Optional[str]:
 
 def check_restore_contents(backup_dir: Path, target_name: str, db_path: str, backup_files: list) -> None:
     """Check the flat archive layout against the registration before touching live data."""
+    error = registration_error(db_path, backup_files)
+    if error:
+        raise ValueError(error)
     paths = ([db_path] if db_path else []) + backup_files
-    names = [Path(path).name for path in paths]
-    if not names or len(set(names)) != len(names) or "manifest.json" in names:
-        raise ValueError("Restore requires a nonempty registration with distinct archive names")
-    if db_path:
-        for path in backup_files:
-            # Restoring such a path would replace the database that was just verified.
-            if Path(db_path).resolve().is_relative_to(Path(path).resolve()):
-                raise ValueError(f"Registered path contains the database: {path}")
 
     manifest_path = backup_dir / "manifest.json"
     if os.path.lexists(manifest_path):
@@ -1066,6 +1080,14 @@ def main_backup(config: Optional[Dict], context: Dict, cenv: Dict) -> int:
     print(f"  Files: {backup_files}", file=sys.stderr)
     print(f"  Bucket: {bucket}", file=sys.stderr)
     print(f"  Key Prefix: {key_prefix}", file=sys.stderr)
+
+    # A backup the restore would refuse must not count as one.
+    error = registration_error(db_path, backup_files)
+    if error:
+        update_step("init", "failure", error)
+        emit_echoport_result(False, error=error)
+        finish_deployment("failure", "Invalid registration")
+        return 1
 
     # Security: Validate all paths are under allowed roots
     all_paths = ([db_path] if db_path else []) + backup_files

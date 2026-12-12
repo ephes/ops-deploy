@@ -148,7 +148,9 @@ symlinks. The extraction step reports how many entries it skipped and names the 
 Each entry is checked against the staging tree as it stands when that entry
 is extracted, so links from earlier entries cannot lead out of it.
 An invalid manifest, or a skipped entry in an archive without a manifest, fails
-the restore. A registered path that contains the database fails it too. A database image must be nonempty and pass
+the restore. Backup and restore both refuse a registration with repeated archive
+names, or with an additional path that holds the database or one of its SQLite
+sidecars. A database image must be nonempty and pass
 SQLite's read-only, immutable integrity check. If verification fails, the
 runner leaves the service, live data and SQLite sidecars untouched.
 Files keep their archived mode, without setuid and setgid bits. Extraction

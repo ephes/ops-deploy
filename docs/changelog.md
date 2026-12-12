@@ -14,6 +14,7 @@
 
 - Generic Echoport restores now verify the registered target, database image and
   additional paths before stopping the service or removing SQLite sidecars.
+  Backup and restore refuse an additional path that holds the database.
 
 - The RustFS replication monitor stops a bucket listing on a repeated continuation
   token. It reports the side and page, skips that heartbeat and continues with

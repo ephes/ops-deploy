@@ -263,3 +263,27 @@ def test_extraction_keeps_modes_but_no_setuid_bit(restore: Any, tmp_path: Path) 
     assert runner.extract_tarball(archive, staging)
     assert (staging / "media").stat().st_mode & 0o7777 == 0o750
     assert (staging / "media" / "tool").stat().st_mode & 0o7777 == 0o775
+
+
+@pytest.mark.parametrize("registered", ["parent", "parent-of-link", "journal", "duplicate-name", "nothing"])
+def test_backup_refuses_a_registration_no_restore_accepts(restore: Any, tmp_path: Path, registered: str) -> None:
+    runner, db, file, _, _, env, _ = restore
+    path = {"parent": db.parent, "journal": Path(f"{db}-journal"), "duplicate-name": tmp_path / "live" / "x" / db.name}
+    if registered == "parent-of-link":
+        link = db.parent / "linked" / db.name
+        link.parent.mkdir()
+        link.symlink_to(db)
+        env.update(ECHOPORT_DB_PATH=str(link), ECHOPORT_BACKUP_FILES=str(link.parent))
+    elif registered == "nothing":
+        env.update(ECHOPORT_DB_PATH="", ECHOPORT_BACKUP_FILES="")
+    else:
+        env["ECHOPORT_BACKUP_FILES"] = f"{file},{path[registered]}"
+    env["ECHOPORT_ACTION"] = "backup"
+    runner.upload_to_minio = Mock()
+    assert runner.main() == 1
+    runner.open_run_dir.assert_not_called()
+    runner.upload_to_minio.assert_not_called()
+    assert runner.emit_echoport_result.call_args.args == (False,)
+    files = [path for path in env["ECHOPORT_BACKUP_FILES"].split(",") if path]
+    with pytest.raises(ValueError, match=r"[Rr]egist"):
+        runner.check_restore_contents(tmp_path, "app", env["ECHOPORT_DB_PATH"], files)
