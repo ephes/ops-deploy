@@ -152,12 +152,10 @@ def prune(
     source_bookmarks = list_snapshots(source, kind="bookmark")
     target_snapshots = list_snapshots(target)
     source_names = {snapshot.name for snapshot in source_snapshots}
-    bookmark_guids = frozenset(bookmark.guid for bookmark in source_bookmarks)
-    source_anchors = {(snapshot.name, snapshot.guid) for snapshot in source_snapshots}
-    target_anchors = {(snapshot.name, snapshot.guid) for snapshot in target_snapshots}
-    common = (source_anchors & target_anchors) | {
-        anchor for anchor in target_anchors if anchor[1] in bookmark_guids
-    }
+    anchor_guids = frozenset(snapshot.guid for snapshot in source_snapshots) | frozenset(
+        bookmark.guid for bookmark in source_bookmarks
+    )
+    common = sum(snapshot.guid in anchor_guids for snapshot in target_snapshots)
     if not common:
         raise RuntimeError(
             f"refusing retention for {target}: no common snapshot with {source}"
@@ -170,7 +168,7 @@ def prune(
         target_snapshots=target_snapshots,
         cutoff_epoch=cutoff_epoch,
         prefixes=prefixes,
-        anchor_guids=bookmark_guids,
+        anchor_guids=anchor_guids,
     )
     for snapshot in selected:
         full_name = f"{target}@{snapshot.name}"
@@ -181,7 +179,7 @@ def prune(
             print(f"destroyed {full_name}")
     print(
         f"retention complete for {target}: keep_days={keep_days}, "
-        f"common={len(common)}, pruned={len(selected)}, dry_run={dry_run}"
+        f"common={common}, pruned={len(selected)}, dry_run={dry_run}"
     )
     return selected
 

@@ -278,6 +278,22 @@ def test_readable_rotation_preserves_bookmark_target(zfs_inventory: Inventory, d
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("with_bookmark", [True, False])
+def test_rotation_keeps_renamed_source_snapshot(zfs_inventory: Inventory, dry_run: bool, with_bookmark: bool) -> None:
+    replies, destroyed = zfs_inventory
+    replies["tank/data", "snapshot"] = (0, "tank/data@renamed\t20\t7\n", "")
+    target = "vault/data@autosnap_old\t10\t9\nvault/data@autosnap_original\t20\t7\n"
+    if with_bookmark:
+        target += "vault/data@autosnap_anchor\t30\t8\n"
+    else:
+        replies["tank/data", "bookmark"] = (0, "", "")
+    replies["vault/data", "snapshot"] = (0, target, "")
+
+    assert rotate(dry_run) == ["autosnap_old"]
+    assert destroyed == ([] if dry_run else ["vault/data@autosnap_old"])
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
 def test_truncated_inventory_stops_rotation(zfs_inventory: Inventory, dry_run: bool) -> None:
     replies, destroyed = zfs_inventory
     # Cut inside the last GUID: "8" would still parse, as another bookmark's GUID.

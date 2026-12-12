@@ -712,6 +712,12 @@ deletion, including in dry-run mode. Check the named
 dataset and query before retrying. On a first seed, retention skips a missing
 target dataset after confirming its pool is readable.
 
+For an existing target, at least one target snapshot GUID must match a source
+snapshot or bookmark GUID. A renamed source snapshot can be the only common
+anchor. Retention prunes only target snapshots older than the cutoff with a
+managed prefix, and keeps any whose name matches a source snapshot or whose
+GUID matches a source snapshot or bookmark.
+
 With `abort_partial_receive` enabled, Syncoid and USB jobs need an executable
 cleanup helper at the configured path; both the Syncoid and the USB
 replication deploy install it. It reads the receive-resume tokens of
