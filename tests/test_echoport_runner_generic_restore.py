@@ -92,10 +92,11 @@ def restore(tmp_path: Path) -> Any:
         "extra-file",
         "legacy-missing-file",
         "invalid-manifest-link",
+        "registered-parent-of-database",
     ],
 )
 def test_invalid_archive_preserves_live_files(restore: Any, defect: str) -> None:
-    runner, db, file, stage, manifest, _, run = restore
+    runner, db, file, stage, manifest, env, run = restore
     before = {p: p.read_bytes() for p in db.parent.iterdir()}
     if defect == "unlisted-db":
         manifest["database"] = None
@@ -118,6 +119,10 @@ def test_invalid_archive_preserves_live_files(restore: Any, defect: str) -> None
         manifest["database"]["filename"] = file.name
     elif defect == "invalid-manifest-link":
         (stage / "manifest.json").symlink_to("/absent/manifest")
+    elif defect == "registered-parent-of-database":
+        (stage / db.parent.name).mkdir()
+        manifest["files"] = [str(db.parent)]
+        env["ECHOPORT_BACKUP_FILES"] = str(db.parent)
     elif defect == "extra-file":
         manifest["files"].append(str(db.parent / "other"))
 
@@ -192,22 +197,6 @@ def test_directory_restore_skips_an_absolute_link_inside_the_directory(restore: 
     assert (target / "config").read_bytes() == b"archived"
 
 
-def test_verified_image_survives_a_registered_parent_directory(restore: Any) -> None:
-    _, db, _, stage, manifest, env, run = restore
-    directory = stage / db.parent.name
-    directory.mkdir()
-    (directory / db.name).write_bytes(b"unverified image")
-    (directory / f"{db.name}-wal").write_bytes(b"unverified wal")
-    (directory / "note").write_bytes(b"archived note")
-    manifest["files"] = [str(db.parent)]
-    env["ECHOPORT_BACKUP_FILES"] = str(db.parent)
-    assert run() == 0
-    assert (db.parent / "note").read_bytes() == b"archived note"
-    assert not Path(f"{db}-wal").exists()
-    with closing(sqlite3.connect(db)) as conn:
-        assert conn.execute("select count(*) from restored").fetchone() == (0,)
-
-
 def test_registration_with_a_trailing_slash_matches_its_own_backup(restore: Any) -> None:
     _, _, target, stage, _, env, run = restore
     source = stage / target.name
@@ -234,30 +223,43 @@ def _tar(path: Path, members: list[tuple[str, str | bytes]]) -> Path:
     return path
 
 
-@pytest.mark.parametrize("native_filter", [True, False], ids=["filter", "no-filter"])
 @pytest.mark.parametrize("chain", [("d/up", "out"), ("out", "d/up")], ids=["link-first", "link-last"])
 def test_extraction_does_not_follow_archived_links_out_of_staging(
-    restore: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chain: tuple[str, str], native_filter: bool
+    restore: Any, tmp_path: Path, chain: tuple[str, str]
 ) -> None:
     runner = restore[0]
-    if not native_filter:
-        monkeypatch.delattr(runner.tarfile, "data_filter")
     links = {"d/up": "..", "out": "d/up/.."}
     archive = _tar(
-        tmp_path / "links.tar.gz", [*((name, links[name]) for name in chain), ("out/escaped", b"x"), ("kept", b"y")]
+        tmp_path / "links.tar.gz",
+        [*((name, links[name]) for name in chain), ("out/escaped", b"x"), ("manifest.json", b"{}")],
     )
     staging = tmp_path / "staging" / "restore"
     staging.mkdir(parents=True)
     summary = runner.extract_tarball(archive, staging)
     assert not (tmp_path / "staging" / "escaped").exists()
-    assert (staging / "kept").read_bytes() == b"y"
     assert "unsafe archive member(s)" in summary
     assert "first: out" in summary
 
 
-def test_unsafe_manifest_member_fails_extraction_under_any_spelling(restore: Any, tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["manifest.json", "subdir/../manifest.json", "alias/manifest.json"])
+def test_skipped_member_without_a_manifest_fails_extraction(restore: Any, tmp_path: Path, name: str) -> None:
     runner = restore[0]
-    archive = _tar(tmp_path / "manifest.tar.gz", [("subdir/../manifest.json", "/absent/manifest"), ("settings", b"x")])
+    archive = _tar(tmp_path / "manifest.tar.gz", [("alias", "."), (name, "/absent/manifest"), ("settings", b"x")])
     staging = tmp_path / "staging"
     staging.mkdir()
     assert runner.extract_tarball(archive, staging) is None
+
+
+def test_extraction_keeps_modes_but_no_setuid_bit(restore: Any, tmp_path: Path) -> None:
+    runner = restore[0]
+    archive = tmp_path / "modes.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        for name, kind, mode in (("media", tarfile.DIRTYPE, 0o750), ("media/tool", tarfile.REGTYPE, 0o4775)):
+            info = tarfile.TarInfo(name)
+            info.type, info.mode = kind, mode
+            tar.addfile(info)
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    assert runner.extract_tarball(archive, staging)
+    assert (staging / "media").stat().st_mode & 0o7777 == 0o750
+    assert (staging / "media" / "tool").stat().st_mode & 0o7777 == 0o775

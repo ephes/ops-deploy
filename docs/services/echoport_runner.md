@@ -147,11 +147,12 @@ A directory restore can succeed with unsafe links omitted, including absolute
 symlinks. The extraction step reports how many entries it skipped and names the first.
 Each entry is checked against the staging tree as it stands when that entry
 is extracted, so links from earlier entries cannot lead out of it.
-An invalid manifest fails the restore. A database image must be nonempty and pass
+An invalid manifest, or a skipped entry in an archive without a manifest, fails
+the restore. A registered path that contains the database fails it too. A database image must be nonempty and pass
 SQLite's read-only, immutable integrity check. If verification fails, the
 runner leaves the service, live data and SQLite sidecars untouched.
-The additional paths are restored first and the verified database image last,
-so a registered directory that contains the database cannot replace it.
+Files keep their archived mode, without setuid and setgid bits. Extraction
+needs a Python with tarfile extraction filters (3.12, or a patched 3.11).
 
 ### Live SQLite restore in the marina template
 
