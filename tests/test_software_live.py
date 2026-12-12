@@ -189,6 +189,7 @@ def test_s12_upgrade_retires_python_and_the_dropins_with_one_restart() -> None:
     names = [op.name.removeprefix(PREFIX) for op in result.ops]
     assert (
         names.index("Verify software-live running implementation")
+        < names.index("Verify software-live endpoint identity and freshness")
         < names.index("Remove the retired Python software observation program")
         < names.index("Pin software-live for software-live")
     )

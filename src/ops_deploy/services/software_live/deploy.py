@@ -134,8 +134,10 @@ def deploy_software_live(
     if cfg.rust_shadow:
         for name in ("software-live-shadow-collector.timer", "software-live-shadow-endpoint.service"):
             systemd.service(name=f"Enable and start {name}", service=name, running=True, enabled=True)
-    switch.verify_and_pin(cfg, selected)
+    switch.verify(cfg)
+    # Before the pin: after a rejected answer it still names the last verified release.
     verify_endpoint(cfg, secret, bind)
+    switch.pin(cfg, selected)
 
 
 @deploy("Compare software live shadow")

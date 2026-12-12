@@ -209,7 +209,9 @@ if r.returncode or status!='ok':sys.exit('software-live candidate APT observatio
     return Selection(changed, install, live, production=production)
 
 
-def verify_and_pin(cfg: SoftwareLiveConfig, selected: Selection) -> None:
+def verify(cfg: SoftwareLiveConfig) -> None:
+    """Wait until the production units run the selected release."""
+
     script = (
         RESOURCE.joinpath("files/software_live_impl.py").read_text()
         + "\n"
@@ -244,6 +246,11 @@ def verify_and_pin(cfg: SoftwareLiveConfig, selected: Selection) -> None:
             **stdin_arguments(script),
         )
     )
+
+
+def pin(cfg: SoftwareLiveConfig, selected: Selection) -> None:
+    """Remove the retired Python program and pin the verified release."""
+
     # S12: the retired Python program and its bytecode cache leave the host only
     # once the Rust units are verified (the Nyxmon helper stays).
     files.file(

@@ -16,6 +16,8 @@
 
 - Software-live deployment checks require boolean freshness and observation flags. Shadow
   verification validates age metadata before comparing against either production observation.
+  The endpoint check runs before the release pin moves, so after a rejected answer
+  the pin still names the last verified release.
 
 - The Daybook Operations API runs on CPython 3.15.3 (from the series 3.14, a
   fixed `--python 3.14` that the daybook services' move had missed). The new
