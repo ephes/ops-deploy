@@ -11,6 +11,9 @@
 - USB bookmark rotation preserves the previous drive record and all source
   bookmarks when a target is empty but its source still has a generation to anchor.
 
+- Recursive Syncoid conflict pruning now checks every dataset pair before deleting
+  snapshots, so an unreadable child preserves snapshots across the job.
+
 - USB snapshot retention preserves a target snapshot when its source snapshot
   has been renamed and stops before pruning if Syncoid needs the matching name restored.
 

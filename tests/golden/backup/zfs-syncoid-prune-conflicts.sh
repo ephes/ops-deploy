@@ -52,11 +52,13 @@ _dataset_exists() {
   fail "Cannot check dataset ${ds}: $(<"${zfs_err}")"
 }
 
-_process_dataset() {
+destroy_plan=()
+declare -A destroy_reason=()
+_plan_dataset() {
   local src_ds="$1" tgt_ds="$2" ds rows src_rows tgt_rows row full_name name guid i
   local last_common_idx=-1
   local -A source_guids=()
-  local -a target_names=() conflicts=()
+  local -a target_names=()
 
   if [[ "${src_ds}" != "${source_dataset}" ]]; then
     _dataset_exists "${src_ds}" || return 0
@@ -85,17 +87,14 @@ _process_dataset() {
         if [[ "${source_guids[${name}]:-}" == "${guid}" ]]; then
           last_common_idx=${#target_names[@]}
         elif [[ -n "${source_guids[${name}]:-}" ]]; then
-          conflicts+=("${full_name}")
+          destroy_plan+=("${full_name}")
+          destroy_reason["${full_name}"]=conflicting
         fi
         target_names+=("${name}")
       fi
     done <<< "${rows}"
   done
 
-  for full_name in "${conflicts[@]}"; do
-    logger -t "${log_tag}" "Destroying conflicting snapshot ${full_name}"
-    zfs destroy "${full_name}" || fail "Failed to destroy ${full_name}"
-  done
   if _is_true "${prune_target_only}"; then
     if (( last_common_idx < 0 )); then
       logger -t "${log_tag}" "No common snapshot found for ${tgt_ds}; skipping target-only pruning"
@@ -104,8 +103,9 @@ _process_dataset() {
     for ((i=last_common_idx+1; i<${#target_names[@]}; i++)); do
       name=${target_names[i]}
       if [[ -z "${source_guids[${name}]:-}" ]]; then
-        logger -t "${log_tag}" "Destroying target-only snapshot ${tgt_ds}@${name} (newer than last common)"
-        zfs destroy "${tgt_ds}@${name}" || fail "Failed to destroy ${tgt_ds}@${name}"
+        full_name="${tgt_ds}@${name}"
+        destroy_plan+=("${full_name}")
+        destroy_reason["${full_name}"]=target-only
       fi
     done
   fi
@@ -122,5 +122,10 @@ fi
 while IFS= read -r tgt_ds; do
   [[ "${tgt_ds}" == "${target_dataset}" || "${tgt_ds}" == "${target_dataset}/"?* ]] ||
     fail "Unexpected dataset in inventory for ${target_dataset}"
-  _process_dataset "${source_dataset}${tgt_ds#${target_dataset}}" "${tgt_ds}"
+  _plan_dataset "${source_dataset}${tgt_ds#${target_dataset}}" "${tgt_ds}"
 done <<< "${datasets}"
+
+for full_name in "${destroy_plan[@]}"; do
+  logger -t "${log_tag}" "Destroying ${destroy_reason[${full_name}]} snapshot ${full_name}"
+  zfs destroy "${full_name}" || fail "Failed to destroy ${full_name}"
+done

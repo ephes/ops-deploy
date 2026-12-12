@@ -30,11 +30,13 @@ case "$*" in
       exit 1
     fi
     echo fast/data/child ;;
+  'list -H -o name fast/data/sibling') echo fast/data/sibling ;;
   'list -r -H -t filesystem,volume -o name tank/data')
     echo tank/data
     [[ "$SCENARIO" != partial-tree ]] || exit 1
     [[ "$SCENARIO" != silent-tree ]] || echo "cannot iterate filesystems: I/O error" >&2
-    echo tank/data/child ;;
+    echo tank/data/child
+    if [[ "$SCENARIO" == multi-* ]]; then echo tank/data/sibling; fi ;;
   'list -H -p -d 1 -t snapshot -o name,guid -s creation '*)
     ds=${!#}
     case "$ds" in
@@ -57,11 +59,16 @@ case "$*" in
         [[ "$SCENARIO" != partial-target ]] || exit 1
         [[ "$SCENARIO" != bad-target ]] || printf '%s\n' "$ds@extra"$'\t'
         [[ "$SCENARIO" != range-target ]] || printf '%s\n' "$ds@fork%new"$'\t7' ;;
+      fast/data/sibling)
+        [[ "$SCENARIO" != multi-read-error ]] || exit 1
+        printf '%s\n' "$ds@fork"$'\t23' ;;
+      tank/data/sibling) printf '%s\n' "$ds@fork"$'\t32' ;;
       *) exit 88 ;;
     esac ;;
   'destroy '*)
     echo "$2" >> destroyed
-    [[ "$2" != "tank/data/child@${SCENARIO}" ]] ;;
+    [[ "$2" != "tank/data/child@${SCENARIO}" ]] || exit 1
+    [[ "$SCENARIO" != multi-destroy-error || "$2" != tank/data/child@new ]] ;;
   *) exit 88 ;;
 esac
 """
@@ -70,10 +77,13 @@ esac
 @pytest.mark.parametrize(
     ("scenario", "prune_only", "success", "destroyed", "diagnostic"),
     [
-        ("ok", True, True, ["fork", "new"], ""),
-        ("ok", False, True, ["fork"], ""),
-        ("race", True, True, ["fork", "new"], ""),
-        ("no-anchor", True, True, ["fork"], "No common snapshot"),
+        ("ok", True, True, ["child@fork", "child@new"], ""),
+        ("ok", False, True, ["child@fork"], ""),
+        ("multi-ok", True, True, ["child@fork", "child@new", "sibling@fork"], ""),
+        ("multi-read-error", True, False, [], "Cannot list snapshots of fast/data/sibling"),
+        ("multi-destroy-error", True, False, ["child@fork", "child@new"], "Failed to destroy tank/data/child@new"),
+        ("race", True, True, ["child@fork", "child@new"], ""),
+        ("no-anchor", True, True, ["child@fork"], "No common snapshot"),
         ("missing", True, True, [], "not found"),
         ("unreadable", True, False, [], "permission denied"),
         ("noisy-probe", True, False, [], "Cannot check dataset tank/data: I/O error probing"),
@@ -87,8 +97,8 @@ esac
         ("range-target", True, False, [], "Invalid snapshot name or GUID"),
         ("silent-source", True, False, [], "cannot iterate snapshots"),
         ("silent-tree", True, False, [], "cannot iterate filesystems"),
-        ("fork", True, False, ["fork"], "Failed to destroy"),
-        ("new", True, False, ["fork", "new"], "Failed to destroy"),
+        ("fork", True, False, ["child@fork"], "Failed to destroy"),
+        ("new", True, False, ["child@fork", "child@new"], "Failed to destroy"),
     ],
 )
 def test_prune(
@@ -112,4 +122,4 @@ def test_prune(
     assert (result.returncode == 0) == success, result.stderr
     assert diagnostic in result.stderr
     assert "fast/data/child@common" not in result.stderr
-    assert (tmp_path / "destroyed").read_text().splitlines() == [f"tank/data/child@{name}" for name in destroyed]
+    assert (tmp_path / "destroyed").read_text().splitlines() == [f"tank/data/{name}" for name in destroyed]
