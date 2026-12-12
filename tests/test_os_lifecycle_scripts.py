@@ -780,22 +780,27 @@ def test_pull_preserves_each_hosts_generation_across_clock_jumps() -> None:
 
     hosts = run({}, 0, 300)
     first = hosts["heis"]
-    assert first["pull_ok"] and first["report_age_hours"] == 0
+    assert first["pull_ok"]
+    assert first["report_age_hours"] == 0
     for elapsed, generation, reason in [(3600, 3901, "future"), (7200, 299, "predates")]:
         hosts = run(hosts, elapsed, generation)
         heis = hosts["heis"]
-        assert not heis["pull_ok"] and reason in heis["pull_error"]
+        assert not heis["pull_ok"]
+        assert reason in heis["pull_error"]
         assert heis["report"] == first["report"]
         assert heis["last_pull_success_age_hours"] == elapsed / 3600
         assert heis["report_age_hours"] == round((elapsed - 300) / 3600, 1)
-        assert hosts["marina"]["pull_ok"] and hosts["marina"]["report"]["generated_at_epoch"] == NOW + elapsed
+        assert hosts["marina"]["pull_ok"]
+        assert hosts["marina"]["report"]["generated_at_epoch"] == NOW + elapsed
 
     hosts = run(hosts, 10800, 300)
-    assert hosts["heis"]["pull_ok"] and hosts["heis"]["pull_error"] is None
+    assert hosts["heis"]["pull_ok"]
+    assert hosts["heis"]["pull_error"] is None
     assert hosts["heis"]["last_pull_success_age_hours"] == 0
     assert hosts["heis"]["report_age_hours"] == 2.9
     recovered = run(hosts, 14400, 14400)["heis"]
-    assert recovered["pull_ok"] and recovered["report_age_hours"] == 0
+    assert recovered["pull_ok"]
+    assert recovered["report_age_hours"] == 0
 
 
 @pytest.mark.parametrize("cached_offset", [301, -1])
@@ -809,7 +814,8 @@ def test_future_cache_can_neither_survive_failure_nor_block_recovery(cached_offs
     }
     config = {**CONFIG, "hosts": CONFIG["hosts"][1:]}
     failed = pull.pull(config, previous, now=NOW, fetch=lambda c, t: (255, b"", b"unreachable"))["hosts"]["heis"]
-    assert not failed["pull_ok"] and "unreachable" in failed["pull_error"]
+    assert not failed["pull_ok"]
+    assert "unreachable" in failed["pull_error"]
     assert failed["report"] is failed["report_age_hours"] is None
     assert failed["last_pull_success_epoch"] is failed["last_pull_success_age_hours"] is None
 
