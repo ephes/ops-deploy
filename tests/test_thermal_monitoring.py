@@ -176,6 +176,59 @@ def test_the_exporter_reads_back_the_sensor_lists_with_their_types() -> None:
     assert namespace["IPMI_SENSORS"] == IPMI
 
 
+@pytest.mark.parametrize("slow_command", ["ipmitool", "sensors"])
+def test_exporter_publishes_neighbouring_readings_after_source_errors(
+    slow_command: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    reading = tmp_path / "temp1_input"
+    reading.write_text("42000")
+    cfg = make_cfg(
+        timer_interval=20,
+        exporter={
+            "lm_sensors": [
+                {**LM[0], "id": "broken", "chip_name_regex": "^broken"},
+                {**LM[0], "id": "invalid", "chip_name_regex": "^invalid"},
+                LM[0],
+            ],
+            "sysfs_sensors": [{**SYSFS[0], "value_path_glob": str(reading)}],
+            "ipmi_sensors": IPMI,
+        },
+    )
+    outputs = {
+        "sensors": json.dumps(
+            {
+                "broken": None,
+                "invalid": {"Tctl": {"temp1_input": "NaN"}},
+                "k10temp-pci": {"Tctl": {"temp1_input": 48.5}},
+            }
+        ),
+        "ipmitool": "TEMP_CPU,45,degrees C,ok",
+    }
+
+    def run(argv: list[str], *, timeout: float, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert timeout == {"sensors": 4, "ipmitool": 10}[argv[0]]
+        if argv[0] == slow_command:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return subprocess.CompletedProcess(argv, 0, outputs[argv[0]], "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    exec(compile(thermal.render_exporter(cfg), "exporter", "exec"), {"__name__": "__main__"})
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ts"] > 0
+    assert payload["sysfs"]["cpu_package"]["value"] == 42
+    if slow_command == "ipmitool":
+        assert payload["lm_sensors"]["broken"]["error"]["type"] == "invalid_chip"
+        assert payload["lm_sensors"]["invalid"]["error"]["type"] == "value_missing"
+        assert payload["lm_sensors"]["cpu_tctl"]["value"] == 48.5
+        source, sensor = "ipmi", "TEMP_CPU"
+    else:
+        assert payload["ipmi"]["TEMP_CPU"]["value"] == 45
+        source, sensor = "lm_sensors", "cpu_tctl"
+    message = payload[source][sensor]["error"]["message"]
+    assert f"{slow_command} timed out" in message
+    assert payload["collector_errors"] == {source: message}
+
+
 def test_the_endpoint_binds_to_the_given_address() -> None:
     unit = thermal.render_endpoint_unit(CFG, TAILSCALE_IP)
 

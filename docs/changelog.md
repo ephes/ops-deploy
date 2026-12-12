@@ -31,6 +31,9 @@
   fails at a child. It uses the parent only after an empty NS answer and keeps
   successful provider updates in the status.
 
+- Thermal monitoring now publishes fresh neighbouring readings when a chip
+  returns malformed data or an lm-sensors or IPMI command times out.
+
 - Photos offload: the protected-checkout check admits a tracked sibling
   symlink (target a plain name in the same directory that is a protected
   regular file)

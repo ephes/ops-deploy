@@ -98,6 +98,13 @@ list written in that order renders byte for byte as the former role rendered it
 (the private side's tests compare its inventory against the role
 template).
 
+The collector runs `sensors -j` once with a timeout of one fifth of
+`timer_interval` (up to 10 seconds) and `ipmitool sensor list -c` once
+with half the interval (up to 60 seconds). A timeout appears in
+`collector_errors` under the source and in its sensors' error entries.
+A malformed chip or invalid reading produces an error on the affected
+sensor. The collector publishes the other readings with the current timestamp.
+
 `nyxmon_check` (`JsonMetricsCheck`, from `ops_deploy.services._nyxmon_json_metrics`):
 `service_name` and `name` (the Nyxmon service and check), `check_interval`
 (a positive integer), `data` (the check settings; its `url`, an http(s)
@@ -216,7 +223,7 @@ process environment (sudo and `/proc` can show both).
 
 The exporter, the HTTP server script and the three units are the roles'
 templates (ops-library `be348cdb`, `thermal_metrics_endpoint` with its
-metrics-httpd switch), shipped unchanged and rendered like Ansible's `template`
+metrics-httpd switch), adapted here and rendered like Ansible's `template`
 module (`trim_blocks`, Ansible's `to_json`); `tests/test_thermal_monitoring.py`
 pins the renders as golden files (`tests/golden/thermal_monitoring`), the bytes
 the hosts have. Intended differences (for the HTTP server switch see

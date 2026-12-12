@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import glob
 import json
+import math
 import os
 import re
 import subprocess
@@ -21,9 +22,16 @@ IPMI_SENSORS = json.loads(
 )
 
 
-def _run(argv: list[str]) -> subprocess.CompletedProcess[str]:
+COLLECTOR_INTERVAL = {{ thermal_metrics_endpoint_timer_interval }}
+
+
+def _run(argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run(argv, check=False, capture_output=True, text=True)
+        return subprocess.run(argv, check=False, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(
+            args=argv, returncode=124, stdout="", stderr=f"{argv[0]} timed out after {timeout:g}s"
+        )
     except FileNotFoundError:
         return subprocess.CompletedProcess(
             args=argv,
@@ -56,17 +64,13 @@ def _error_entry(
 
 
 def _normalize_numeric(value: object) -> float | None:
-    if isinstance(value, (int, float)):
-        return float(value)
-    if isinstance(value, str):
-        raw = value.strip()
-        if not raw or raw.lower() in {"na", "nc"}:
-            return None
-        try:
-            return float(raw)
-        except ValueError:
-            return None
-    return None
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        number = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _normalize_unit(raw_unit: str) -> str:
@@ -126,7 +130,7 @@ def _collect_lm_sensors() -> tuple[dict[str, Any], str | None]:
     if not LM_SENSORS:
         return {}, None
 
-    result = _run(["sensors", "-j"])
+    result = _run(["sensors", "-j"], min(10, COLLECTOR_INTERVAL / 5))
     if result.returncode != 0:
         error = result.stderr.strip() or result.stdout.strip() or "sensors command failed"
         return (
@@ -173,7 +177,13 @@ def _collect_lm_sensors() -> tuple[dict[str, Any], str | None]:
             continue
 
         feature_name = str(spec["feature_name"])
-        feature_payload = payload.get(chip_name, {}).get(feature_name)
+        chip = payload[chip_name]
+        if not isinstance(chip, dict):
+            entries[sensor_id] = _error_entry(
+                spec, "lm_sensors", "invalid_chip", f"chip {chip_name!r} is not an object"
+            )
+            continue
+        feature_payload = chip.get(feature_name)
         if not isinstance(feature_payload, dict):
             entries[sensor_id] = _error_entry(
                 spec,
@@ -312,7 +322,7 @@ def _collect_ipmi_sensors() -> tuple[dict[str, Any], str | None]:
     if not IPMI_SENSORS:
         return {}, None
 
-    result = _run(["ipmitool", "sensor", "list", "-c"])
+    result = _run(["ipmitool", "sensor", "list", "-c"], min(60, COLLECTOR_INTERVAL / 2))
     if result.returncode != 0:
         error = result.stderr.strip() or result.stdout.strip() or "ipmitool sensor failed"
         return (
