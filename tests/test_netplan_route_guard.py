@@ -28,13 +28,19 @@ def run_guard(tmp: Path, cfg: NetplanConfig, *, carrier: bool = True) -> tuple[i
         '-4 route show default dev eth'[01]) echo "default dev ${6}" ;;
         *) exit 2 ;;
         esac""",
-        "networkctl": """test "$1" = status && echo '{"AdministrativeState":"configured"}'""",
+        "networkctl": """case "$1" in
+        status) cat setup ;;
+        reconfigure) cp recovered routes && echo '{"AdministrativeState":"configured"}' > setup ;;
+        *) exit 2 ;;
+        esac""",
         "logger": ":",
         "systemctl": "exit 2",
-        "sleep": "if test -f later; then cp later routes; fi",
+        "sleep": "if test -f later; then cp later routes; fi; if test -f later-setup; then mv later-setup setup; fi",
         "install": ":",
         "flock": ":",
     }
+    if not (tmp / "setup").exists():
+        (tmp / "setup").write_text(json.dumps({"AdministrativeState": "configured"}))
     for name, body in commands.items():
         path = tmp / name
         path.write_text(f'#!/bin/sh\necho "{name} $*" >> calls\n{body}\n')
@@ -45,6 +51,17 @@ def run_guard(tmp: Path, cfg: NetplanConfig, *, carrier: bool = True) -> tuple[i
         ["bash", "-c", script], cwd=tmp, env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}"}, timeout=10
     )
     return result.returncode, (tmp / "calls").read_text().splitlines()
+
+
+def strict_config() -> NetplanConfig:
+    interface = NetplanInterface(
+        name="eth0", dhcp4=False, addresses=("192.0.2.21/24",), routes=(NetplanRoute(to="0.0.0.0/0", via=GATEWAY),)
+    )
+    return NetplanConfig(
+        interfaces=(interface,),
+        single_static_default=True,
+        route_guard=NetplanRouteGuard(enabled=True, interfaces=("eth0",)),
+    )
 
 
 @pytest.mark.parametrize(
@@ -68,14 +85,7 @@ def test_strict_timer(
     status: int,
     probes: int,
 ) -> None:
-    interface = NetplanInterface(
-        name="eth0", dhcp4=False, addresses=("192.0.2.21/24",), routes=(NetplanRoute(to="0.0.0.0/0", via=GATEWAY),)
-    )
-    cfg = NetplanConfig(
-        interfaces=(interface,),
-        single_static_default=True,
-        route_guard=NetplanRouteGuard(enabled=True, interfaces=("eth0",)),
-    )
+    cfg = strict_config()
     (tmp_path / "routes").write_text(json.dumps(routes))
     if later is not None:
         (tmp_path / "later").write_text(json.dumps(later))
@@ -103,3 +113,14 @@ def test_general_timer_checks_each_interface_separately(tmp_path: Path) -> None:
         f"ip -4 route show default dev {name}" for name in names
     ]
     assert not any(call.startswith(("networkctl reconfigure", "systemctl ", "sleep ")) for call in calls)
+
+
+@pytest.mark.parametrize("setup_path", ["setup", "later-setup"])
+def test_failed_setup_recovery_returns_verified_result(tmp_path: Path, setup_path: str) -> None:
+    (tmp_path / setup_path).write_text(json.dumps({"AdministrativeState": "failed"}))
+    (tmp_path / "routes").write_text(json.dumps([WRONG]))
+    (tmp_path / "recovered").write_text(json.dumps([STATIC]))
+    code, calls = run_guard(tmp_path, strict_config())
+    assert code == 0
+    assert calls.count("networkctl reconfigure eth0") == 1
+    assert any("recovered eth0" in call for call in calls)

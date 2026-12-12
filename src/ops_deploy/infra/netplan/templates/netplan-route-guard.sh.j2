@@ -102,7 +102,8 @@ elif [[ "${current_carrier_state}" == "1" ]]; then
     fi
 {% if netplan_config_single_static_default %}
     initial_route_state="${current_route_state}"
-    if [[ "${current_route_state}" == "mismatch" ]] || { [[ "${current_route_state}" == "missing" ]] && [[ "${current_setup_state}" =~ ^(configured|unmanaged|linger)$ ]]; }; then
+    if [[ "${current_route_state}" == "mismatch" && "${current_setup_state}" != "failed" ]] ||
+       [[ "${current_route_state}" == "missing" && "${current_setup_state}" =~ ^(configured|unmanaged|linger)$ ]]; then
         if (( CONFIRMATION_DELAY > 0 )); then
             sleep "${CONFIRMATION_DELAY}"
         fi
@@ -126,7 +127,7 @@ elif [[ "${current_carrier_state}" == "1" ]]; then
             # A newly missing route needs its own confirmation before recovery.
             current_route_state=mismatch
         fi
-        if [[ "${current_route_state}" == "mismatch" ]]; then
+        if [[ "${current_route_state}" == "mismatch" && "${current_setup_state}" != "failed" ]]; then
             logger --tag {{ netplan_config_route_guard_service_name | quote }} \
                 "expected exactly one non-DHCP IPv4 default via {{ expected_gateway }} dev ${interface}"
             failed=1
