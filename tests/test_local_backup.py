@@ -502,7 +502,7 @@ def test_work_app_backup_checks_the_mount_first_and_prunes_after_the_archive(tmp
             f"prune_snapshots /opt/backups/work_app 3 20261008T120000 manual-{STAMP}"
         )
     )
-    archive = next(i for i, c in enumerate(commands) if "tar -C /opt/backups/work_app -czf" in c)
+    archive = next(i for i, c in enumerate(commands) if 'link "$tmp" "./$name.tar.gz"' in c)
     assert archive == len(commands) - 2
 
 

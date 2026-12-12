@@ -160,8 +160,12 @@ prefix `manual`, timestamp the host's local `%Y%m%dT%H%M%S`) with
 controller. Directories are `0700 root`, copied files and archives `0600 root`.
 Every backup restricts existing regular archives directly in the root to
 `0600`, including when no new archive is requested. Symlinks and nested
-snapshots are left alone. New archives use `umask 077` and an explicit final
-chmod.
+snapshots are left alone. Each run claims its snapshot directory before copying files, even when
+retention is disabled. A second run with the same prefix and timestamp stops
+if the directory exists. Packing writes a private temporary file and links
+the completed archive to its final name. If packing fails or that name is
+already taken, the backup stops before pruning or fetching. The snapshot
+directory remains available for inspection.
 
 - The database is copied with `sqlite3 .backup` (up to `sqlite_retries`
   attempts, 2 s apart) while the service runs. Like ops-library's SQLite
