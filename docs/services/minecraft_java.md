@@ -246,6 +246,9 @@ names containing a backslash, which the restore rejects. Before the archive gets
 its final name, the restore's own check reads it back in full; auto-save stays off
 until then.
 
+Only one manual backup per server directory can run at a time. If another
+backup holds the lock, retry after it finishes.
+
 While the unit is `active` or `reloading`, the helper requires `save-off` to
 reply “Automatic saving is now disabled” or “Saving is already turned off”.
 It then requires the `save-all flush` reply to end with “Saved the game”

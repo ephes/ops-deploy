@@ -14,11 +14,13 @@ from the archive (rolled back from the copies when that fails), and a start
 only when the server ran before.
 """
 
+import fcntl
 import grp
 import gzip
 import json
 import os
 import pwd
+import re
 import shutil
 import socket
 import stat
@@ -207,16 +209,13 @@ def set_auto_save(cfg, password, command):
         "save-on": ("Automatic saving is now enabled", "Saving is already turned on"),
     }
     answer = rcon(cfg, password, command, cfg["save_timeout"])
-    # Earlier commands can finish late. Consume their known messages in command order.
-    state = answer.strip()
+    # RCON can concatenate delayed replies with the current confirmation.
+    delayed = ("Saving the game (this may take a moment!)", "Saved the game")
     if command == "save-on":
-        for previous in confirmations["save-off"]:
-            if state.startswith(previous):
-                state = state[len(previous):].lstrip()
-                break
-    state = state.removeprefix("Saving the game (this may take a moment!)").lstrip()
-    state = state.removeprefix("Saved the game").lstrip()
-    if state not in confirmations[command]:
+        delayed += confirmations["save-off"]
+    prefix = "|".join(map(re.escape, delayed))
+    final = "|".join(map(re.escape, confirmations[command]))
+    if not re.fullmatch(rf"(?:(?:{prefix})\s*)*(?:{final})", answer.strip()):
         raise Failure(f"{command} did not confirm the requested state: {answer!r}")
     say(f"{command}: {answer}")
 
@@ -346,9 +345,22 @@ def write_archive(cfg, worlds, optional):
 
 
 def backup(cfg):
+    server_dir = cfg["server_dir"]
+    real_dir(server_dir, "Server directory")
+    directory = os.open(server_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Failure(f"Another manual backup is active for {server_dir}; retry after it finishes") from None
+        backup_locked(cfg)
+    finally:
+        os.close(directory)
+
+
+def backup_locked(cfg):
     password = cfg.pop("rcon_password")
     server_dir, world = cfg["server_dir"], cfg["world"]
-    real_dir(server_dir, "Server directory")
     real_dir(os.path.join(server_dir, world), "World directory")
     properties = os.path.join(server_dir, PROPERTIES)
     if not os.path.isfile(properties) or os.path.islink(properties):

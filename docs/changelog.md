@@ -4,7 +4,8 @@
 
 - Manual Minecraft Java backups require RCON confirmation that automatic saving
   is disabled before archiving. If the server does not confirm saving is enabled
-  again, the job reports a failure and keeps any completed archive.
+  again, the job reports a failure and keeps any completed archive. Concurrent
+  manual backups of the same server are refused while the first is running.
 
 - Manual Minecraft Java backups require a regular `level.dat` in the configured world
   and store hardlinked files as independent regular entries that restore can read.

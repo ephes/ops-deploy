@@ -725,8 +725,9 @@ def test_unconfirmed_save_off_only_attempts_recovery(
     assert not Path(cfg["archive"]).exists()
 
 
+@pytest.mark.parametrize("late_flush", ["", "Saved the game"])
 def test_save_off_timeout_with_late_confirmation_during_recovery(
-    tmp_path: Path, stubs: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, stubs: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], late_flush: str
 ) -> None:
     unit(tmp_path, "active")
     cfg = backup_cfg(tmp_path, server_tree(tmp_path, "one"))
@@ -737,7 +738,7 @@ def test_save_off_timeout_with_late_confirmation_during_recovery(
         commands.append(command)
         if command == "save-off":
             raise module.Failure("RCON save-off failed: timed out")
-        return "Automatic saving is now disabledAutomatic saving is now enabled"
+        return late_flush + "Automatic saving is now disabledAutomatic saving is now enabled"
 
     monkeypatch.setattr(module, "rcon", delayed_reply)
     with pytest.raises(module.Failure, match="save-off failed: timed out"):
@@ -746,6 +747,32 @@ def test_save_off_timeout_with_late_confirmation_during_recovery(
     assert commands == ["save-off", "save-on"]
     assert not Path(cfg["archive"]).exists()
     assert "run save-on over RCON" not in capsys.readouterr().out
+
+
+def test_overlapping_manual_backup_cannot_resume_saving_during_archive(
+    tmp_path: Path, stubs: Path, rcon: FakeRcon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unit(tmp_path, "active")
+    cfg = backup_cfg(tmp_path, server_tree(tmp_path, "one"), rcon_port=rcon.port)
+    other_archive = Path(cfg["root"]) / "second.tar.gz"
+    second = {**cfg, "archive": str(other_archive)}
+    module = host()
+    write_archive = module.write_archive
+
+    def overlap(cfg: dict[str, Any], worlds: list[str], optional: list[str]) -> None:
+        with pytest.raises(module.Failure, match="Another manual backup"):
+            module.backup(dict(second))
+        assert not other_archive.exists()
+        assert rcon.commands == ["save-off", "save-all flush"]
+        write_archive(cfg, worlds, optional)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "write_archive", overlap)
+        module.backup(cfg)
+
+    assert rcon.commands == ["save-off", "save-all flush", "save-on"]
+    module.backup(second)
+    assert other_archive.is_file()
 
 
 def test_failed_archive_still_saves_on(tmp_path: Path, stubs: Path, rcon: FakeRcon) -> None:
