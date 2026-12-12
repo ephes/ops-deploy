@@ -815,7 +815,11 @@ skipped. A child can be mountable even when its parent has `canmount=off`.
 If OpenZFS reports an incomplete initial receive as the sole reason it
 cannot mount a filesystem, the service skips retention for that exact target
 for this run. It has no common snapshot yet. Cleanup or Syncoid can then
-abort or resume the receive.
+abort or resume the receive. This exception requires a mount attempt.
+For volumes and filesystems skipped by the mount policy, retention can
+still stop recovery after an interrupted initial receive if the target
+has no common snapshot. Inspect the pending receive before retrying.
+
 Any other required mount failure, or a failed, noisy or inconsistent listing,
 stops that drive before retention and transfer. Normal export rules still apply.
 

@@ -9,6 +9,7 @@
 - USB replication now mounts only transfer filesystems and their parents on
   the confirmed drive. An incomplete listing or failed mount stops that
   drive before replication and records a failure.
+
 - Forced and fallback offline Work App backups preserve committed SQLite WAL
   changes even when a reader keeps the WAL open. Commits by another process
   cannot restart the copy.
