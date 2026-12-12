@@ -20,7 +20,7 @@ Existing commit-only stamps trigger a one-time rebuild and publication. The
 live Git checkout, UI and frozen runtime converge before the role-compatible
 environment/unit and Traefik route are written. Source, UI, runtime,
 environment or unit changes trigger
-the systemd rollout. After the queue check and before writing either host file, the deploy
+the systemd rollout. After checking the queue and before writing each changed host file, the deploy
 records any pending restart (environment) or daemon-reload and restart (unit)
 in the configuration directory. A retry checks the queue again, even if both
 files already match. Pending markers are cleared only after HTTP health passes. The route reuses a matching bcrypt hash and Traefik's watched provider.

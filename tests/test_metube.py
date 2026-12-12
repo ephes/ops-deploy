@@ -310,6 +310,35 @@ def test_interrupted_config_rollout(tmp_path: Path, drift: str) -> None:
     assert not {guard, record, restart, reload, clear}.intersection(settled.executed_commands)
 
 
+def test_busy_queue_blocks_environment_drift_after_planning(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pyinfra import state
+    from pyinfra.api import Host
+    from pyinfra.facts.files import Sha1File, Sha256File
+
+    cfg = MetubeConfig(extra_groups=(), traefik_enabled=False)
+    get_fact = Host.get_fact
+
+    def drift_during_execution(host: Host, fact: Any, *args: Any, **kwargs: Any) -> Any:
+        if state.is_executing and kwargs.get("path") == str(cfg.env_file) and fact in (Sha1File, Sha256File):
+            return "0" * (40 if fact is Sha1File else 64)
+        return get_fact(host, fact, *args, **kwargs)
+
+    monkeypatch.setattr(Host, "get_fact", drift_during_execution)
+    run = config_rollout(
+        tmp_path,
+        cfg,
+        {
+            **fakehost.file(str(cfg.env_file), render_env(cfg)),
+            **fakehost.file("/etc/systemd/system/metube.service", render_unit(cfg)),
+            "quiet live": {"success": False, "stderr": "queue busy"},
+        },
+    )
+    assert not run.succeeded
+    assert any("quiet live" in cmd for cmd in run.executed_commands)
+    assert not run.uploads
+    assert "systemctl restart metube.service" not in run.executed_commands
+
+
 def test_explicit_metube_uv_pin_keeps_its_matching_checksums(tmp_path: Path) -> None:
     (tmp_path / "uv.lock").write_text("version = 1\n")
     responses = {
