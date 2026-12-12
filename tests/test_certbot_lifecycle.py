@@ -470,3 +470,22 @@ def test_restore_accepts_unused_links_and_valid_certificate_chains(tmp_path: Pat
     host.backup_apply(backup)
     restore["dry_run"] = True
     assert host.restore_apply(restore)["tops"] == [source.name]
+
+
+@pytest.mark.parametrize("target_first", [False, True])
+def test_live_certificate_hardlink_requires_prior_file(tmp_path: Path, target_first: bool) -> None:
+    host, backup, restore, source = payloads(tmp_path)
+    root = Path(backup["root"])
+    root.mkdir()
+    target = tarfile.TarInfo(f"{source.name}/archive/example/cert1.pem")
+    link = tarfile.TarInfo(f"{source.name}/live/example/cert.pem")
+    link.type = tarfile.LNKTYPE
+    link.linkname = target.name
+    with tarfile.open(root / "cert.tar.gz", "w:gz") as archive:
+        for member in (target, link) if target_first else (link, target):
+            archive.addfile(member)
+    if target_first:
+        assert host.restore_validate(restore)["tops"] == [source.name]
+    else:
+        with pytest.raises(ValueError, match="regular file"):
+            host.restore_validate(restore)

@@ -33,7 +33,8 @@ or root-relative archive is also accepted. `directory` defaults
 members, the exact directory basename, duplicate paths, internal link graphs,
 unsupported entries, members stored under symlinks and hardlinks to symlinks
 before extraction. Restore validation reads gzip, bzip2 and xz tar streams through their
-compression footers. Allow time to read and decompress the whole archive on
+compression footers. Plain tar has no compression footer and a truncation
+at a member boundary can go undetected. Allow time to read and decompress the whole archive on
 each check, including the validation preceding extraction. Under
 `live/<lineage>/`, each present `cert.pem`, `chain.pem`, `fullchain.pem` and
 `privkey.pem` must resolve within the archive to a regular file. Installations

@@ -7,7 +7,9 @@ hardlink; a top-level entry itself must be a directory. Symlink and hardlink
 targets, resolved through all symlinks in the archive, must stay inside the
 member's own top-level directory, no hardlink may point (directly or through
 other hardlinks) at a symlink, and no member may be stored below a symlink
-member.
+member. Compressed streams must pass their integrity checks through EOF.
+Under live/<lineage>/, cert.pem, chain.pem, fullchain.pem and privkey.pem
+must each resolve to a regular archive member when present.
 Prints ``ARCHIVE_TOPS <json list>`` with the top-level directories present.
 """
 import argparse
