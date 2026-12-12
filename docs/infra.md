@@ -715,15 +715,15 @@ target dataset after confirming its pool is readable.
 
 For an existing target, Syncoid first looks for a snapshot with the same name
 and GUID on both sides, then falls back to a source bookmark. Retention protects
-renamed snapshots by GUID. Before pruning it requires a usable base strictly
-newer than any renamed match, so replication can proceed without rolling back
-that match. It also stops when creation times contradict the pool's order
-(`createtxg`), as after a clock set back, because they then prove nothing. A
-bookmark of the renamed snapshot itself cannot provide a newer base. If the
-check stops replication, restore the matching snapshot name before retrying.
-Retention prunes only target snapshots older than the cutoff with a managed
-prefix, and keeps any whose name matches a source snapshot or whose GUID matches
-a source snapshot or bookmark.
+renamed snapshots by GUID. When such a renamed match exists, pruning requires a
+usable base whose creation time is strictly later (the same second is not
+enough), so replication can proceed without rolling back the match, and creation
+times that follow the pool's order (`createtxg`), which a clock set back breaks.
+Without a renamed match neither check applies. A bookmark of the renamed
+snapshot itself cannot provide a newer base. If the check stops replication,
+restore the matching snapshot name before retrying. Retention prunes only target
+snapshots older than the cutoff with a managed prefix, and keeps any whose name
+matches a source snapshot or whose GUID matches a source snapshot or bookmark.
 
 With `abort_partial_receive` enabled, Syncoid and USB jobs need an executable
 cleanup helper at the configured path; both the Syncoid and the USB
