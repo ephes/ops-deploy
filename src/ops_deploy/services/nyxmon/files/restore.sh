@@ -6,6 +6,8 @@ if [ -n "$REQUIRED_MOUNT" ]; then require_mount "$REQUIRED_MOUNT" "$STAGING_BASE
 # concurrent run never extracts into or removes this one's files.
 staging=""
 safety=""
+unit_safety=""
+restore_units=()
 # Resolve "/", "." and links: an unresolved spelling could put the sibling
 # snapshot inside the site it protects, and ownership repair needs the directory.
 SITE=$(realpath "$SITE")
@@ -24,20 +26,47 @@ resume_units=()
 # Arrays expand as ${a[@]+"${a[@]}"}: empty arrays are unbound under set -u in bash < 4.4.
 stop_writers() {
     # Try every unit, so one failed stop does not leave later writers running.
-    local unit failed=0
-    for unit in ${stop_units[@]+"${stop_units[@]}"}; do systemctl stop "$unit" || failed=1; done
+    local unit state failed=0
+    for unit in ${stop_units[@]+"${stop_units[@]}"}; do
+        if ! systemctl stop "$unit"; then
+            # systemd refuses to stop a unit it cannot load: one the archive
+            # introduces and did not install yet, or an invalid definition.
+            case "$(systemctl show -p LoadState --value "$unit")" in
+                not-found|bad-setting|error|masked)
+                    state=$(systemctl show -p ActiveState --value "$unit") || true
+                    case "$state" in inactive|failed) continue ;; esac ;;
+            esac
+            echo "Could not stop $unit" >&2
+            failed=1
+        fi
+    done
     return "$failed"
 }
 
 start_services() {
     local unit failed=0
-    systemctl daemon-reload || return 1
+    systemctl daemon-reload || { echo "daemon-reload failed for ${UNITS[*]}; skipping starts." >&2; return 1; }
     for unit in "$@"; do systemctl start "$unit" || failed=1; done
     return "$failed"
 }
 
+restore_unit_files() {
+    local unit name failed=0
+    for unit in ${restore_units[@]+"${restore_units[@]}"}; do
+        name=${unit##*/}
+        if [ -f "$unit_safety/$name.absent" ]; then
+            rm -f "$unit" && continue
+        elif [ -f "$unit_safety/$name" ] || [ -L "$unit_safety/$name" ]; then
+            rm -f "$unit" && cp -a "$unit_safety/$name" "$unit" && continue
+        fi
+        echo "Unit rollback failed: $unit" >&2
+        failed=1
+    done
+    return "$failed"
+}
+
 recover() {
-    echo "Nyxmon restore failed. Safety snapshot covers the site only; external units and logs are outside it." >&2
+    echo "Nyxmon restore failed. External logs are outside the safety snapshot." >&2
     if [ "$phase" = restore ]; then
         if ! stop_writers; then
             echo "Could not stop writers for rollback." >&2
@@ -49,10 +78,11 @@ recover() {
             echo "Site rollback failed; leaving writers stopped." >&2
             return 1
         fi
+        restore_unit_files || return 1
         echo "Previous site restored." >&2
     elif [ -n "$safety" ]; then
         echo "Snapshot incomplete; removing $safety before restarting writers." >&2
-        if ! rm -rf "$safety"; then
+        if ! rm -rf "$safety" ${unit_safety:+"$unit_safety"}; then
             echo "Could not remove incomplete snapshot at $safety; leaving writers stopped." >&2
             return 1
         fi
@@ -65,6 +95,7 @@ cleanup() {
     if [ "$status" != 0 ] && [[ "$phase" = snapshot || "$phase" = restore ]]; then
         recover || true
         if [ "$phase" = restore ] && [ -n "$safety" ]; then echo "Retained safety snapshot: $safety" >&2; fi
+        if [ "$phase" = restore ] && [ -n "$unit_safety" ]; then echo "Retained unit files: $unit_safety" >&2; fi
         for unit in ${stop_units[@]+"${stop_units[@]}"}; do
             state=$(systemctl is-active "$unit") || true
             echo "$unit: ${state:-unknown}" >&2
@@ -137,18 +168,32 @@ fi
 # An installed digest timer can launch a oneshot writer. Stop the timer
 # before the oneshot, and resume the timer (never replay a delivery).
 systemctl daemon-reload
+was_enabled=$(systemctl is-enabled "$PRIMARY" 2>/dev/null) || true
 timer_active=0
 for unit in "$digest_timer" "$digest_service" "${STOP_ORDER[@]}"; do
     load=$(systemctl show -p LoadState --value "$unit") || [ "$load" = not-found ]
     if [ "$load" = not-found ] && [[ "$unit" == nyxmon-warning-digest.* ]]; then continue; fi
-    state=$(systemctl show -p ActiveState --value "$unit")
     stop_units+=("$unit")
+    state=$(systemctl show -p ActiveState --value "$unit") || {
+        [ "$load" = not-found ] && [ "$state" = inactive ] || exit 1
+    }
     case "$state" in
         active|activating|reloading)
             if [ "$unit" != "$digest_service" ]; then resume_units=("$unit" ${resume_units[@]+"${resume_units[@]}"}); fi
             if [ "$unit" = "$digest_timer" ]; then timer_active=1; fi ;;
     esac
 done
+if [ "$SYSTEM_FILES" = 1 ]; then
+    for unit in "${UNITS[@]}"; do
+        if [ -e "$content/systemd/${unit##*/}" ]; then
+            if [ -e "$unit" ] && [ ! -f "$unit" ] && [ ! -L "$unit" ]; then
+                echo "Invalid unit file destination: $unit" >&2
+                exit 1
+            fi
+            restore_units+=("$unit")
+        fi
+    done
+fi
 phase=snapshot
 stop_writers
 if [ "$SAFETY" = 1 ]; then
@@ -156,6 +201,17 @@ if [ "$SAFETY" = 1 ]; then
     mkdir -m 0700 "$SITE.$SAFETY_PREFIX-$STAMP"
     safety="$SITE.$SAFETY_PREFIX-$STAMP"
     if [ "$SAFETY_DELETE" = 1 ]; then rsync -a --delete "$SITE/" "$safety/"; else rsync -a "$SITE/" "$safety/"; fi
+    if [ "${restore_units[*]-}" ]; then
+        mkdir -m 0700 "$safety.systemd"
+        unit_safety="$safety.systemd"
+        for unit in "${restore_units[@]}"; do
+            if [ -e "$unit" ] || [ -L "$unit" ]; then
+                cp -a "$unit" "$unit_safety/${unit##*/}"
+            else
+                touch "$unit_safety/${unit##*/}.absent"
+            fi
+        done
+    fi
 fi
 
 # -- restore ----------------------------------------------------------------
@@ -177,18 +233,16 @@ restore() {
             copy_file "$OWNER" "$GROUP" "$mode" "$content/config/$name" "$dest"
         fi
     done
-    if [ "$SYSTEM_FILES" = 1 ]; then
-        for unit in "${UNITS[@]}"; do
-            src="$content/systemd/$(basename "$unit")"
-            if [ -e "$src" ]; then copy_file root root 0644 "$src" "$unit"; fi
-        done
-    fi
+    for unit in ${restore_units[@]+"${restore_units[@]}"}; do
+        # Replace a linked definition without modifying its external target.
+        if [ -L "$unit" ]; then rm -f "$unit"; fi
+        copy_file root root 0644 "$content/systemd/${unit##*/}" "$unit"
+    done
     start_services "${START_ORDER[@]}"
 }
 restore
 
 # -- verify -----------------------------------------------------------------
-systemctl enable "$PRIMARY"
 for attempt in 1 2 3 4 5 6; do
     if systemctl start "$PRIMARY"; then break; fi
     [ "$attempt" = 6 ] && exit 1
@@ -212,5 +266,11 @@ if [ "$VERIFY_HTTP" = 1 ]; then
     done
 fi
 if [ "$timer_active" = 1 ]; then systemctl start "$digest_timer"; fi
+# No implicit reload: systemd has read the definitions already. A failed enable
+# can still have created a boot link.
+if ! systemctl enable --no-reload "$PRIMARY"; then
+    if [ "$was_enabled" != enabled ]; then systemctl disable --no-reload "$PRIMARY" || true; fi
+    exit 1
+fi
 phase=verified
-if [ -n "$safety" ] && [ "$CLEANUP_SAFETY" = 1 ]; then rm -rf "$safety"; fi
+if [ -n "$safety" ] && [ "$CLEANUP_SAFETY" = 1 ]; then rm -rf "$safety" ${unit_safety:+"$unit_safety"}; fi

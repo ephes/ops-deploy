@@ -280,6 +280,9 @@ symlinks or descending into snapshot directories.
    anything.
 4. Stop the optional warning digest timer and its oneshot, then the monitor
    and web service. Take a safety copy of the site directory (`<site>.pre-restore-<timestamp>`).
+   When restoring archived systemd files, save the original main and monitor
+   definitions selected for replacement in a sibling directory with suffix
+   `.systemd`. A `.absent` marker records each previously missing definition.
 5. Put back the database (`nyxmon 0600`): copy it beside the live file,
    then remove the replaced database's `-wal`, `-shm` and `-journal` files
    (the safety copy keeps them) and rename the copy into place. Run its
@@ -287,17 +290,19 @@ symlinks or descending into snapshot directories.
    units. Restore destination directory modes to `0755` after rsync, fix
    ownership of the copied directories and start both services. The content comparison
    catches same-size changes with matching timestamps. Reading large trees can prolong downtime.
-6. Enable and start `nyxmon.service`, run the Django checks when `manage.py`
-   exists, and run the configured HTTP probe. Resume a previously active digest timer.
+6. Start `nyxmon.service`, run the Django checks when `manage.py`
+   exists, and run the configured HTTP probe. Resume a previously active digest timer,
+   then enable the primary service for boot.
 
 A copy, start or verification failure stops the writers again before syncing
-the complete safety snapshot back. After the site is recovered, previously
-active services and timer are restarted. If the rollback copy fails or the
+the complete safety snapshot back. After recovering the site, restore the saved unit files and remove definitions
+that were previously absent. Reload systemd before restarting previously active
+services and the timer. If restoring a definition or reloading systemd fails,
+the writers stay stopped and the safety copies remain for manual recovery. If the rollback copy fails or the
 snapshot was disabled, writers stay stopped for manual recovery. An incomplete
 snapshot is removed before writers restart. If removal fails, writers stay
 stopped. A digest timer restart failure also triggers rollback. The failure output reports the retained snapshot
-path and current unit states. External systemd files and external logs are
-outside the snapshot and may need manual repair. Staging is cleaned on exit.
+path and current unit states. External logs remain outside the snapshot. Staging is cleaned on exit.
 Each snapshot uses a fresh directory, so `safety_rsync_delete` has no effect.
 Only a verified restore removes its snapshot when `cleanup_safety_backup` is enabled.
 

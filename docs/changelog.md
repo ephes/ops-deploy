@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Nyxmon restore now rolls back the main and monitor unit files alongside the
+  site, including removing newly introduced definitions. A unit rollback or
+  daemon-reload failure keeps writers stopped and retains the safety copies.
+
 - Home Assistant restores stop managed services before copying the rollback
   snapshot, preserving writes made during shutdown. A failed stop or safety
   copy resumes previously active services and leaves live files in place.

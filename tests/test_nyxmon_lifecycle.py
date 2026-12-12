@@ -565,7 +565,24 @@ def test_restore_archive_must_be_a_name_below_the_root() -> None:
         NyxmonRestoreConfig(host_name="m", archive="/etc/shadow.tar.gz")
 
 
-@pytest.mark.parametrize("failure", ["none", "http", "http/", "http/./", "rollback", "snapshot", "locked"])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "none",
+        "http",
+        "http/",
+        "http/./",
+        "rollback",
+        "snapshot",
+        "locked",
+        "disabled",
+        "unit-copy",
+        "reload",
+        "stop-live",
+        "bad-unit",
+        "enable",
+    ],
+)
 def test_restore_snapshot_survives_failure(tmp_path: Path, failure: str) -> None:
     # "http/", "http/./": unresolved site spellings keep the snapshot beside the site.
     suffix = failure[len("http") :] if failure.startswith("http") else ""
@@ -579,6 +596,16 @@ def test_restore_snapshot_survives_failure(tmp_path: Path, failure: str) -> None
     (archive_root / "database").mkdir(parents=True)
     (archive_root / "database/db.sqlite3").write_text("after!")
     (archive_root / "metadata.yml").write_text("timestamp: now\nhost: test\nsite_path: site\n")
+    primary = "nyxmon.service"
+    monitor = "nyxmon-monitor.service"
+    unit_dir = tmp_path / "units"
+    unit_dir.mkdir()
+    original = tmp_path / "original"
+    original.write_text("original")
+    (unit_dir / primary).symlink_to(original)
+    (archive_root / "systemd").mkdir()
+    for name in (primary, monitor):
+        (archive_root / "systemd" / name).write_text("replacement")
     with tarfile.open(tmp_path / "backup.tar.gz", "w:gz") as archive:
         archive.add(archive_root, arcname="backup")
 
@@ -593,12 +620,13 @@ def test_restore_snapshot_survives_failure(tmp_path: Path, failure: str) -> None
         check_disk_space=False,
         verify_sqlite=False,
         fix_ownership=False,
-        restore_system_files=False,
+        restore_system_files=failure != "disabled",
         health_retries=0,
     )
     (script,) = restore(cfg).executed_commands
     # Exercise the generated Bash with real tar/rsync and no host operations.
     doubles = r"""
+UNITS=("$SEARCH_ROOT/units/nyxmon.service" "$SEARCH_ROOT/units/nyxmon-monitor.service")
 ensure_dir() { mkdir -p "$4"; }
 flock() {
     # Fail the run unless fd 9 is the host-wide lock, whatever the staging directory.
@@ -607,16 +635,40 @@ flock() {
 }
 copy_file() { cp "$4" "$5"; }
 du() { echo 1; }
+missing_monitor() {
+    # With system file restore disabled the monitor uses its vendor definition.
+    [ "$FAILURE" != disabled ] && [ "$1" = nyxmon-monitor.service ] && [ ! -e "$SEARCH_ROOT/units/$1" ]
+}
+bad_monitor() {
+    # systemd neither starts nor stops a unit whose definition it cannot load.
+    [ "$FAILURE" = bad-unit ] && [ "$1" = nyxmon-monitor.service ] && [ -e "$SEARCH_ROOT/units/$1" ]
+}
 systemctl() {
     case "$1" in
         show)
-            if [ "$3" = LoadState ]; then echo loaded; else cat "$SEARCH_ROOT/$5"; fi ;;
+            if [ "$3" = LoadState ]; then
+                if bad_monitor "$5"; then echo bad-setting; return 0; fi
+                if missing_monitor "$5"; then
+                    echo not-found; return 4
+                fi
+                echo loaded
+            else cat "$SEARCH_ROOT/$5"; fi ;;
         is-active) cat "$SEARCH_ROOT/$2" ;;
-        stop) echo inactive > "$SEARCH_ROOT/$2" ;;
+        stop)
+            if missing_monitor "$2"; then return 5; fi
+            if bad_monitor "$2"; then return 1; fi
+            echo inactive > "$SEARCH_ROOT/$2" ;;
         start)
             if [ "$FAILURE" = snapshot ] && [ -e "$SITE.$SAFETY_PREFIX-$STAMP/partial" ]; then return 1; fi
+            if bad_monitor "$2"; then return 1; fi
+            echo "$2 $(cat "$SEARCH_ROOT/loaded")" >> "$SEARCH_ROOT/starts"
             echo active > "$SEARCH_ROOT/$2" ;;
-        enable|daemon-reload) true ;;
+        is-enabled) echo disabled; return 1 ;;
+        enable) echo "$3" > "$SEARCH_ROOT/enabled"; [ "$FAILURE" != enable ] ;;
+        disable) rm "$SEARCH_ROOT/enabled" ;;
+        daemon-reload)
+            if [ -e "$SEARCH_ROOT/probed" ] && [ "$FAILURE" = reload ]; then return 1; fi
+            cat "${UNITS[0]}" > "$SEARCH_ROOT/loaded" ;;
         *) return 1 ;;
     esac
 }
@@ -635,13 +687,19 @@ rsync() {
     command rsync "$@"
 }
 curl() {
+    if [ "$FAILURE" != disabled ]; then
+        for unit in "${UNITS[@]}"; do cat "$unit" >> "$SEARCH_ROOT/probed-units"; done
+    fi
+    if [ "$FAILURE" = unit-copy ]; then
+        rm "${UNITS[1]}" && mkdir "${UNITS[1]}"
+    fi
     cat "$DB" > "$SEARCH_ROOT/probed"
-    if [ "$FAILURE" = none ]; then echo 200; else echo 503; fi
+    if [[ "$FAILURE" = none || "$FAILURE" = enable ]]; then echo 200; else echo 503; fi
 }
 """
     units = ("nyxmon.service", "nyxmon-monitor.service", "nyxmon-warning-digest.timer")
     for unit in (*units, "nyxmon-warning-digest.service"):
-        (tmp_path / unit).write_text("active\n")
+        (tmp_path / unit).write_text("inactive\n" if unit == monitor and failure != "stop-live" else "active\n")
     script = script.replace("# nyxmon_restore:", doubles + "\n# nyxmon_restore:", 1)
     # A concurrent run with the same timestamp, and a lock left readable by an earlier version.
     other_run = tmp_path / "stage" / STAMP / "backup"
@@ -664,29 +722,63 @@ curl() {
     assert list((tmp_path / "stage").iterdir()) == [tmp_path / "stage" / STAMP]
     assert (other_run / "metadata.yml").read_text() == "other run\n"
     assert stat.S_IMODE(lock.stat().st_mode) == 0o600
+    assert (tmp_path / "enabled").exists() == (failure == "none")
+    if failure == "stop-live":
+        assert f"Could not stop {monitor}" in result.stderr
+        assert db.read_text() == "before"
+        assert not snapshot.exists()
+        assert not (tmp_path / "probed").exists()
+        return
     if failure == "locked":
         assert "Could not acquire the Nyxmon backup/restore lock" in result.stderr
         assert db.read_text() == "before"
         assert not snapshot.exists()
         assert not (tmp_path / "probed").exists()
-        assert all((tmp_path / unit).read_text().strip() == "active" for unit in units)
+        assert all((tmp_path / unit).read_text().strip() == "active" for unit in (primary, units[2]))
+        return
+    if failure == "bad-unit":
+        assert snapshot.exists()
+        assert db.read_text() == "before"
+        assert (unit_dir / primary).readlink() == original
+        assert not (unit_dir / monitor).exists()
+        assert f"{primary} original" in (tmp_path / "starts").read_text()
         return
     if failure != "snapshot":
         assert (tmp_path / "probed").read_text() == "after!"
     assert db.read_text() == ("after!" if failure in ("none", "rollback") else "before")
+    unit_snapshot = snapshot.with_name(snapshot.name + ".systemd")
+    assert original.read_text() == "original"
+    if failure not in ("snapshot", "disabled"):
+        assert (tmp_path / "probed-units").read_text() == "replacementreplacement"
     if failure == "none":
         assert (site / "media/logo").read_bytes() == b"saved"
+        assert not unit_snapshot.exists()
         assert not snapshot.exists()
     else:
         assert str(snapshot) in result.stderr
-        assert "external units and logs" in result.stderr
+        assert "External logs" in result.stderr
+        if failure in ("disabled", "snapshot"):
+            assert not unit_snapshot.exists()
+        else:
+            assert str(unit_snapshot) in result.stderr
+            assert (unit_snapshot / primary).readlink() == original
+            assert (unit_snapshot / (monitor + ".absent")).is_file()
+        if failure != "rollback":
+            assert (unit_dir / primary).readlink() == original
+            if failure != "unit-copy":
+                assert not (unit_dir / monitor).exists()
+        if failure in ("unit-copy", "reload"):
+            assert str(unit_dir / monitor) in result.stderr
+            assert "original" not in (tmp_path / "starts").read_text()
+        elif failure != "rollback":
+            assert f"{primary} original" in (tmp_path / "starts").read_text()
         if failure == "snapshot":
             assert "Snapshot incomplete" in result.stderr
             assert not snapshot.exists()
         else:
             assert (snapshot / db.name).read_text() == "before"
         for unit in units:
-            state = "inactive" if failure == "rollback" else "active"
+            state = "inactive" if failure in ("rollback", "reload", "unit-copy") or unit == monitor else "active"
             assert (tmp_path / unit).read_text().strip() == state
             assert f"{unit}: {state}" in result.stderr
 
