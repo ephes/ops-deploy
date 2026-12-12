@@ -24,7 +24,7 @@
   looked unchanged, so nyxmon, archive, weeknotes_home, echoport, toyweb and
   chesslab skipped it and ran on an incomplete venv. `uv_sync` now also asks
   `uv sync --check` while planning; fastdeploy and work_app use that instead of
-  their own checks, and chesslab's `verify_only` reports an incomplete venv.
+  their own checks.
 
 - The RustFS replication monitor stops a bucket listing on a repeated continuation
   token. It reports the side and page, skips that heartbeat and continues with

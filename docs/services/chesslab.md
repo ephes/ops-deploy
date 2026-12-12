@@ -75,9 +75,12 @@ Defaults follow the role's `defaults/main.yml`.
 7. `uv python install --no-bin 3.15.3` as the service user when uv does not
    find that release (`ensure_python`), then
    `uv sync --frozen --no-dev --python 3.15.3` if the source changed, the venv
-   is missing, the interpreter was just installed, or the venv runs another
+   is missing, the interpreter was just installed, the venv runs another
    Python than `python_version` (uv then replaces it; `verify_only` reports
-   that case and a release missing from the user's uv store as pending).
+   that case and a release missing from the user's uv store as pending), or
+   `uv sync --check` finds packages missing (a sync that failed in an earlier
+   run). In that last case the migrations run without asking `migrate --check`
+   first, which needs Django from the venv.
    Before any operation, a `uv.lock` in the source that locks certifi or pip
    below the [security floors](../concepts/helpers.md#certifipip-security-floors-ops_deployhelperspython_security)
    fails the deploy; after this step `verify_trust` checks the venv read-only
@@ -152,7 +155,8 @@ nothing is pending: `site` and `data` are the service's own directories with
 mode `0755` (a symlink or a foreign owner stops the run as it stops a deploy),
 the sync's dry run (as the service user) itemizes no change, the venv has an
 interpreter whose `python --version` does not report another Python than
-`python_version` (output that is not a `Python ...` line is not judged), for
+`python_version` (output that is not a `Python ...` line is not judged; its
+packages are not checked, because `uv sync --check` may write `.venv/.lock`), for
 a release pin uv finds that release in the service user's managed store, the
 migrations are current, the users and their stamp match the
 secrets. The dry run is asked directly, not through the sync operation: no

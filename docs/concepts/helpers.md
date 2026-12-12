@@ -137,7 +137,7 @@ cd <project_dir> && runuser -u <user> -- env HOME=<home> UV_PROJECT_ENVIRONMENT=
   --python` may have replaced the venv, so no trigger changes in the next run.
   That is what the lock check is for: while planning, an unforced gated sync
   asks `uv sync --check --no-python-downloads` as the service user (it
-  installs and removes nothing) and runs when the venv is incomplete. A check
+  installs and removes no package; uv may write `.venv/.lock` and its cache) and runs when the venv is incomplete. A check
   that fails itself also runs the sync and is asked again after it
   (`helpers.probes`).
 - `mailgun_relay` decides itself whether it calls `uv_sync` (source change or
@@ -603,6 +603,6 @@ verify-only run uses it.
 ### `uv_sync_as_user(project_dir, *, user, home, venv, python, args, when_changed, force=False)`
 
 `uv_sync` with the user entering `project_dir` (`as_user(..., cwd=project_dir)`)
-and the same gate: one of `when_changed` changed, or `<venv>/bin/python` is not
-executable. `force=True` runs the sync regardless (chesslab passes
+and the same gate: one of `when_changed` changed, `<venv>/bin/python` is not
+executable, or `uv sync --check` finds the venv incomplete. `force=True` runs the sync regardless (chesslab passes
 `venv_python_differs(...)`).

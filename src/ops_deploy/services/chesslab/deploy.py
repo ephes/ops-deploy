@@ -41,7 +41,7 @@ from ops_deploy.helpers import (
     traefik_route,
 )
 from ops_deploy.helpers.probes import last_line, migrations_state, probe, when_present
-from ops_deploy.helpers.python import SyncCommand, sync_check
+from ops_deploy.helpers.python import sync_check
 from ops_deploy.helpers.python_runtime import (
     PYTHON_PIN_PATTERN,
     ensure_python,
@@ -530,11 +530,30 @@ def _migrations_probe(cfg: ChesslabConfig) -> str:
     return when_present([cfg.venv_bin / "python", cfg.db_path], migrations_state(plan), otherwise="pending")
 
 
+def _venv_complete(cfg: ChesslabConfig) -> bool:
+    """Whether the venv matches the lock as deployed (the question :func:`uv_sync_as_user` asks behind its gate)."""
+
+    command = uv_sync_command(
+        cfg.site_path,
+        user=cfg.user,
+        home=cfg.home,
+        venv=cfg.venv_path,
+        python=cfg.python_version,
+        args=UV_SYNC_ARGS,
+    )
+    check = when_present([cfg.venv_bin / "python"], sync_check(command), otherwise="pending")
+    return probe(check, name="chesslab dependencies") == "current"
+
+
 def _migrate(cfg: ChesslabConfig, secrets: SecretValues, when_changed: list[OperationMeta]) -> OperationMeta:
     """Run migrations after a code or dependency change, or while any are unapplied
     (also after a failed run whose sync already happened)."""
 
-    state = _probe_as_service(cfg, _migrations_probe(cfg), name="chesslab migrations", no_account="pending")
+    # A venv an earlier sync left incomplete cannot import Django: its failed
+    # probe would stop the run before the sync that repairs it.
+    state = "pending"
+    if _venv_complete(cfg):
+        state = _probe_as_service(cfg, _migrations_probe(cfg), name="chesslab migrations", no_account="pending")
     argv = [str(cfg.venv_bin / "python"), "-m", "django", "migrate", "--noinput"]
     return secret_stdin(
         name="Run chesslab migrations",
@@ -657,17 +676,6 @@ def _identity(cfg: ChesslabConfig) -> OperationMeta:
     return mark_read_only(server.shell(name=f"Show the identity of {cfg.user}", commands=[command]))
 
 
-def _sync_command(cfg: ChesslabConfig) -> SyncCommand:
-    return uv_sync_command(
-        cfg.site_path,
-        user=cfg.user,
-        home=cfg.home,
-        venv=cfg.venv_path,
-        python=cfg.python_version,
-        args=UV_SYNC_ARGS,
-    )
-
-
 def _verify_only(
     cfg: ChesslabConfig, secrets: SecretValues, users: tuple[ChesslabUser, ...], rsync: RsyncRunner
 ) -> None:
@@ -696,8 +704,6 @@ def _verify_only(
         pending.append("the virtual environment has no interpreter")
     elif venv_python_differs(cfg.venv_path, cfg.python_version, user=cfg.user, home=cfg.home):
         pending.append(f"the virtual environment does not run Python {cfg.python_version}")
-    elif probe(sync_check(_sync_command(cfg)), name="chesslab dependencies") != "current":
-        pending.append("the virtual environment does not match the lock file")
     if is_release(cfg.python_version) and not python_present(
         user=cfg.user, home=cfg.home, version=cfg.python_version, cwd=cfg.site_path
     ):
