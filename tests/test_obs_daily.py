@@ -1385,6 +1385,18 @@ def test_untrusted_target_paths_stop_the_deploy_while_planning() -> None:
     assert "not root-only" in str(result.error)
 
 
+def test_new_launchd_report_recovers_after_a_clock_step(tmp_path: Path) -> None:
+    config = json.loads(ctl_config(tmp_path).read_text())
+    clean = {"host": "studio", "checked": 2, "loops": []}
+    loop = {"label": "old.job", "runs_since_last_sample": 9}
+    assert ctl.launchd_report(config, json.dumps({**clean, "loops": [loop]}), NOW + 61) == 0
+    status = status_mod.Status(status_config(tmp_path))
+    assert status.document(NOW)["launchd"]["age_seconds"] == status_mod.NEVER
+    assert ctl.launchd_report(config, json.dumps(clean), NOW) == 0
+    section = status.document(NOW)["launchd"]
+    assert (section["age_seconds"], section["count"]) == (0, 0)
+
+
 def test_each_launchd_loop_is_held_on_its_own(tmp_path: Path) -> None:
     config = json.loads(ctl_config(tmp_path).read_text())
 

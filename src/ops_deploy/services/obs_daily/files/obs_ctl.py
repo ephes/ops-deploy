@@ -86,6 +86,7 @@ LOCK_WAIT = 60
 MAX_PACK = 4 * 1024 * 1024
 READ_TIMEOUT = 20
 # A launchd loop stays reported this long after its last sighting, so Nyxmon's polling sees it.
+CLOCK_SKEW_SECONDS = 60  # as obs_status.py
 LOOP_HOLD = 1800
 MAX_STORED_LOOPS = 500  # each with its own last sighting; the endpoint shows at most 20
 MAX_STATE = 1024 * 1024  # as obs_status.py reads it
@@ -520,7 +521,9 @@ def _launchd_merge(
     held = {
         str(loop.get("label")): loop
         for loop in previous.get("loops") or []
-        if isinstance(loop, dict) and isinstance(loop.get("last_seen"), int) and now - loop["last_seen"] < LOOP_HOLD
+        if isinstance(loop, dict)
+        and isinstance(loop.get("last_seen"), int)
+        and now - LOOP_HOLD < loop["last_seen"] <= now + CLOCK_SKEW_SECONDS
     }
     for loop in loops:
         held[loop["label"]] = {**loop, "last_seen": int(now)}
