@@ -548,7 +548,7 @@ def run(config: dict, env: dict, http: HttpFunc = http_request, resolve: Resolve
     # in a delegated child zone (home.example.com) is checked at the child's servers
     # once the delegation exists, and at the parent's servers before that.
     configured = list(config.get("verify_nameservers") or [])
-    ns_cache: dict[str, list[str]] = {}
+    ns_cache: dict[str, Optional[list[str]]] = {}
 
     def nameservers_for(owner: str) -> list[str]:
         if configured:
@@ -560,9 +560,14 @@ def run(config: dict, env: dict, http: HttpFunc = http_request, resolve: Resolve
         candidates = [c for c in candidates if c == zone or c.endswith("." + zone)] or [zone]
         for candidate in candidates:
             if candidate not in ns_cache:
-                ns_cache[candidate] = resolve(candidate, "NS", None) or []
-            if ns_cache[candidate]:
-                return ns_cache[candidate]
+                ns_cache[candidate] = resolve(candidate, "NS", None)
+                if ns_cache[candidate] is None:
+                    say(f"public NS lookup failed for {candidate}")
+            servers = ns_cache[candidate]
+            if servers is None:
+                return []
+            if servers:
+                return servers
         return []
 
     used_nameservers: list[str] = []
@@ -607,7 +612,7 @@ def run(config: dict, env: dict, http: HttpFunc = http_request, resolve: Resolve
         "wan": wan,
         "records": records,
         "errors": errors,
-        "nameservers": used_nameservers or configured or nameservers_for(zone),
+        "nameservers": used_nameservers if ns_cache else configured or nameservers_for(zone),
         "summary": {
             "run_ok": run_ok,
             "finished_at_epoch": timestamp,

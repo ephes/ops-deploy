@@ -27,6 +27,10 @@
 - DDNS keeps publishing status after a clock rollback or a damaged history
   field. A public mismatch with an unknown start is timed from the current check.
 
+- DDNS leaves public verification unconfirmed when automatic NS discovery
+  fails at a child. It uses the parent only after an empty NS answer and keeps
+  successful provider updates in the status.
+
 - Photos offload: the protected-checkout check admits a tracked sibling
   symlink (target a plain name in the same directory that is a protected
   regular file)

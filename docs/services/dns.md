@@ -39,6 +39,13 @@ owner to the key. The updater (ops-library `dns_deploy`'s, plus the quieter logg
 below) judges every `dig` answer by its header: SERVFAIL, REFUSED, a timeout or a
 missing `aa` flag at a named nameserver is a failed query, not an empty record set.
 
+Automatic public verification walks up to the parent only after a successful NS
+lookup finds no delegation. If a lookup fails, affected records report
+`public_ok=false` and `public_values=null`. A successful provider update keeps
+its `updated` action and the public lookup failure does not increment
+`consecutive_failures`. Set `ddns_verify_nameservers` to query specific servers
+directly and skip discovery.
+
 Provider and public checks compare sets of IP addresses. An expanded or uppercase
 IPv6 address matches its compressed spelling, including on read-back after an
 update. A wrong-family answer fails the provider check or marks the public

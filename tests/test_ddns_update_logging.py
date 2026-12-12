@@ -172,6 +172,49 @@ def test_ipv6_provider_and_delegated_nameservers(initial: str, second_ns: str, a
     assert record["public_ok"] == (second_ns == NEW6)
 
 
+@pytest.mark.parametrize(
+    ("child_ns", "configured", "expected_ns", "discovery"),
+    [
+        ([], [], ["parent-ns"], [f"home.{ZONE}", ZONE]),
+        (["child-ns"], [], ["child-ns"], [f"home.{ZONE}"]),
+        (None, [], [], [f"home.{ZONE}"]),
+        (None, ["explicit-ns"], ["explicit-ns"], []),
+    ],
+    ids=["before-delegation", "after-delegation", "child-timeout", "explicit"],
+)
+def test_public_nameserver_selection(
+    child_ns: list[str] | None, configured: list[str], expected_ns: list[str], discovery: list[str]
+) -> None:
+    owner = f"home.{ZONE}"
+    lookups: list[str] = []
+    queries: list[str] = []
+
+    def resolve(name: str, rtype: str, server: str | None) -> list[str] | None:
+        if rtype == "NS":
+            assert server is None
+            lookups.append(name)
+            return child_ns if name == owner else ["parent-ns"]
+        assert name == owner
+        assert rtype == "A"
+        assert server is not None
+        queries.append(server)
+        return [NEW4]
+
+    config = {"zone": ZONE, "names": ["home"], "ipv6": False, "verify_nameservers": configured}
+    provider = FakeGandi({("home", "A"): [OLD4]})
+    code, status = ddns.run(config, {"GANDI_API_TOKEN": "t"}, http=provider, resolve=resolve)
+    record = status["records"]["home_A"]
+    assert provider.writes == [("home", "A")]
+    assert record["providers"]["gandi"] == {"values": [NEW4], "action": "updated"}
+    assert code == 0
+    assert status["summary"]["run_ok"]
+    assert status["summary"]["consecutive_failures"] == 0
+    assert record["public_ok"] == status["summary"]["public_ok"] == bool(expected_ns)
+    assert record["public_values"] == ([NEW4] if expected_ns else None)
+    assert lookups == discovery
+    assert queries == status["nameservers"] == expected_ns
+
+
 @pytest.mark.parametrize("answer", [[], None, [NEW4]])
 def test_empty_static_aaaa_requires_an_empty_authoritative_answer(answer: list[str] | None) -> None:
     config = {"zone": ZONE, "static_records": [{"name": "home", "a": [NEW4], "aaaa": []}],
