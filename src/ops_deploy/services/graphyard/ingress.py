@@ -1,10 +1,11 @@
 """graphyard ingress: the Traefik routes for Graphyard and Grafana, and the app's proxy settings.
 
 Port of the ``graphyard_ingress_deploy`` role and
-``playbooks/deploy-graphyard-ingress.yml``. The role's template is shipped
-unchanged, so the route file is byte-identical to the role's apart from the
-bcrypt hash, which is reused while it still matches the password (the role
-hashes anew on every run; see :mod:`ops_deploy.helpers.traefik`). Like the
+``playbooks/deploy-graphyard-ingress.yml``. The route file equals the role's
+apart from the external ingest router that closes its connections (only with
+basic auth) and the bcrypt hash, which is reused while it still matches the
+password (the role hashes anew on every run; see
+:mod:`ops_deploy.helpers.traefik`). Like the
 role, nothing restarts Traefik: its file provider watches the directory.
 
 The role also sets four lines of Graphyard's env file (``lineinfile``,

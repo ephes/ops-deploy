@@ -17,6 +17,23 @@ http:
       tls:
         certResolver: letsencrypt
 
+    # Metric ingest over the public address - basic auth, one request per connection.
+    # A producer that connected before its tailnet was up would otherwise keep
+    # the public connection, and its 401s, for hours; closing makes it resolve again.
+    graphyard-ingest-ext:
+      rule: "Host(`graphyard.example.invalid`) && Path(`/v1/metrics`)"
+      entryPoints:
+        - web-secure
+      priority: 110
+      middlewares:
+        - graphyard-connection-close
+        - graphyard-stack-auth
+        - graphyard-headers
+        - graphyard-gzip
+      service: graphyard
+      tls:
+        certResolver: letsencrypt
+
     # Graphyard external router (public) - basic auth
     graphyard-ext:
       rule: "Host(`graphyard.example.invalid`)"
@@ -81,6 +98,11 @@ http:
         users:
           - "admin:$2y$05$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         removeHeader: true
+
+    graphyard-connection-close:
+      headers:
+        customResponseHeaders:
+          Connection: close
 
     graphyard-headers:
       headers:

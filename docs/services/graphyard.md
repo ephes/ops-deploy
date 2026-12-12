@@ -36,10 +36,12 @@ and `deploy_graphyard_conditions(cfg)` (separate from the stack).
 The roles' dependencies are the ported [`docker_install`, `vector_apt_install`](../infra.md)
 and, on request, [`uv_install`](../base.md).
 
-Role templates are shipped unchanged, so the files are byte-identical to what
-the retired roles wrote (`tests/test_graphyard_golden.py` keeps them so,
-against goldens in `tests/golden/graphyard`), except the compose file, whose
-Grafana service also reads the optional Flux token env file (2026-11-24). Unlike the roles, steps
+The files are byte-identical to what the retired roles wrote
+(`tests/test_graphyard_golden.py` keeps them so, against goldens in
+`tests/golden/graphyard`), with two exceptions: the compose file, whose Grafana
+service also reads the optional Flux token env file (2026-11-24), and with basic
+auth the ingress route, which adds `graphyard-ingest-ext` and its
+connection-closing middleware (2026-12-12). Unlike the roles, steps
 that would change nothing are skipped. The core, Vector, ingress and auth
 configuration paths retain their existing no-file-write/no-restart repeat proof.
 The separate conditions deployment below distinguishes zero managed changes
@@ -257,6 +259,11 @@ the host: remove the drop-in, `systemctl daemon-reload`, restart
 `graphyard_host`, `grafana_host` (required, not the examples), backend URLs,
 `traefik_cert_resolver`, middlewares, `basic_auth_enabled`/`basic_auth_user`,
 `internal_ip_ranges`, `inventory_enabled` (the private inventory router).
+With basic auth, `/v1/metrics` from other sources goes through
+`graphyard-ingest-ext`: the same 401 without credentials, but with
+`Connection: close`. Vector drops a batch on 401 and keeps its connection, so a
+roaming producer that connected before its tailnet was up would otherwise stay
+on the public address until the network changes.
 Writes `/etc/traefik/dynamic/graphyard.yml`; the bcrypt hash already in the
 file is reused while it matches, and Traefik is not restarted (file
 provider). With `manage_graphyard_env` it sets `DJANGO_ALLOWED_HOSTS`,

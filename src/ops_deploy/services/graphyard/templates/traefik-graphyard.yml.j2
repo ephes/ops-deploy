@@ -47,6 +47,30 @@ http:
       tls: {}
 {% endif %}
 
+    # Metric ingest over the public address - basic auth, one request per connection.
+    # A producer that connected before its tailnet was up would otherwise keep
+    # the public connection, and its 401s, for hours; closing makes it resolve again.
+    graphyard-ingest-ext:
+      rule: "Host(`{{ graphyard_ingress_graphyard_host }}`) && Path(`/v1/metrics`)"
+      entryPoints:
+        - web-secure
+      priority: 110
+      middlewares:
+        - graphyard-connection-close
+        - graphyard-stack-auth
+        - graphyard-headers
+        - graphyard-gzip
+{% for middleware in graphyard_ingress_graphyard_middlewares %}
+        - {{ middleware }}
+{% endfor %}
+      service: graphyard
+{% if graphyard_ingress_traefik_cert_resolver | default('') | length > 0 %}
+      tls:
+        certResolver: {{ graphyard_ingress_traefik_cert_resolver }}
+{% else %}
+      tls: {}
+{% endif %}
+
     # Graphyard external router (public) - basic auth
     graphyard-ext:
       rule: "Host(`{{ graphyard_ingress_graphyard_host }}`)"
@@ -194,6 +218,11 @@ http:
         users:
           - "{{ graphyard_ingress_basic_auth_user }}:{{ graphyard_ingress_basic_auth_password_hash }}"
         removeHeader: true
+
+    graphyard-connection-close:
+      headers:
+        customResponseHeaders:
+          Connection: close
 {% endif %}
 
     graphyard-headers:

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Graphyard ingress: `POST /v1/metrics` from outside `internal_ip_ranges` has its
+  own router (`graphyard-ingest-ext`), still behind basic auth, that closes the
+  connection after each response. A Vector producer that connected to the public
+  address before its tailnet was up kept that connection and lost every batch
+  with 401; now it resolves the name again and reaches the internal router.
+
 - Traefik publishes the host archive only after packing succeeds. An interrupted
   backup leaves the previous archive available to `latest`, and an occupied
   archive name stops publication without overwriting the existing backup.

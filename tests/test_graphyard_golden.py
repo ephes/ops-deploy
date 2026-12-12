@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from ops_deploy.services.graphyard import agent, core, ingress, vector
 from tests.goldens import assert_golden
@@ -115,6 +116,20 @@ def test_ingress_route_is_golden(variant: str) -> None:
     route = ingress.render_route(ingress_config(**changes), auth_hash)
 
     assert_golden(GOLDEN / "ingress" / variant / "traefik-graphyard.yml", route)
+
+
+def test_rejected_public_ingest_closes_the_connection() -> None:
+    http = yaml.safe_load(ingress.render_route(ingress_config(), INGRESS_AUTH_HASH))["http"]
+    router = http["routers"]["graphyard-ingest-ext"]
+
+    # Outermost, so the 401 of the basic auth behind it carries the header too.
+    assert router["middlewares"][:2] == ["graphyard-connection-close", "graphyard-stack-auth"]
+    assert http["middlewares"]["graphyard-connection-close"] == {
+        "headers": {"customResponseHeaders": {"Connection": "close"}}
+    }
+    names = ("graphyard-int", "graphyard-ingest-ext", "graphyard-ext")
+    internal, ingest, catch_all = (http["routers"][name]["priority"] for name in names)
+    assert internal > ingest > catch_all
 
 
 VECTOR_VARIANTS: dict[str, dict[str, Any]] = {
