@@ -153,17 +153,21 @@ def prune(
     target_snapshots = list_snapshots(target)
     source_by_name = {snapshot.name: snapshot.guid for snapshot in source_snapshots}
     bookmark_guids = frozenset(bookmark.guid for bookmark in source_bookmarks)
-    anchor_guids = frozenset(source_by_name.values()) | bookmark_guids
-    common = sum(
-        source_by_name.get(snapshot.name) == snapshot.guid or snapshot.guid in bookmark_guids
-        for snapshot in target_snapshots
-    )
-    if not common:
-        if any(snapshot.guid in anchor_guids for snapshot in target_snapshots):
+    snapshot_guids = frozenset(source_by_name.values())
+    anchor_guids = snapshot_guids | bookmark_guids
+    matching_snapshots = {s.guid for s in target_snapshots if source_by_name.get(s.name) == s.guid}
+    target_guids = {s.guid for s in target_snapshots}
+    matching_bookmarks = target_guids & bookmark_guids
+    common = matching_snapshots | matching_bookmarks
+    if not matching_snapshots and target_guids & snapshot_guids:
+        # Syncoid cannot match renamed snapshots. Its default bookmark stream can
+        # also try to send a snapshot incrementally from its own bookmark.
+        if not matching_bookmarks or matching_bookmarks & snapshot_guids:
             raise RuntimeError(
-                f"refusing retention for {target}: only renamed snapshots match {source}; "
-                "create a source bookmark for a matching GUID before running Syncoid"
+                f"refusing retention for {target}: renamed snapshots match {source} by GUID; "
+                "restore a matching snapshot name before running Syncoid"
             )
+    if not common:
         raise RuntimeError(
             f"refusing retention for {target}: no common snapshot with {source}"
         )
@@ -186,7 +190,7 @@ def prune(
             print(f"destroyed {full_name}")
     print(
         f"retention complete for {target}: keep_days={keep_days}, "
-        f"common={common}, pruned={len(selected)}, dry_run={dry_run}"
+        f"common={len(common)}, pruned={len(selected)}, dry_run={dry_run}"
     )
     return selected
 

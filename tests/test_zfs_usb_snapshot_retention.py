@@ -278,19 +278,21 @@ def test_readable_rotation_preserves_bookmark_target(zfs_inventory: Inventory, d
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
-@pytest.mark.parametrize("with_bookmark", [True, False])
-def test_rotation_keeps_renamed_source_snapshot(zfs_inventory: Inventory, dry_run: bool, with_bookmark: bool) -> None:
+@pytest.mark.parametrize("bookmark", ["independent", "renamed", "absent"])
+def test_rotation_keeps_renamed_source_snapshot(zfs_inventory: Inventory, dry_run: bool, bookmark: str) -> None:
     replies, destroyed = zfs_inventory
     replies["tank/data", "snapshot"] = (0, "tank/data@renamed\t20\t7\n", "")
     target = "vault/data@autosnap_old\t10\t9\nvault/data@autosnap_original\t20\t7\n"
-    if with_bookmark:
+    if bookmark == "independent":
         target += "vault/data@autosnap_anchor\t30\t8\n"
+    elif bookmark == "renamed":
+        replies["tank/data", "bookmark"] = (0, "tank/data#held\t20\t7\n", "")
     else:
         replies["tank/data", "bookmark"] = (0, "", "")
     replies["vault/data", "snapshot"] = (0, target, "")
 
-    if not with_bookmark:
-        with pytest.raises(RuntimeError, match="only renamed snapshots.*create a source bookmark"):
+    if bookmark != "independent":
+        with pytest.raises(RuntimeError, match="restore a matching snapshot name"):
             rotate(dry_run)
         assert destroyed == []
         return

@@ -3,7 +3,7 @@
 ## Unreleased
 
 - USB snapshot retention preserves a target snapshot when its source snapshot
-  has been renamed and stops before pruning if Syncoid needs a bookmark to use it.
+  has been renamed and stops before pruning if Syncoid needs the matching name restored.
 
 - Enabled USB replication policies now reject job and snapshot retention targets
   outside the configured USB pool during inventory validation.
