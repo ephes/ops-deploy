@@ -78,6 +78,11 @@ another spelling (`RESTORE`) or an unknown action fails the job: the runner
 reports the input error in `ECHOPORT_RESULT` before either flow starts. The
 change reaches a host when its runner is registered again.
 
+The Echoport, FastDeploy, Graphyard and Paperless runners also read a job whose
+`context.env` is empty from `context` itself, and take a key missing there from
+the process environment. For a manual backup in a shell that exports
+`ECHOPORT_ACTION`, set the action to `backup` explicitly.
+
 ### Retention of external work directories
 
 Runners using `_work_dir.py.j2` create private `locked-<runner prefix>...`
