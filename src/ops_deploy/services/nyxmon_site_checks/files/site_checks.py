@@ -26,7 +26,8 @@
 # nothing. Both print "changed=true" when an apply wrote something (or, in
 # check mode, would), else "changed=false".
 #
-# Intended differences to the playbooks: umask 077 for any file SQLite
+# Intended differences to the playbooks: defer changes to processing checks,
+# umask 077 for any file SQLite
 # creates (journal or WAL sidecars), BEGIN IMMEDIATE so the compare and the
 # write see the same rows, and the database is opened with mode=rw (apply)
 # or mode=ro (check), so a missing database is an error, never a new file.

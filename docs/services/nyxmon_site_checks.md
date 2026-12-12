@@ -100,6 +100,7 @@ input.
       removals alone never create it;
     - checks of the service that are neither listed nor named in
       `remove_checks`, and other services, are left alone.
+
    In both modes, a changed definition for a check with `status='processing'`
    defers the entire batch. The helper reports the numeric check ID. Retry
    after the agent finishes. An apply rolls back earlier writes in the batch.
@@ -122,6 +123,7 @@ same reset of the schedule on every update, the same insert values, and an
 answer of `changed=true` only when something was written. Intended
 differences:
 
+- A changed definition for a processing check defers the batch until the agent finishes.
 - `os.umask(0o077)` before the database is opened, so a journal or WAL file
   SQLite creates is private to the Nyxmon user, like the newer shared
   json-metrics upsert does.
