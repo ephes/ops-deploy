@@ -44,11 +44,13 @@ def test_backup_writes_the_roles_layout(tmp_path: Path) -> None:
     for path in (BACKUP, *(f"{BACKUP}/{sub}" for sub in ("database", "static", "configs", "env"))):
         assert f"work_app backup | Ensure {path}" in run.changed_ops or any(path in c for c in commands)
     hot = next(c for c in commands if ".backup '$tgt'" in c)
-    assert f"db=/home/work/site/db.sqlite3 tgt={BACKUP}/database/db.sqlite3 mode={BACKUP}/database/.mode" in hot
-    assert 'sqlite3 "$db" ".timeout 30000" ".backup \'$tgt\'"' in hot
-    assert '[ "$out" = ok ]' in hot  # the copy's integrity check, exactly ``ok``
-    assert "seq 1 3" in hot
-    assert 'systemctl stop "$unit"' in hot  # the offline fallback
+    for assignment in (
+        "db=/home/work/site/db.sqlite3",
+        f"tgt={BACKUP}/database/db.sqlite3",
+        "busy_ms=30000",
+        "attempts=3",
+    ):
+        assert assignment in hot.splitlines()
     assert f"rsync -a --delete /home/work/site/staticfiles/ {BACKUP}/static/" in commands
     assert f"install -o root -g root -m 0600 /home/work/site/.env {BACKUP}/env/.env" in commands
     assert (
@@ -101,9 +103,8 @@ def test_force_stop_goes_straight_to_the_offline_copy() -> None:
     run = backup(WorkAppBackupConfig(force_stop=True, fetch_local=False))
 
     copy = next(c for c in run.executed_commands if "systemctl stop" in c)
-    assert ".backup" not in copy
-    assert """trap 'rc=$?; systemctl start "$unit" || rc=1; """ in copy
-    assert "unit=work-app.service;" in copy
+    assert "force_stop=1" in copy.splitlines()
+    assert "unit=work-app.service" in copy.splitlines()
 
 
 def test_backup_options_leave_parts_out() -> None:

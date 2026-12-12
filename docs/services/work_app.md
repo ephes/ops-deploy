@@ -170,8 +170,11 @@ chmod.
   with "database is locked", and a copy counts only when
   `PRAGMA integrity_check` prints exactly `ok`; a failed copy is removed. If
   every attempt fails on the backup itself, or with `force_stop`, the service
-  is stopped for a plain copy and started again however the copy ends; that
-  copy is checked the same way once the service runs again. A hot copy that
+  is stopped for one SQLite snapshot with the same 30 s lock timeout. It
+  includes committed changes still in the WAL. The backup checks the snapshot
+  and attempts to start the service even if the snapshot fails. A failed
+  snapshot, integrity check or restart stops the backup before archiving.
+  A hot copy that
   fails its integrity check fails the backup without the offline copy (the
   database itself is damaged; stopping the service would not help).
   `metadata.yml` records `sqlite_mode` (`hot`, `offline` or `missing`).

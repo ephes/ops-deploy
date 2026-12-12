@@ -1,7 +1,6 @@
 """The SQLite backups of work_app and nyxmon run against a real ``sqlite3``.
 
-The scripts run locally: ``sh`` for the work_app step (pyinfra's shell, dash
-on Ubuntu), ``bash`` for nyxmon's ``backup.sh``. ``systemctl`` is a recording
+Both scripts run locally under ``bash``. ``systemctl`` is a recording
 stub, ``chown``/``stat`` are stubs for the non-root run, and where a case needs
 an exact integrity output or a failing ``.backup`` a ``sqlite3`` wrapper hands
 everything else to the real one. A second process holds the database's
@@ -17,6 +16,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -159,7 +159,7 @@ def work_app(
         database_path=str(tmp_path / "db.sqlite3"), sqlite_retries=sqlite_retries, force_stop=force_stop
     )
     command = _sqlite_script(cfg, str(tmp_path / "copy.sqlite3"), str(tmp_path / ".mode"))
-    return subprocess.run(["sh", "-c", command], capture_output=True, text=True, env=env, timeout=120)
+    return subprocess.run(["bash", "-c", command], capture_output=True, text=True, env=env, timeout=120)
 
 
 def mode(tmp_path: Path) -> str | None:
@@ -227,25 +227,65 @@ def test_work_app_integrity_output_must_be_exactly_ok(tmp_path: Path, printed: s
     assert systemctl_calls(tmp_path) == []
 
 
-def test_work_app_falls_back_to_the_offline_copy_and_checks_it(tmp_path: Path) -> None:
-    make_db(tmp_path / "db.sqlite3")
-
-    result = work_app(tmp_path, stubs(tmp_path, failing_backups=99), sqlite_retries=1)
+@pytest.mark.parametrize("force_stop", [True, False])
+def test_work_app_offline_snapshot_includes_committed_wal(tmp_path: Path, force_stop: bool) -> None:
+    db = make_db(tmp_path / "db.sqlite3")
+    env = stubs(tmp_path, failing_backups=0 if force_stop else 1)
+    with closing(sqlite3.connect(db)) as writer, closing(sqlite3.connect(db)) as reader:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM t").fetchone()
+        writer.execute("INSERT INTO t(v) VALUES ('last committed')")
+        writer.commit()
+        result = work_app(tmp_path, env, sqlite_retries=1, force_stop=force_stop)
 
     assert result.returncode == 0, result.stderr
-    assert "attempt 1/1 failed" in result.stderr
+    standalone = tmp_path / "standalone.db"
+    shutil.copyfile(tmp_path / "copy.sqlite3", standalone)
+    assert rows(standalone)[-1] == "last committed"
+    assert integrity(standalone).strip() == "ok"
     assert systemctl_calls(tmp_path) == ["stop work-app.service", "start work-app.service"]
     assert mode(tmp_path) == "offline"
-    assert integrity(tmp_path / "copy.sqlite3").strip() == "ok"
 
 
-def test_work_app_offline_copy_that_fails_its_check_fails_after_the_start(tmp_path: Path) -> None:
+def test_work_app_offline_locked_writer_fails_within_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = make_db(tmp_path / "db.sqlite3")
+    env = stubs(tmp_path)
+    monkeypatch.setattr("ops_deploy.services.work_app.backup.SQLITE_BUSY_TIMEOUT_MS", 100)
+    with closing(sqlite3.connect(db)) as writer:
+        writer.execute("BEGIN EXCLUSIVE")
+        started = time.monotonic()
+        result = work_app(tmp_path, env, force_stop=True)
+        assert time.monotonic() - started < 10
+    assert result.returncode != 0
+    assert "locked" in result.stderr
+    assert systemctl_calls(tmp_path) == ["stop work-app.service", "start work-app.service"]
+    assert not (tmp_path / "copy.sqlite3").exists()
+    assert mode(tmp_path) is None
+
+
+@pytest.mark.parametrize("failure", ["copy", "restart"])
+def test_work_app_offline_failure_restarts_and_fails_backup(tmp_path: Path, failure: str) -> None:
+    make_db(tmp_path / "db.sqlite3")
+    env = stubs(tmp_path, failing_backups=int(failure == "copy"))
+    if failure == "restart":
+        stub_files.install(
+            tmp_path / "bin/systemctl", '#!/bin/sh\necho "$*" >> "${0%/*}/../systemctl.log"\n[ "$1" != start ]\n'
+        )
+    result = work_app(tmp_path, env, force_stop=True)
+    assert result.returncode != 0
+    assert systemctl_calls(tmp_path) == ["stop work-app.service", "start work-app.service"]
+    assert not (tmp_path / "copy.sqlite3").exists()
+    assert mode(tmp_path) is None
+
+
+def test_work_app_offline_copy_that_fails_its_check_restarts_the_service(tmp_path: Path) -> None:
     corrupt(make_db(tmp_path / "db.sqlite3"))
 
     result = work_app(tmp_path, stubs(tmp_path), force_stop=True)
 
     assert result.returncode != 0
-    assert "integrity check of" in result.stderr
+    assert "integrity check:" in result.stderr
     assert systemctl_calls(tmp_path) == ["stop work-app.service", "start work-app.service"]
     assert not (tmp_path / "copy.sqlite3").exists()
     assert mode(tmp_path) is None

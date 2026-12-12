@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Forced and fallback offline Work App backups preserve committed SQLite WAL
+  changes even when a reader keeps the WAL open.
+
 - APT maintenance now reports failed kernel checks through the Python and Rust
   endpoints and Nyxmon. Rust hosts need a metrics-httpd artifact containing
   this change and its updated ops-control pin (0.1.2 omits the error). The reboot marker still works during a query failure.
