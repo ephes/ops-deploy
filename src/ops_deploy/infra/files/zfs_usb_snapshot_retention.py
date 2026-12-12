@@ -162,15 +162,18 @@ def prune(
             f"refusing retention for {target}: no common snapshot with {source}"
         )
 
-    # Syncoid prefers a snapshot matching by name and GUID, then a bookmark.
-    # An older base would require rolling back past a renamed snapshot. A
-    # bookmark of the renamed snapshot itself cannot send to that same snapshot.
+    # Syncoid continues from its newest match by creation time: a snapshot with
+    # the same name and GUID, else a bookmark. A renamed match must lie strictly
+    # before it, or a rollback could remove it. Where the clock went back, creation
+    # times disagree with the pool order and cannot show that.
     named = [s for s in common if source_by_name.get(s.name) == s.guid]
     bases = named or [s for s in common if s.guid not in snapshot_guids]
-    # It picks the base by creation time; a rollback to it goes by pool order.
-    base = max(bases, key=lambda s: s.creation_epoch, default=None)
-    after_base = common[common.index(base) + 1:] if base else common
-    if any(s.guid in snapshot_guids and source_by_name.get(s.name) != s.guid for s in after_base):
+    renamed = [s for s in common if s.guid in snapshot_guids and s not in named]
+    epochs = [s.creation_epoch for s in common]
+    if renamed and (
+        epochs != sorted(epochs)
+        or max(s.creation_epoch for s in renamed) >= max((s.creation_epoch for s in bases), default=-1)
+    ):
         raise RuntimeError(
             f"refusing retention for {target}: renamed snapshots match {source} by GUID; "
             "restore a matching snapshot name before running Syncoid"

@@ -332,10 +332,22 @@ def test_named_base_takes_priority_over_newer_bookmark(
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
-def test_pool_order_decides_after_the_clock_went_back(zfs_inventory: Inventory, dry_run: bool) -> None:
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [(25, "common", 6), (20, "autosnap_original", 7)],  # the clock went back
+        [(100, "autosnap_original", 7), (90, "autosnap_second", 5), (95, "autosnap_anchor", 8)],
+        [(20, "common", 6), (20, "autosnap_original", 7)],  # the same second
+    ],
+)
+def test_renamed_match_needs_a_clearly_newer_base(
+    zfs_inventory: Inventory, dry_run: bool, rows: list[tuple[int, str, int]]
+) -> None:
     replies, destroyed = zfs_inventory
-    replies["tank/data", "snapshot"] = (0, "tank/data@common\t25\t6\ntank/data@renamed\t20\t7\n", "")
-    target = "vault/data@autosnap_old\t10\t9\nvault/data@common\t25\t6\nvault/data@autosnap_original\t20\t7\n"
+    source = "tank/data@common\t25\t6\ntank/data@renamed\t20\t7\ntank/data@moved\t90\t5\n"
+    replies["tank/data", "snapshot"] = (0, source, "")
+    replies["tank/data", "bookmark"] = (0, "tank/data#first\t100\t7\ntank/data#held\t95\t8\n", "")
+    target = "".join(f"vault/data@{name}\t{epoch}\t{guid}\n" for epoch, name, guid in [(10, "autosnap_old", 9), *rows])
     replies["vault/data", "snapshot"] = (0, target, "")
     with pytest.raises(RuntimeError, match="restore a matching snapshot name"):
         rotate(dry_run)
