@@ -349,7 +349,6 @@ def test_venv_with_dev_packages_is_synced_without_them(cfg: FastdeployConfig, se
     # The check itself is a fact as the service user, never an operation.
     check = next(c for c in run.fact_commands if DEPS_CHECK in c)
     assert "runuser -u fastdeploy --" in check
-    assert f"test -e {SITE}/.venv/bin/python && test -e {SITE}/uv.lock" in check
 
 
 def test_failed_dependency_probe_syncs_and_verifies(cfg: FastdeployConfig, secrets: SecretValues) -> None:
@@ -358,7 +357,7 @@ def test_failed_dependency_probe_syncs_and_verifies(cfg: FastdeployConfig, secre
     run = deploy(cfg, secrets, responses)
 
     assert "Deploy fastdeploy | uv sync /home/fastdeploy/site" in run.mutating_changed_ops
-    assert "Deploy fastdeploy | Probe again: FastDeploy dependencies" in [op.name for op in run.ops if op.read_only]
+    assert f"Deploy fastdeploy | Probe again: dependencies of {SITE}" in [op.name for op in run.ops if op.read_only]
 
 
 def test_unit_hardening_leaves_sudo_and_writes_to_runners(cfg: FastdeployConfig) -> None:

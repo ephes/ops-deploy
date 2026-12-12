@@ -30,12 +30,12 @@ from pyinfra import host, logger
 from pyinfra.api import FunctionCommand, OperationError, OperationValueError, StringCommand, operation
 from pyinfra.api.operation import OperationMeta
 from pyinfra.facts.files import Directory
-from pyinfra.facts.server import Command, Users
+from pyinfra.facts.server import Users
 from pyinfra.operations import server
 
 from ops_deploy.core.rsync import RsyncRunner, run_checked, subprocess_rsync_runner
 from ops_deploy.helpers.checks import mark_read_only
-from ops_deploy.helpers.python import DEFAULT_UV, _gate
+from ops_deploy.helpers.python import DEFAULT_UV, SyncCommand, gated_sync
 from ops_deploy.ops.sync_tree import _dry_run, _run_rsync, _ssh_target, rsync_argv
 
 PLAN = "docs/plans/root-writes-in-service-homes.md"
@@ -267,6 +267,20 @@ def sync_tree_as_user(
     yield FunctionCommand(_run_rsync, (runner, argv(dry_run=False)), {})
 
 
+def uv_sync_command(
+    project_dir: PurePosixPath, *, user: str, home: PurePosixPath, venv: PurePosixPath, python: str, args: Sequence[str]
+) -> SyncCommand:
+    """The sync of :func:`uv_sync_as_user`, as :func:`~ops_deploy.helpers.python.sync_check` and the gate take it."""
+
+    argv = [str(DEFAULT_UV), "sync", *args, "--python", python]
+
+    def command(extra: Sequence[str], env: dict[str, str]) -> str:
+        variables = {"UV_PROJECT_ENVIRONMENT": str(venv), **env}
+        return as_user(user, home, variables, [*argv, *extra], cwd=project_dir)
+
+    return command
+
+
 def uv_sync_as_user(
     project_dir: PurePosixPath,
     *,
@@ -278,14 +292,10 @@ def uv_sync_as_user(
     when_changed: Sequence[OperationMeta],
     force: bool = False,
 ) -> OperationMeta:
-    """``uv_sync`` with the user entering ``project_dir`` (same gate: a change, or no interpreter in the venv).
+    """``uv_sync`` with the user entering ``project_dir`` (same gate, :func:`~ops_deploy.helpers.python.gated_sync`).
 
     ``force`` runs the sync regardless (a venv on another Python than ``python``).
     """
 
-    interpreter = shlex.quote(str(venv / "bin" / "python"))
-    missing = host.get_fact(Command, command=f"test -x {interpreter} && echo present || true") != "present"
-    argv = [str(DEFAULT_UV), "sync", *args, "--python", python]
-    command = as_user(user, home, {"UV_PROJECT_ENVIRONMENT": str(venv)}, argv, cwd=project_dir)
-    gate = _gate(when_changed, force=force or missing)
-    return server.shell(name=f"uv sync {project_dir}", commands=[command], _if=gate)
+    command = uv_sync_command(project_dir, user=user, home=home, venv=venv, python=python, args=args)
+    return gated_sync(project_dir, command, venv=venv, when_changed=when_changed, force=force)

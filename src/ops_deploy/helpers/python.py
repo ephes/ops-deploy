@@ -18,6 +18,8 @@ from pyinfra.api.operation import OperationMeta
 from pyinfra.facts.server import Command
 from pyinfra.operations import server
 
+from ops_deploy.helpers.probes import probe, uv_sync_state, verify_probe
+
 DEFAULT_UV = PurePosixPath("/usr/local/bin/uv")
 # What the Ansible roles run: locked, runtime dependencies only.
 DEFAULT_UV_SYNC_ARGS = ("--frozen", "--no-dev", "--no-default-groups")
@@ -37,6 +39,10 @@ PYTHON_CATALOG_URL = (
 PYTHON_CATALOG_ENV = {"UV_PYTHON_DOWNLOADS_JSON_URL": PYTHON_CATALOG_URL}
 
 
+# Writes a service's ``uv sync`` with extra arguments and extra environment.
+SyncCommand = Callable[[Sequence[str], dict[str, str]], str]
+
+
 def _as_user(user: str, home: PurePosixPath, env: dict[str, str], argv: Sequence[str]) -> str:
     assignments = [f"{key}={value}" for key, value in {"HOME": str(home), **env}.items()]
     return shlex.join(["runuser", "-u", user, "--", "env", *assignments, *argv])
@@ -49,6 +55,44 @@ def _gate(when_changed: Sequence[OperationMeta] | None, force: bool = False) -> 
         return any(meta.did_change() for meta in when_changed)
 
     return run
+
+
+def sync_check(command: SyncCommand) -> str:
+    """Read-only probe ``current``/``pending``: the venv matches the lock as deployed (``uv sync --check``)."""
+
+    return uv_sync_state(command(["--no-python-downloads", "--check"], {"PYTHONDONTWRITEBYTECODE": "1"}))
+
+
+def gated_sync(
+    project_dir: PurePosixPath,
+    command: SyncCommand,
+    *,
+    venv: PurePosixPath,
+    when_changed: Sequence[OperationMeta] | None,
+    force: bool,
+) -> OperationMeta:
+    """The ``uv sync`` that ``command(extra arguments, extra environment)`` writes, behind the gate of :func:`uv_sync`.
+
+    A sync that failed after it replaced the venv or after the source was
+    copied leaves nothing for the next run's triggers to see. So an unforced
+    gated sync also asks ``uv sync --check`` whether the venv matches the lock.
+    """
+
+    # ``test -x`` follows symlinks, so a venv whose interpreter is gone counts as missing.
+    interpreter = shlex.quote(str(venv / "bin" / "python"))
+    present = host.get_fact(Command, command=f"test -x {interpreter} && echo present || true") == "present"
+    check = sync_check(command)
+    name = f"dependencies of {project_dir}"
+    ask = present and not force and when_changed is not None
+    state = probe(check, name=name) if ask else "pending"
+    sync = server.shell(
+        name=f"uv sync {project_dir}",
+        commands=[command([], {})],
+        _if=_gate(when_changed, force=state != "current"),
+    )
+    if state is None:
+        verify_probe(check, name=name, expect="current")
+    return sync
 
 
 def uv_sync(
@@ -67,27 +111,22 @@ def uv_sync(
 
     ``venv`` sets ``UV_PROJECT_ENVIRONMENT`` (default: ``<project_dir>/.venv``).
     With ``when_changed`` the sync runs only if one of those operations
-    changed, or if ``<venv>/bin/python`` is not executable (first deploy, a
-    venv removed by hand, or a dangling interpreter symlink). Without it, the
+    changed, if ``<venv>/bin/python`` is not executable (first deploy, a
+    venv removed by hand, or a dangling interpreter symlink), or if ``uv sync
+    --check`` finds the venv out of step (an earlier sync failed). Without it, the
     sync runs on every deploy. ``force=True`` runs it regardless (a venv on
     another Python than ``python``: ``python_runtime.venv_python_differs``;
     ``uv sync --python`` then replaces the venv).
     """
 
     environment = venv or project_dir / ".venv"
-    # ``test -x`` follows symlinks, so a venv whose interpreter is gone counts as missing.
-    interpreter = shlex.quote(str(environment / "bin" / "python"))
-    venv_missing = host.get_fact(Command, command=f"test -x {interpreter} && echo present || true") != "present"
-    argv = [str(uv), "sync", *args]
-    if python is not None:
-        argv += ["--python", python]
-    env = {"UV_PROJECT_ENVIRONMENT": str(environment)}
-    command = f"cd {shlex.quote(str(project_dir))} && {_as_user(user, home, env, argv)}"
-    return server.shell(
-        name=f"uv sync {project_dir}",
-        commands=[command],
-        _if=_gate(when_changed, force=force or venv_missing),
-    )
+    argv = [str(uv), "sync", *args, *(["--python", python] if python is not None else [])]
+
+    def command(extra: Sequence[str], env: dict[str, str]) -> str:
+        variables = {"UV_PROJECT_ENVIRONMENT": str(environment), **env}
+        return f"cd {shlex.quote(str(project_dir))} && {_as_user(user, home, variables, [*argv, *extra])}"
+
+    return gated_sync(project_dir, command, venv=environment, when_changed=when_changed, force=force)
 
 
 def django_manage(

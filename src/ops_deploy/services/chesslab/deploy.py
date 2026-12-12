@@ -41,6 +41,7 @@ from ops_deploy.helpers import (
     traefik_route,
 )
 from ops_deploy.helpers.probes import last_line, migrations_state, probe, when_present
+from ops_deploy.helpers.python import SyncCommand, sync_check
 from ops_deploy.helpers.python_runtime import (
     PYTHON_PIN_PATTERN,
     ensure_python,
@@ -61,6 +62,7 @@ from ops_deploy.services._service_home import (
     user_directories,
     user_directories_pending,
     uv_sync_as_user,
+    uv_sync_command,
 )
 
 TEMPLATE_PACKAGE = "ops_deploy.services.chesslab"
@@ -83,6 +85,7 @@ SOURCE_EXCLUDES = (
 # The role's chesslab_internal_ip_ranges (not the helper's default list).
 INTERNAL_IP_RANGES = ("127.0.0.1/32", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")
 PACKAGES = ("python3", "python3-venv", "sqlite3", "rsync")
+UV_SYNC_ARGS = ("--frozen", "--no-dev")
 # Records which app users were last ensured (an HMAC, never the passwords).
 USERS_STAMP = ".ops-deploy-users"
 
@@ -654,6 +657,17 @@ def _identity(cfg: ChesslabConfig) -> OperationMeta:
     return mark_read_only(server.shell(name=f"Show the identity of {cfg.user}", commands=[command]))
 
 
+def _sync_command(cfg: ChesslabConfig) -> SyncCommand:
+    return uv_sync_command(
+        cfg.site_path,
+        user=cfg.user,
+        home=cfg.home,
+        venv=cfg.venv_path,
+        python=cfg.python_version,
+        args=UV_SYNC_ARGS,
+    )
+
+
 def _verify_only(
     cfg: ChesslabConfig, secrets: SecretValues, users: tuple[ChesslabUser, ...], rsync: RsyncRunner
 ) -> None:
@@ -682,6 +696,8 @@ def _verify_only(
         pending.append("the virtual environment has no interpreter")
     elif venv_python_differs(cfg.venv_path, cfg.python_version, user=cfg.user, home=cfg.home):
         pending.append(f"the virtual environment does not run Python {cfg.python_version}")
+    elif probe(sync_check(_sync_command(cfg)), name="chesslab dependencies") != "current":
+        pending.append("the virtual environment does not match the lock file")
     if is_release(cfg.python_version) and not python_present(
         user=cfg.user, home=cfg.home, version=cfg.python_version, cwd=cfg.site_path
     ):
@@ -730,7 +746,7 @@ def deploy_chesslab(cfg: ChesslabConfig, secrets: SecretValues, rsync: RsyncRunn
         home=cfg.home,
         venv=cfg.venv_path,
         python=cfg.python_version,
-        args=("--frozen", "--no-dev"),
+        args=UV_SYNC_ARGS,
         when_changed=[code, *([installed] if installed else [])],
         # uv sync --python replaces a venv on another Python.
         force=venv_python_differs(cfg.venv_path, cfg.python_version, user=cfg.user, home=cfg.home),

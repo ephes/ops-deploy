@@ -227,7 +227,7 @@ def test_unapplied_migrations_are_retried_without_a_code_change(cfg: WorkAppConf
 
 
 def test_failed_uv_sync_is_retried_without_a_source_change(cfg: WorkAppConfig, secrets: SecretValues) -> None:
-    responses = {**converged(cfg, secrets), "sync --frozen --no-dev --no-install-project --check": []}
+    responses = {**converged(cfg, secrets), **fakehost.venv_lock_state("/home/work/site/.venv", "pending")}
 
     run = deploy(cfg, secrets, responses)
 

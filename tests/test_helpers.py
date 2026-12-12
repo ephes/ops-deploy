@@ -30,6 +30,7 @@ from ops_deploy.helpers import (
     uv_sync,
     wait_port,
 )
+from ops_deploy.helpers.probes import FAILED
 from ops_deploy.helpers.systemd import unit_name
 from ops_deploy.helpers.traefik import existing_hash, hash_password, render_route, resolve_hash
 from ops_deploy.services._gunicorn import require_gunicorn_forwarder_headers
@@ -340,6 +341,43 @@ def test_uv_sync_gated_on_unchanged_ops_is_skipped_when_venv_exists() -> None:
     result = run(body, {**venv, **unchanged})
 
     assert result.executed_commands == []
+
+
+SYNC = "--frozen --no-dev --no-default-groups --python 3.15.3"
+
+
+@pytest.mark.parametrize("answer", ["pending", FAILED])
+def test_uv_sync_repairs_a_venv_an_earlier_sync_left_incomplete(answer: str) -> None:
+    """The failed run already copied the source and installed the interpreter: no trigger changes again."""
+
+    path = "/home/app/site/.venv"
+    responses = {**fakehost.venv(path), **fakehost.venv_lock_state(path, answer), **fakehost.directory("/srv/src")}
+
+    def body() -> None:
+        src = files.directory(path="/srv/src")
+        uv_sync(SITE, user="app", home=HOME, python="3.15.3", when_changed=[src])
+
+    result = run(body, responses)
+
+    assert len([c for c in result.executed_commands if c.endswith(f"uv sync {SYNC}")]) == 1
+    (check,) = [c for c in result.fact_commands if "--check" in c]
+    assert "runuser -u app -- " in check
+    assert f"uv sync {SYNC} --no-python-downloads --check" in check
+    # Only a check that failed itself is asked again after the sync.
+    again = [op.name for op in result.ops if op.read_only]
+    assert again == ([f"Test | Probe again: dependencies of {SITE}"] if answer == FAILED else [])
+
+
+def test_uv_sync_asks_for_the_lock_state_only_behind_a_closed_gate() -> None:
+    venv = fakehost.venv("/home/app/site/.venv")
+
+    for body in (
+        lambda: uv_sync(SITE, user="app", home=HOME),
+        lambda: uv_sync(SITE, user="app", home=HOME, when_changed=[], force=True),
+    ):
+        result = run(body, venv)
+        assert not any("--check" in c for c in result.fact_commands)
+        assert len(result.executed_commands) == 1
 
 
 def test_django_manage_sources_env_file_on_target() -> None:
