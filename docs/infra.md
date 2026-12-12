@@ -712,12 +712,13 @@ deletion, including in dry-run mode. Check the named
 dataset and query before retrying. On a first seed, retention skips a missing
 target dataset after confirming its pool is readable.
 
-For an existing target, Syncoid matches snapshots by name and GUID, then falls
-back to source bookmarks by GUID. If only renamed snapshots match, restore a
-matching snapshot name before retrying. A bookmark of the renamed snapshot
-itself can make Syncoid attempt an incremental send to the same snapshot.
-Retention stops before pruning if Syncoid could select such a bookmark.
-An independent bookmark can still anchor replication. Retention prunes only
+For an existing target, Syncoid first looks for a snapshot with the same name
+and GUID on both sides, then falls back to a source bookmark. Retention
+protects renamed snapshots by GUID. Before pruning it requires a usable base
+newer than any renamed match, so replication can proceed without rolling
+back that match. A bookmark of the renamed snapshot itself cannot provide a
+newer base. If the check stops replication, restore the matching snapshot
+name before retrying. Retention prunes only
 target snapshots older than the cutoff with a managed prefix, and keeps any
 whose name matches a source snapshot or whose GUID matches a source snapshot
 or bookmark.

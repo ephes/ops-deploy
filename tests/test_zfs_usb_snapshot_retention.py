@@ -278,20 +278,24 @@ def test_readable_rotation_preserves_bookmark_target(zfs_inventory: Inventory, d
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
-@pytest.mark.parametrize("bookmark", ["independent", "renamed", "absent"])
-def test_rotation_keeps_renamed_source_snapshot(zfs_inventory: Inventory, dry_run: bool, bookmark: str) -> None:
+@pytest.mark.parametrize(
+    ("bookmark_renamed", "independent_epoch", "can_prune"),
+    [(False, None, False), (True, None, False), (False, 30, True), (True, 30, True), (False, 15, False)],
+)
+def test_rotation_keeps_renamed_source_snapshot(
+    zfs_inventory: Inventory, dry_run: bool, bookmark_renamed: bool, independent_epoch: int | None, can_prune: bool
+) -> None:
     replies, destroyed = zfs_inventory
     replies["tank/data", "snapshot"] = (0, "tank/data@renamed\t20\t7\n", "")
     target = "vault/data@autosnap_old\t10\t9\nvault/data@autosnap_original\t20\t7\n"
-    if bookmark == "independent":
-        target += "vault/data@autosnap_anchor\t30\t8\n"
-    elif bookmark == "renamed":
-        replies["tank/data", "bookmark"] = (0, "tank/data#held\t20\t7\n", "")
-    else:
-        replies["tank/data", "bookmark"] = (0, "", "")
+    bookmarks = "tank/data#renamed\t20\t7\n" if bookmark_renamed else ""
+    if independent_epoch is not None:
+        bookmarks += f"tank/data#held\t{independent_epoch}\t8\n"
+        target += f"vault/data@autosnap_anchor\t{independent_epoch}\t8\n"
+    replies["tank/data", "bookmark"] = (0, bookmarks, "")
     replies["vault/data", "snapshot"] = (0, target, "")
 
-    if bookmark != "independent":
+    if not can_prune:
         with pytest.raises(RuntimeError, match="restore a matching snapshot name"):
             rotate(dry_run)
         assert destroyed == []

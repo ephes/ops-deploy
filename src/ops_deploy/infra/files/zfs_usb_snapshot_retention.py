@@ -155,21 +155,23 @@ def prune(
     bookmark_guids = frozenset(bookmark.guid for bookmark in source_bookmarks)
     snapshot_guids = frozenset(source_by_name.values())
     anchor_guids = snapshot_guids | bookmark_guids
-    matching_snapshots = {s.guid for s in target_snapshots if source_by_name.get(s.name) == s.guid}
-    target_guids = {s.guid for s in target_snapshots}
-    matching_bookmarks = target_guids & bookmark_guids
-    common = matching_snapshots | matching_bookmarks
-    if not matching_snapshots and target_guids & snapshot_guids:
-        # Syncoid cannot match renamed snapshots. Its default bookmark stream can
-        # also try to send a snapshot incrementally from its own bookmark.
-        if not matching_bookmarks or matching_bookmarks & snapshot_guids:
-            raise RuntimeError(
-                f"refusing retention for {target}: renamed snapshots match {source} by GUID; "
-                "restore a matching snapshot name before running Syncoid"
-            )
+    common = [s for s in target_snapshots if s.guid in anchor_guids]
     if not common:
         raise RuntimeError(
             f"refusing retention for {target}: no common snapshot with {source}"
+        )
+
+    # Syncoid prefers a snapshot matching by name and GUID, then a bookmark.
+    # An older base would require rolling back past a renamed snapshot. A
+    # bookmark of the renamed snapshot itself cannot send to that same snapshot.
+    named = [s for s in common if source_by_name.get(s.name) == s.guid]
+    bases = named or [s for s in common if s.guid not in snapshot_guids]
+    base_epoch = max((s.creation_epoch for s in bases), default=-1)
+    if any(s.guid in snapshot_guids and source_by_name.get(s.name) != s.guid
+           and s.creation_epoch >= base_epoch for s in common):
+        raise RuntimeError(
+            f"refusing retention for {target}: renamed snapshots match {source} by GUID; "
+            "restore a matching snapshot name before running Syncoid"
         )
 
     current_epoch = now_epoch if now_epoch is not None else int(time.time())
