@@ -1026,6 +1026,59 @@ def test_probe_keeps_minio_status_contract_and_markers(monitor: types.ModuleType
     assert set(backups) == set(obsidian)
 
 
+@pytest.mark.parametrize("failure", ["directory", "marker", "replace"])
+def test_probe_continues_after_local_publication_failure(
+    monitor: types.ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failure: str,
+) -> None:
+    jobs = rows()
+    jobs[0]["required"] = False
+    monkeypatch.setenv("RUSTFS_MONITOR_CRITICAL_EXIT", "0")
+    args = (monitor.library(), "http://replica:9020", str(tmp_path), jobs)
+    first, second = (tmp_path / job["name"] for job in jobs)
+    status = first / "status.json"
+    previous = b'{"checked_at":"previous run"}\n'
+    key = ("backups", jobs[0]["heartbeat_key"])
+    FakeApi.objects = {key: (heartbeat_object("backups"), stamp(timedelta()))}
+    # The second job publishes a critical measurement (missing heartbeat).
+    with monkeypatch.context() as fault:
+        if failure == "directory":
+            first.touch()
+        else:
+            first.mkdir()
+            status.write_bytes(previous)
+            if failure == "marker":
+                # A non-directory in the marker path makes the real touch fail.
+                (first / "lag.marker").symlink_to(first / "status.json" / "marker")
+            else:
+                replace = Path.replace
+
+                def fail_replace(source: Path, target: Path) -> Path:
+                    if target == status:
+                        raise OSError("private filesystem detail")
+                    return replace(source, target)
+
+                fault.setattr(Path, "replace", fail_replace)
+        assert monitor.probe(*args) == 2
+        lines = capsys.readouterr().err.splitlines()
+        assert len(lines) == 2
+        assert lines[0].startswith("job=backups status publication failed:")
+        assert "private filesystem detail" not in lines[0]
+        assert json.loads((second / "status.json").read_bytes())["level"] == "critical"
+        if failure != "directory":
+            assert status.read_bytes() == previous
+    if failure == "directory":
+        first.unlink()
+    elif failure == "marker":
+        (first / "lag.marker").unlink()
+    FakeApi.objects[("backups", jobs[1]["heartbeat_key"])] = (heartbeat_object("obsidian"), stamp(timedelta()))
+    assert monitor.probe(*args) == 0
+    assert [json.loads((state / "status.json").read_bytes())["level"] for state in (first, second)] == ["ok", "ok"]
+
+
 @pytest.mark.parametrize(
     ("attested", "local", "measurements"),
     [

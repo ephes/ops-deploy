@@ -279,8 +279,11 @@ as its library in `/usr/local/lib/rustfs-replication-monitor`), the jobs file
   and a run that wrote every status file exits 0 with a critical job: the
   endpoint reports it, and a unit failing on every critical run read as a
   restart loop to the journal checks (obs_daily `unit_loops`, 2026-11-20).
-  Without the endpoint a critical run still fails the unit; a crash, a
-  failed readiness check or an unwritable state root fails it either way.
+  Without the endpoint a critical run still fails the unit. If a job directory,
+  marker or status write fails, the journal names the job and error class. The
+  previous complete status file is preserved. Later jobs use the remaining run
+  budget, and the probe exits 2 even for an optional job or with the endpoint
+  enabled. A crash or failed readiness check also fails the unit.
 - `replica` with `status_port`: `rustfs-replication-status.service` serves
   `GET /.well-known/rustfs-replication` on `127.0.0.1:<status_port>` for a
   Nyxmon json-metrics check on the same host. It computes per request, from

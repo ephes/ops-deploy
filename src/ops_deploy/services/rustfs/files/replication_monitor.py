@@ -471,91 +471,104 @@ def critical_exit():
     return int(value)
 
 
+def probe_job(iam, replica, local_endpoint, state_root, job):
+    state = Path(state_root) / job["name"]
+    lag_marker, parity_marker, status_file = state / "lag.marker", state / "parity.marker", state / "status.json"
+    status = {
+        "checked_at": utc_now(),
+        "destination_endpoint": local_endpoint,
+        "job_name": job["name"],
+        "bucket": job["bucket"],
+        "heartbeat": job["heartbeat"],
+        "heartbeat_bucket": job["heartbeat_bucket"],
+        "heartbeat_key": job["heartbeat_key"],
+        "lag_basis": "heartbeat_in_bucket" if job["heartbeat"] else "status_object_in_heartbeat_bucket",
+        "warning_seconds": int(job["warning_hours"] * 3600),
+        "critical_seconds": int(job["critical_hours"] * 3600),
+        "required": job["required"],
+        **{key: None for key in NUMBERS},
+        "lag_seconds": None,
+        "parity_ok": None,
+        "parity_breach_seconds": None,
+        "critical_reasons": [],
+        "warning_reasons": [],
+        "level": "critical",
+        "error": None,
+    }
+    try:
+        key, heartbeat_bucket = job["heartbeat_key"], job["heartbeat_bucket"]
+
+        def listed():
+            """The heartbeat's listing row and the replica time it was seen at; a far-future one is judged first."""
+            found = [row for rows in replica.pages(heartbeat_bucket, key) for row in rows if row[0] == key]
+            if not found:
+                raise iam.Refused(f"replica list {heartbeat_bucket}: heartbeat object is absent on the replica")
+            # Sampled once the listing is in, so a slow or retried LIST
+            # does not make the heartbeat look further ahead than it was.
+            seen = time.time()
+            if seen - found[0][2].timestamp() < -CLOCK_SKEW_SECONDS:
+                raise FutureHeartbeat
+            return found[0], seen
+
+        heartbeat, now = listed()
+        heartbeat_epoch = heartbeat[2].timestamp()
+        lag = now - heartbeat_epoch
+        with replica.step(f"GET {heartbeat_bucket}"):
+            body = iam.parse_json(replica.get(f"/{heartbeat_bucket}/{key}"), "heartbeat object is malformed")
+            if body.get("bucket") != job["bucket"]:
+                raise iam.Refused("heartbeat object describes another bucket")
+            payload = fields({key: cast for key, cast in NUMBERS.items() if key in body}, body, "heartbeat field")
+        payload["parity_ok"] = body.get("parity_ok")
+        # The body must belong to the listed version: a heartbeat replaced
+        # between LIST and GET would otherwise be judged by its
+        # predecessor's timestamp.
+        if listed()[0] != heartbeat:
+            raise iam.Refused(f"replica list {heartbeat_bucket}: heartbeat object changed while it was read")
+        lag_seconds = max(0, int(lag))
+        breach_seconds = marker_age(parity_marker, now)
+        level, reasons, warnings, confirmed = evaluate(job, payload, lag_seconds, breach_seconds or 0)
+        touch(lag_marker, min(heartbeat_epoch, now))
+        if confirmed:
+            breach_seconds = 0
+            touch(parity_marker, now)
+        elif breach_seconds is None:
+            level = "critical"
+            reasons.append("parity_marker_in_future")
+        payload["parity_ok"] = confirmed
+        status.update(payload, lag_seconds=lag_seconds, parity_breach_seconds=breach_seconds,
+                      critical_reasons=reasons, warning_reasons=warnings, level=level)  # fmt: skip
+    except OSError:
+        # S3 failures are wrapped by Side.step; filesystem errors fail publication.
+        raise
+    except FutureHeartbeat:
+        status.update(
+            parity_ok=False,
+            critical_reasons=["heartbeat_in_future"],
+            error="heartbeat modification time exceeds the replica clock tolerance",
+        )
+    except Exception as error:  # noqa: BLE001 - the status file records why this run failed
+        status.update(parity_ok=False, critical_reasons=["probe_error"], error=safe(iam, error), level="critical")
+    # A new job (or a wiped state dir) starts its parity grace at the first
+    # run instead of paging at once while existing objects still replicate.
+    if "heartbeat_in_future" not in status["critical_reasons"] and not parity_marker.exists():
+        parity_marker.parent.mkdir(parents=True, exist_ok=True)
+        parity_marker.touch()
+    atomic_write_json(status_file, status)
+    return status
+
+
 def probe(iam, local_endpoint, state_root, jobs, run=None):
     critical = critical_exit()
     run = run or Run(iam)
     replica = Side(run, "replica", iam.Api(local_endpoint, REGION), credentials("RUSTFS_MONITOR_"))
     exit_code = 0
     for job in jobs:
-        state = Path(state_root) / job["name"]
-        lag_marker, parity_marker, status_file = state / "lag.marker", state / "parity.marker", state / "status.json"
-        status = {
-            "checked_at": utc_now(),
-            "destination_endpoint": local_endpoint,
-            "job_name": job["name"],
-            "bucket": job["bucket"],
-            "heartbeat": job["heartbeat"],
-            "heartbeat_bucket": job["heartbeat_bucket"],
-            "heartbeat_key": job["heartbeat_key"],
-            "lag_basis": "heartbeat_in_bucket" if job["heartbeat"] else "status_object_in_heartbeat_bucket",
-            "warning_seconds": int(job["warning_hours"] * 3600),
-            "critical_seconds": int(job["critical_hours"] * 3600),
-            "required": job["required"],
-            **{key: None for key in NUMBERS},
-            "lag_seconds": None,
-            "parity_ok": None,
-            "parity_breach_seconds": None,
-            "critical_reasons": [],
-            "warning_reasons": [],
-            "level": "critical",
-            "error": None,
-        }
         try:
-            key, heartbeat_bucket = job["heartbeat_key"], job["heartbeat_bucket"]
-
-            def listed():
-                """The heartbeat's listing row and the replica time it was seen at; a far-future one is judged first."""
-                found = [row for rows in replica.pages(heartbeat_bucket, key) for row in rows if row[0] == key]
-                if not found:
-                    raise iam.Refused(f"replica list {heartbeat_bucket}: heartbeat object is absent on the replica")
-                # Sampled once the listing is in, so a slow or retried LIST
-                # does not make the heartbeat look further ahead than it was.
-                seen = time.time()
-                if seen - found[0][2].timestamp() < -CLOCK_SKEW_SECONDS:
-                    raise FutureHeartbeat
-                return found[0], seen
-
-            heartbeat, now = listed()
-            heartbeat_epoch = heartbeat[2].timestamp()
-            lag = now - heartbeat_epoch
-            with replica.step(f"GET {heartbeat_bucket}"):
-                body = iam.parse_json(replica.get(f"/{heartbeat_bucket}/{key}"), "heartbeat object is malformed")
-                if body.get("bucket") != job["bucket"]:
-                    raise iam.Refused("heartbeat object describes another bucket")
-                payload = fields({key: cast for key, cast in NUMBERS.items() if key in body}, body, "heartbeat field")
-            payload["parity_ok"] = body.get("parity_ok")
-            # The body must belong to the listed version: a heartbeat replaced
-            # between LIST and GET would otherwise be judged by its
-            # predecessor's timestamp.
-            if listed()[0] != heartbeat:
-                raise iam.Refused(f"replica list {heartbeat_bucket}: heartbeat object changed while it was read")
-            lag_seconds = max(0, int(lag))
-            breach_seconds = marker_age(parity_marker, now)
-            level, reasons, warnings, confirmed = evaluate(job, payload, lag_seconds, breach_seconds or 0)
-            touch(lag_marker, min(heartbeat_epoch, now))
-            if confirmed:
-                breach_seconds = 0
-                touch(parity_marker, now)
-            elif breach_seconds is None:
-                level = "critical"
-                reasons.append("parity_marker_in_future")
-            payload["parity_ok"] = confirmed
-            status.update(payload, lag_seconds=lag_seconds, parity_breach_seconds=breach_seconds,
-                          critical_reasons=reasons, warning_reasons=warnings, level=level)  # fmt: skip
-        except FutureHeartbeat:
-            status.update(
-                parity_ok=False,
-                critical_reasons=["heartbeat_in_future"],
-                error="heartbeat modification time exceeds the replica clock tolerance",
-            )
-        except Exception as error:  # noqa: BLE001 - the status file records why this run failed
-            status.update(parity_ok=False, critical_reasons=["probe_error"], error=safe(iam, error), level="critical")
-        # A new job (or a wiped state dir) starts its parity grace at the first
-        # run instead of paging at once while existing objects still replicate.
-        if "heartbeat_in_future" not in status["critical_reasons"] and not parity_marker.exists():
-            parity_marker.parent.mkdir(parents=True, exist_ok=True)
-            parity_marker.touch()
-        atomic_write_json(status_file, status)
+            status = probe_job(iam, replica, local_endpoint, state_root, job)
+        except OSError as error:
+            print(f"job={job['name']} status publication failed: {type(error).__name__}", file=sys.stderr)
+            exit_code = 2
+            continue
         if status["level"] != "ok" or status["warning_reasons"]:
             print(
                 "job={job_name} level={level} required={required} lag_seconds={lag_seconds} "
@@ -568,7 +581,7 @@ def probe(iam, local_endpoint, state_root, jobs, run=None):
                 file=sys.stderr,
             )  # fmt: skip
         if job["required"] and status["level"] == "critical":
-            exit_code = critical
+            exit_code = max(exit_code, critical)
     return exit_code
 
 
