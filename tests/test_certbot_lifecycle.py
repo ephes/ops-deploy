@@ -374,28 +374,6 @@ def test_no_archive_flag_does_not_touch_or_follow_unused_destination_alias(tmp_p
     assert stat.S_IMODE(foreign.stat().st_mode) == 0o644
 
 
-def test_prepare_fetch_destination_is_private_before_transfer_and_refuses_aliases(tmp_path: Path) -> None:
-    destination = tmp_path / "future archive.tar.gz"
-    lifecycle._prepare_local_archive(str(destination))
-    assert destination.read_bytes() == b""
-    assert stat.S_IMODE(destination.stat().st_mode) == 0o600
-    destination.chmod(0o644)
-    destination.write_bytes(b"existing synthetic archive")
-    lifecycle._prepare_local_archive(str(destination))
-    assert stat.S_IMODE(destination.stat().st_mode) == 0o600
-    assert destination.read_bytes() == b"existing synthetic archive"
-    link = tmp_path / "alias.tar.gz"
-    link.symlink_to(destination)
-    with pytest.raises(OSError, match="symbolic links"):
-        lifecycle._prepare_local_archive(str(link))
-    hard = tmp_path / "hardlink.tar.gz"
-    os.link(destination, hard)
-    from pyinfra.api import DeployError
-
-    with pytest.raises(DeployError, match="singly-linked"):
-        lifecycle._prepare_local_archive(str(destination))
-
-
 @pytest.mark.parametrize("kind", ["gz", "bz2", "xz", "tar", "zip"])
 def test_failed_archive_creation_never_publishes_partial_latest(tmp_path: Path, kind: str) -> None:
     host, backup, _restore, _source = payloads(tmp_path)

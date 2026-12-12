@@ -22,7 +22,6 @@ from __future__ import annotations
 import json
 import os
 import shlex
-import stat
 from io import StringIO
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Self
@@ -31,6 +30,7 @@ from pydantic import BeforeValidator, Field, field_validator, model_validator
 from pyinfra.api import DeployError, deploy
 from pyinfra.operations import files, python, server
 
+from ops_deploy.backups.download import fetch_archive
 from ops_deploy.base._common import AbsolutePath, output
 from ops_deploy.helpers.probes import probe, stdin_arguments, verify_probe
 from ops_deploy.infra._common import directory
@@ -149,22 +149,6 @@ def _private_local_dir(path: str) -> None:
         ) from None
     try:
         os.fchmod(descriptor, 0o700)
-    finally:
-        os.close(descriptor)
-
-
-def _private_local_file(path: str, missing_ok: bool = False) -> None:
-    try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except FileNotFoundError:
-        if missing_ok:
-            return
-        raise
-    try:
-        details = os.fstat(descriptor)
-        if not stat.S_ISREG(details.st_mode) or details.st_nlink != 1:
-            raise DeployError("traefik_backup: local archive destination must be a regular, singly-linked file")
-        os.fchmod(descriptor, 0o600)
     finally:
         os.close(descriptor)
 
@@ -290,18 +274,7 @@ def deploy_traefik_backup(cfg: TraefikBackupConfig) -> None:
     if cfg.create_archive and cfg.fetch_local:
         local_dir = str(cfg.local_dir or Path.home() / "backups" / "traefik")
         python.call(name=f"Ensure {local_dir} (0700)", function=_private_local_dir, path=local_dir)
-        python.call(
-            name="Check the local archive destination",
-            function=_private_local_file,
-            path=f"{local_dir}/{name}.tar.gz",
-            missing_ok=True,
-        )
-        files.get(name="Fetch the backup archive", src=archive, dest=f"{local_dir}/{name}.tar.gz")
-        python.call(
-            name="Restrict fetched archive permissions (0600)",
-            function=_private_local_file,
-            path=f"{local_dir}/{name}.tar.gz",
-        )
+        fetch_archive(name="Fetch the backup archive", src=archive, dest=Path(local_dir) / f"{name}.tar.gz")
 
 
 @deploy("Traefik restore")

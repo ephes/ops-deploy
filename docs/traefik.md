@@ -896,12 +896,15 @@ format. Optional ACME state is copied into `acme/` as `root:root 0600`.
 The payload directory is the only top-level entry in
 `<root>/<prefix>-<timestamp>.tar.gz` (`umask 077`). With `fetch_local`, the
 controller directory is `0700` and the fetched archive is restricted to `0600`.
+During execution the controller downloads into a private temporary directory
+inside the cache. Only a successful transfer replaces the final filename
+atomically. An interrupted retry leaves any previous archive available for restore.
 The controller directory itself must be a real, accessible directory: a symlink
 (such as a link to an external volume) deliberately refuses with an explicit
 error. Configure the real destination path instead. This fetch-phase refusal
 can leave a completed remote backup; it does not mean the backup was fetched.
 An existing linked or special archive destination also refuses before download;
-the permission checks use no-follow file descriptors. Dynamic configs can
+the destination check inspects the directory entry without following links. Dynamic configs can
 contain authentication hashes or credentials, so these protections apply even
 when ACME is disabled. `include_acme` controls only the separate ACME payload;
 all regular files within the selected dynamic tree are included.

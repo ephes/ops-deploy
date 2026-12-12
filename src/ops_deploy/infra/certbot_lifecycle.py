@@ -13,11 +13,11 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BeforeValidator, Field, field_validator, model_validator
 from pyinfra.api import DeployError, deploy
-from pyinfra.operations import files, python, server
+from pyinfra.operations import python, server
 
+from ops_deploy.backups.download import fetch_archive
 from ops_deploy.base._common import RoleConfig, require_linux
 from ops_deploy.helpers.probes import probe, stdin_arguments, verify_probe
-from ops_deploy.infra.traefik_backup import _private_local_file as _traefik_private_local_file
 
 FILES = Path(__file__).parent / "files"
 HOST_SCRIPT = (
@@ -220,24 +220,6 @@ def _local_dir(path: str, mode: str) -> None:
         os.close(descriptor)
 
 
-def _private_local_file(path: str) -> None:
-    try:
-        _traefik_private_local_file(path)
-    except DeployError as error:
-        raise DeployError("Certbot local archive destination must be a regular, singly-linked file") from error
-
-
-def _prepare_local_archive(path: str) -> None:
-    # files.get writes through the destination with the controller's umask.
-    # Reserve a new 0600 file so an interrupted fetch cannot leave a 0644 partial.
-    try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    except FileExistsError:
-        _private_local_file(path)
-    else:
-        os.close(descriptor)
-
-
 @deploy("Certbot state backup")
 def deploy_certbot_dns_backup(cfg: CertbotDnsBackupConfig) -> None:
     require_linux("certbot_dns_backup")
@@ -263,15 +245,8 @@ def deploy_certbot_dns_backup(cfg: CertbotDnsBackupConfig) -> None:
             )
         if cfg.create_archive:
             archive = str(checked["archive"])
-            destination = str(Path(local) / PurePosixPath(archive).name)
-            python.call(
-                name="Prepare the private local Certbot archive destination",
-                function=_prepare_local_archive,
-                path=destination,
-            )
-            files.get(name="Fetch the Certbot state archive", src=archive, dest=destination)
-            python.call(
-                name="Restrict the fetched Certbot archive to 0600", function=_private_local_file, path=destination
+            fetch_archive(
+                name="Fetch the Certbot state archive", src=archive, dest=Path(local) / PurePosixPath(archive).name
             )
 
 

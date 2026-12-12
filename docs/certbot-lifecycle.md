@@ -12,9 +12,10 @@ relative `live` to `archive` links. Defaults are `/etc/letsencrypt`, root
 and `tar.gz` extension. Root owner/group and directory mode default root/root
 and 0700. Every non-hidden regular archive directly in the backup root matching
 `*.tar`, `*.tar.*` or `*.tgz` is corrected to 0600 when needed. Newly generated
-and fetched archives are 0600 too. The controller reserves a new 0600 destination
-before transfer, so a failed fetch retains a private partial archive even under
-a permissive controller umask. The original backup file-mode variable is
+and fetched archives are 0600 too. During execution the controller downloads into a private
+temporary directory inside the cache. Only a successful transfer replaces the
+final filename atomically. An interrupted retry leaves any previous archive
+available for restore. The original backup file-mode variable is
 unused by its tasks; these fixed 0600 requirements are retained.
 
 `create_archive` and `fetch_local` default true and remain independent: local

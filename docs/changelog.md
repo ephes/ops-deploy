@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Certbot and Traefik publish controller-side backup archives atomically after download.
+  An interrupted fetch leaves the previous restore candidates intact.
+
 - These deploys hand venv directories that another user owns (a `__pycache__` root
   wrote) to the service user before uv replaces packages or the venv, as the
   Daybook Operations API does since c6dff4a: the `uv_sync` callers (archive,

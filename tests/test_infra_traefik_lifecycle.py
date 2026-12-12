@@ -26,17 +26,18 @@ STAMP = "20261014T120000"
 ENROLLED = {"test -e /var/lib/traefik-transactions": ["enrolled"]}
 
 
-def backup(cfg: TraefikBackupConfig, responses: dict[str, Any] | None = None) -> FakeRun:
+def download(_self: FakeConnector, _source: str, destination: str, **_kwargs: Any) -> bool:
+    Path(destination).write_bytes(b"synthetic downloaded archive")
+    Path(destination).chmod(0o644)
+    return True
+
+
+def backup(cfg: TraefikBackupConfig, responses: dict[str, Any] | None = None, *, downloader: Any = download) -> FakeRun:
     base = {"date +%Y%m%dT%H%M%S": [STAMP], "stat -c %a ": ["700"]}
     base[_dynamic_tree_check(cfg.dynamic_dir) + " && echo yes"] = ["yes"]
     base[_resolved_paths(cfg.root, cfg.dynamic_dir)] = [_canonical(cfg.root), _canonical(cfg.dynamic_dir)]
 
-    def download(_self: FakeConnector, _source: str, destination: str, **_kwargs: Any) -> bool:
-        Path(destination).write_bytes(b"synthetic downloaded archive")
-        Path(destination).chmod(0o644)
-        return True
-
-    with patch.object(FakeConnector, "get_file", download):
+    with patch.object(FakeConnector, "get_file", downloader):
         return run_deploy_fake(deploy_traefik_backup, cfg, responses={**base, **(responses or {})})
 
 

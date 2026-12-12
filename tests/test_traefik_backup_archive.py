@@ -17,7 +17,6 @@ from ops_deploy.infra import TraefikBackupConfig, TraefikRestoreConfig
 from ops_deploy.infra.traefik_backup import (
     _dynamic_copy,
     _dynamic_tree_check,
-    _private_local_file,
     _resolved_paths,
     _unsafe_root_check,
 )
@@ -285,11 +284,6 @@ def test_unsafe_local_archive_is_refused_before_fetch(tmp_path: Path, kind: str)
     assert "Traefik backup | Fetch the backup archive" not in result.changed_ops
     assert foreign.read_bytes() == b"unchanged"
     assert foreign.stat().st_mode & 0o777 == 0o644
-
-
-def test_missing_fetched_archive_is_not_success(tmp_path: Path) -> None:
-    with pytest.raises(FileNotFoundError):
-        _private_local_file(str(tmp_path / "missing"))
 
 
 def test_restore_does_not_claim_dynamic_support_and_has_explicit_validation_only_option() -> None:
