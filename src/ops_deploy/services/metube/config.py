@@ -10,6 +10,7 @@ from pydantic import Field, field_validator, model_validator
 from ops_deploy.core.config import BaseServiceConfig, ServiceName, UnixUser
 from ops_deploy.core.git_source import GitSource
 from ops_deploy.helpers.traefik import Hostname
+from ops_deploy.services._python_runtime import PYTHON_PIN_PATTERN
 from ops_deploy.services.compose_app.config import PlainPath
 
 SafeLine = Annotated[str, Field(pattern=r"^[^\r\n\x00]*$")]
@@ -27,7 +28,7 @@ class MetubeConfig(BaseServiceConfig):
     build_root: PurePosixPath = PurePosixPath("/var/cache/metube")
     env_dir: PurePosixPath = PurePosixPath("/etc/metube")
     source: GitSource = GitSource(repo="https://github.com/alexta69/metube.git", ref="master")
-    python_version: Annotated[str, Field(pattern=r"^3\.[0-9]+(?:\.[0-9]+)?$")] = "3.14.10"
+    python_version: Annotated[str, Field(pattern=PYTHON_PIN_PATTERN)] = "3.15.3"
     uv_version: Annotated[str, Field(pattern=r"^0\.[0-9]+\.[0-9]+$")] = "0.13.10"
     node_major: int = Field(default=24, ge=1)
     node_min_version: Annotated[str, Field(pattern=r"^[0-9]+\.[0-9]+\.[0-9]+$")] = "24.15.0"

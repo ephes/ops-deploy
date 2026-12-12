@@ -280,3 +280,46 @@ def test_explicit_metube_uv_pin_keeps_its_matching_checksums(tmp_path: Path) -> 
     assert "/download/0.13.10/uv-x86_64-unknown-linux-gnu.tar.gz" in install
     assert "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c" in install
     assert "/download/0.13.4/" not in install
+
+
+PYTHON_FIND = "uv python find --managed-python --system --no-python-downloads --no-cache 3.15.3"
+
+
+@pytest.mark.parametrize("present", [False, True])
+def test_pinned_release_is_installed_for_the_service_user_before_staging(tmp_path: Path, present: bool) -> None:
+    """uv 0.13.10's catalog lacks 3.15.3: ensure_python installs it from the pinned catalog, once."""
+
+    (tmp_path / "uv.lock").write_text("version = 1\n")
+    responses = {
+        "node --version": ["v24.22.1"],
+        "uname -m": ["x86_64"],
+        **({PYTHON_FIND: ["present"]} if present else {}),
+        **fakehost.LINUX,
+    }
+    with patch("ops_deploy.services.metube.deploy.fetch_source", return_value=SourceTree(tmp_path, "a" * 40)):
+        run = run_deploy_fake(deploy_metube, MetubeConfig(extra_groups=()), AUTH, responses=responses)
+    assert run.succeeded, run.error
+    lookup = next(command for command in run.fact_commands if PYTHON_FIND in command)
+    assert "runuser -u metube -- env HOME=/var/lib/metube" in lookup
+    commands = run.executed_commands
+    installs = [index for index, command in enumerate(commands) if "uv python install --no-bin 3.15.3" in command]
+    if present:
+        assert installs == []
+        return
+    [install] = installs
+    assert "runuser -u metube -- env HOME=/var/lib/metube UV_PYTHON_DOWNLOADS=manual" in commands[install]
+    assert "UV_PYTHON_DOWNLOADS_JSON_URL=https://raw.githubusercontent.com/astral-sh/uv/" in commands[install]
+    stage = next(index for index, command in enumerate(commands) if "apply stage" in command)
+    assert install < stage
+
+
+def test_pipeline_syncs_with_the_configured_release() -> None:
+    from ops_deploy.services.metube.deploy import pipeline_config
+
+    data = pipeline_config(MetubeConfig(extra_groups=()), "a" * 40, "b" * 64)
+    assert data["python_version"] == "3.15.3"
+    module = load_pipeline()
+    calls: list[list[str]] = []
+    with patch.object(module, "run", side_effect=lambda argv, **_kwargs: calls.append(argv)):
+        module.sync(data, Path("/opt/metube"), Path("/opt/metube/venv"))
+    assert calls == [["/usr/local/bin/uv", "sync", "--frozen", "--no-dev", "--python", "3.15.3"]]

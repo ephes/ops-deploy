@@ -34,6 +34,7 @@ from ops_deploy.helpers import (
     traefik_route,
 )
 from ops_deploy.helpers.python import _as_user
+from ops_deploy.services._python_runtime import ensure_python
 from ops_deploy.services._python_security import require_lock_floors, verify_trust
 
 from .config import MetubeConfig
@@ -287,6 +288,16 @@ def deploy_metube(cfg: MetubeConfig, basic_auth: BasicAuth | None = None) -> Non
             recursive=False,
         )
     files.directory(path=str(cfg.env_dir), user="root", group="root", mode="0755")
+    # The interpreter first: uv 0.13.10's built-in catalog lacks a newer
+    # release such as 3.15.3. A failed install leaves staging and the live venv
+    # alone; the stage and live syncs then find it in the service user's store.
+    ensure_python(
+        user=cfg.user,
+        home=cfg.home,
+        version=cfg.python_version,
+        cwd=cfg.site_path,
+        name=f"Install Python {cfg.python_version} for MeTube",
+    )
     _pipeline(name="Stage MeTube source, locked runtime and UI", cfg=cfg, data=data, phase="stage")
     # Stage changes never interrupt the running service. Check the queue only
     # when live source/runtime/UI or env/unit changes would cause a rollout.

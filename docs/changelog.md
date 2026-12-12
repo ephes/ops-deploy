@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- MeTube defaults to CPython 3.15.3. Before staging, `ensure_python` installs
+  the release for the `metube` user from the pinned uv catalog, which uv
+  0.13.10's built-in catalog lacks. The stage and live syncs then use it, and
+  the live sync replaces a venv on another Python.
+
 - The shared layer is below its size cap again (1,672 of 1,700 code lines; it
   had grown to 1,766). `helpers.python_runtime` and `helpers.python_security`
   moved to `services._python_runtime` and `services._python_security`; only
