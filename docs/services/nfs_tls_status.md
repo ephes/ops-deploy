@@ -152,7 +152,10 @@ endpoint (`age_seconds` is the file's age):
 - A mount is `ok` when the topmost mount at `where` in `/proc/1/mountinfo`
   (the host's mount table; the collector's own is a read-only sandbox copy)
   has the expected type and source, every required option and, with `unit`,
-  that unit is active. An automount trigger alone (`autofs`) is not enough.
+  that unit is active. The collector follows mount and parent IDs from the namespace root, including
+  mounts stacked at the same path. A missing mount, a mount hidden beneath a
+  covered ancestor and an ambiguous hierarchy each set `present` and `ok` to
+  false with a distinct entry in `problems`. An automount trigger alone (`autofs`) is not enough.
 - For each certificate, `openssl x509 -noout -dates` reads both validity bounds.
   The entry and overall report have `ok: false` before `not_before` or if
   either date is unreadable. At the start time the certificate can be healthy.

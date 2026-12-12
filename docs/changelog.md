@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- NFS-over-TLS monitoring now raises the critical mount alert when another mount
+  covers the path to the configured share or the mount hierarchy is ambiguous.
+
 - The RustFS replica now keeps its parity marker at the last confirmation when
   the heartbeat reports different tolerances from the local job. The probe
   reports the policy mismatch through the existing parity grace period.

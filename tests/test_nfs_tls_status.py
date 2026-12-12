@@ -254,8 +254,8 @@ def not_after(days: float) -> str:
     return f"notBefore=Jan  1 00:00:00 2000 GMT\nnotAfter={expires}"
 
 
-def mountinfo_line(where: str, fstype: str, source: str, options: str) -> str:
-    return f"512 31 0:77 / {where} rw,relatime shared:300 - {fstype} {source} {options}"
+def mountinfo_line(where: str, fstype: str, source: str, options: str, *, ids: str = "512 31") -> str:
+    return f"{ids} 0:77 / {where} rw,relatime shared:300 - {fstype} {source} {options}"
 
 
 MOUNTED = mountinfo_line(
@@ -454,17 +454,39 @@ def test_a_wrong_or_missing_mount_is_critical(
 
 def test_the_topmost_mount_counts_and_escapes_are_decoded(tmp_path: Path) -> None:
     autofs = "500 31 0:70 / /mnt/cryptdata/media rw,relatime shared:299 - autofs systemd-1 rw,fd=50"
-    spaced = mountinfo_line("/srv/with\\040space", "nfs4", SOURCE, "rw,xprtsec=mtls")
+    spaced = mountinfo_line("/srv/with\\040space", "nfs4", SOURCE, "rw,xprtsec=mtls", ids="513 29")
     spaced_mount = {"where": "/srv/with_space", "source": SOURCE, "required_options": ["xprtsec=mtls"]}
     cfg = client_cfg(mounts=[MOUNT, spaced_mount])
 
+    stacked = MOUNTED.replace("512 31 ", "512 500 ")
     report = run_exporter(
-        tmp_path, cfg, units=ACTIVE, certificates=VALID, mountinfo=f"{BASE_MOUNTS}\n{autofs}\n{MOUNTED}\n{spaced}"
+        tmp_path, cfg, units=ACTIVE, certificates=VALID, mountinfo=f"{stacked}\n{BASE_MOUNTS}\n{autofs}\n{spaced}"
     )
 
     assert report["mounts"]["mnt_cryptdata_media"]["ok"] is True
     # "/srv/with space" is not "/srv/with_space": the decoded path is compared.
     assert report["mounts"]["srv_with_space"]["problems"] == ["not mounted"]
+
+
+@pytest.mark.parametrize(
+    ("extra", "problem"),
+    [
+        ("71 31 0:80 / /mnt/cryptdata rw - tmpfs tmpfs rw", "mount hidden by an overmounted ancestor"),
+        ("71 29 0:80 / /mnt rw - tmpfs tmpfs rw", "mount hidden by an overmounted ancestor"),
+        ("71 31 0:80 / /mnt/cryptdata/media rw - tmpfs tmpfs rw", "ambiguous mount hierarchy"),
+    ],
+    ids=["overmounted parent", "overmounted ancestor", "competing mounts"],
+)
+def test_inaccessible_media_fails_its_critical_rule(tmp_path: Path, extra: str, problem: str) -> None:
+    cfg = client_cfg()
+    report = run_exporter(
+        tmp_path, cfg, units=ACTIVE, certificates=VALID, mountinfo=f"{extra}\n{BASE_MOUNTS}\n{MOUNTED}"
+    )
+
+    mount = report["mounts"]["mnt_cryptdata_media"]
+    assert mount["present"] is mount["ok"] is False
+    assert problem in mount["problems"][0]
+    assert failed_rules(cfg, report) == [("$.mounts.mnt_cryptdata_media.ok", "critical")]
 
 
 def test_an_autofs_trigger_without_the_nfs_mount_is_not_enough(tmp_path: Path) -> None:
