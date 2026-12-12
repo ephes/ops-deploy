@@ -318,11 +318,9 @@ def deploy_metube(cfg: MetubeConfig, basic_auth: BasicAuth | None = None) -> Non
     code = _pipeline(name="Publish MeTube native source/runtime/UI", cfg=cfg, data=data, phase="live")
     verify_trust(cfg.venv_path / "bin/python", user=cfg.user, home=cfg.home, name="MeTube")
     pending = [str(path) for path, needed in ((restart_marker, restart), (reload_marker, reload)) if needed]
-    units = []
-    restarts = []
+    intent = None
     if pending:
         intent = server.shell(name="Record pending MeTube activation", commands=[shlex.join(["touch", "--", *pending])])
-        (units if reload else restarts).append(intent)
     env = files.put(
         name="Write MeTube environment",
         src=StringIO(env_text),
@@ -348,7 +346,10 @@ def deploy_metube(cfg: MetubeConfig, basic_auth: BasicAuth | None = None) -> Non
             ),
             restart="none",
         )
-    service_rollout(cfg.service_name, units=[unit, *units], restart_when=[code, env, *restarts])
+    units, restarts = [unit], [code, env]
+    if intent is not None:
+        (units if reload else restarts).append(intent)
+    service_rollout(cfg.service_name, units=units, restart_when=restarts)
     http_check(cfg.health_url, retries=15, delay=2)
     files.file(name="Complete MeTube rollout", path=str(cfg.site_path / ".ops-deploy-metube-pending"), present=False)
     if pending:
