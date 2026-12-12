@@ -714,6 +714,34 @@ tar() {
 
 
 @needs_tools
+@pytest.mark.parametrize("failure", ["killed", "occupied"])
+def test_backup_publishes_the_archive_before_the_payload(tmp_path: Path, failure: str) -> None:
+    p = tree(tmp_path)
+    old = take_backup(p, tmp_path)
+    cfg = MastodonBackupConfig(root=str(p["backups"]), fetch_local=False, **site(p))
+    script, stdin = body(backup(cfg, stamp=LATER))
+    directory = p["backups"] / f"manual-{LATER}"
+    stub = {
+        "killed": "mv() { trap - EXIT; exit 137; }\n",
+        "occupied": 'mv() { mkdir "$DIR"; command mv "$@"; }\n',
+    }[failure]
+    done = run_script(script, FILES / "backup.sh", tmp_path, stubs=BACKUP_STUBS + stub, stdin=stdin, **env(p, tmp_path))
+    assert done.returncode != 0
+    archive = directory.with_suffix(".tar.gz")
+    if failure == "killed":
+        # Only the complete archive is visible; retention keeps the older payload.
+        with tarfile.open(archive) as packed:
+            assert f"manual-{LATER}/database/mastodon.dump" in packed.getnames()
+        assert not directory.exists()
+        prune = prune_command(p["backups"], retain=1)
+        assert run_script(prune, FILES / "prune.sh", tmp_path, PATH=PATH).returncode == 0
+        assert old.is_dir()
+    else:
+        assert not archive.exists()
+        assert list(directory.iterdir()) == []
+
+
+@needs_tools
 def test_backup_reports_leftover_work_without_disturbing_it(tmp_path: Path) -> None:
     p = tree(tmp_path)
     leftover = p["backups"] / f".manual-{STAMP}.work"

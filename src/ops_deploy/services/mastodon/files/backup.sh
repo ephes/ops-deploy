@@ -52,7 +52,7 @@ fi
 ensure_dir "$OWNER" "$GROUP" "$DIR_MODE" "$ROOT"
 # A host crash bypasses the EXIT trap. Another capture can still be active,
 # so report earlier reservations without touching them.
-find "$ROOT" -mindepth 1 -maxdepth 1 -type d -name '.*-????????T??????.work' \
+find -H "$ROOT" -mindepth 1 -maxdepth 1 -type d -name '.*-????????T??????.work' \
     -exec printf 'Mastodon backup work directory (active or interrupted): %s\n' {} \; >&2
 name=${DIR##*/}
 # mkdir claims this prefix and timestamp for both output modes. Only its
@@ -129,12 +129,12 @@ if [ "$ARCHIVE" = 1 ]; then
     tar -C "$work" -czf "$temp_archive" -- "$name"
     chmod 0600 "$temp_archive"
 fi
-# GNU mv -n can report success when it skipped an occupied destination.
-mv -nT -- "$payload" "$DIR"
-[ ! -d "$payload" ] || { echo "Backup directory already exists: $DIR" >&2; exit 1; }
-if [ "$ARCHIVE" = 1 ]; then
-    if ! ln -T -- "$temp_archive" "$DIR.tar.gz"; then
-        rm -rf -- "$DIR"
-        exit 1
-    fi
+# The archive first: a kill between the two steps leaves a complete archive,
+# never a payload directory that retention would count as a generation.
+if [ "$ARCHIVE" = 1 ]; then ln -T -- "$temp_archive" "$DIR.tar.gz"; fi
+# GNU mv -n reports a skipped, occupied destination as success before coreutils 9.2.
+if ! mv -nT -- "$payload" "$DIR" || [ -d "$payload" ]; then
+    echo "Backup directory already exists: $DIR" >&2
+    if [ "$ARCHIVE" = 1 ]; then rm -f -- "$DIR.tar.gz"; fi
+    exit 1
 fi
