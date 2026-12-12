@@ -412,9 +412,10 @@ def load_previous_status(path: Optional[str]) -> dict:
         return {}
     try:
         with open(path, encoding="utf-8") as handle:
-            data = json.load(handle)
+            # An absurdly long integer would fail the whole file; None is dropped as its field alone.
+            data = json.load(handle, parse_int=lambda digits: int(digits) if len(digits) <= 20 else None)
         return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
 
 

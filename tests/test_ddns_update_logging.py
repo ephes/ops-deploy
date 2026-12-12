@@ -316,3 +316,28 @@ def test_status_history_across_mismatch_and_recovery(
     assert recovered["public_mismatch_since_epoch"] is None
     assert recovered["public_mismatch_seconds"] == 0
     assert recovered["last_success_epoch"] == 5000
+
+
+def test_damaged_status_file_keeps_the_readable_history(tmp_path: Path) -> None:
+    path = tmp_path / "status.json"
+    path.write_text(
+        '{"summary": {"public_mismatch_since_epoch": 500, "last_success_epoch": 900, "consecutive_failures": '
+        + "9" * 5000
+        + "}}"
+    )
+    assert ddns.load_previous_status(str(path))["summary"] == {
+        "public_mismatch_since_epoch": 500,
+        "last_success_epoch": 900,
+        "consecutive_failures": None,
+    }
+
+
+def test_status_file_nested_too_deeply_counts_as_empty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "status.json"
+    path.write_text("{}")
+
+    def too_deep(*_: object, **__: object) -> None:
+        raise RecursionError
+
+    monkeypatch.setattr(ddns.json, "load", too_deep)
+    assert ddns.load_previous_status(str(path)) == {}
