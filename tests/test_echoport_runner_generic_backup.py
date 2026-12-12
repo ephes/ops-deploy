@@ -27,7 +27,7 @@ def runner(tmp_path: Path) -> Any:
     return module
 
 
-@pytest.mark.parametrize("case", ["missing", "vanished-with-db", "file-link", "directory-link"])
+@pytest.mark.parametrize("case", ["missing", "vanished-with-db", "file-link", "directory-link", "swapped-for-link"])
 def test_incomplete_backup_fails_before_upload(
     runner: Any, tmp_path: Path, case: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -44,13 +44,26 @@ def test_incomplete_backup_fails_before_upload(
         second.touch()
         copy = runner.shutil.copy2
 
-        def vanish(src: Path, dest: Path) -> Any:
+        def vanish(src: Path, dest: Path, **kwargs: Any) -> Any:
             if src == second:
                 src.unlink()
-            return copy(src, dest)
+            return copy(src, dest, **kwargs)
 
         monkeypatch.setattr(runner.shutil, "copy2", vanish)
 
+    elif case == "swapped-for-link":
+        second.touch()
+        is_file = Path.is_file
+
+        def swap(path: Path, **kwargs: Any) -> bool:
+            found = is_file(path, **kwargs)
+            if path == second and not path.is_symlink():
+                path.unlink()
+                path.symlink_to(tmp_path / "outside")
+            return found
+
+        (tmp_path / "outside").write_bytes(b"outside")
+        monkeypatch.setattr(Path, "is_file", swap)
     elif case.endswith("-link"):
         other = source / "other"
         other.touch() if case == "file-link" else other.mkdir()

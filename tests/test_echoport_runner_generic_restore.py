@@ -265,7 +265,9 @@ def test_extraction_keeps_modes_but_no_setuid_bit(restore: Any, tmp_path: Path) 
     assert (staging / "media" / "tool").stat().st_mode & 0o7777 == 0o775
 
 
-@pytest.mark.parametrize("registered", ["parent", "parent-of-link", "journal", "duplicate-name", "nothing"])
+@pytest.mark.parametrize(
+    "registered", ["parent", "parent-of-link", "hard-link", "journal", "duplicate-name", "nothing"]
+)
 def test_backup_refuses_a_registration_no_restore_accepts(restore: Any, tmp_path: Path, registered: str) -> None:
     runner, db, file, _, _, env, _ = restore
     path = {"parent": db.parent, "journal": Path(f"{db}-journal"), "duplicate-name": tmp_path / "live" / "x" / db.name}
@@ -274,6 +276,9 @@ def test_backup_refuses_a_registration_no_restore_accepts(restore: Any, tmp_path
         link.parent.mkdir()
         link.symlink_to(db)
         env.update(ECHOPORT_DB_PATH=str(link), ECHOPORT_BACKUP_FILES=str(link.parent))
+    elif registered == "hard-link":
+        (db.parent / "copy").hardlink_to(db)
+        env["ECHOPORT_BACKUP_FILES"] = str(db.parent / "copy")
     elif registered == "nothing":
         env.update(ECHOPORT_DB_PATH="", ECHOPORT_BACKUP_FILES="")
     else:

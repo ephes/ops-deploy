@@ -257,6 +257,8 @@ def registration_error(db_path: str, backup_files: list) -> Optional[str]:
             registered = [Path(os.path.abspath(path)), Path(os.path.realpath(path))]
             if any(file.is_relative_to(directory) for file in reserved for directory in registered):
                 return f"Registered path holds the database or a sidecar: {path}"
+            if os.path.exists(path) and os.path.exists(db_path) and os.path.samefile(path, db_path):
+                return f"Registered path is the database under another name: {path}"
     return None
 
 
@@ -277,7 +279,10 @@ def copy_files(file_list: list, dest_dir: Path) -> list:
             raise OSError(f"Registered path is a symlink, which no restore puts back: {file_path}")
 
         if src.is_file():
-            shutil.copy2(src, dest)
+            # Replaced by a symlink since the check: do not read its target.
+            shutil.copy2(src, dest, follow_symlinks=False)
+            if dest.is_symlink():
+                raise OSError(f"Registered path became a symlink: {file_path}")
             print(f"Copied file: {file_path}", file=sys.stderr)
         elif src.is_dir():
             # Copy directory with symlinks as symlinks (don't follow them)
