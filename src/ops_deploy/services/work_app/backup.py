@@ -32,7 +32,7 @@ from ops_deploy.services._lifecycle import archive_permissions, flag, script
 from ops_deploy.services._lifecycle.local_backup import SnapshotRetention, backup_preflight, retention
 from ops_deploy.services.work_app._lifecycle import SLUG, WorkAppPaths
 
-SUBDIRECTORIES = ("database", "static", "configs", "env")
+SUBDIRECTORIES = ("database", "configs", "env")
 # How long a SQLite backup waits for a writer's lock.
 SQLITE_BUSY_TIMEOUT_MS = 30000
 
@@ -85,7 +85,9 @@ def _sqlite_script(cfg: WorkAppBackupConfig, target: str, mode_file: str) -> str
     )
 
 
-def _metadata_script(cfg: WorkAppBackupConfig, backup_dir: str, stamp: str, mode_file: str | None) -> str:
+def _metadata_script(
+    cfg: WorkAppBackupConfig, backup_dir: str, stamp: str, mode_file: str | None, *, static_copied: bool
+) -> str:
     """metadata.yml in the role's format; ``sqlite_mode`` comes from the backup step."""
 
     def flag(value: bool) -> str:
@@ -99,6 +101,7 @@ def _metadata_script(cfg: WorkAppBackupConfig, backup_dir: str, stamp: str, mode
         f'ops_library_version: "{cfg.ops_library_version}"',
         'sqlite_mode: "$MODE"',
         f"include_static: {flag(cfg.include_static)}",
+        f"static_copied: {flag(static_copied)}",
         f"include_env: {flag(cfg.include_env)}",
         f"include_systemd: {flag(cfg.include_systemd)}",
         f"include_traefik: {flag(cfg.include_traefik)}",
@@ -152,7 +155,8 @@ def deploy_work_app_backup(cfg: WorkAppBackupConfig) -> None:
             commands=[_sqlite_script(cfg, target, mode_file)],
             _shell_executable="bash",
         )
-    if cfg.include_static and present["static"]:
+    copy_static = cfg.include_static and present["static"]
+    if copy_static:
         delete = " --delete" if cfg.rsync_use_delete else ""
         server.shell(
             name="Copy the static files",
@@ -170,7 +174,11 @@ def deploy_work_app_backup(cfg: WorkAppBackupConfig) -> None:
             )
     server.shell(
         name="Write the backup metadata",
-        commands=[_metadata_script(cfg, backup_dir, stamp, mode_file if present["database"] else None)],
+        commands=[
+            _metadata_script(
+                cfg, backup_dir, stamp, mode_file if present["database"] else None, static_copied=copy_static
+            )
+        ],
     )
     if present["database"]:
         server.shell(name="Drop the mode marker", commands=[f"rm -f {shlex.quote(mode_file)}"])
