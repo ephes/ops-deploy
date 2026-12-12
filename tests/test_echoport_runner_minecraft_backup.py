@@ -73,7 +73,18 @@ def test_echoport_and_manual_backups_share_the_server_lock(backup: Backup, tmp_p
     manual = host(tmp_path)
     with runner.backup_lock(), pytest.raises(manual.Failure, match="Another Minecraft backup"):
         manual.backup({"server_dir": str(tmp_path)})
-    assert events == []
+    (lock_file,) = tmp_path.glob("minecraft-backup-*.lock")
+    assert lock_file.stat().st_mode & 0o077 == 0
+    lock_file.unlink()  # also check the mode when the manual helper creates it
+
+    def try_echoport(cfg: dict[str, Any]) -> None:
+        with pytest.raises(RuntimeError, match="Another Minecraft backup"):
+            runner.backup_flow({})
+        assert events == []  # no RCON, world copy, or publication
+        assert lock_file.stat().st_mode & 0o077 == 0
+
+    manual.backup_locked = try_echoport
+    manual.backup({"server_dir": str(tmp_path)})
     assert runner.backup_flow({}) == 0
 
 

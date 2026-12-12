@@ -351,7 +351,7 @@ def backup(cfg):
     # Shared with the same-host Echoport Minecraft runner, including through bind mounts.
     info = os.stat(server_dir)
     lock_path = os.path.join(BACKUP_LOCK_DIR, f"minecraft-backup-{info.st_dev}-{info.st_ino}.lock")
-    with open(lock_path, "ab") as lock:
+    with os.fdopen(os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600), "r+b") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
