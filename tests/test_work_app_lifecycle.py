@@ -1,6 +1,8 @@
 """work_app backup, restore and remove against the fake connector."""
 
+import os
 import shlex
+import shutil
 import sqlite3
 import subprocess
 from contextlib import closing
@@ -20,6 +22,7 @@ from ops_deploy.services.work_app import (
 )
 from ops_deploy.testing import FakeRun, run_deploy_fake
 from tests import fakehost
+from tests.lifecycle_scripts import needs_sqlite
 
 STAMP = "20261015T101500"
 BACKUP = f"/opt/backups/work_app/manual-{STAMP}"
@@ -253,8 +256,9 @@ def test_dry_run_unpacks_and_checks_but_changes_nothing_else() -> None:
     assert commands[-1] == "rm -rf /tmp/work-app-restore"
 
 
+@needs_sqlite
 @pytest.mark.parametrize("dry_run", [True, False])
-@pytest.mark.parametrize("contents", ["empty", "no tables", "damaged", "healthy"])
+@pytest.mark.parametrize("contents", ["empty", "no tables", "only in the WAL", "damaged", "healthy"])
 def test_restore_checks_the_staged_database(tmp_path: Path, dry_run: bool, contents: str) -> None:
     staging = tmp_path / "stage"
     db = staging / PAYLOAD / "database" / "db.sqlite3"
@@ -269,12 +273,23 @@ def test_restore_checks_the_staged_database(tmp_path: Path, dry_run: bool, conte
         with db.open("r+b") as stream:
             stream.seek(db.stat().st_size // 2)  # start of the second of two pages
             stream.write(b"\x00")
+    if contents == "only in the WAL":
+        live = tmp_path / "live.db"
+        with closing(sqlite3.connect(live)) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("CREATE TABLE jobs (id INTEGER PRIMARY KEY)")
+            for suffix in ("", "-wal"):
+                shutil.copyfile(f"{live}{suffix}", f"{db}{suffix}")
+    (tmp_path / ".sqliterc").write_text(".mode line\n")
 
-    cfg = cfg_restore(dry_run=dry_run, staging_dir=str(staging))
+    # Two leading slashes are a valid path, but would start an authority in a SQLite URI.
+    cfg = cfg_restore(dry_run=dry_run, staging_dir=f"/{staging}")
     commands = restore(cfg).executed_commands
     check = next(c for c in commands if "sqlite_schema" in c)
     assert commands.index(next(c for c in commands if "sha256sum -c" in c)) < commands.index(check)
-    result = subprocess.run(["sh", "-c", check], capture_output=True, text=True)
+    result = subprocess.run(
+        ["sh", "-c", check], capture_output=True, text=True, env={**os.environ, "HOME": str(tmp_path)}
+    )
     valid = contents == "healthy"
     assert (result.returncode == 0) is valid, result.stderr
     assert staging.exists() is valid

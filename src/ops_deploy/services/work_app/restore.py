@@ -207,11 +207,13 @@ def deploy_work_app_restore(cfg: WorkAppRestoreConfig) -> None:
             "{ echo 'sqlite3 is required on the target to verify the restored database' >&2; exit 1; }",
         )
         # Only the main file is installed. Ignore journal sidecars when checking it.
-        uri = shlex.quote(f"file:{quote(source)}?immutable=1")
+        # One leading slash (two would start a URI authority), no ~/.sqliterc and a fixed output format.
+        uri = shlex.quote(f"file:/{quote(source.lstrip('/'))}?immutable=1")
         query = "SELECT 1 FROM sqlite_schema WHERE type='table' LIMIT 1; PRAGMA integrity_check;"
         step(
             "Verify the staged SQLite database",
-            f"test -f {shlex.quote(source)} && result=$(sqlite3 -readonly {uri} {shlex.quote(query)}) && "
+            f"test -f {shlex.quote(source)} && "
+            f"result=$(sqlite3 -init /dev/null -batch -noheader -list -readonly {uri} {shlex.quote(query)}) && "
             '[ "$result" = "1\nok" ] || { echo "Staged SQLite database is empty or invalid" >&2; exit 1; }',
         )
 
