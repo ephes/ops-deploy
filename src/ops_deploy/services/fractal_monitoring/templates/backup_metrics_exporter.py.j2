@@ -400,7 +400,7 @@ def _cached_local_snapshots(payload: dict[str, Any], now_epoch: int) -> dict[str
         if not isinstance(dataset, str) or not isinstance(snapshot, str):
             continue
         owner, _, name = snapshot.partition("@")
-        if owner != dataset or not re.fullmatch(r"[A-Za-z0-9_.:-]+", name):
+        if owner != dataset or not name.strip() or not re.fullmatch(r"[A-Za-z0-9_.: -]+", name):
             continue
         creation = item.get("creation_epoch")
         if isinstance(creation, str) and creation.isascii() and creation.isdecimal():

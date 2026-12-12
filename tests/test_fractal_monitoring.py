@@ -225,7 +225,8 @@ def test_backup_collector_drops_unusable_cache_rows(monkeypatch: pytest.MonkeyPa
         result: dict[str, Any] = collector._cached_local_snapshots({"snapshots": {"local": [row]}}, 1000)
         return result
 
-    assert cached("autosnap_2026-12-12_01:00:00_hourly")
+    for name in ("autosnap_2026-12-12_01:00:00_hourly", "manual snapshot"):
+        assert cached(name)["tank/a"]["snapshot"] == f"tank/a@{name}"
     for name in ("", " ", "bad\nname", "a@b", "a/b"):
         assert cached(name) == {}
 
