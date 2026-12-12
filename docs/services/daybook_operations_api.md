@@ -96,7 +96,8 @@ later).
 A read-only `uv sync --check` determines dependency drift. A real frozen sync
 runs for drift or changed source. Service restart follows source, dependency,
 configuration or unit changes only when explicitly enabled; disabled installs
-remain stopped. The enabled `/healthz` check establishes database readiness,
+remain stopped. A unit that still runs on another interpreter than the venv's (an
+earlier run failed between the sync and the restart) is restarted too. The enabled `/healthz` check establishes database readiness,
 not successful source work or end-to-end client behavior.
 
 The API and reconciliation processes share the installed source tree. An update

@@ -130,6 +130,21 @@ def dependency_command(cfg: OperationsApiConfig, *, check: bool) -> str:
     )
 
 
+def running_interpreter_command(cfg: OperationsApiConfig, unit: str) -> str:
+    """Read-only: ``outdated`` when ``unit`` runs on another interpreter than the venv's.
+
+    A run that failed between the dependency sync and the restarts leaves the
+    venv current, so the next run's sync reports no change.
+    """
+
+    python = shlex.quote(str(cfg.venv_path / "bin" / "python"))
+    return (
+        f"pid=$(systemctl show -p MainPID --value {shlex.quote(unit)}); "
+        f'if [ "${{pid:-0}}" -gt 0 ] && [ "$(readlink "/proc/$pid/exe")" != "$(readlink -f {python})" ]; '
+        "then echo outdated; else echo current; fi"
+    )
+
+
 @deploy("Deploy Daybook Operations API")
 def deploy_daybook_operations_api(
     cfg: OperationsApiConfig, pins: OperationsApiPins, rsync: RsyncRunner = subprocess_rsync_runner
@@ -246,9 +261,10 @@ def deploy_daybook_operations_api(
             name=f"Set explicit {name} state", service=name, enabled=cfg.enabled, running=cfg.enabled
         )
         if cfg.enabled:
+            outdated = host.get_fact(Command, command=running_interpreter_command(cfg, name)) == "outdated"
 
-            def should_restart(state: OperationMeta = state) -> bool:
-                return not state.did_change() and any_changed(code, deps, *configs, *units)()
+            def should_restart(state: OperationMeta = state, outdated: bool = outdated) -> bool:
+                return not state.did_change() and (outdated or any_changed(code, deps, *configs, *units)())
 
             systemd.service(
                 name=f"Restart changed {name}",

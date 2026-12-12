@@ -176,7 +176,18 @@ def test_management_failure_never_exports_private_output() -> None:
 
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize(
-    "drift", ["none", "source", "build metadata", "dependencies", "python", "ownership", "configuration", "site mode"]
+    "drift",
+    [
+        "none",
+        "source",
+        "build metadata",
+        "dependencies",
+        "python",
+        "interpreter",
+        "ownership",
+        "configuration",
+        "site mode",
+    ],
 )
 def test_actual_sdk_existing_repeat_keeps_explicit_state_and_genuine_management(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enabled: bool, drift: str
@@ -220,6 +231,8 @@ def test_actual_sdk_existing_repeat_keeps_explicit_state_and_genuine_management(
         responses.update(fakehost.service(name + ".service", running=enabled, enabled=enabled))
     responses.update(fakehost.file(cfg.traefik_path, render_route(cfg)))
     responses["if " + dependency_command(cfg, check=True)] = ["current"]
+    if drift == "interpreter":
+        responses[backend.running_interpreter_command(cfg, "daybook-operations-reconcile")] = ["outdated"]
     if drift != "python":
         responses["uv python find --managed-python --system --no-python-downloads --no-cache 3.15.3"] = ["present"]
     responses[backend.source_ownership_command(cfg, check=True)] = ["current"]
@@ -262,7 +275,8 @@ def test_actual_sdk_existing_repeat_keeps_explicit_state_and_genuine_management(
     management = [(command, json.loads(stdin)) for command, stdin in run.stdin if "<operations-management>" in command]
     assert [value["action"] for _, value in management] == ["migrate", "provision"]
     restarts = [command for command in run.executed_commands if "systemctl restart" in command]
-    assert len(restarts) == (2 if enabled and drift in {"source", "dependencies", "python", "configuration"} else 0)
+    expected = {"source": 2, "dependencies": 2, "python": 2, "configuration": 2, "interpreter": 1}
+    assert len(restarts) == (expected.get(drift, 0) if enabled else 0)
     assert not any("systemctl stop" in command for command in run.executed_commands)
     assert not any("systemctl start" in command for command in run.executed_commands)
     if drift != "configuration":
