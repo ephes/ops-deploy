@@ -44,6 +44,7 @@ import sys
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
+from pathlib import PurePosixPath
 from typing import Any
 
 TIMEOUT = 20
@@ -86,7 +87,7 @@ def _unescape(text: str) -> str:
 
 
 def parse_mountinfo(text: str) -> list[dict[str, Any]]:
-    """The mounts of a ``mountinfo`` table in order: where, fstype, source and options (mount + superblock)."""
+    """The mounts of a ``mountinfo`` table with their IDs, parents and combined mount and superblock options."""
 
     mounts = []
     for line in text.splitlines():
@@ -99,6 +100,8 @@ def parse_mountinfo(text: str) -> list[dict[str, Any]]:
         options = fields[5].split(",") + (fields[sep + 3].split(",") if len(fields) > sep + 3 else [])
         mounts.append(
             {
+                "id": fields[0],
+                "parent": fields[1],
                 "where": _unescape(fields[4]),
                 "fstype": fields[sep + 1],
                 "source": _unescape(fields[sep + 2]),
@@ -106,6 +109,53 @@ def parse_mountinfo(text: str) -> list[dict[str, Any]]:
             }
         )
     return mounts
+
+
+def visible_mount(where: str, mounts: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str]:
+    """Follow the mount visible at each component and through stacks at the same path."""
+
+    path = PurePosixPath(where)
+    prefixes = [str(prefix) for prefix in reversed(path.parents)] + [where]
+    levels: dict[str, list[dict[str, Any]]] = {prefix: [] for prefix in prefixes}
+    for mount in mounts:
+        if mount["where"] in levels:
+            levels[mount["where"]].append(mount)
+    if not levels[where]:
+        return None, "not mounted"
+
+    ids = {mount["id"] for mount in mounts}
+    roots = [mount for mount in levels["/"] if mount["parent"] not in ids or mount["id"] == mount["parent"]]
+    if len(roots) != 1:
+        return None, "ambiguous mount hierarchy at /"
+    current = roots[0]
+    ancestors: set[str] = set()
+    for prefix, rows in levels.items():
+        by_id = {row["id"]: row for row in rows}
+        if len(by_id) != len(rows) or ancestors.intersection(by_id):
+            return None, f"ambiguous mount hierarchy at {prefix}"
+        # Every stack must attach to a mount on this path, even a covered one.
+        attached = ancestors.copy()
+        if prefix == "/":
+            attached.add(current["id"])
+        for row in rows:
+            chain: set[str] = set()
+            parent = row["id"]
+            while parent not in attached:
+                if parent in chain or parent not in by_id:
+                    return None, f"ambiguous mount hierarchy at {prefix}"
+                chain.add(parent)
+                parent = by_id[parent]["parent"]
+            attached.update(chain)
+        ancestors = attached
+        if prefix == "/":  # lookups start at PID 1's root itself, beneath anything mounted over it later
+            continue
+        while children := [row for row in rows if row["parent"] == current["id"] and row is not current]:
+            if len(children) != 1:
+                return None, f"ambiguous mount hierarchy at {prefix}"
+            current = children[0]
+    if current["where"] != where:
+        return None, "mount hidden by an overmounted ancestor"
+    return current, ""
 
 
 def mount_status(spec: dict[str, Any], mounts: list[dict[str, Any]] | None, table_error: str) -> dict[str, Any]:
@@ -123,13 +173,14 @@ def mount_status(spec: dict[str, Any], mounts: list[dict[str, Any]] | None, tabl
         "unit_active_state": None,
     }
     problems = []
-    found = [mount for mount in mounts or () if mount["where"] == spec["where"]]
+    top = None
     if mounts is None:
         problems.append(f"cannot read the mount table: {table_error}")
-    elif not found:
-        problems.append("not mounted")
     else:
-        top = found[-1]
+        top, problem = visible_mount(spec["where"], mounts)
+        if problem:
+            problems.append(problem)
+    if top is not None:
         missing = [option for option in spec["required_options"] if option not in top["options"]]
         entry.update(present=True, fstype=top["fstype"], source=top["source"], options=top["options"])
         entry["missing_options"] = missing
@@ -322,7 +373,9 @@ def build_report(config: dict[str, Any], mountinfo_path: str, now: float, proc: 
             for spec in config["mounts"]
         },
         "certificates": {
-            spec["id"]: _guarded(lambda spec=spec: certificate_status(spec["path"], warn_days, now), {"path": spec["path"]})
+            spec["id"]: _guarded(
+                lambda spec=spec: certificate_status(spec["path"], warn_days, now), {"path": spec["path"]}
+            )
             for spec in config["certificates"]
         },
     }
