@@ -44,11 +44,15 @@ class SourceProbes(NativeProbes):
                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
                "PYTHONDONTWRITEBYTECODE": "1", "UV_PROJECT_ENVIRONMENT": self.data["checkout"] + "/.venv",
                "UV_PYTHON_PREFERENCE": "only-managed", "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1",
-               "UV_PYTHON_DOWNLOADS_JSON_URL": self.data["python_downloads_json_url"], "PATH": self.data["path"]}
-        target = ["/usr/bin/env", *[key + "=" + env[key] for key in (
-            "GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
-            "PYTHONDONTWRITEBYTECODE", "UV_PROJECT_ENVIRONMENT", "UV_PYTHON_PREFERENCE",
-            "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "UV_PYTHON_DOWNLOADS_JSON_URL", "PATH")], *argv]
+               "PATH": self.data["path"]}
+        keys = ["GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+                "PYTHONDONTWRITEBYTECODE", "UV_PROJECT_ENVIRONMENT", "UV_PYTHON_PREFERENCE",
+                "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "PATH"]
+        if argv[0] == self.data["uv_bin"]:
+            # The sync may download the pinned release; uv 0.13.x needs the pinned catalog for 3.15.3.
+            env["UV_PYTHON_DOWNLOADS_JSON_URL"] = self.data["python_downloads_json_url"]
+            keys.append("UV_PYTHON_DOWNLOADS_JSON_URL")
+        target = ["/usr/bin/env", *[key + "=" + env[key] for key in keys], *argv]
         if os.geteuid() != self.account.pw_uid:
             target = ["/usr/bin/sudo", "-H", "-S", "-n", "-i", "-u", self.data["user"], "--", *target]
         result = subprocess.run(target, capture_output=True, env=env, cwd="/")

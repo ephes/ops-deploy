@@ -155,6 +155,8 @@ def test_nonstarting_environment_is_rebuilt_without_touching_other_paths(
     def sync(argv: list[str], **kwargs: Any) -> None:
         assert not marker.exists()
         seen.append(argv)
+        # Only the sync that may download the pinned release reads the pinned catalog.
+        assert kwargs["extra"] == {"UV_PYTHON_DOWNLOADS_JSON_URL": "https://owned.example/uv/download-metadata.json"}
 
     monkeypatch.setattr(archive, "require", sync)
     monkeypatch.setattr(archive, "interpreter_current", lambda: True)

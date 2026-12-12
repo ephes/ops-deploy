@@ -43,8 +43,6 @@ class Archive:
     def run(self, argv, *, managed=False, cwd="/", extra=None):
         env = {**os.environ, "HOME": self.data["service_home"], "PATH": self.data["path"],
                "UV_PYTHON_PREFERENCE": "only-managed", "UV_PROJECT_ENVIRONMENT": str(self.venv),
-               # A missing pinned release is downloaded by the sync; uv 0.13.x needs the pinned catalog for 3.15.3.
-               "UV_PYTHON_DOWNLOADS_JSON_URL": self.data["python_downloads_json_url"],
                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
                "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", **(extra or {})}
         try:
@@ -53,8 +51,8 @@ class Archive:
             raise ArchiveError("archive_tool_unavailable") from None
         return result
 
-    def require(self, argv, *, cwd="/"):
-        if self.run(argv, managed=True, cwd=cwd).returncode:
+    def require(self, argv, *, cwd="/", extra=None):
+        if self.run(argv, managed=True, cwd=cwd, extra=extra).returncode:
             raise ArchiveError("archive_managed_command_failed")
 
     def path_shape(self, path, *, directory):
@@ -228,7 +226,10 @@ class Archive:
                 broken = True
             if broken:
                 shutil.rmtree(self.venv)
-        self.require([self.data["uv_bin"], "sync", "--frozen", "--no-dev", "--python", self.data["python_version"]], cwd=self.root)
+        # A missing pinned release is downloaded by this sync only; uv 0.13.x needs the pinned catalog for 3.15.3.
+        catalog = {"UV_PYTHON_DOWNLOADS_JSON_URL": self.data["python_downloads_json_url"]}
+        self.require([self.data["uv_bin"], "sync", "--frozen", "--no-dev", "--python", self.data["python_version"]],
+                     cwd=self.root, extra=catalog)
         if not self.interpreter_current():
             raise ArchiveError("archive_pinned_interpreter_unavailable")
         self.clean()

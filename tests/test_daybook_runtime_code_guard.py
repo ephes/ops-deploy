@@ -141,6 +141,7 @@ def test_actual_managed_context_matches_no_become_uv_contract_without_login_or_t
     run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=b"", stderr=b""))
     monkeypatch.setattr(helper.subprocess, "run", run)
     monkeypatch.delenv("UV_PYTHON_DOWNLOADS", raising=False)
+    monkeypatch.delenv("UV_PYTHON_DOWNLOADS_JSON_URL", raising=False)
     monkeypatch.setenv("OWNED_EXISTING_CONTEXT", "kept")
     driver.managed(["/owned/uv", "sync", "--frozen", "--no-dev"])
     assert run.call_args.args[0] == ["/owned/uv", "sync", "--frozen", "--no-dev"]

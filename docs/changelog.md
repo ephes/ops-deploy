@@ -10,6 +10,10 @@
   The attention, inbox and runtime-observer interpreter checks accept the
   pin's own minor (`bin/python3.15`) instead of a fixed `python3.14`, and the
   attention and inbox declarations accept any exact patch release.
+  Roll out only from a Daybook revision whose lock has cp315 wheels on macOS
+  (bitarray 3.12.5, markupsafe 3.0.4, PyYAML 6.0.4, xattr 1.3.1, greenlet
+  3.5.6): the frozen syncs install the declared lock, and greenlet 3.5.3
+  segfaults in Playwright's sync API under 3.15.3.
 
 - The Voxhelm remote worker's Parakeet CLI (parakeet-mlx 0.5.3) defaults to
   CPython 3.15.3 (from 3.13). A release pin is installed into the service

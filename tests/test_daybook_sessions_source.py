@@ -580,3 +580,27 @@ def test_bundle_upload_normalizes_only_setup_failure_into_failed_operation(failu
         print_output=False,
         print_input=False,
     )
+
+
+def test_only_uv_commands_carry_the_pinned_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    account = pwd.getpwuid(os.geteuid())
+    data = {
+        "user": account.pw_name,
+        "group": grp.getgrgid(os.getegid()).gr_name,
+        "checkout": "/owned/checkout",
+        "uv_bin": "/owned/uv",
+        "path": "/usr/bin:/bin",
+        "python_downloads_json_url": "https://owned.example/uv/download-metadata.json",
+    }
+    probes = MODULE["SourceProbes"](data)
+    seen: list[list[str]] = []
+    monkeypatch.setattr(
+        MODULE["subprocess"],
+        "run",
+        lambda argv, **kwargs: seen.append(argv) or subprocess.CompletedProcess(argv, 0, b"", b""),
+    )
+    probes.managed(["/owned/uv", "sync", "--frozen"])
+    probes.managed(["/usr/bin/git", "status"])
+    catalog = "UV_PYTHON_DOWNLOADS_JSON_URL=https://owned.example/uv/download-metadata.json"
+    assert catalog in seen[0]
+    assert not any(item.startswith("UV_PYTHON_DOWNLOADS_JSON_URL=") for item in seen[1])
