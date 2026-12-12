@@ -2647,6 +2647,21 @@ def test_timemachine_recovers_after_legacy_state_or_clock_step(tmp_path: Path, p
     assert status.document(NOW + 61)["timemachine"]["age_seconds"] == 1
 
 
+@pytest.mark.parametrize(
+    "old", ["", "{", "[]", "[" * 2000 + "]" * 2000, None], ids=["empty", "partial", "list", "deep", "link"]
+)
+def test_valid_timemachine_report_replaces_unusable_file(tmp_path: Path, old: str | None) -> None:
+    config = json.loads(ctl_config(tmp_path).read_text())
+    path = tmp_path / "timemachine.json"
+    if old is None:
+        path.symlink_to(tmp_path / "missing")
+    else:
+        path.write_text(old)
+    assert ctl.timemachine_report(config, json.dumps(tm_report()), NOW) == 0
+    assert not path.is_symlink()
+    assert json.loads(path.read_text()) == {**tm_report(), "epoch": int(NOW)}
+
+
 def test_timemachine_main_reads_the_report_from_stdin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import io
 

@@ -335,7 +335,8 @@ database's directory first (see `login-openclaw` below).
   without a probe timestamp, an invalid arrival time, or a measurement more
   than 60 seconds ahead of receipt or the current clock reads as `no report`.
   The next valid measurement replaces such a record, including after a
-  backward receiver clock step. An unusable `stalled_seconds` reads as
+  backward receiver clock step. A valid measurement also replaces an unreadable
+  or malformed state file. An unusable `stalled_seconds` reads as
   `999999999` (its rules fail), an unusable `band_newest_epoch` as a null
   `band_age_seconds`; the other fields pass only as strings, booleans or
   finite numbers (anything else becomes null). Exit 0 kept or already superseded, 1 not
