@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Enabled USB replication policies now reject job and snapshot retention targets
+  outside the configured USB pool during inventory validation.
+
 - USB replication checks every retired target before deleting the first one.
   An ambiguous dataset lookup or unreadable source pool preserves the USB copies
   and fails the drive’s run.

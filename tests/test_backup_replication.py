@@ -43,8 +43,8 @@ def helper(name: str) -> ModuleType:
     return module
 
 
-def jobs() -> tuple[SyncoidJob, ...]:
-    return (SyncoidJob(source="fast/data", target="tank/data"),)
+def jobs(target: str = "vault/replica/data") -> tuple[SyncoidJob, ...]:
+    return (SyncoidJob(source="fast/data", target=target),)
 
 
 @pytest.mark.parametrize("model", [SyncoidConfig, UsbReplicationConfig, MailReplicationConfig])
@@ -95,8 +95,25 @@ def test_original_usb_rotation_invariants_are_retained(changes: dict[str, Any]) 
         )
 
 
+@pytest.mark.parametrize("field", ["jobs", "snapshot_retention"])
+@pytest.mark.parametrize("target", ["other/replica/data", "vault-old/replica/data"])
+def test_usb_policy_rejects_foreign_targets(field: str, target: str) -> None:
+    valid: dict[str, Any] = {"source": "tank/data", "target": "vault/replica/data"}
+    if field == "snapshot_retention":
+        valid.update(keep_days=60, prefixes=["autosnap_"])
+    config = {
+        "pool": "vault",
+        "device": "/dev/disk/by-id/single",
+        "jobs": jobs(),
+        field: [valid, {**valid, "target": target}],
+    }
+    with pytest.raises(ValidationError, match=f"USB target {target} is not a dataset of the pool vault"):
+        UsbReplicationConfig.model_validate(config)
+    assert not UsbReplicationConfig.model_validate({**config, "enabled": False}).enabled
+
+
 def test_exact_three_policy_defaults_and_raw_rollback_switch() -> None:
-    local = SyncoidConfig(jobs=jobs())
+    local = SyncoidConfig(jobs=jobs("tank/data"))
     usb = UsbReplicationConfig(pool="vault", device="/dev/disk/by-id/owned", jobs=jobs())
     mail = MailReplicationConfig(source_host="owned.example")
     assert local.default_args == ("--no-rollback",)

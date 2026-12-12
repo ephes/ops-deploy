@@ -213,6 +213,10 @@ class UsbReplicationConfig(BackupConfig):
             return self
         if not self.jobs or not self.pool or self.pool == "CHANGE_ME":
             raise ValueError("original USB policy requires pool and jobs")
+        targets = [job.target for job in self.jobs] + [rule.target for rule in self.snapshot_retention]
+        for target in targets:
+            if not target.startswith(self.pool + "/"):
+                raise ValueError(f"USB target {target} is not a dataset of the pool {self.pool}")
         if not self.devices and (not self.device or self.anchor_mode == "bookmark"):
             raise ValueError("single USB device required; bookmark mode requires named drives")
         if len({d.name for d in self.devices}) != len(self.devices) or len({d.device for d in self.devices}) != len(

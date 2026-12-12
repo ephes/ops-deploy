@@ -736,6 +736,12 @@ outside letters, digits and `_.: -`, systemd stops before replication. Check the
 resolve the reported ZFS error and retry. Earlier deletions can already have
 completed.
 
+For enabled USB replication, every `jobs[].target` and
+`snapshot_retention[].target` must be a dataset on the configured `pool`.
+For example, with `pool: vault`, a job and its retention rule can both use
+`source: tank/photos` and `target: vault/replica/photos`. The controller
+rejects targets on other pools before rendering the backup resources.
+
 USB replication checks the imported pool name, backing drive and any known pool
 GUID again at completion, including after an unsuccessful import. Every listed
 device path must belong to the drive, and a freshly imported pool must pass

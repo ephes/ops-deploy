@@ -138,7 +138,7 @@
         "jobs": [
           {
             "source": "fast/owned",
-            "target": "tank/owned",
+            "target": "vault/owned",
             "recursive": true,
             "readonly": true,
             "force_delete": true,
@@ -152,7 +152,7 @@
           },
           {
             "source": "fast/second",
-            "target": "tank/second",
+            "target": "vault/second",
             "recursive": false,
             "readonly": false,
             "force_delete": false,

@@ -270,12 +270,12 @@ replicate_device() {
 
   if [[ "${set_canmount_off_for_readonly_recursive_targets}" == "true" ]]; then
     :
-    if zfs list -H -o name "tank/owned" >/dev/null 2>&1; then
-      job_canmount=$(zfs get -H -o value canmount "tank/owned" 2>/dev/null || echo "")
-      job_readonly=$(zfs get -H -o value readonly "tank/owned" 2>/dev/null || echo "")
+    if zfs list -H -o name "vault/owned" >/dev/null 2>&1; then
+      job_canmount=$(zfs get -H -o value canmount "vault/owned" 2>/dev/null || echo "")
+      job_readonly=$(zfs get -H -o value readonly "vault/owned" 2>/dev/null || echo "")
       if [[ "${job_readonly}" == "on" && "${job_canmount}" != "off" ]]; then
-        logger -t "${log_tag}" "Setting canmount=off on readonly recursive target tank/owned"
-        zfs set canmount=off "tank/owned"
+        logger -t "${log_tag}" "Setting canmount=off on readonly recursive target vault/owned"
+        zfs set canmount=off "vault/owned"
       fi
     fi
   fi
@@ -291,11 +291,11 @@ replicate_device() {
     zpool wait -t free "${pool}"
   fi
 
-  "/usr/local/bin/zfs-syncoid-abort-partial-receive.sh" "tank/owned" "true"
-  logger -t "${log_tag}" "Running syncoid: fast/owned -> tank/owned"
-  "${syncoid_bin}" --recursive --recvoptions="o readonly=on" --force-delete --no-sync-snap --no-sync-snap fast/owned tank/owned
-  logger -t "${log_tag}" "Running syncoid: fast/second -> tank/second"
-  "${syncoid_bin}" --no-sync-snap --no-rollback fast/second tank/second
+  "/usr/local/bin/zfs-syncoid-abort-partial-receive.sh" "vault/owned" "true"
+  logger -t "${log_tag}" "Running syncoid: fast/owned -> vault/owned"
+  "${syncoid_bin}" --recursive --recvoptions="o readonly=on" --force-delete --no-sync-snap --no-sync-snap fast/owned vault/owned
+  logger -t "${log_tag}" "Running syncoid: fast/second -> vault/second"
+  "${syncoid_bin}" --no-sync-snap --no-rollback fast/second vault/second
 
   logger -t "${log_tag}" "Recording incremental anchors for ${label}"
   "${anchor_helper}" \
@@ -303,8 +303,8 @@ replicate_device() {
     --device-name "${device_names[$index]}" \
     --rotation-device "owned-a" \
     --rotation-device "owned-b" \
-    --job "fast/owned" "tank/owned" "true" \
-    --job "fast/second" "tank/second" "false" \
+    --job "fast/owned" "vault/owned" "true" \
+    --job "fast/second" "vault/second" "false" \
     --prune-prefix "autosnap_" \
     --prune-prefix "syncoid_" \
     

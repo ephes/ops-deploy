@@ -657,7 +657,7 @@ def test_role_installs_private_directory_and_non_world_executable_helper() -> No
     from tests import fakehost
 
     cfg = UsbReplicationConfig(
-        pool="vault", device="/dev/test", jobs=(SyncoidJob(source=SOURCE, target=TARGET),), key_manage=False
+        pool="targetpool", device="/dev/test", jobs=(SyncoidJob(source=SOURCE, target=TARGET),), key_manage=False
     )
     assert cfg.attestation_helper_path == "/usr/local/sbin/zfs-snapshot-file-attestation"
     run = run_deploy_fake(deploy_usb_replication, cfg, responses=fakehost.UBUNTU)
