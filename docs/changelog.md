@@ -8,6 +8,9 @@
   completed. Configuration now rejects pruning that would overlap an earlier
   transfer in the same unit.
 
+- USB bookmark rotation preserves the previous drive record and all source
+  bookmarks when a target is empty but its source still has a generation to anchor.
+
 - USB snapshot retention preserves a target snapshot when its source snapshot
   has been renamed and stops before pruning if Syncoid needs the matching name restored.
 

@@ -63,6 +63,7 @@ def _sync(
     jobs: Sequence[tuple[str, str, bool]] = (("tank/photos", "vault/photos", False),),
     *,
     prune: bool = True,
+    now: str = "2026-09-28T04:00:00+00:00",
 ) -> dict[str, Any]:
     return anchors.sync_anchors(
         state_path=state,
@@ -71,7 +72,7 @@ def _sync(
         jobs=list(jobs),
         prune_prefixes=("autosnap_", "syncoid_"),
         runner=zfs,
-        now="2026-09-28T04:00:00+00:00",
+        now=now,
         prune=prune,
     )
 
@@ -165,6 +166,37 @@ def test_prunes_only_bookmarks_no_drive_needs(tmp_path: Path) -> None:
     _sync(zfs, state_path, "a")
 
     assert [name for name, _g, _t in zfs.bookmarks["tank/photos"]] == ["autosnap_2", "manual_keep", "autosnap_5"]
+
+
+@pytest.mark.parametrize("has_source_snapshot", [True, False], ids=["snapshot", "bookmark-only"])
+def test_empty_target_preserves_rotation_until_a_common_snapshot_returns(
+    tmp_path: Path, has_source_snapshot: bool
+) -> None:
+    zfs = FakeZfs()
+    first = ("autosnap_1", "g1", 1)
+    second = ("autosnap_2", "g2", 2)
+    third = ("autosnap_3", "g3", 3)
+    zfs.dataset("tank/photos", snapshots=[first, second])
+    zfs.dataset("vault/photos", snapshots=[first])
+    state_path = tmp_path / "anchors.json"
+    _sync(zfs, state_path, "a")
+    zfs.dataset("vault/photos", snapshots=[second])
+    _sync(zfs, state_path, "b")
+    previous = state_path.read_bytes()
+
+    zfs.dataset("vault/photos")
+    zfs.dataset("tank/photos", snapshots=[third] if has_source_snapshot else [], bookmarks=[first, second, third])
+    zfs.calls.clear()
+    with pytest.raises(anchors.AnchorError, match="vault/photos.*no snapshots.*tank/photos"):
+        _sync(zfs, state_path, "a", now="2026-10-12T04:00:00+00:00")
+    assert state_path.read_bytes() == previous
+    assert not any(call[0] == "destroy" for call in zfs.calls)
+
+    zfs.dataset("vault/photos", snapshots=[third])
+    recovered = _sync(zfs, state_path, "a")
+    assert recovered["devices"]["a"]["datasets"]["tank/photos"]["guid"] == "g3"
+    assert recovered["devices"]["b"]["datasets"]["tank/photos"]["guid"] == "g2"
+    assert zfs.bookmarks["tank/photos"] == [second, third]
 
 
 def test_recursive_jobs_anchor_every_child_dataset(tmp_path: Path) -> None:

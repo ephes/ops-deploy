@@ -96,11 +96,13 @@ def ensure_anchor(
     sync it is simply the newest target snapshot.
     """
     target_snapshots = list_snapshots(target, runner)
-    if not target_snapshots:
-        print(f"no snapshots on {target}; nothing to anchor", file=sys.stderr)
-        return None
     source_snapshots = list_snapshots(source, runner)
     bookmarks = list_bookmarks(source, runner)
+    if not target_snapshots and (source_snapshots or bookmarks):
+        raise AnchorError(
+            f"{target} has no snapshots to match the snapshots or bookmarks on {source}; "
+            "complete replication to this drive before recording an anchor"
+        )
     if not source_snapshots and not bookmarks:
         print(f"no snapshots on {source}; nothing to anchor", file=sys.stderr)
         return None
@@ -192,10 +194,12 @@ def sync_anchors(
         for target in list_datasets(target_root, recursive, runner):
             pairs.append((source_root + target[len(target_root) :], target))
 
+    anchored_sources = []
     for source, target in pairs:
         anchor = ensure_anchor(source, target, runner)
         if anchor is None:
             continue
+        anchored_sources.append(source)
         anchors[source] = {**anchor, "target": target, "recorded_at": timestamp}
     device_state["recorded_at"] = timestamp
     # Record before pruning so a failed prune never loses a fresh anchor.
@@ -203,7 +207,7 @@ def sync_anchors(
 
     if not prune:
         return state
-    for source, _target in pairs:
+    for source in anchored_sources:
         keep: set[str] = set()
         missing = []
         for name in rotation:
