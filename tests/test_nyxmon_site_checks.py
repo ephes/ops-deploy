@@ -536,7 +536,7 @@ def test_an_existing_service_row_is_reused(db: Path) -> None:
 def test_single_field_drift_is_repaired_and_resets_the_schedule(db: Path, column: str, value: Any) -> None:
     answer(db, "apply")
     sql(db, f"UPDATE health_check SET {column} = ? WHERE name = ?", value, CHECKS[0]["name"])
-    sql(db, "UPDATE health_check SET status = 'processing', next_check_time = 42, processing_started_at = 41")
+    sql(db, "UPDATE health_check SET next_check_time = 42")
     others = rows(db)[1:]
 
     assert answer(db, "check") == "changed=true"
@@ -547,6 +547,35 @@ def test_single_field_drift_is_repaired_and_resets_the_schedule(db: Path, column
     assert first[8] == json.dumps(CHECKS[0]["data"], sort_keys=True)
     assert rows(db)[1:] == others
     assert answer(db, "check") == "changed=false"
+
+
+def test_changed_batch_waits_for_second_checks_lease(db: Path) -> None:
+    answer(db, "apply")
+    sql(
+        db,
+        "UPDATE health_check SET status = 'processing', next_check_time = 42, processing_started_at = 41"
+        " WHERE name = ?",
+        CHECKS[1]["name"],
+    )
+    before = rows(db)
+    desired = [{**CHECKS[0], "check_interval": 600}, {**CHECKS[1], "url": "https://new.example.invalid/"}]
+    with sqlite3.connect(db) as conn:
+        check_id = conn.execute("SELECT id FROM health_check WHERE name = ?", (CHECKS[1]["name"],)).fetchone()[0]
+
+    for mode in ("check", "apply"):
+        result = script(db, mode, desired)
+        assert result.returncode != 0
+        assert result.stderr.strip() == f"check {check_id} is being processed by an agent; nothing written, run again"
+        assert rows(db) == before
+
+    sql(db, "UPDATE health_check SET status = 'idle', processing_started_at = 0 WHERE id = ?", check_id)
+    assert answer(db, "check", desired) == "changed=true"
+    assert answer(db, "apply", desired) == "changed=true"
+    stored = rows(db)
+    assert stored[0][3] == 600
+    assert stored[1][2:8] == (desired[1]["url"], 300, "idle", 0, 0, 0)
+    assert stored[2:] == before[2:]
+    assert answer(db, "apply", desired) == "changed=false"
 
 
 def test_a_disabled_check_is_re_enabled(db: Path) -> None:

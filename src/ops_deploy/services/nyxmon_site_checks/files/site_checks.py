@@ -9,7 +9,8 @@
 # site-check provisioning playbooks do: a missing service or check is
 # inserted (status 'idle', next_check_time, processing_started_at and
 # disabled all 0); an existing check whose type, url, interval, data (as
-# sorted JSON) or disabled flag differs is updated, re-enabled and reset to
+# sorted JSON) or disabled flag differs defers the whole batch if its status
+# is 'processing'. Otherwise it is updated, re-enabled and reset to
 # 'idle' with next_check_time and processing_started_at 0. Rows of checks
 # that are neither listed nor named in "remove" are left alone. A missing
 # service row is only inserted when there are checks to write.
@@ -140,11 +141,10 @@ for check in checks:
     desired_data_json = json.dumps(check["data"], sort_keys=True)
 
     existing = None
-    lease_columns = ", status, processing_started_at" if managed_safety else ""
     if service_id is not None:
         cur.execute(
-            f"""
-            SELECT id, check_type, url, check_interval, data, disabled{lease_columns}
+            """
+            SELECT id, check_type, url, check_interval, data, disabled, status
             FROM health_check
             WHERE service_id = ? AND name = ?
             """,
@@ -170,8 +170,7 @@ for check in checks:
             )
         continue
 
-    check_id, current_type, current_url, current_interval, current_data, current_disabled = existing[:6]
-    status = existing[6] if managed_safety else None
+    check_id, current_type, current_url, current_interval, current_data, current_disabled, status = existing
     try:
         current_data_json = json.dumps(json.loads(current_data or "{}"), sort_keys=True)
     except json.JSONDecodeError:
@@ -183,8 +182,8 @@ for check in checks:
         or current_data_json != desired_data_json
         or int(current_disabled) != 0
     ):
-        if managed_safety and status == "processing":
-            sys.exit("Nyxmon check is currently processing; retry after its lease completes")
+        if status == "processing":
+            sys.exit(f"check {check_id} is being processed by an agent; nothing written, run again")
         changed = True
         if apply:
             cur.execute(
@@ -198,13 +197,13 @@ for check in checks:
                     status = 'idle',
                     next_check_time = 0,
                     processing_started_at = 0
-                WHERE id = ?
-                """ + (" AND status != 'processing'" if managed_safety else ""),
+                WHERE id = ? AND status != 'processing'
+                """,
                 (check_type, check_url, check_interval, desired_data_json, check_id),
             )
 
-            if managed_safety and cur.rowcount != 1:
-                sys.exit("Nyxmon check lease changed during reconciliation")
+            if cur.rowcount != 1:
+                sys.exit(f"check {check_id} could not be updated; nothing written, run again")
 
 if apply:
     conn.commit()
