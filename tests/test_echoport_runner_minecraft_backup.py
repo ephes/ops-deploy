@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from tests.test_echoport_runner_fresh_install import load_runner
+from tests.test_minecraft_java_lifecycle import host
 
 Backup = tuple[Any, list[str], dict[str, str | int]]
 
@@ -19,6 +20,7 @@ def backup(tmp_path: Path) -> Backup:
     (tmp_path / "world").mkdir()
     props = tmp_path / "server.properties"
     props.write_text("enable-rcon=true\nlevel-name=world\n")
+    runner.BACKUP_LOCK_DIR = str(tmp_path)
     runner.SERVER_DIR = str(tmp_path)
     runner.SERVER_PROPERTIES = str(props)
     runner.ENV_FILE = str(tmp_path / "env")
@@ -64,6 +66,15 @@ def backup(tmp_path: Path) -> Backup:
     runner.emit_result = lambda success, **kwargs: events.append(f"result {success}")
     runner.finish_stdout = lambda status, message: events.append(f"finish {status}")
     return runner, events, replies
+
+
+def test_echoport_and_manual_backups_share_the_server_lock(backup: Backup, tmp_path: Path) -> None:
+    runner, events, _ = backup
+    manual = host(tmp_path)
+    with runner.backup_lock(), pytest.raises(manual.Failure, match="Another Minecraft backup"):
+        manual.backup({"server_dir": str(tmp_path)})
+    assert events == []
+    assert runner.backup_flow({}) == 0
 
 
 @pytest.mark.parametrize("active", [True, False])

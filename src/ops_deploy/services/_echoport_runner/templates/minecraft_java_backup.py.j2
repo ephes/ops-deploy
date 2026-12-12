@@ -45,6 +45,7 @@ WORK_OWNER_UID = 0
 WORK_OWNER_LABEL = "root"
 
 # Minecraft-specific configuration
+BACKUP_LOCK_DIR = "/run"
 SERVICE_NAME = "{{ minecraft_java_echoport_backup_service_name }}"
 SERVER_DIR = "{{ minecraft_java_echoport_backup_server_dir }}"
 SERVER_PROPERTIES = "{{ minecraft_java_echoport_backup_server_properties }}"
@@ -641,6 +642,19 @@ def restore_from_safety_snapshot(
 
 
 @contextmanager
+def backup_lock():
+    # Match the manual lifecycle helper's host-local lock for this server directory.
+    info = os.stat(SERVER_DIR)
+    path = Path(BACKUP_LOCK_DIR) / f"minecraft-backup-{info.st_dev}-{info.st_ino}.lock"
+    with path.open("ab") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError(f"Another Minecraft backup is active for {SERVER_DIR}; retry after it finishes") from None
+        yield
+
+
+@contextmanager
 def quiesce_world(service_active: bool, rcon_enabled: bool, port: int):
     if not service_active:
         emit_step("quiesce", "success", "Service not active, quiesce skipped")
@@ -712,7 +726,7 @@ def backup_flow(cenv: Dict) -> int:
         config_out.mkdir(parents=True, exist_ok=True)
         system_out.mkdir(parents=True, exist_ok=True)
 
-        with quiesce_world(service_active, rcon_enabled, rcon_port):
+        with backup_lock(), quiesce_world(service_active, rcon_enabled, rcon_port):
             emit_step("copy_data", "running", "Copying world and runtime data")
             rsync_dir(world_dir, world_out / world_name, delete=True)
             for dirname in OPTIONAL_DIRS:

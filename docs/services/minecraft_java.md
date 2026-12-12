@@ -246,8 +246,10 @@ names containing a backslash, which the restore rejects. Before the archive gets
 its final name, the restore's own check reads it back in full; auto-save stays off
 until then.
 
-Only one manual backup per server directory can run at a time. If another
-backup holds the lock, retry after it finishes.
+Manual and Echoport backups share a host-local lock under `/run` for the
+server directory. If another backup holds it, retry after it finishes.
+Update the installed Minecraft Echoport runner when adopting this helper so
+both routes honor the lock.
 
 While the unit is `active` or `reloading`, the helper requires `save-off` to
 reply “Automatic saving is now disabled” or “Saving is already turned off”.

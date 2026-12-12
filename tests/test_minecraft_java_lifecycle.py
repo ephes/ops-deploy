@@ -396,7 +396,7 @@ def calls(log: Path) -> list[str]:
     ]
 
 
-def host() -> Any:
+def host(lock_dir: Path | None = None) -> Any:
     path = lifecycle.FILES / "lifecycle_host.py"
     spec = importlib.util.spec_from_file_location("minecraft_lifecycle_host_test", path)
     assert spec is not None
@@ -406,6 +406,8 @@ def host() -> Any:
     spec.loader.exec_module(module)
     # The backup root, archives and work directory belong to the test's own account here.
     module.ROOT_UID, module.ROOT_GID = os.getuid(), os.getgid()  # type: ignore[attr-defined]
+    if lock_dir is not None:
+        module.BACKUP_LOCK_DIR = str(lock_dir)  # type: ignore[attr-defined]
     return module
 
 
@@ -527,7 +529,7 @@ def test_stopped_backup_packs_every_world_in_the_role_layout_without_rcon_or_sta
     root.chmod(0o755)
     cfg = backup_cfg(tmp_path, server_dir)
 
-    host().backup(dict(cfg))
+    host(tmp_path).backup(dict(cfg))
 
     archive = root / f"manual-{STAMP}.tar.gz"
     assert archive.stat().st_mode & 0o777 == 0o600
@@ -556,7 +558,7 @@ def test_stopped_backup_packs_every_world_in_the_role_layout_without_rcon_or_sta
 
 
 def test_backup_refuses_the_wrong_world_and_missing_inputs_before_writing(tmp_path: Path, stubs: Path) -> None:
-    module = host()
+    module = host(tmp_path)
     stale = server_tree(tmp_path / "stale", "one", level="world")
     with pytest.raises(module.Failure, match="selects level-name 'world'"):
         module.backup(backup_cfg(tmp_path / "stale", stale))
@@ -635,7 +637,7 @@ def test_backup_refuses_an_inactive_unit_while_a_server_answers(tmp_path: Path, 
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", cfg["rcon_port"]))
         listener.listen()
-        module = host()
+        module = host(tmp_path)
         with pytest.raises(module.Failure, match="something answers"):
             module.backup(cfg)
 
@@ -643,7 +645,7 @@ def test_backup_refuses_an_inactive_unit_while_a_server_answers(tmp_path: Path, 
 @pytest.mark.parametrize("state", ["activating", "deactivating"])
 def test_backup_refuses_a_unit_between_states(tmp_path: Path, stubs: Path, state: str) -> None:
     unit(tmp_path, state)
-    module = host()
+    module = host(tmp_path)
     with pytest.raises(module.Failure, match=state):
         module.backup(backup_cfg(tmp_path, server_tree(tmp_path, "one")))
 
@@ -655,7 +657,7 @@ def test_running_backup_brackets_the_archive_with_save_off_flush_and_save_on(
     server_dir = server_tree(tmp_path, "one")
     cfg = backup_cfg(tmp_path, server_dir, rcon_port=rcon.port)
 
-    host().backup(cfg)
+    host(tmp_path).backup(cfg)
 
     assert rcon.commands == ["save-off", "save-all flush", "save-on"]
     assert rcon.logins == [PASSWORD] * 3
@@ -680,7 +682,7 @@ def test_unconfirmed_save_all_fails_without_an_archive_and_still_saves_on(
     rcon = FakeRcon(answers={"save-all flush": answer})
     try:
         cfg = backup_cfg(tmp_path, server_tree(tmp_path, "one"), rcon_port=rcon.port)
-        module = host()
+        module = host(tmp_path)
         with pytest.raises(module.Failure, match="did not confirm"):
             module.backup(cfg)
     finally:
@@ -703,7 +705,7 @@ def test_running_backup_accepts_confirmed_save_states(
     rcon.answers.update({"save-off": off, "save-on": on})
     cfg = backup_cfg(tmp_path, server_tree(tmp_path, "one"), rcon_port=rcon.port)
 
-    host().backup(cfg)
+    host(tmp_path).backup(cfg)
 
     assert rcon.commands == ["save-off", "save-all flush", "save-on"]
     assert f"{WORLD}/level.dat" in members(Path(cfg["archive"]))
@@ -716,7 +718,7 @@ def test_unconfirmed_save_off_only_attempts_recovery(
     unit(tmp_path, "active")
     rcon.answers["save-off"] = answer
     cfg = backup_cfg(tmp_path, server_tree(tmp_path, "one"), rcon_port=rcon.port)
-    module = host()
+    module = host(tmp_path)
 
     with pytest.raises(module.Failure, match="save-off did not confirm" if answer else "connection closed"):
         module.backup(cfg)
@@ -731,7 +733,7 @@ def test_save_off_timeout_with_late_confirmation_during_recovery(
 ) -> None:
     unit(tmp_path, "active")
     cfg = backup_cfg(tmp_path, server_tree(tmp_path, "one"))
-    module = host()
+    module = host(tmp_path)
     commands = []
 
     def delayed_reply(cfg: dict[str, Any], password: str, command: str, timeout: int) -> str:
@@ -756,11 +758,11 @@ def test_overlapping_manual_backup_cannot_resume_saving_during_archive(
     cfg = backup_cfg(tmp_path, server_tree(tmp_path, "one"), rcon_port=rcon.port)
     other_archive = Path(cfg["root"]) / "second.tar.gz"
     second = {**cfg, "archive": str(other_archive)}
-    module = host()
+    module = host(tmp_path)
     write_archive = module.write_archive
 
     def overlap(cfg: dict[str, Any], worlds: list[str], optional: list[str]) -> None:
-        with pytest.raises(module.Failure, match="Another manual backup"):
+        with pytest.raises(module.Failure, match="Another Minecraft backup"):
             module.backup(dict(second))
         assert not other_archive.exists()
         assert rcon.commands == ["save-off", "save-all flush"]
@@ -779,7 +781,7 @@ def test_failed_archive_still_saves_on(tmp_path: Path, stubs: Path, rcon: FakeRc
     unit(tmp_path, "active")
     cfg = backup_cfg(tmp_path, server_tree(tmp_path, "one"), rcon_port=rcon.port)
     existing = write(Path(cfg["archive"]), "older run", 0o600)
-    module = host()
+    module = host(tmp_path)
 
     with pytest.raises(module.Failure, match="already exists"):
         module.backup(cfg)
@@ -796,7 +798,7 @@ def test_failed_save_on_fails_the_run_after_the_archive(
     unit(tmp_path, "active")
     rcon.answers["save-on"] = answer
     cfg = backup_cfg(tmp_path, server_tree(tmp_path, "one"), rcon_port=rcon.port)
-    module = host()
+    module = host(tmp_path)
 
     with pytest.raises(module.Failure, match="run save-on over RCON or restart minecraft-java now"):
         module.backup(cfg)
@@ -813,7 +815,7 @@ def test_a_wrong_password_never_archives_and_tries_save_on(tmp_path: Path, stubs
     rcon = FakeRcon(password="another-password")  # pragma: allowlist secret
     try:
         cfg = backup_cfg(tmp_path, server_tree(tmp_path, "one"), rcon_port=rcon.port)
-        module = host()
+        module = host(tmp_path)
         with pytest.raises(module.Failure, match="refused the password") as raised:
             module.backup(cfg)
     finally:
@@ -831,7 +833,7 @@ def test_host_main_reads_the_password_from_stdin_and_never_prints_it(
     cfg = backup_cfg(tmp_path, server_tree(tmp_path, "one"), rcon_port=rcon.port)
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(cfg) + "\n"))
 
-    assert host().main("backup") == 0
+    assert host(tmp_path).main("backup") == 0
 
     output = capsys.readouterr()
     assert PASSWORD not in output.out + output.err
@@ -1175,7 +1177,7 @@ def test_restore_reads_an_archive_of_the_backup(tmp_path: Path, stubs: Path) -> 
     for copy in copies:
         (source / copy).hardlink_to(source / region)
     cfg = backup_cfg(tmp_path, source)
-    host().backup(cfg)
+    host(tmp_path).backup(cfg)
     with tarfile.open(cfg["archive"]) as archive:
         assert all(archive.getmember(str(path)).isfile() for path in [region, *copies])
     target = server_tree(tmp_path / "target", "live")

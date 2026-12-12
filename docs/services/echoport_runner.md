@@ -436,6 +436,10 @@ dump from the interrupted run before starting another run.
 
 ### Minecraft Java backups
 
+The runner and the manual lifecycle helper lock the same server directory
+before copying world data. If a backup is already in progress, retry after
+it finishes. Update the installed runner alongside the manual helper.
+
 For a running server, the runner sends `save-off` and waits for
 `save-all flush` to confirm that the world reached disk. Once the world and
 runtime directories have been copied, it sends `save-on` before it packs or

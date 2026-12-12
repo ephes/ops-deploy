@@ -46,6 +46,7 @@ PLAN_MARKER = "MINECRAFT_RESTORE_PLAN "
 # The preserver's copies (``<world>.pre-restore-<utc>-<random>``): never archived or restored as worlds.
 PRE_RESTORE = ".pre-restore-"
 # The owner of the backup root, the archives and the work directory (tests substitute their own account).
+BACKUP_LOCK_DIR = "/run"
 ROOT_UID = 0
 ROOT_GID = 0
 
@@ -347,15 +348,15 @@ def write_archive(cfg, worlds, optional):
 def backup(cfg):
     server_dir = cfg["server_dir"]
     real_dir(server_dir, "Server directory")
-    directory = os.open(server_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
+    # Shared with the same-host Echoport Minecraft runner, including through bind mounts.
+    info = os.stat(server_dir)
+    lock_path = os.path.join(BACKUP_LOCK_DIR, f"minecraft-backup-{info.st_dev}-{info.st_ino}.lock")
+    with open(lock_path, "ab") as lock:
         try:
-            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise Failure(f"Another manual backup is active for {server_dir}; retry after it finishes") from None
+            raise Failure(f"Another Minecraft backup is active for {server_dir}; retry after it finishes") from None
         backup_locked(cfg)
-    finally:
-        os.close(directory)
 
 
 def backup_locked(cfg):
