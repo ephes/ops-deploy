@@ -513,17 +513,20 @@ def _launchd_locked(
 
 
 def _stored_loop(loop: Any, now: float) -> dict[str, Any] | None:
-    """A stored loop still within its hold, without damaged fields, which would fail ``obs_status.py``'s checks."""
+    """A stored loop still within its hold, without damaged fields, which would fail ``obs_status.py``'s checks.
+
+    Texts stay as short as in a report, so one entry never crowds the others out of the size limit.
+    """
 
     if not isinstance(loop, dict) or not isinstance(loop.get("label"), str) or not loop["label"]:
         return None
     seen = loop.get("last_seen")
-    if type(seen) is not int or not now - LOOP_HOLD < seen <= now + CLOCK_SKEW_SECONDS:
+    if type(seen) not in (int, float) or not now - LOOP_HOLD < seen <= now + CLOCK_SKEW_SECONDS:
         return None
-    kept = {"label": loop["label"], "last_seen": seen}
+    kept = {"label": loop["label"][:200], "last_seen": int(seen)}
     if type(loop.get("runs")) is int and 0 <= loop["runs"] < 10**9:
         kept["runs"] = loop["runs"]
-    kept.update({key: loop[key] for key in ("last_exit", "state") if isinstance(loop.get(key), str)})
+    kept.update({key: loop[key][:40] for key in ("last_exit", "state") if isinstance(loop.get(key), str)})
     return kept
 
 

@@ -1421,6 +1421,17 @@ def test_new_launchd_report_keeps_a_damaged_loop_by_its_valid_fields(tmp_path: P
     assert section["loops"] == [{"label": "job", "last_seen": seen, "state": "waiting"}]
 
 
+def test_an_oversized_stored_loop_does_not_hide_a_new_one(tmp_path: Path) -> None:
+    config = json.loads(ctl_config(tmp_path).read_text())
+    huge = {"label": "old", "last_seen": NOW + 30.0, "state": "x" * (ctl.MAX_STATE // 2)}
+    (tmp_path / "launchd.json").write_text(json.dumps({"loops": [huge]}))
+    report = {"host": "studio", "checked": 2, "loops": [{"label": "new", "runs_since_last_sample": 9}]}
+    assert ctl.launchd_report(config, json.dumps(report), NOW) == 0
+    section = status_mod.Status(status_config(tmp_path)).document(NOW)["launchd"]
+    assert section["age_seconds"] == 0
+    assert [loop["label"] for loop in section["loops"]] == ["new", "old"]
+
+
 def test_a_stored_future_triage_time_does_not_outlast_the_next_result() -> None:
     now = int(NOW)
     result = {"status": "ok", "ran_at": now - 10}
