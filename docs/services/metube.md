@@ -25,10 +25,12 @@ cannot incorrectly skip the restart. The marker is removed after HTTP health
 passes. The route reuses a matching bcrypt hash and Traefik's watched provider.
 
 The current supported runtime selection uses checksum-pinned uv 0.13.10. Python
-is selected explicitly (default 3.15.3). A release pin that uv 0.13.10 cannot
-download itself is installed for the service user from the pinned uv catalog
-(`ensure_python`) before staging; the stage and live syncs then use it, and a
-live venv on another Python is replaced by the live sync. Existing Node.js 24 releases meeting
+is selected explicitly (default 3.15.3) without leading zeros. A release pin
+missing from the `metube` user's uv store is installed from the pinned uv
+catalog (`ensure_python`) before staging, also an older release that uv
+0.13.10 could download itself (a fresh install or a rollback fetches that
+catalog from GitHub). The stage and live syncs then use it, and a live venv on
+another Python is replaced by the live sync. Existing Node.js 24 releases meeting
 24.15.0 are retained; missing/wrong-major/older Node installs use the role's
 MeTube NodeSource key and repository paths. Changing a uv version requires
 reviewed matching checksums. No deployment-time lock overlay disables a stale
