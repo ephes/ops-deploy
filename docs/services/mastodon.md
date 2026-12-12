@@ -282,7 +282,14 @@ the live media holds files outside the excludes, unless `empty_media_confirmed`.
    copies, then fails naming the step, both rollbacks' results and the safety
    paths, with the services left stopped.
 
-The staging directory goes in every case (`cleanup`); the safety copies are
+A dry run uses a private child of the configured `staging_dir`. The shared base
+stays root-owned (`0711`) so PostgreSQL can traverse it to read the dump.
+If an earlier check left a postgres-owned directory at the base, move that
+retained directory aside before the first check. With cleanup enabled, each
+check removes its own child on success or failure. With `cleanup=False`, the
+report prints the retained path.
+
+A live restore removes its staging directory with `cleanup`; the safety copies are
 never pruned. The config refuses a staging directory that holds or lies inside
 the archives, a live path or a safety root, one that is `/tmp`, `/var/tmp` or a
 top-level directory, and archives or safety copies inside the media directory

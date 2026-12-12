@@ -34,6 +34,9 @@
 - Thermal monitoring now publishes fresh neighbouring readings when a chip
   returns malformed data or an lm-sensors or IPMI command times out.
 
+- Mastodon restore checks now unpack each archive in its own directory. Overlapping
+  checks clean up independently and report the retained path when cleanup is disabled.
+
 - Photos offload: the protected-checkout check admits a tracked sibling
   symlink (target a plain name in the same directory that is a protected
   regular file)

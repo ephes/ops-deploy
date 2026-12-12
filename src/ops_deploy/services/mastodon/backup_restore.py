@@ -13,7 +13,7 @@ restore validates the dump before it stops anything, takes the safety copies
 (``pg_dump -Fc`` of the live database, a hard-link snapshot of the media,
 copies of the env, unit, Traefik and nginx files) before the first overwrite,
 rolls back to them on any later failure (leaving the services stopped) and
-always removes the staging directory. The database password reaches the
+removes its staging directory when cleanup is enabled. The database password reaches the
 scripts on stdin and the PostgreSQL tools through a private passfile, as in
 the roles; it is never on a command line.
 
@@ -24,9 +24,9 @@ Deliberate differences from the roles:
 - ``archive`` is ``latest`` or a ``.tar.gz`` name directly below the restore
   root, never an absolute path (ops-control's restore prelude uploads
   archives there). A symlinked archive is refused.
-- ``dry_run`` (not in the role) unpacks the archive into the staging
+- ``dry_run`` (not in the role) unpacks the archive into a private child of the staging
   directory, validates the dump, prints what the archive holds, removes the
-  staging directory (with ``cleanup``) and stops: nothing is stopped or changed.
+  child (with ``cleanup``) and stops: nothing is stopped or changed.
 - A dry run also reports an archive whose ``media/`` holds no files outside
   the media excludes (``media=EMPTY``) and whether the restore (like the
   role, see ``empty_media_confirmed``) refuses it.
@@ -40,7 +40,7 @@ Deliberate differences from the roles:
   :class:`MastodonBackupConfig` allows only printable ASCII without them, so
   its manifests hold no escapes) and stops on anything else, such as a
   role-written manifest whose patterns ``to_json`` escaped.
-- ``staging_dir``, removed at the start and the end, must be a directory of
+- ``staging_dir``, reset by a live restore, must be a directory of
   its own: not ``/tmp``, ``/var/tmp`` or a top-level directory.
 - A Traefik route that differs from the live one is written only while no
   Traefik transaction holds its lock, like every route writer on the host. A

@@ -16,7 +16,7 @@
 # - the dump is restored with `--single-transaction`;
 # - any failure while restoring puts the safety copies back, leaves the
 #   services stopped and reports both safety paths;
-# - the staging directory (it holds the unpacked dump) always goes.
+# - the staging directory (it holds the unpacked dump) is removed when cleanup is enabled.
 # The role's block/rescue/always structure is the EXIT trap below, driven by
 # `phase` (prepare, safety, restore, done) and `step` (the task that runs).
 # The caller prepends the settings (see backup_restore.py) and sends the
@@ -148,6 +148,8 @@ roll_back() {
     } >&2
 }
 
+# Only a successfully claimed child may be cleaned up by a dry run.
+check_dir=""
 on_exit() {
     local rc=$?
     set +e
@@ -163,7 +165,13 @@ on_exit() {
             restore) roll_back ;;
         esac
     fi
-    if [ "$CLEANUP" = 1 ]; then rm -rf "$STAGING"; fi
+    if [ "$DRY_RUN" = 1 ]; then
+        if [ -n "$check_dir" ]; then
+            if [ "$CLEANUP" = 1 ]; then rm -rf -- "$check_dir"; else echo "Retained restore check: $check_dir"; fi
+        fi
+    elif [ "$CLEANUP" = 1 ]; then
+        rm -rf "$STAGING"
+    fi
     exit "$rc"
 }
 trap on_exit EXIT
@@ -196,8 +204,20 @@ fi
 echo "Restore archive: $archive"
 
 step="Unpack restore archive"
-rm -rf "$STAGING"
-ensure_dir root root 0700 "$STAGING"
+if [ "$DRY_RUN" = 1 ]; then
+    mkdir -p -m 0711 -- "$STAGING"
+    if [[ -L $STAGING || ! -O $STAGING ]]; then
+        echo "Restore check base must be a root-owned directory: $STAGING" >&2
+        exit 1
+    fi
+    # postgres needs traversal to its private dump; only root may create/remove children.
+    set_mode 0711 "$STAGING"
+    check_dir=$(mktemp -d -- "$STAGING/check.XXXXXXXXXX")
+    STAGING=$check_dir
+else
+    rm -rf "$STAGING"
+    ensure_dir root root 0700 "$STAGING"
+fi
 tar -xzf "$archive" -C "$STAGING"
 base=${archive##*/}
 payload="$STAGING/${base%.tar.gz}"
