@@ -57,3 +57,84 @@ def test_shadow_rejects_extra_meta_field(endpoint: Any, monkeypatch: pytest.Monk
     monkeypatch.setattr(endpoint, "fetch", lambda *_args: next(iterator))
     with pytest.raises(SystemExit, match="does not answer"):
         endpoint.shadow("production", "shadow", "fixture:password")
+
+
+def observation() -> dict[str, Any]:
+    return {
+        "schema_version": 2,
+        "host": "fixture",
+        "summary": {"fresh": True},
+        "os": {"observed": True},
+        "postgresql": {"observed": True},
+    }
+
+
+def test_verify_accepts_observed_host(endpoint: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    replies = iter([(401, {}, None), (200, {}, observation())])
+    monkeypatch.setattr(endpoint, "fetch", lambda *_args: next(replies))
+    endpoint.verify("production", "fixture", "fixture:password")
+
+
+@pytest.mark.parametrize(
+    ("key", "invalid"),
+    [
+        ("schema_version", 2.0),
+        ("schema_version", "2"),
+        ("host", "other"),
+        ("host", ["fixture"]),
+        ("summary", {"fresh": "false"}),
+        ("os", {"observed": "false"}),
+        ("postgresql", {"observed": "false"}),
+        ("summary", {"fresh": 1}),
+        ("os", {"observed": False}),
+        ("postgresql", {}),
+        ("summary", "fresh"),
+        ("os", ["observed"]),
+        ("postgresql", True),
+    ],
+)
+def test_verify_rejects_invalid_evidence(
+    endpoint: Any, monkeypatch: pytest.MonkeyPatch, key: str, invalid: object
+) -> None:
+    replies = iter([(401, {}, None), (200, {}, {**observation(), key: invalid})])
+    monkeypatch.setattr(endpoint, "fetch", lambda *_args: next(replies))
+    with pytest.raises(SystemExit, match=key):
+        endpoint.verify("production", "fixture", "fixture:password")
+
+
+@pytest.mark.parametrize("index", [1, 2, 3], ids=["before", "shadow", "after"])
+@pytest.mark.parametrize(
+    "meta",
+    [
+        None,
+        [],
+        {"max_age_seconds": 1800},
+        {"age_seconds": 1},
+        {"age_seconds": "4", "max_age_seconds": 1800},
+        {"age_seconds": False, "max_age_seconds": 1800},
+        {"age_seconds": float("inf"), "max_age_seconds": 1800},
+        {"age_seconds": 4, "max_age_seconds": 1800.0},
+        {"age_seconds": 4, "max_age_seconds": True},
+        {"age_seconds": 4, "max_age_seconds": 0},
+    ],
+)
+def test_shadow_requires_valid_meta_in_each_response(
+    endpoint: Any, monkeypatch: pytest.MonkeyPatch, index: int, meta: object
+) -> None:
+    values = responses()
+    values[index][2]["meta"] = meta
+    iterator = iter(values)
+    monkeypatch.setattr(endpoint, "fetch", lambda *_args: next(iterator))
+    with pytest.raises(SystemExit, match="does not answer"):
+        endpoint.shadow("production", "shadow", "fixture:password")
+
+
+def test_shadow_accepts_observation_collected_between_requests(endpoint: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    values = responses()
+    for entry, generated_at in zip(values[1:], (1000, 1100, 1100), strict=True):
+        entry[2]["host"] = "fixture"
+        entry[2]["generated_at_epoch"] = generated_at
+    values[2][2]["meta"]["age_seconds"] = 0.125
+    iterator = iter(values)
+    monkeypatch.setattr(endpoint, "fetch", lambda *_args: next(iterator))
+    endpoint.shadow("production", "shadow", "fixture:password")

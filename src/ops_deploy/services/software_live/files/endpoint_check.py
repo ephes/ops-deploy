@@ -13,8 +13,8 @@ stdin: the user name, then the password (one line each). No proxy is used.
 """
 
 import base64
-import copy
 import json
+import math
 import sys
 import urllib.error
 import urllib.request
@@ -47,18 +47,19 @@ def verify(url, host, auth):
     status, _, data = fetch(url, auth)
     if status != 200 or not isinstance(data, dict):
         sys.exit(f"{url} answered the authenticated request with {status}, expected 200 and JSON")
-    summary = data.get("summary") or {}
+    schema = data.get("schema_version")
     problems = [
         what
         for what, ok in (
-            ("schema_version == 2", data.get("schema_version") == 2),
+            ("schema_version == 2", type(schema) is int and schema == 2),
             (f"host == {host}", data.get("host") == host),
-            ("summary.fresh", bool(summary.get("fresh"))),
-            ("os.observed", bool((data.get("os") or {}).get("observed"))),
-            ("postgresql.observed", bool((data.get("postgresql") or {}).get("observed"))),
         )
         if not ok
     ]
+    for section, field in (("summary", "fresh"), ("os", "observed"), ("postgresql", "observed")):
+        part = data.get(section)
+        if not isinstance(part, dict) or part.get(field) is not True:
+            problems.append(f"{section}.{field}")
     if problems:
         sys.exit(f"{url} does not report a fresh observation from {host}: {', '.join(problems)} failed")
 
@@ -66,34 +67,36 @@ def verify(url, host, auth):
 def comparable(body):
     if not isinstance(body, dict):
         return None
-    body = copy.deepcopy(body)
-    if isinstance(body.get("meta"), dict):
-        body["meta"]["age_seconds"] = None
-    return body
+    meta = body.get("meta")
+    if not isinstance(meta, dict) or meta.keys() != {"age_seconds", "max_age_seconds"}:
+        return None
+    age = meta["age_seconds"]
+    if type(age) is not int and not (type(age) is float and math.isfinite(age)):
+        return None
+    limit = meta["max_age_seconds"]
+    if type(limit) is not int or limit <= 0:
+        return None
+    return {**body, "meta": {"max_age_seconds": limit}}
 
 
 def shadow(production, shadow_url, auth):
     status, headers, data = fetch(shadow_url)
     authenticated = [fetch(url, auth) for url in (production, shadow_url, production)]
-    bodies = [response[2] for response in authenticated]
-    meta = bodies[1].get("meta") if isinstance(bodies[1], dict) else None
+    before, candidate, after = [comparable(response[2]) for response in authenticated]
     ok = (
         status == 401
         and (headers.get("WWW-Authenticate") or "") == 'Basic realm="software-live"'
         and data == {"error": "unauthorized"}
         and all(response[0] == 200 for response in authenticated)
-        and None not in bodies
-        and isinstance(meta, dict)
-        and "age_seconds" in meta
-        and "max_age_seconds" in meta
-        and len(meta) == 2
-        and comparable(bodies[1]) in (comparable(bodies[0]), comparable(bodies[2]))
+        and None not in (before, candidate, after)
+        and candidate in (before, after)
     )
     if not ok:
         sys.exit(
             f"The shadow endpoint {shadow_url} does not answer as the production endpoint: anonymous requests "
             'must get 401 {"error": "unauthorized"} with realm "software-live", and the authenticated body must '
-            "equal the production body before or after it, except meta.age_seconds."
+            "have valid age metadata in all three observations and equal the production body before or after it, "
+            "except meta.age_seconds."
         )
 
 

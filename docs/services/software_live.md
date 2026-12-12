@@ -51,6 +51,9 @@ anonymous/authenticated HTTP checks without requesting another collection. When 
 is needed, it waits for an existing collector to finish, starts the real collector and
 requires the state mtime to advance. A failed inspection does not guess that state is missing.
 
+For production verification, the authenticated response must report integer schema version 2,
+the configured host and JSON true for `summary.fresh`, `os.observed` and `postgresql.observed`.
+
 The former Ansible role requested a collection on every invocation and reported it
 as unchanged even when it rewrote observation state.
 The existing timers retain their original schedules. Timer activity can naturally update
@@ -89,6 +92,11 @@ on port 9119 (`*:7/15`). The shadow endpoint serves production state; shadow col
 writes its own state. `compare_software_live_shadow` is a separate final stage so an
 optional comparison failure cannot hold back verified production checks. Turning shadow
 off removes only its units, configuration and shadow state before unpinning it.
+
+The comparison reads production immediately before and after the shadow request. All three
+responses must carry exactly two metadata fields: a finite numeric `age_seconds` and a
+positive integer `max_age_seconds`. Only the measured age may differ between the shadow
+and the matching production observation.
 
 ## Check registration and removal
 
