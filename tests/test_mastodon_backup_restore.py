@@ -340,8 +340,9 @@ systemctl() {
     local unit=${!#} state="$LOG.${!#}"
     case $1 in
         show)
-            [ "$2" = "--property=ActiveState" ] && [ "$3" = "--value" ] || return 1
-            if [ -f "$state" ]; then cat "$state"; else echo inactive; fi ;;
+            [ "$2" = "--property=ActiveState,Job" ] || return 1
+            if [ -f "$state" ]; then echo "ActiveState=$(cat "$state")"; else echo ActiveState=inactive; fi
+            if [ "$unit" = "${JOB_PENDING:-}" ]; then echo Job=663; else echo Job=; fi ;;
         stop)
             [ "$unit" != "${STOP_FAILS:-}" ] || return 1
             [ "$unit" = "${STAYS_ACTIVE:-}" ] || echo inactive >"$state" ;;
@@ -497,7 +498,7 @@ def test_backup_script_writes_the_role_layout(tmp_path: Path) -> None:
     log = events(tmp_path)
     stops = [f"systemctl stop {s}" for s in SERVICES]
     starts = [f"systemctl start {s}" for s in SERVICES]
-    shows = [f"systemctl show --property=ActiveState --value {s}" for s in SERVICES]
+    shows = [f"systemctl show --property=ActiveState,Job {s}" for s in SERVICES]
     assert log[:12] == [*shows, *stops, *shows]
     assert log[12].startswith("pg_dump --host=localhost --port=5432 --username=mastodon --format=custom --compress=9")
     assert log[13].startswith("rsync ")
@@ -540,7 +541,9 @@ def test_backup_script_starts_the_services_again_after_a_failure(tmp_path: Path,
 
 
 @needs_tools
-@pytest.mark.parametrize("failure", ["none", "partial-stop", "still-active", "initial-unknown", "dump", "restart"])
+@pytest.mark.parametrize(
+    "failure", ["none", "partial-stop", "still-active", "initial-unknown", "queued-start", "dump", "restart"]
+)
 def test_backup_preserves_mixed_service_states(tmp_path: Path, failure: str) -> None:
     p = tree(tmp_path)
     web, worker, streaming, nginx = SERVICES
@@ -553,6 +556,9 @@ def test_backup_preserves_mixed_service_states(tmp_path: Path, failure: str) -> 
         extra["STAYS_ACTIVE"] = worker
     elif failure == "initial-unknown":
         (tmp_path / f"calls.log.{worker}").write_text("activating")
+    elif failure == "queued-start":
+        (tmp_path / f"calls.log.{worker}").write_text("inactive")
+        extra["JOB_PENDING"] = worker
     elif failure == "dump":
         extra["PG_DUMP_FAILS"] = "1"
     elif failure == "restart":
@@ -566,10 +572,10 @@ def test_backup_preserves_mixed_service_states(tmp_path: Path, failure: str) -> 
     log = events(tmp_path)
     assert (done.returncode == 0) == (failure == "none")
     assert (p["backups"] / f"manual-{STAMP}.tar.gz").exists() == (failure == "none")
-    if failure in ("partial-stop", "still-active", "initial-unknown"):
+    if failure in ("partial-stop", "still-active", "initial-unknown", "queued-start"):
         assert not any(line.startswith(("pg_dump ", "rsync ")) for line in log)
         assert worker in done.stderr
-    if failure == "initial-unknown":
+    if failure in ("initial-unknown", "queued-start"):
         assert not any(line.startswith(("systemctl stop ", "systemctl start ")) for line in log)
     else:
         assert [line for line in log if line.startswith("systemctl start ")] == [

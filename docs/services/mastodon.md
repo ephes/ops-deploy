@@ -186,7 +186,8 @@ The fields are the roles' variables without `mastodon_`, `mastodon_backup_` or
 older archives in the root to `0600`. With `stop_services` it records the state of each configured unit before
 stopping the active ones. Dump and media copy require every unit to report
 `inactive` or `failed` (an absent optional unit reports `inactive`). A failed stop,
-unreadable state or transition aborts the backup. With `stop_services=False`
+unreadable state, transition or pending systemd job (a queued start still reports
+`inactive`) aborts the backup. With `stop_services=False`
 it skips systemd entirely. The script dumps the database (`pg_dump --format=custom --compress=9` as
 `backup_owner`, connecting as `mastodon` on `localhost:5432`), copies the
 local media with `rsync -a --delete --exclude=/cache/***`, the env file (a

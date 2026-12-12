@@ -7,8 +7,12 @@
 
 active_services=()
 resume_needed=0
+# A queued start keeps ActiveState at inactive, so a pending job is its own state.
 active_state() {
-    systemctl show --property=ActiveState --value "$1"
+    local props
+    props=$(systemctl show --property=ActiveState,Job "$1") || return 1
+    if grep -q '^Job=[1-9]' <<<"$props"; then echo "job pending"; return 0; fi
+    sed -n 's/^ActiveState=//p' <<<"$props"
 }
 resume_services() {
     local service state rc=0
