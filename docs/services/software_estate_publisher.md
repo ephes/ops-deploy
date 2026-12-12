@@ -45,7 +45,9 @@ and removing the temporary name, the next capacity check or send recovers the
 pair under the spool lock. It removes the temporary name only when both names
 identify the same private, publisher-owned regular file with exactly two
 links, within the report size limit. Delivery uses the original bytes and the
-usual snapshot ID and acknowledgement checks.
+usual snapshot ID and acknowledgement checks. If the temporary name cannot be
+removed, both names stay on disk and are reported as blocked, and the other
+reports are still sent.
 
 A lone `.pending-*` may contain a partial write. It and unrecognised entries
 remain on disk, count towards the 32-entry capacity and are reported as
