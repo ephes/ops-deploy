@@ -595,11 +595,12 @@ def test_only_uv_commands_carry_the_pinned_catalog(monkeypatch: pytest.MonkeyPat
     probes = MODULE["SourceProbes"](data)
     seen: list[tuple[list[str], dict[str, str]]] = []
     monkeypatch.setenv("UV_PYTHON_DOWNLOADS_JSON_URL", "https://inherited.example/other.json")
-    monkeypatch.setattr(
-        MODULE["subprocess"],
-        "run",
-        lambda argv, **kwargs: seen.append((argv, kwargs["env"])) or subprocess.CompletedProcess(argv, 0, b"", b""),
-    )
+
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        seen.append((argv, kwargs["env"]))
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(MODULE["subprocess"], "run", run)
     probes.managed(["/owned/uv", "sync", "--frozen"])
     probes.managed(["/usr/bin/git", "status"])
     catalog = "https://owned.example/uv/download-metadata.json"
