@@ -642,7 +642,7 @@ def parse_timemachine(raw: str) -> dict[str, Any]:
 def _write_newer_timemachine(path: str, report: dict[str, Any]) -> None:
     try:
         previous = _read_regular(path)
-    except (Unreadable, RecursionError):
+    except (Unreadable, OSError, RecursionError):
         # No usable measurement to order against. Atomic replacement also repairs a bad file.
         previous = {}
     received = previous.get("epoch")

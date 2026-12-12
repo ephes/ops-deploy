@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import importlib.util
 import io
 import json
@@ -2659,6 +2660,20 @@ def test_valid_timemachine_report_replaces_unusable_file(tmp_path: Path, old: st
         path.write_text(old)
     assert ctl.timemachine_report(config, json.dumps(tm_report()), NOW) == 0
     assert not path.is_symlink()
+    assert json.loads(path.read_text()) == {**tm_report(), "epoch": int(NOW)}
+
+
+def test_valid_timemachine_report_replaces_a_file_that_fails_to_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing(path: str) -> dict[str, Any]:
+        raise OSError(errno.EIO, "Input/output error")
+
+    config = json.loads(ctl_config(tmp_path).read_text())
+    path = tmp_path / "timemachine.json"
+    path.write_text(json.dumps({**tm_report(probe_epoch=int(NOW) - 900), "epoch": int(NOW) - 900}))
+    monkeypatch.setattr(ctl, "_read_regular", failing)
+    assert ctl.timemachine_report(config, json.dumps(tm_report()), NOW) == 0
     assert json.loads(path.read_text()) == {**tm_report(), "epoch": int(NOW)}
 
 
