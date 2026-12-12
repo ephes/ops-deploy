@@ -4,7 +4,9 @@
 
 - Mastodon backups reserve their generation before stopping services. A name
   collision preserves the existing backup, and an interrupted tar write stays
-  out of restore selection, fetch and retention.
+  out of restore selection, fetch and retention. The complete archive is
+  published before its payload directory; if that directory cannot follow, the
+  backup fails and the archive stays.
 
 - Mastodon backups verify all configured writers are stopped before copying data,
   restore only previously active units and report a failed start or a unit that is not active immediately afterwards.
