@@ -78,8 +78,8 @@ def site_mode(cfg: OperationsApiConfig) -> str:
     return "0700" if cfg.deploy_method == "rsync" else "0750"
 
 
-def source_ownership_command(cfg: OperationsApiConfig, *, check: bool) -> str:
-    path = shlex.quote(str(cfg.site_path))
+def source_ownership_command(cfg: OperationsApiConfig, *, check: bool, root: PurePosixPath | None = None) -> str:
+    path = shlex.quote(str(root or cfg.site_path))
     owner = shlex.quote(cfg.user)
     selected = f"find -P {path} \\( ! -user {owner} -o ! -group {owner} \\)"
     if check:
@@ -89,7 +89,7 @@ def source_ownership_command(cfg: OperationsApiConfig, *, check: bool) -> str:
             f"out=$({selected} -print -quit) || exit 1; "
             'if test -z "$out"; then echo current; else echo pending; fi; fi'
         )
-    return selected + " -exec chown -h " + shlex.quote(cfg.user + ":" + cfg.user) + " -- {} +"
+    return f"test ! -d {path} || " + selected + " -exec chown -h " + shlex.quote(cfg.user + ":" + cfg.user) + " -- {} +"
 
 
 def management_command() -> str:
@@ -201,6 +201,16 @@ def deploy_daybook_operations_api(
         name="Set original source ownership",
         commands=[source_ownership_command(cfg, check=False)],
         _if=lambda: ownership == "pending",
+    )
+    # Bytecode that root wrote into the venv keeps the service user's sync from
+    # replacing it: the sync then stops with the old venv half removed.
+    venv_ownership = host.get_fact(Command, command=source_ownership_command(cfg, check=True, root=cfg.venv_path))
+    if venv_ownership not in {"current", "pending"}:
+        raise DeployError("Operations API environment ownership inspection failed")
+    server.shell(
+        name="Set environment ownership",
+        commands=[source_ownership_command(cfg, check=False, root=cfg.venv_path)],
+        _if=lambda: venv_ownership == "pending",
     )
     # uv 0.13.x's built-in catalog lacks 3.15.3, so the sync could not download
     # it. A failed install leaves the running venv alone; afterwards the

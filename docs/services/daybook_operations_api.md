@@ -89,7 +89,9 @@ Daybook modules even when the direct API files are unchanged.
 Default `python_version`: `3.15.3` (the series 3.14 until 2026-12-12). A missing
 release is installed into the service user's managed uv store from the pinned uv
 download catalog before the sync; a venv on another Python counts as dependency
-drift and is replaced. Daybook's lock must have cp315 wheels for the
+drift and is replaced. Entries of the venv that another user owns (bytecode root
+wrote into it) are handed to the service user first; otherwise the replacement
+stops half way. Daybook's lock must have cp315 wheels for the
 `operations-api` group (psycopg 3.3.10 and greenlet 3.5.6, Daybook `4f02833` or
 later).
 

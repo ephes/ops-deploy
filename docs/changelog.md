@@ -6,6 +6,8 @@
   fixed `--python 3.14` that the daybook services' move had missed). The new
   `python_version` is installed for the service user from the pinned uv catalog
   before the frozen sync, which then replaces the venv and restarts both units.
+  Root-owned bytecode in the venv is handed to the service user first: it
+  stopped the replacement half way.
   Needs a Daybook revision whose lock has cp315 wheels for psycopg and greenlet
   (`4f02833` or later).
 
