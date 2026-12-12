@@ -514,6 +514,10 @@ systemctl() {
             touch "$LOG.$2"
             [ "$2" != "${STOP_FAIL:-}" ] ;;
         start)
+            if [ "$2" = "${INTERRUPT_START:-}" ]; then
+                unset INTERRUPT_START
+                exit 23
+            fi
             [ "$2" != "${START_FAIL:-}" ] || return 1
             rm -f "$LOG.$2" ;;
     esac
@@ -555,6 +559,13 @@ def test_backup_reports_start_failure_and_still_starts_nginx(tmp_path: Path, tar
     names = sorted(path.name for path in tmp_path.rglob("manual-*"))
     assert names == ([] if tar_fail else [f"manual-{STAMP}.tar.gz", f"manual-{STAMP}.tar.gz.yml"])
     assert calls(tmp_path)[-3:] == ["tar", "systemctl start php8.3-fpm", "systemctl start nginx"]
+
+
+def test_backup_keeps_recovery_armed_during_start(tmp_path: Path) -> None:
+    done = run_service_backup(tmp_path, INTERRUPT_START="php8.3-fpm")
+    assert done.returncode == 23
+    assert calls(tmp_path)[-2:] == ["systemctl start php8.3-fpm", "systemctl start nginx"]
+    assert not list(tmp_path.glob("calls.log.*"))
 
 
 def test_backup_by_default_leaves_services_alone(tmp_path: Path) -> None:
