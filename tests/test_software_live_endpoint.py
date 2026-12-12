@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -70,7 +71,7 @@ def observation() -> dict[str, Any]:
 
 
 def test_verify_accepts_observed_host(endpoint: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    replies = iter([(401, {}, None), (200, {}, observation())])
+    replies: Iterator[tuple[int, dict[str, str], object]] = iter([(401, {}, None), (200, {}, observation())])
     monkeypatch.setattr(endpoint, "fetch", lambda *_args: next(replies))
     endpoint.verify("production", "fixture", "fixture:password")
 
@@ -96,7 +97,9 @@ def test_verify_accepts_observed_host(endpoint: Any, monkeypatch: pytest.MonkeyP
 def test_verify_rejects_invalid_evidence(
     endpoint: Any, monkeypatch: pytest.MonkeyPatch, key: str, invalid: object
 ) -> None:
-    replies = iter([(401, {}, None), (200, {}, {**observation(), key: invalid})])
+    replies: Iterator[tuple[int, dict[str, str], object]] = iter(
+        [(401, {}, None), (200, {}, {**observation(), key: invalid})]
+    )
     monkeypatch.setattr(endpoint, "fetch", lambda *_args: next(replies))
     with pytest.raises(SystemExit, match=key):
         endpoint.verify("production", "fixture", "fixture:password")
