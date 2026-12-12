@@ -266,7 +266,9 @@ def test_backup_paths_cannot_recurse_or_traverse(dynamic: str, root: str) -> Non
 
 
 @pytest.mark.parametrize("kind", ["symlink", "hardlink", "fifo"])
-def test_unsafe_local_archive_is_refused_before_fetch(tmp_path: Path, kind: str) -> None:
+def test_unsafe_local_archive_is_refused_before_fetch(
+    tmp_path: Path, kind: str, caplog: pytest.LogCaptureFixture
+) -> None:
     local = tmp_path / "local"
     local.mkdir()
     foreign = tmp_path / "foreign"
@@ -280,7 +282,8 @@ def test_unsafe_local_archive_is_refused_before_fetch(tmp_path: Path, kind: str)
     else:
         os.mkfifo(target)
     result = backup(TraefikBackupConfig(local_dir=local))
-    assert not result.succeeded
+    assert str(result.error) == "No hosts remaining!"
+    assert "Local archive destination must be a regular, singly-linked file" in caplog.text
     assert "Traefik backup | Fetch the backup archive" not in result.changed_ops
     assert foreign.read_bytes() == b"unchanged"
     assert foreign.stat().st_mode & 0o777 == 0o644

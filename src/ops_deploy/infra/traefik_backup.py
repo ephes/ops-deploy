@@ -30,11 +30,11 @@ from pydantic import BeforeValidator, Field, field_validator, model_validator
 from pyinfra.api import DeployError, deploy
 from pyinfra.operations import files, python, server
 
-from ops_deploy.backups.download import fetch_archive
 from ops_deploy.base._common import AbsolutePath, output
 from ops_deploy.helpers.probes import probe, stdin_arguments, verify_probe
 from ops_deploy.infra._common import directory
 from ops_deploy.infra.traefik_lifecycle_state import refuse_managed
+from ops_deploy.ops.archive_download import fetch_archive
 from ops_deploy.services._lifecycle.local_backup import (
     MountGuard,
     SnapshotRetention,

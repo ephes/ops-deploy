@@ -79,6 +79,8 @@ def test_restore_sees_only_complete_downloads(tmp_path: Path, service: str, coll
     assert set(tmp_path.iterdir()) == {previous, final}
 
 
-def test_connector_success_without_payload_fails(tmp_path: Path) -> None:
-    assert not run_backup("traefik", tmp_path, lambda *_args, **_kwargs: True).succeeded
+def test_connector_success_without_payload_fails(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    run = run_backup("traefik", tmp_path, lambda *_args, **_kwargs: True)
+    assert str(run.error) == "No hosts remaining!"
+    assert "Downloaded backup archive is empty" in caplog.text
     assert list(tmp_path.iterdir()) == []

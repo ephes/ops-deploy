@@ -8,7 +8,8 @@ from collections.abc import Generator
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from pyinfra.api import DeployError, operation
+from pyinfra import logger
+from pyinfra.api import operation
 from pyinfra.api.arguments import ConnectorArguments
 from pyinfra.api.command import FileDownloadCommand, PyinfraCommand
 from pyinfra.api.host import Host
@@ -31,7 +32,8 @@ class ArchiveDownload(PyinfraCommand):
             pass
         else:
             if not stat.S_ISREG(existing.st_mode) or existing.st_nlink != 1:
-                raise DeployError("Local archive destination must be a regular, singly-linked file")
+                logger.error("Local archive destination must be a regular, singly-linked file")
+                return False
 
         with TemporaryDirectory(dir=self.dest.parent, prefix=".fetch-") as directory:
             staged = Path(directory) / "payload"
@@ -42,7 +44,8 @@ class ArchiveDownload(PyinfraCommand):
             ):
                 return False
             if staged.stat().st_size == 0:
-                raise DeployError("Downloaded backup archive is empty")
+                logger.error("Downloaded backup archive is empty")
+                return False
             staged.chmod(0o600)
             os.replace(staged, self.dest)
         return True
