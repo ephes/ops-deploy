@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The OS lifecycle collector reports APT as unknown when it cannot read an
+  installation line and preserves the age of pending security and third-party updates.
+
 - Local Syncoid replication prepares each job immediately before its transfer.
   After a failed transfer systemd runs no preparation or transfer command of the
   later jobs, and a later preparation failure keeps the transfers that already

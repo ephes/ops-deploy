@@ -548,6 +548,42 @@ def test_a_failing_section_is_null_and_named(root: Path) -> None:
     assert report["os"] is not None
 
 
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "Inst",
+        "Inst openssl [1] (2",
+        DEBIAN_APT + "Inst\tbroken",
+        "Inst vendor (2 Vendor Agent (stable):12/bookworm [amd64])",
+    ],
+    ids=["bare", "truncated", "mixed", "unknown-origin-format"],
+)
+def test_unreadable_install_preserves_update_ages(root: Path, broken: str) -> None:
+    output = DEBIAN_APT
+
+    def simulate(argv: list[str]) -> tuple[int, str]:
+        return (0, output) if argv[0] == "apt-get" else fake_run(argv)
+
+    _, first_seen = status.build_report(POLICY, {}, root=root, run=simulate, now=NOW)
+    output = broken
+    failed, seen = status.build_report(POLICY, first_seen, root=root, run=simulate, now=NOW + 8 * 86400)
+    assert failed["apt"] is None
+    assert failed["errors"] == ["apt: ValueError: unrecognized Inst line in apt-get simulation"]
+    assert seen == first_seen
+
+    output = DEBIAN_APT
+    recovered, seen = status.build_report(POLICY, seen, root=root, run=simulate, now=NOW + 9 * 86400)
+    assert recovered["errors"] == []
+    assert recovered["apt"]["pending_security_max_age_hours"] == 216
+    assert recovered["apt"]["pending_third_party_max_age_hours"] == 216
+
+    output = "Reading package lists...\n0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded."
+    empty, seen = status.build_report(POLICY, seen, root=root, run=simulate, now=NOW + 10 * 86400)
+    assert empty["errors"] == []
+    assert empty["apt"]["pending_total"] == 0
+    assert seen == {}
+
+
 @pytest.mark.parametrize("code", [2, 124, 127])
 def test_a_failing_kernel_query_makes_the_reboot_section_unknown(root: Path, code: int) -> None:
     (root / "var/run/reboot-required").unlink()

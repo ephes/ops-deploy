@@ -328,6 +328,8 @@ def parse_simulation(text: str) -> list[dict[str, Any]]:
     for line in text.splitlines():
         match = _INST.match(line)
         if not match:
+            if re.match(r"^\s*Inst(?:\s|$)", line):
+                raise ValueError("unrecognized Inst line in apt-get simulation")
             continue
         origins = [part.strip() for part in _ARCH.sub("", match.group(3)).split(",") if part.strip()]
         security = any("-security" in origin or origin.startswith("Debian-Security:") for origin in origins)

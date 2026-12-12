@@ -234,7 +234,10 @@ host leaves `ssh`.
   `extended` (LTS/after regular support), `eol` or `unknown`.
 - **Security updates:** the `Inst` lines of the simulation whose origin is a
   `*-security` suite (Ubuntu) or `Debian-Security`. Their age comes from the
-  first-seen file; an update that is no longer pending is forgotten. The
+  first-seen file. If any `Inst` line is unreadable, the collector reports
+  `apt` as `null`, records the error in `errors`, and keeps all first-seen
+  times. An unfamiliar format, such as a repository label containing parentheses,
+  can trigger this error even when APT exits successfully. A valid simulation forgets updates that are no longer pending. The
   index age is the newest `*security*InRelease` under `/var/lib/apt/lists`.
 - **Third-party updates:** `Inst` lines none of whose origins is the
   distribution's own (`Debian`, `Debian-Security`, `Ubuntu*` labels): vendor
