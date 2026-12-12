@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Photos offload: the protected-checkout check admits a tracked relative
+  symlink that resolves to a protected regular file inside the checkout
+  (Daybook main has carried `services/haushalt/CLAUDE.md -> AGENTS.md` since
+  after 2026-10-30). Before, every install from current main stopped with
+  `photos_source_checkout_unsafe` after the checkout had already moved.
+  Absolute links and links into `.git`, `.venv`, a directory or outside the
+  checkout are still refused.
+
 - The daybook services (operations_runtime, photos_archive_sync,
   photos_offload, sessions, voice_memo_attention, voice_memo_inbox) default to
   CPython 3.15.3 (from 3.14.10). Every step that may install a missing

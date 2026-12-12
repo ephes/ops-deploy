@@ -156,3 +156,42 @@ def test_privileged_walk_never_descends_into_gui_owned_environment(checkout: Any
     (env / "untrusted-user-file").chmod(0o666)
     c.probes.acls.add(str(env / "untrusted-user-file"))
     assert MODULE["check_checkout"](c.data, c.probes) is True
+
+
+def commit_link(root: Path, name: str, target: str) -> None:
+    (root / name).symlink_to(target)
+    git(root, "add", name)
+    git(root, "-c", "user.name=Owned", "-c", "user.email=owned@example.test", "commit", "-qm", "link")
+
+
+def test_tracked_relative_link_to_a_protected_checkout_file_is_admitted(checkout: Any) -> None:
+    c = checkout
+    (c.root / "docs").mkdir()
+    commit_link(c.root, "docs/CLAUDE.md", "../source.py")
+    c.data["revision"] = git(c.root, "rev-parse", "HEAD")
+    assert MODULE["check_checkout"](c.data, c.probes) is True
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["absolute", "outside", "git", "venv", "directory", "dangling"],
+)
+def test_tracked_links_leaving_the_protected_checkout_files_are_refused(checkout: Any, target: str) -> None:
+    c = checkout
+    (c.root / "docs").mkdir()
+    (c.root / "docs/README.md").write_text("owned\n")
+    (c.root.parent / "outside").write_text("owned outside fixture\n")
+    (c.root / ".venv").mkdir()
+    (c.root / ".venv/file").write_text("owned environment fixture\n")
+    link = {
+        "absolute": str(c.root / "source.py"),
+        "outside": "../outside",
+        "git": ".git/HEAD",
+        "venv": ".venv/file",
+        "directory": "docs",
+        "dangling": "missing.md",
+    }[target]
+    commit_link(c.root, "CLAUDE.md", link)
+    c.data["revision"] = git(c.root, "rev-parse", "HEAD")
+    with pytest.raises(MODULE["PhotosSourceError"], match="photos_source_checkout_unsafe"):
+        MODULE["check_checkout"](c.data, c.probes)

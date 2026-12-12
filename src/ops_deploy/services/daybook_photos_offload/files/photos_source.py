@@ -175,15 +175,33 @@ def attest(path, probes, *, required):
         os.close(fd)
 
 
+def in_tree_link(root, path, info, probes):
+    # A tracked relative link such as CLAUDE.md -> AGENTS.md: root-owned, and
+    # resolving to a protected regular file of the checkout itself, never into
+    # .git, the GUI-owned .venv or anywhere outside the checkout.
+    if not stat.S_ISLNK(info.st_mode) or info.st_uid != 0 or os.path.isabs(os.readlink(path)):
+        return False
+    try:
+        target = path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
+    if not target.is_relative_to(root) or any(target.is_relative_to(root / name) for name in (".git", ".venv")):
+        return False
+    return protected(probes.info(target)) and probes.acl_free(target)
+
+
 def checkout_tree(root, probes):
     # Never inspect or harden user-writable environment descendants as root.
-    excluded = pathlib.Path(root) / ".venv"
+    root = pathlib.Path(root)
+    excluded = root / ".venv"
     for base, dirs, names in os.walk(root, topdown=True, followlinks=False):
         dirs[:] = [name for name in dirs if pathlib.Path(base) / name != excluded]
         for path in [pathlib.Path(base), *[pathlib.Path(base) / name for name in dirs + names]]:
             if path == excluded:
                 continue
             info = probes.info(path)
+            if info is not None and in_tree_link(root, path, info, probes):
+                continue
             if info is None or not protected(info, directory=stat.S_ISDIR(info.st_mode)) or not probes.acl_free(path):
                 raise PhotosSourceError("photos_source_checkout_unsafe")
 

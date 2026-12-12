@@ -10,7 +10,12 @@ The original checkout is root-owned under
 must retain the protected `managed-v1` attestation. The local `source.bundle`,
 checkout and `.git` remain root-owned and ACL-free. Git configuration, index
 flags, tracked and ignored content, link counts and ancestry are checked before
-source mutation. Normal Main updates use the original local-bundle clone/fetch
+source mutation. Every entry of the checkout (outside `.venv`) must be a root-owned, not
+group- or world-writable, ACL-free directory or single-link regular file. The one
+exception is a tracked relative symlink such as `CLAUDE.md -> AGENTS.md`: it is
+admitted when it is root-owned and resolves to such a regular file inside the
+checkout, never into `.git`, `.venv` or outside the checkout. Any other link
+stops the run with `photos_source_checkout_unsafe`. Normal Main updates use the original local-bundle clone/fetch
 and detached checkout, preserving `.git` and the checkout-local `.venv`. Git commands disable implicit
 background pack maintenance for that invocation, so the following protected-tree
 check observes a completed mutation. Root Git mutations retain the original
