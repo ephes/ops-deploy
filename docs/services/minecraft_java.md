@@ -236,10 +236,13 @@ is in no command line, environment, file or log.
 those of `ops.json`, `whitelist.json`, `banned-ips.json`,
 `banned-players.json` that exist, with paths relative to the server directory
 and a world's own directory entry left out (the layout of the role's
-`archive` task). The worlds are the configured world and each other top-level
-directory with a regular `level.dat`; hidden names, pre-restore copies
+`archive` task). The configured world must contain a regular `level.dat` or the backup fails.
+Each additional top-level directory with a regular `level.dat` is included.
+Files sharing an inode are stored in full at each path, including across worlds.
+This can increase archive size. Hidden names, pre-restore copies
 (`*.pre-restore-*`) and links are not worlds, and a link or special file
-inside a world fails the backup before an archive exists. While the unit is
+inside a world fails the backup before an archive exists. The same applies to
+names containing a backslash, which the restore rejects. While the unit is
 `active` (or `reloading`) the archive is bracketed with RCON `save-off`, `save-all flush`
 (whose answer must end with "Saved the game") and, always, `save-on`; a stopped server
 is never started, and a stopped unit while something answers on the game or

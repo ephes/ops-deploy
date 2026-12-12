@@ -213,10 +213,10 @@ def world_like(name):
 def live_worlds(server_dir, world):
     """The configured world and every other top-level directory of the server with a regular ``level.dat``."""
 
-    found = {world}
+    found = set()
     with os.scandir(server_dir) as entries:
         for entry in entries:
-            if entry.name == world or not world_like(entry.name) or not entry.is_dir(follow_symlinks=False):
+            if not world_like(entry.name) or not entry.is_dir(follow_symlinks=False):
                 continue
             try:
                 details = os.lstat(os.path.join(entry.path, "level.dat"))
@@ -224,6 +224,8 @@ def live_worlds(server_dir, world):
                 continue
             if stat.S_ISREG(details.st_mode):
                 found.add(entry.name)
+    if world not in found:
+        raise Failure(f"World {world} must be restorable and contain a regular level.dat")
     return sorted(found)
 
 
@@ -263,6 +265,20 @@ def raise_error(error):
     raise error
 
 
+def add_backup_file(packed, path, name):
+    # Take metadata and bytes from the same file, even when tarfile recognizes its inode.
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+        member = packed.gettarinfo(fileobj=source, arcname=name)
+        if member is not None and member.islnk():
+            member.type = tarfile.REGTYPE
+            member.linkname = ""
+            member.size = os.fstat(source.fileno()).st_size
+        if member is None or not member.isfile():
+            raise Failure(f"{path} is a link or special file")
+        member_name(member)
+        packed.addfile(member, source)
+
+
 def write_archive(cfg, worlds, optional):
     """The role's archive, with every world: each world tree (without its own entry) and the files,
     relative to the server directory. Written to a private temporary name and linked into place, so a
@@ -277,15 +293,25 @@ def write_archive(cfg, worlds, optional):
                 for world in worlds:
                     top = os.path.join(server_dir, world)
                     for current, dirs, files in os.walk(top, topdown=True, onerror=raise_error):
+                        if current == top and "level.dat" not in files:
+                            raise Failure(f"{top} must contain a regular level.dat")
                         for name in sorted(dirs + files):
                             full = os.path.join(current, name)
                             kind = os.lstat(full).st_mode
                             if not (stat.S_ISDIR(kind) or stat.S_ISREG(kind)):
                                 # The restore refuses such members; never write an archive it cannot restore.
                                 raise Failure(f"{full} is a link or special file; refusing to back up the worlds")
-                            packed.add(full, os.path.relpath(full, server_dir), recursive=False)
+                            relative = os.path.relpath(full, server_dir)
+                            if stat.S_ISDIR(kind):
+                                member = packed.gettarinfo(full, relative)
+                                if member is None or not member.isdir():
+                                    raise Failure(f"Directory changed during backup: {full}")
+                                member_name(member)
+                                packed.addfile(member)
+                            else:
+                                add_backup_file(packed, full, relative)
                 for name in [PROPERTIES, *optional]:
-                    packed.add(os.path.join(server_dir, name), name, recursive=False)
+                    add_backup_file(packed, os.path.join(server_dir, name), name)
             handle.flush()
             os.fsync(handle.fileno())
         os.chown(partial, ROOT_UID, ROOT_GID)

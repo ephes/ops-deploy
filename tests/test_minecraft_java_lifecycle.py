@@ -578,6 +578,32 @@ def test_backup_refuses_the_wrong_world_and_missing_inputs_before_writing(tmp_pa
     assert not list(root.glob(".*"))
 
 
+def test_backup_refuses_a_world_member_the_restore_cannot_name(tmp_path: Path, stubs: Path) -> None:
+    server = server_tree(tmp_path, "one")
+    write(server / WORLD / r"region\old", "old region")
+    cfg = backup_cfg(tmp_path, server)
+    module = host()
+    with pytest.raises(module.Failure, match="unsafe path"):
+        module.backup(cfg)
+    assert not list(Path(cfg["root"]).iterdir())
+
+
+@pytest.mark.parametrize("metadata", ["missing", "directory", "symlink"])
+def test_backup_requires_regular_level_dat_in_configured_world(tmp_path: Path, stubs: Path, metadata: str) -> None:
+    server = server_tree(tmp_path, "one")
+    level = server / WORLD / "level.dat"
+    level.unlink()
+    if metadata == "directory":
+        level.mkdir()
+    elif metadata == "symlink":
+        level.symlink_to(server / "world_forge_test" / "level.dat")
+    cfg = backup_cfg(tmp_path, server)
+    module = host()
+    with pytest.raises(module.Failure, match=r"regular level\.dat"):
+        module.backup(cfg)
+    assert not Path(cfg["root"]).exists()
+
+
 def test_backup_refuses_an_inactive_unit_while_a_server_answers(tmp_path: Path, stubs: Path) -> None:
     server_dir = server_tree(tmp_path, "one")
     cfg = backup_cfg(tmp_path, server_dir)
@@ -1027,11 +1053,20 @@ def test_no_rollback_while_the_unit_runs(tmp_path: Path, stubs: Path) -> None:
 
 def test_restore_reads_an_archive_of_the_backup(tmp_path: Path, stubs: Path) -> None:
     source = server_tree(tmp_path / "source", "backed-up")
-    host().backup(backup_cfg(tmp_path, source))
+    region = Path(WORLD, "region/r.0.0.mca")
+    copies = [region.with_name("r.1.0.mca"), Path("world_forge_test/region-copy.mca")]
+    for copy in copies:
+        (source / copy).hardlink_to(source / region)
+    cfg = backup_cfg(tmp_path, source)
+    host().backup(cfg)
+    with tarfile.open(cfg["archive"]) as archive:
+        assert all(archive.getmember(str(path)).isfile() for path in [region, *copies])
     target = server_tree(tmp_path / "target", "live")
 
     host().restore(restore_cfg(tmp_path, target))
 
+    for path in [region, *copies]:
+        assert (target / path).read_bytes() == b"region backed-up"
     assert (target / WORLD / "level.dat").read_text() == "level backed-up"
     assert (target / "ops.json").read_text() == '["backed-up"]'
     assert (target / WORLD / "empty").is_dir()

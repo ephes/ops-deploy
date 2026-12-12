@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Manual Minecraft Java backups require a regular `level.dat` in the configured world
+  and store hardlinked files as independent regular entries that restore can read.
+
 - The OS lifecycle collector reports APT as unknown when it cannot read an
   installation line and preserves the age of pending security and third-party updates.
 
