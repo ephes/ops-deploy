@@ -32,7 +32,8 @@ def validate_secrets(cfg: SambaTimeMachineConfig, secrets: SecretValues) -> None
 def deploy_samba_timemachine(cfg: SambaTimeMachineConfig, secrets: SecretValues) -> None:
     credentials = common.secret_users(secrets, cfg.users, strict=True)
     if cfg.required_dataset is not None:
-        command = f"{_MOUNT_SOURCE} 3< {shlex.quote(cfg.path)}"
+        # "/." only opens a directory; a FIFO at the path would block the open.
+        command = f"{_MOUNT_SOURCE} 3< {shlex.quote(cfg.path + '/.')}"
         actual = probe(command, name="Time Machine share mount")
         if actual != f"zfs {cfg.required_dataset}":
             raise DeployError(

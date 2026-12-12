@@ -215,7 +215,7 @@ def test_tm_checks_backing_mount_before_planning(
         raise DeployError("passed storage preflight")
 
     monkeypatch.setattr(common, "prerequisites", reached_prerequisites)
-    command = f"/proc/self/fdinfo/3 /proc/self/mountinfo 3< {cfg.path}"
+    command = f"/proc/self/fdinfo/3 /proc/self/mountinfo 3< {cfg.path}/."
     run = run_deploy_fake(
         deploy_samba_timemachine,
         cfg,
