@@ -124,7 +124,12 @@ has the form `cd / && runuser -u <user> -- env ... sh -c 'cd "$1" && shift && ex
 the service user enters the directory, not root.
 
 A probe that *fails* (the migration check, the user query, a wiring check)
-stops the deploy while it plans, before any operation. While the service
+stops the deploy while it plans, before any operation. The exception is the
+migration check while the venv does not match its lock (step 7 above): it is asked after the sync, so a failure stops the run before the
+migration, with source, dependencies and `.env` possibly updated and the
+service not restarted. As after any run that fails between the sync and the
+restart, the next run does not know that a restart is owed: restart
+`chesslab.service` by hand once that run succeeded. While the service
 account does not exist yet (a first deploy, also with a database that was
 provisioned beforehand), the two probes of chesslab's own database are not run
 at all and answer "no users" and "pending": nobody can run as that user yet. "Pending" is an answer;
