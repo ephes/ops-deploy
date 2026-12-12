@@ -166,6 +166,26 @@ def test_stop_hook_finalizes_interrupted_owner(
     assert all(after[k] == v for k, v in previous.items())
 
 
+def test_stop_hook_stops_waiting_for_a_long_refresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = runner(tmp_path)
+    state = {"last_status": "running", "invocation_id": "owner", "summary": {"last_run_ok": False}}
+    script["STATE_FILE"].write_text(json.dumps(state))
+    monkeypatch.setenv("INVOCATION_ID", "owner")
+    waited = 0.0
+
+    def sleep(delay: float) -> None:
+        nonlocal waited
+        waited += delay
+        assert waited <= 60
+
+    monkeypatch.setattr(time, "monotonic", lambda: waited)
+    monkeypatch.setattr(time, "sleep", sleep)
+    with script["maintenance_lock"]():
+        assert script["finalize_unit"]() == 0
+    assert waited == 60
+    assert json.loads(script["STATE_FILE"].read_bytes())["last_status"] == "failed"
+
+
 @pytest.mark.parametrize(
     ("state", "invocation"),
     [

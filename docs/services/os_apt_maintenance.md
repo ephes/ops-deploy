@@ -50,8 +50,8 @@ signal or start timeout), the stop hook takes the same lock and records
 The endpoint then returns `summary.overall_ok=false` even after a recent
 success. The previous success time and all recorded steps remain available.
 A completed run, a different invocation and older state without an ID are
-left intact. A concurrent index refresh can delay finalization until it
-releases the lock.
+left intact. A concurrent index refresh, which never writes the state, delays
+finalization by at most a minute.
 
 Unlike the Ansible role's unconditional daemon reloads, systemd reloads only
 when a unit or implementation drop-in changes. A changed timer restarts that

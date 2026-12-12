@@ -453,6 +453,10 @@ def run_maintenance() -> int:
         return exit_code
 
 
+# Below TimeoutStopSec= of the unit, which also bounds how long a shutdown waits for stuck apt children.
+FINALIZE_LOCK_WAIT_SECONDS = 60
+
+
 def finalize_unit() -> int:
     invocation_id = os.environ.get("INVOCATION_ID")
     if not invocation_id:
@@ -463,9 +467,12 @@ def finalize_unit() -> int:
 
     # A lock loser or a completed run has nothing to finalize. In particular,
     # do not wait for another maintenance run to finish just to find that out.
+    deadline = time.monotonic() + FINALIZE_LOCK_WAIT_SECONDS
     while unfinished(read_previous_state()):
         with maintenance_lock() as acquired:
-            if acquired:
+            # A maintenance run replaces this state as soon as it has the lock, and again after each step.
+            # A lock still held with the state unchanged is an index refresh, which never writes it.
+            if acquired or time.monotonic() >= deadline:
                 state = read_previous_state()
                 if unfinished(state):
                     result = os.environ.get("SERVICE_RESULT", "unknown")

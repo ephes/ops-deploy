@@ -23,8 +23,8 @@ ExecStopPost=-/bin/chown root:{{ os_apt_maintenance_endpoint_group if os_apt_mai
 ExecStopPost=-/bin/chmod {{ '0640' if os_apt_maintenance_endpoint_enabled | bool else '0644' }} {{ os_apt_maintenance_state_file }}
 TimeoutStartSec={{ (os_apt_maintenance_command_timeout | int) + 300 }}
 
-# Allow the finalizer to acquire the lock after a concurrent index refresh.
-TimeoutStopSec={{ (os_apt_maintenance_refresh_command_timeout | int) + 120 }}
+# Also bounds how long a stop waits for apt children; the finalizer waits at most 60 s for the lock.
+TimeoutStopSec=90
 
 # Keep apt/dpkg visibility while reducing accidental filesystem access.
 # Kernel packages need write access to /lib/modules, so do not use

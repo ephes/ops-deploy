@@ -23,8 +23,8 @@ ExecStopPost=-/bin/chown root:metrics /var/lib/os-apt-maintenance/state.json
 ExecStopPost=-/bin/chmod 0640 /var/lib/os-apt-maintenance/state.json
 TimeoutStartSec=7500
 
-# Allow the finalizer to acquire the lock after a concurrent index refresh.
-TimeoutStopSec=1020
+# Also bounds how long a stop waits for apt children; the finalizer waits at most 60 s for the lock.
+TimeoutStopSec=90
 
 # Keep apt/dpkg visibility while reducing accidental filesystem access.
 # Kernel packages need write access to /lib/modules, so do not use
