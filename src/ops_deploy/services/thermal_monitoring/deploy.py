@@ -4,10 +4,9 @@ Port of the ``thermal_metrics_exporter`` and ``thermal_metrics_endpoint``
 Ansible roles together with the play around them on the private side (the
 endpoint bound to the host's Tailscale IPv4 address, then one Nyxmon
 json-metrics check of the endpoint's freshness, upserted like the shared
-``tasks/upsert-nyxmon-json-metrics-check.yml``). The roles' templates ship
-unchanged and are rendered the way Ansible's ``template`` module renders
-them, so every file is byte-identical to the roles' and the tools can take
-turns on a host without churn.
+``tasks/upsert-nyxmon-json-metrics-check.yml``). The exporter bounds external queries
+and isolates malformed readings. Deploying a changed exporter runs the
+collector once to refresh the cached readings.
 
 The endpoint's HTTP server is the role's Python script or the pinned Rust
 ``metrics-httpd`` (``httpd_impl``; the role's ``metrics_httpd_switch``, see

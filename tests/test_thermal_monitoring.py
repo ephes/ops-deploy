@@ -190,7 +190,10 @@ def test_exporter_publishes_neighbouring_readings_after_source_errors(
                 {**LM[0], "id": "invalid", "chip_name_regex": "^invalid"},
                 LM[0],
             ],
-            "sysfs_sensors": [{**SYSFS[0], "value_path_glob": str(reading)}],
+            "sysfs_sensors": [
+                {**SYSFS[0], "id": "overflow", "value_path_glob": str(reading), "scale": 1e308},
+                {**SYSFS[0], "value_path_glob": str(reading)},
+            ],
             "ipmi_sensors": IPMI,
         },
     )
@@ -214,6 +217,7 @@ def test_exporter_publishes_neighbouring_readings_after_source_errors(
     monkeypatch.setattr(subprocess, "run", run)
     exec(compile(thermal.render_exporter(cfg), "exporter", "exec"), {"__name__": "__main__"})
     payload = json.loads(capsys.readouterr().out)
+    assert payload["sysfs"]["overflow"]["error"]["type"] == "invalid_value"
     assert payload["ts"] > 0
     assert payload["sysfs"]["cpu_package"]["value"] == 42
     if slow_command == "ipmitool":

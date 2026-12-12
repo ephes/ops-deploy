@@ -281,13 +281,20 @@ def _collect_sysfs_sensors() -> tuple[dict[str, Any], str | None]:
             )
             continue
 
+        scaled_value = value * scale
+        if not math.isfinite(scaled_value):
+            entries[sensor_id] = _error_entry(
+                spec, "sysfs", "invalid_value", f"scaled reading from {value_path!r} is not finite"
+            )
+            continue
+
         entry = _base_entry(spec, "sysfs")
         entry["metric_kind"] = str(spec.get("metric_kind", "temperature"))
         entry["unit"] = str(spec.get("unit", "celsius"))
         entry["value_path"] = value_path
         if scale != 1.0:
             entry["scale"] = scale
-        entry["value"] = value * scale
+        entry["value"] = scaled_value
         entries[sensor_id] = entry
 
     return entries, None
