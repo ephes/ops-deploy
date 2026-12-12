@@ -119,7 +119,11 @@ def test_profile_schema_purpose_and_secret_validation() -> None:
 def test_original_dependency_group_and_separate_venv() -> None:
     cfg = config()
     actual = dependency_command(cfg, check=False)
-    assert "--frozen --no-dev --group operations-api --python 3.14" in actual
+    assert "--frozen --no-dev --group operations-api --python 3.15.3" in actual
+    other = config(python_version="3.14")
+    assert "--group operations-api --python 3.14 --check" in dependency_command(other, check=True)
+    with pytest.raises(ValidationError):
+        config(python_version="3.15.3; true")
     assert "/home/daybook-operations/venv" in actual
     assert "--check --offline --no-cache --no-python-downloads" in dependency_command(cfg, check=True)
 
@@ -172,7 +176,7 @@ def test_management_failure_never_exports_private_output() -> None:
 
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize(
-    "drift", ["none", "source", "build metadata", "dependencies", "ownership", "configuration", "site mode"]
+    "drift", ["none", "source", "build metadata", "dependencies", "python", "ownership", "configuration", "site mode"]
 )
 def test_actual_sdk_existing_repeat_keeps_explicit_state_and_genuine_management(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enabled: bool, drift: str
@@ -216,6 +220,8 @@ def test_actual_sdk_existing_repeat_keeps_explicit_state_and_genuine_management(
         responses.update(fakehost.service(name + ".service", running=enabled, enabled=enabled))
     responses.update(fakehost.file(cfg.traefik_path, render_route(cfg)))
     responses["if " + dependency_command(cfg, check=True)] = ["current"]
+    if drift != "python":
+        responses["uv python find --managed-python --system --no-python-downloads --no-cache 3.15.3"] = ["present"]
     responses[backend.source_ownership_command(cfg, check=True)] = ["current"]
     rsync = RecordingRsyncRunner()
     if drift == "source":
@@ -243,7 +249,7 @@ def test_actual_sdk_existing_repeat_keeps_explicit_state_and_genuine_management(
 
         recorded: list[list[str]] = []
         rsync = replay  # type: ignore[assignment]
-    elif drift == "dependencies":
+    elif drift in {"dependencies", "python"}:
         responses["if " + dependency_command(cfg, check=True)] = ["pending"]
     elif drift == "ownership":
         responses[backend.source_ownership_command(cfg, check=True)] = ["pending"]
@@ -256,7 +262,7 @@ def test_actual_sdk_existing_repeat_keeps_explicit_state_and_genuine_management(
     management = [(command, json.loads(stdin)) for command, stdin in run.stdin if "<operations-management>" in command]
     assert [value["action"] for _, value in management] == ["migrate", "provision"]
     restarts = [command for command in run.executed_commands if "systemctl restart" in command]
-    assert len(restarts) == (2 if enabled and drift in {"source", "dependencies", "configuration"} else 0)
+    assert len(restarts) == (2 if enabled and drift in {"source", "dependencies", "python", "configuration"} else 0)
     assert not any("systemctl stop" in command for command in run.executed_commands)
     assert not any("systemctl start" in command for command in run.executed_commands)
     if drift != "configuration":
@@ -267,6 +273,12 @@ def test_actual_sdk_existing_repeat_keeps_explicit_state_and_genuine_management(
     assert changed.count("Operations API migrate") == changed.count("Operations API provision") == 1
     if drift == "none":
         assert changed == ["Operations API migrate", "Operations API provision"], changed
+    if drift == "python":
+        install, sync = "Install Python 3.15.3 for the Operations API", "Sync Operations API frozen dependencies"
+        assert changed.index(install) + 1 == changed.index(sync)
+        (command,) = [command for command in run.executed_commands if "uv python install" in command]
+        assert "runuser -u daybook-operations" in command
+        assert "UV_PYTHON_DOWNLOADS_JSON_URL=" in command
     if drift == "source":
         assert len(rsync.calls) == 2
         assert "--dry-run" not in rsync.calls[-1]

@@ -2,7 +2,7 @@
 
 `services.daybook_operations_api` ports the original Operations API deployment,
 including its PostgreSQL and uv dependencies, exported or Git source, separate
-Python3.14 environment, protected configurations, genuine Django management,
+Python environment (3.15.3), protected configurations, genuine Django management,
 systemd units and private Traefik router. Fresh installations are disabled.
 Select enabled state explicitly; the public backend does not infer desired
 state from an existing process or remember an earlier enable operation.
@@ -85,6 +85,13 @@ still performs genuine management and database I/O. It does not edit source
 bindings or machine offers. Determine pending migrations and source/dependency
 effects before a production update, including changes in imported shared
 Daybook modules even when the direct API files are unchanged.
+
+Default `python_version`: `3.15.3` (the series 3.14 until 2026-12-12). A missing
+release is installed into the service user's managed uv store from the pinned uv
+download catalog before the sync; a venv on another Python counts as dependency
+drift and is replaced. Daybook's lock must have cp315 wheels for the
+`operations-api` group (psycopg 3.3.10 and greenlet 3.5.6, Daybook `4f02833` or
+later).
 
 A read-only `uv sync --check` determines dependency drift. A real frozen sync
 runs for drift or changed source. Service restart follows source, dependency,

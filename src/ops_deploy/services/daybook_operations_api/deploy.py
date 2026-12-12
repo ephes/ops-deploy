@@ -25,6 +25,7 @@ from ops_deploy.helpers.python import _as_user
 from ops_deploy.infra.postgres_install import DatabaseSpec, deploy_postgres_install
 from ops_deploy.ops import secret_file, secret_stdin, sync_tree
 from ops_deploy.services._gunicorn import require_gunicorn_forwarder_headers
+from ops_deploy.services._python_runtime import ensure_python
 
 from .config import OperationsApiConfig, OperationsApiPins
 from .git import checkout as git_checkout
@@ -118,7 +119,7 @@ def management_payload(cfg: OperationsApiConfig, action: str) -> SecretContent:
 
 
 def dependency_command(cfg: OperationsApiConfig, *, check: bool) -> str:
-    argv = [cfg.uv, "sync", "--frozen", "--no-dev", "--group", "operations-api", "--python", "3.14"]
+    argv = [cfg.uv, "sync", "--frozen", "--no-dev", "--group", "operations-api", "--python", cfg.python_version]
     if check:
         argv += ["--check", "--offline", "--no-cache", "--no-python-downloads"]
     return (
@@ -185,6 +186,17 @@ def deploy_daybook_operations_api(
         name="Set original source ownership",
         commands=[source_ownership_command(cfg, check=False)],
         _if=lambda: ownership == "pending",
+    )
+    # uv 0.13.x's built-in catalog lacks 3.15.3, so the sync could not download
+    # it. A failed install leaves the running venv alone; afterwards the
+    # dependency check reports a venv on another Python as pending.
+    ensure_python(
+        user=cfg.user,
+        home=PurePosixPath(cfg.home),
+        version=cfg.python_version,
+        cwd=cfg.site_path,
+        name=f"Install Python {cfg.python_version} for the Operations API",
+        uv=PurePosixPath(cfg.uv),
     )
     # Read-only dependency check avoids an invented restart on every successful
     # managed repeat. The real frozen sync still runs after source change/drift.

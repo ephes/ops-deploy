@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The Daybook Operations API runs on CPython 3.15.3 (from the series 3.14, a
+  fixed `--python 3.14` that the daybook services' move had missed). The new
+  `python_version` is installed for the service user from the pinned uv catalog
+  before the frozen sync, which then replaces the venv and restarts both units.
+  Needs a Daybook revision whose lock has cp315 wheels for psycopg and greenlet
+  (`4f02833` or later).
+
 - Mastodon backups reserve their generation before stopping services. A name
   collision preserves the existing backup, and an interrupted tar write stays
   out of restore selection, fetch and retention. The complete archive is

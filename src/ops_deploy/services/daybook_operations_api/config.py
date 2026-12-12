@@ -12,6 +12,7 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from ops_deploy.base._common import AbsolutePath, RoleConfig
 from ops_deploy.core.config import UnixUser
 from ops_deploy.infra.postgres_install import Identifier, PostgresInstallConfig
+from ops_deploy.services._python_runtime import PYTHON_PIN_PATTERN
 
 Slug = Annotated[str, Field(pattern=r"^[a-z0-9_-]{1,50}$")]
 
@@ -116,6 +117,7 @@ class OperationsApiConfig(RoleConfig):
     git_repo: str = "https://github.com/ephes/daybook.git"
     git_revision: str = ""
     uv: AbsolutePath = "/usr/local/bin/uv"
+    python_version: Annotated[str, Field(pattern=PYTHON_PIN_PATTERN)] = "3.15.3"
     port: int = Field(default=10063, gt=1024, lt=65536)
     domain: str = Field(default="operations.home.example.com", pattern=r"^[a-z0-9.-]+$")
     database: Identifier = "daybook_operations"
