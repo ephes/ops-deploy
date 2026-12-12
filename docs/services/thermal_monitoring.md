@@ -419,10 +419,22 @@ manual mode. The controller keeps the record and reports `healthy=0` and
 `bmc_control=na`.
 
 Monitor temperatures and fan RPM throughout recovery. Preserve a copy of the
-record and the service journal. Check the actual board, BMC IDs and firmware,
+record and the service journal. Stop the unit and confirm the controller has
+exited and no restart is pending. Check the actual board, BMC IDs and firmware,
 then compare the current mode of each fan header with the last verified
 ownership record. Correct a read error or restore a verified record for those
-positions on this board. A clean stop can then return those positions to auto.
+positions on this board. With the unit stopped and the verified record in
+place, run the clean-stop helper directly as root. It checks the board identity
+again, restores the recorded positions to auto and reads them back.
+
+```sh
+SERVICE_RESULT=success /usr/bin/python3 -I -B /usr/local/libexec/drive-fan-control/drive_fan_control.py stop-post --config /etc/drive-fan-control/config.json
+```
+
+Require exit 0 and the message confirming the expected positions are back in
+auto. Check with `ipmitool -I open raw 0x3a 0xd0 0x12` that the mode byte
+at each of those zero-based positions is `00` before restarting the service.
+
 If ownership cannot be reconstructed, have the operator restore and verify
 safe cooling at the board before clearing the damaged record and restarting.
 Deleting it to clear the error makes the next start assume first use.
