@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import ipaddress
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -216,7 +217,9 @@ def test_dig_distinguishes_empty_wrong_family_and_ns_answers() -> None:
         (20_000, 3, 900, 1000, 4, 900),
         ("broken", 3, 900, 1000, 4, 900),
         (500, "broken", 900, 500, 1, 900),
-        pytest.param(500, 10**4300 - 1, 900, 500, 1, 900, id="counter-overflows-json-on-increment"),
+        (500, sys.maxsize + 1, 900, 500, 1, 900),
+        (500, sys.maxsize - 1, 900, 500, sys.maxsize, 900),
+        (500, sys.maxsize, 900, 500, sys.maxsize, 900),
         (500, 3, 20_000, 500, 4, None),
         (0, 3, 0, 0, 4, 0),
         (True, False, True, 1000, 1, None),

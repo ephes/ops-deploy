@@ -596,8 +596,8 @@ def run(config: dict, env: dict, http: HttpFunc = http_request, resolve: Resolve
         if mismatch_since is None:
             mismatch_since = timestamp
     run_ok = not errors
-    previous_failures = previous_integer(prev_summary.get("consecutive_failures"), sys.maxsize - 1)
-    consecutive = 0 if run_ok else (previous_failures or 0) + 1
+    previous_failures = previous_integer(prev_summary.get("consecutive_failures"), sys.maxsize)
+    consecutive = 0 if run_ok else min((previous_failures or 0) + 1, sys.maxsize)
     last_success = timestamp if run_ok else previous_integer(prev_summary.get("last_success_epoch"), timestamp)
 
     status = {
