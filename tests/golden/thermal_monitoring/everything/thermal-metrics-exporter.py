@@ -27,7 +27,9 @@ COLLECTOR_INTERVAL = 120
 
 def _run(argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run(argv, check=False, capture_output=True, text=True, timeout=timeout)
+        return subprocess.run(
+            argv, check=False, capture_output=True, text=True, errors="replace", timeout=timeout
+        )
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(
             args=argv, returncode=124, stdout="", stderr=f"{argv[0]} timed out after {timeout:g}s"
@@ -142,7 +144,7 @@ def _collect_lm_sensors() -> tuple[dict[str, Any], str | None]:
         )
 
     try:
-        payload = json.loads(result.stdout)
+        payload = json.loads(result.stdout, parse_int=float)
     except json.JSONDecodeError as err:
         error = f"sensors returned invalid JSON: {err}"
         return (

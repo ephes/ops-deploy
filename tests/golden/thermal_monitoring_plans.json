@@ -1670,7 +1670,7 @@
   "uploads": [
    [
     "/usr/local/bin/thermal-metrics-exporter",
-    "2c084aac6da5661095e94b3a5a65ce0215b3f11ecbdd3b76ed30158f70674d29"
+    "1edb59956611a57fcd0c091b3010cff18f210f8ebcc55cd3f855328db0b41b21"
    ]
   ]
  },
@@ -2523,7 +2523,7 @@
   "uploads": [
    [
     "/usr/local/bin/thermal-metrics-exporter",
-    "2c084aac6da5661095e94b3a5a65ce0215b3f11ecbdd3b76ed30158f70674d29"
+    "1edb59956611a57fcd0c091b3010cff18f210f8ebcc55cd3f855328db0b41b21"
    ],
    [
     "/usr/local/bin/thermal_metrics_httpd.py",

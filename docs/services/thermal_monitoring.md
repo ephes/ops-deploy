@@ -104,6 +104,8 @@ with half the interval (up to 60 seconds). A timeout appears in
 `collector_errors` under the source and in its sensors' error entries.
 A malformed chip or invalid reading produces an error on the affected
 sensor. The collector publishes the other readings with the current timestamp.
+Undecodable output bytes are replaced, and an integer too large for a float counts
+as an invalid reading of its sensor.
 
 `nyxmon_check` (`JsonMetricsCheck`, from `ops_deploy.services._nyxmon_json_metrics`):
 `service_name` and `name` (the Nyxmon service and check), `check_interval`

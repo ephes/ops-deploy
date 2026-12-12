@@ -233,6 +233,33 @@ def test_exporter_publishes_neighbouring_readings_after_source_errors(
     assert payload["collector_errors"] == {source: message}
 
 
+def test_exporter_contains_undecodable_labels_and_oversized_integers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A real child process, so the decoding of its output is the exporter's own.
+    sensors = tmp_path / "sensors"
+    chips = (
+        b'{"bad\xff": null, "huge-pci": {"Tctl": {"temp1_input": %s}}, "k10temp-pci": {"Tctl": {"temp1_input": 48}}}'
+    )
+    (tmp_path / "chips.json").write_bytes(chips % (b"9" * 5000))
+    sensors.write_text(f'#!/bin/sh\nexec /bin/cat "{tmp_path}/chips.json"\n')
+    sensors.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    cfg = make_cfg(
+        timer_interval=20,
+        exporter={
+            "lm_sensors": [{**LM[0], "id": "huge", "chip_name_regex": "^huge"}, LM[0]],
+            "sysfs_sensors": [],
+            "ipmi_sensors": [],
+        },
+    )
+    exec(compile(thermal.render_exporter(cfg), "exporter", "exec"), {"__name__": "__main__"})
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["lm_sensors"]["huge"]["error"]["type"] == "value_missing"
+    assert payload["lm_sensors"]["cpu_tctl"]["value"] == 48
+    assert "collector_errors" not in payload
+
+
 def test_the_endpoint_binds_to_the_given_address() -> None:
     unit = thermal.render_endpoint_unit(CFG, TAILSCALE_IP)
 
