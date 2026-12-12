@@ -60,18 +60,38 @@ def linux(**overrides: Any) -> SoftwareEstatePublisherConfig:
     return SoftwareEstatePublisherConfig.model_validate({**values, **overrides})
 
 
-def test_release_is_the_roles_content_hash() -> None:
+def test_release_is_the_publisher_programs_content_hash() -> None:
     joined = "".join(program(name).rstrip() for name in PROGRAMS)
     assert release_id() == hashlib.sha256(joined.encode()).hexdigest()
     assert release_id() == "863a56ec98010542baf07a96adcfdd508e8bcea6907e18993a43ea1dccd71dde"
 
 
-@pytest.mark.parametrize("layout", ["before-link", "after-link", "foreign-link", "third-link", "pending-symlink"])
-def test_delivery_after_interrupted_publication(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str) -> None:
-    for name in ("outbox", "send"):
+def load_programs(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
+    for name in names:
         module = ModuleType(name)
         monkeypatch.setitem(sys.modules, name, module)
         exec(compile(program(name + ".py"), name + ".py", "exec"), module.__dict__)
+
+
+def test_capacity_counts_interrupted_publication_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    load_programs(monkeypatch, "collect", "outbox", "emit")
+    emit = sys.modules["emit"]
+    spool = tmp_path.resolve()
+    for _ in range(30):
+        (spool / f"{uuid4()}.ndjson").touch(mode=0o600)
+    target = emit.write_report({"snapshot_id": str(uuid4())}, spool)
+    pending = spool / ".pending-abcdefgh"
+    os.link(target, pending)
+    assert emit.write_report({"snapshot_id": str(uuid4())}, spool).is_file()
+    assert target.is_file()
+    assert not pending.exists()
+    with pytest.raises(ValueError, match="outbox full"):
+        emit.write_report({"snapshot_id": str(uuid4())}, spool)
+
+
+@pytest.mark.parametrize("layout", ["before-link", "after-link", "foreign-link", "third-link", "pending-symlink"])
+def test_delivery_after_interrupted_publication(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str) -> None:
+    load_programs(monkeypatch, "outbox", "send")
     sender = sys.modules["send"]
     directory = tmp_path.resolve()
     spool = directory / "outbox"
