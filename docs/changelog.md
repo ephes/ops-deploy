@@ -13,6 +13,10 @@
 - Nyxmon now measures Time Machine report age from the probe timestamp. A
   delayed or repeated idle report can no longer clear a newer backup stall.
 
+- The unit-loop status keeps confirmed loops from healthy hosts when another
+  host returns malformed Loki streams or rows. The coverage warning names
+  the affected host.
+
 - The RustFS replica now keeps its parity marker at the last confirmation when
   the heartbeat reports different tolerances from the local job. The probe
   reports the policy mismatch through the existing parity grace period.
