@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -399,7 +400,7 @@ def _cached_local_snapshots(payload: dict[str, Any], now_epoch: int) -> dict[str
         if not isinstance(dataset, str) or not isinstance(snapshot, str):
             continue
         owner, _, name = snapshot.partition("@")
-        if owner != dataset or not name.strip() or "@" in name:
+        if owner != dataset or not re.fullmatch(r"[A-Za-z0-9_.:-]+", name):
             continue
         creation = item.get("creation_epoch")
         if isinstance(creation, str) and creation.isascii() and creation.isdecimal():
@@ -436,7 +437,8 @@ def _cached_usb_metrics(payload: dict[str, Any], now_epoch: int) -> dict[str, An
         return {}
 
     observed = usb.get("last_known_observed_epoch")
-    if type(observed) is int and observed > now_epoch:
+    # An undated sample (older reports) stays usable; a wrong date discredits the whole sample.
+    if observed is not None and (type(observed) is not int or not 0 < observed <= now_epoch):
         return {}
 
     cached: dict[str, Any] = {}

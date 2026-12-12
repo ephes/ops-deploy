@@ -215,6 +215,27 @@ def test_backup_collector_recovers_and_reuses_report(
         cache.write_text(output)
 
 
+def test_backup_collector_drops_unusable_cache_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    collector = ModuleType("backup_collector")
+    monkeypatch.syspath_prepend(str(FILES))
+    exec(render(BackupEndpointConfig(), "backup_metrics_exporter.py"), collector.__dict__)
+
+    def cached(name: str) -> dict[str, Any]:
+        row = {"dataset": "tank/a", "snapshot": f"tank/a@{name}", "creation_epoch": 100}
+        result: dict[str, Any] = collector._cached_local_snapshots({"snapshots": {"local": [row]}}, 1000)
+        return result
+
+    assert cached("autosnap_2026-12-12_01:00:00_hourly")
+    for name in ("", " ", "bad\nname", "a@b", "a/b"):
+        assert cached(name) == {}
+
+    sample = {"usage_pool_guid": "123", "last_known_used_ratio": 0.25}
+    assert collector._cached_usb_metrics({"usb": sample}, 1000) == sample
+    for observed in (9999, 9999.0, "9999", "900", True, 0):
+        usb = {**sample, "last_known_observed_epoch": observed}
+        assert collector._cached_usb_metrics({"usb": usb}, 1000) == {}
+
+
 def test_fresh_compatible_error_payload_does_not_force_recollection(tmp_path: Path) -> None:
     helper = script("endpoint_host.py")
     cache = tmp_path / "cached.json"

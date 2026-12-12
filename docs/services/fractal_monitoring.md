@@ -146,8 +146,8 @@ runs a live ZFS probe for each dataset missing that evidence. An unreadable or
 malformed report is rebuilt on the next collection. Damage confined to one
 dataset or to the USB fields leaves other usable observations available.
 
-The collector discards cached USB samples dated in the future so a valid durable
-capacity reading remains visible.
+The collector discards cached USB samples whose observation time is invalid or in
+the future, so a valid durable capacity reading remains visible.
 
 When all drives are away, the last identified capacity remains available. The exporter
 can reuse a live observation after export when its measured pool GUID matches
