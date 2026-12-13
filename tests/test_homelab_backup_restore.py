@@ -334,7 +334,7 @@ def test_restore_live_write_failure_keeps_complete_snapshot_and_service_stopped(
     payload = archive.parent / "manual"
     (payload / "env").mkdir()
     (payload / "env/.env").write_text("MARKER=archive\n")
-    repack(payload)
+    pack_minimal_payload(payload)
     stubs = 'copy_file() { echo partial >"$5"; return 9; }\n'
     done = run_restore(restore_command(p, archive=archive.name, safe_snapshot_delete=True), tmp_path, stubs=stubs)
 
