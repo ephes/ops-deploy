@@ -140,6 +140,7 @@ def archive_selection(archive: Path, case: str) -> str:
         # Long names push the old ls/find output well past a pipe buffer.
         for n in range(1024):
             (root / f"{n:04}-{'x' * 128}.tar.gz").touch()
+        (root / "zz older but last by name.tar.gz").touch()
         timestamp = 2_000_000_000_000_000_000
         for path in (root / "runner up.tar.gz", archive):
             path.touch()
