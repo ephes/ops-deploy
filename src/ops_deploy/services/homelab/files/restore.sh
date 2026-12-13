@@ -45,7 +45,8 @@ was_running=0
 success=0
 
 cleanup() {
-    if [ "$phase" = stopped ] && [ "$was_running" = 1 ]; then
+    trap '' HUP INT TERM
+    if [ "$phase" = stopping_or_copying ] && [ "$was_running" = 1 ]; then
         if ! systemctl start "$SERVICE"; then
             echo "Failed to start $SERVICE on the unchanged site $SITE; start it manually." >&2
         fi
@@ -181,14 +182,16 @@ if has configs/traefik.yml && ! cmp -s "$payload/configs/traefik.yml" "$TRAEFIK"
 fi
 # Stop first (and fail if that fails): neither the safety snapshot nor the
 # database replacement may run against a live SQLite database.
-state=$(systemctl is-active "$SERVICE") || [ "$?" = 3 ]
-case "$state" in
-    active|activating|reloading|refreshing) was_running=1 ;;
-    inactive|deactivating|failed) ;;
-    *) echo "Unexpected activity state '$state' for $SERVICE; restore stopped before service changes." >&2; exit 1 ;;
+status=0
+state=$(systemctl is-active "$SERVICE") || status=$?
+case "$status:$state" in
+    0:active|0:reloading|0:refreshing|3:activating) was_running=1 ;;
+    3:inactive|3:deactivating|3:failed) ;;
+    *) echo "Cannot determine activity of $SERVICE (status=$status, state=$state); restore stopped." >&2; exit 1 ;;
 esac
+# A stop can take effect even if systemctl fails or is interrupted.
+phase=stopping_or_copying
 systemctl stop "$SERVICE"
-phase=stopped
 if [ "$SAFETY" = 1 ]; then
     ensure_dir "$USER_NAME" "$GROUP_NAME" "$MEDIA_MODE" "$partial"
     rsync -a "$SITE/" "$partial/"

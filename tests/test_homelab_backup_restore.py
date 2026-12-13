@@ -315,6 +315,18 @@ rsync() { cp "$SITE/.env" "${@: -1}"; echo "No space left on device" >&2; return
     assert not (partial / "db.sqlite3").exists()
 
 
+def test_restore_unknown_service_stops_before_snapshot(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    archive = minimal_archive(p)
+    stubs = 'systemctl() { echo "$1" >>"$LOG"; echo inactive; return 4; }\n'
+    done = run_restore(restore_command(p, archive=archive.name), tmp_path, stubs=stubs)
+
+    assert done.returncode != 0
+    assert "Cannot determine activity of homelab (status=4" in done.stderr
+    assert calls(tmp_path) == ["is-active"]
+    assert not list(tmp_path.glob("site.pre-restore-*"))
+
+
 @needs_rsync
 def test_restore_live_write_failure_keeps_complete_snapshot_and_service_stopped(tmp_path: Path) -> None:
     p = tree(tmp_path)
@@ -391,6 +403,7 @@ def test_overlapping_restores_isolate_staging_and_exclude_another_writer(tmp_pat
 systemctl() {
     echo "systemctl $*" >>"$LOG"
     if [ "$1" = is-active ]; then echo active; return 0; fi
+    if [ "$1" != stop ]; then return 0; fi
     echo "$STAGING" >"$LOG.ready.tmp"
     mv "$LOG.ready.tmp" "$LOG.ready"
     for ((i=0; i<200; i++)); do
@@ -438,7 +451,7 @@ systemctl() {
     # The first stop failed. A retry can acquire the same lock immediately.
     retry = run_restore(writer, tmp_path, SYSTEMCTL_STOP_FAILS="1")
     assert retry.returncode != 0
-    assert calls(tmp_path) == ["systemctl is-active homelab", "systemctl stop homelab"] * 2
+    assert calls(tmp_path) == ["systemctl is-active homelab", "systemctl stop homelab", "systemctl start homelab"] * 2
 
 
 @pytest.mark.parametrize("dry_run", [True, False])

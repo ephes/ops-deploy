@@ -311,7 +311,7 @@ complete checksums, explicitly set `validate_checksums=False` on
    transaction holds its lock, stop here too (nothing changed yet). A lock
    taken later, during the copy, leaves the route as it is; the restore
    finishes, starts `homelab` and then fails, keeping the pre-restore copy.
-4. Record the service state and stop `homelab`. A failed stop aborts the restore.
+4. Record the service state and stop `homelab`. A failed stop aborts the restore and attempts to start a previously running service.
    Once the site copy succeeds, rename it to `<site>.pre-restore-<timestamp>`.
    If copying fails, the original site is untouched. The restore starts a previously
    running service again and reports a failed start. A nonempty partial copy keeps
