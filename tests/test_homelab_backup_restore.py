@@ -315,6 +315,29 @@ rsync() { cp "$SITE/.env" "${@: -1}"; echo "No space left on device" >&2; return
     assert not (partial / "db.sqlite3").exists()
 
 
+@pytest.mark.parametrize(
+    ("event", "code"),
+    [
+        ("kill -HUP $PPID", 129),
+        ("kill -INT $PPID", 130),
+        ("kill -TERM $PPID", 143),
+        ('mkdir "${2%.incomplete/}"; touch "${2%.incomplete/}/other"', 1),
+    ],
+)
+def test_restore_interrupted_copy_or_taken_name_restarts_the_service(tmp_path: Path, event: str, code: int) -> None:
+    """The copy itself succeeds: the signal reaches only the script, or its final name appears meanwhile."""
+    p = tree(tmp_path)
+    archive = minimal_archive(p)
+    stubs = f"rsync() {{ bash -c '{event}' copy \"${{@: -2}}\"; }}\n"
+    done = run_restore(restore_command(p, archive=archive.name, safe_snapshot_delete=True), tmp_path, stubs=stubs)
+
+    assert done.returncode == code, done.stderr
+    assert calls(tmp_path) == [f"systemctl {action} homelab" for action in ("is-active", "stop", "start")]
+    assert "database and .env included" not in done.stderr
+    taken = [path for path in tmp_path.glob("site.pre-restore-*") if path.suffix != ".incomplete"]
+    assert [[child.name for child in path.iterdir()] for path in taken] == ([["other"]] if code == 1 else [])
+
+
 def test_restore_unknown_service_stops_before_snapshot(tmp_path: Path) -> None:
     p = tree(tmp_path)
     archive = minimal_archive(p)

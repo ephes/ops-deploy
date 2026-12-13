@@ -64,6 +64,10 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
+# Without these, bash drops an INT that arrives while a child runs and succeeds.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # meta_value KEY: a scalar of the role's one-line `key: "value"` metadata.
 meta_value() {
@@ -195,7 +199,8 @@ systemctl stop "$SERVICE"
 if [ "$SAFETY" = 1 ]; then
     ensure_dir "$USER_NAME" "$GROUP_NAME" "$MEDIA_MODE" "$partial"
     rsync -a "$SITE/" "$partial/"
-    mv -- "$partial" "$snapshot"
+    # rename(2) on the exact path: mv would move into a directory that appeared there.
+    python3 -I -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$partial" "$snapshot"
     safety="$snapshot"
     partial=""
 fi
