@@ -29,9 +29,11 @@ from ops_deploy.services.nyxmon.lifecycle import FILES
 from ops_deploy.testing import FakeRun, run_deploy_fake
 from tests.lifecycle_scripts import (
     SQLITE_READER,
+    archive_selection,
     assert_archived_commit,
     calls,
     check_archive_publication,
+    check_archive_selection,
     committed_wal,
     needs_sqlite,
     repack,
@@ -1056,3 +1058,20 @@ def test_restore_refuses_two_planned_copies_before_service_stop(tmp_path: Path, 
     assert not any(line.startswith("systemctl") for line in calls(tmp_path))
     for dest in (media, logs):
         assert (dest / "marker").read_text() == dest.name
+
+
+@pytest.mark.parametrize("case", ["large-tie", "explicit", "empty", "search-error"])
+def test_restore_archive_selection(tmp_path: Path, case: str) -> None:
+    archive = make_archive(tmp_path / "backups", "valid")
+    cfg = NyxmonRestoreConfig(
+        host_name="m",
+        site_path=str(tmp_path),
+        search_root=str(archive.parent),
+        archive=archive_selection(archive, case),
+        staging_dir=str(tmp_path / "staging"),
+        check_disk_space=False,
+        dry_run=True,
+    )
+    done = run_script(restore(cfg).executed_commands[0], FILES / "restore.sh", tmp_path, stubs="du() { echo 4096; }\n")
+    check_archive_selection(done, case)
+    assert calls(tmp_path) == []

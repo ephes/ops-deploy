@@ -72,12 +72,7 @@ wait_active() {
 
 # -- validate ---------------------------------------------------------------
 if [ "$ARCHIVE" = latest ]; then
-    archive=$(find "$SEARCH_ROOT" -mindepth 1 -maxdepth 1 -type f -name '*.tar.gz' -printf '%T@ %p\n' 2>/dev/null |
-        sort -rn | head -n 1 | cut -d' ' -f2-)
-    if [ -z "$archive" ]; then
-        echo "No backup archives were found under $SEARCH_ROOT. Provide an archive explicitly or copy one to the host." >&2
-        exit 1
-    fi
+    archive=$(latest_archive "$SEARCH_ROOT")
 else
     archive="$SEARCH_ROOT/$ARCHIVE"
 fi

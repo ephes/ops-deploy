@@ -122,6 +122,47 @@ def run_script(
     )
 
 
+def archive_selection(archive: Path, case: str) -> str:
+    """Only the supplied archive can pass the dry run."""
+    root = archive.parent
+    if case == "search-error":
+        archive.unlink()
+        root.rename(root.with_name("elsewhere"))
+        root.touch()  # ENOTDIR even when the tests run as root.
+    elif case == "empty":
+        archive.unlink()
+    elif case == "explicit":
+        newer = root / "newer.tar.gz"
+        newer.touch()
+        os.utime(archive, (1, 1))
+        return archive.name
+    else:
+        # Long names push the old ls/find output well past a pipe buffer.
+        for n in range(1024):
+            (root / f"{n:04}-{'x' * 128}.tar.gz").touch()
+        timestamp = 2_000_000_000_000_000_000
+        for path in (root / "runner up.tar.gz", archive):
+            path.touch()
+            os.utime(path, ns=(timestamp, timestamp))
+        nested = root / "nested.tar.gz"
+        nested.mkdir()
+        (nested / "newer.tar.gz").touch()
+        link = root / "symlink.tar.gz"
+        link.symlink_to(archive)
+        for path in (nested, nested / "newer.tar.gz", link):
+            os.utime(path, ns=(timestamp + 1000, timestamp + 1000), follow_symlinks=False)
+    return "latest"
+
+
+def check_archive_selection(done: subprocess.CompletedProcess[str], case: str) -> None:
+    if case in ("empty", "search-error"):
+        assert done.returncode != 0
+        message = "No backup archives were found" if case == "empty" else "Cannot search for backup archives"
+        assert message in done.stderr, done.stderr
+    else:
+        assert done.returncode == 0, done.stderr
+
+
 def check_archive_publication(command: str, root: Path, name: str) -> None:
     """Exercise the planned pack step with a short write, a successful retry and a name collision."""
     directory = root / name

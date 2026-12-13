@@ -109,7 +109,7 @@ trap cleanup EXIT
 # Owner unchanged (the role gives none): the connecting user's, root.
 ensure_dir root root "$STAGING_MODE" "$STAGING_BASE"
 if [ "$ARCHIVE" = latest ]; then
-    archive=$(ls -1t "$SEARCH_ROOT"/*.tar.gz | head -n 1)
+    archive=$(latest_archive "$SEARCH_ROOT")
 else
     archive="$SEARCH_ROOT/$ARCHIVE"
 fi

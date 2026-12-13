@@ -36,6 +36,7 @@ from ops_deploy.base._common import AbsolutePath, RoleConfig, output
 from ops_deploy.core.config import ServiceName, UnixUser
 from ops_deploy.services._lifecycle import (
     CHECKSUM_MANIFEST,
+    LATEST_ARCHIVE,
     exists,
     flag,
     kill_user_processes,
@@ -300,7 +301,7 @@ def deploy_nyxmon_restore(cfg: NyxmonRestoreConfig) -> None:
                     "HEALTH_RETRIES": str(cfg.health_retries),
                     "HEALTH_DELAY": str(cfg.health_delay),
                 },
-                helpers=(FILES.parents[1] / "_lifecycle" / "verify_manifest.sh",),
+                helpers=(LATEST_ARCHIVE, FILES.parents[1] / "_lifecycle" / "verify_manifest.sh"),
                 call=(FILES / "restore.sh").read_text(),
             )
         ],

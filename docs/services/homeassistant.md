@@ -1206,8 +1206,9 @@ the backup before packing. Restore checks the entries recorded in the archive's
 root manifest and refuses a malformed line or a NUL byte in it. Older archives
 can omit nested files of that name.
 
-A restore picks `latest` (the newest `*.tar.gz` in the search root) or a named
-archive. With `check_disk_space` enabled (default), it checks that staging has
+A restore accepts a named archive or `latest`. The latter selects the newest
+regular `*.tar.gz` file directly in the search root by modification time,
+skipping symlinks. Ties go to the last filename in byte order. With `check_disk_space` enabled (default), it checks that staging has
 room for the uncompressed archive contents before extracting into
 `<staging_dir>/<archive>-<timestamp>.<random suffix>`. It requires exactly one snapshot
 directory with `config/` and `data/` (logs and the Thread/Matter directories

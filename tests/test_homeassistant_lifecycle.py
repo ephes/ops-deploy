@@ -32,7 +32,15 @@ from ops_deploy.services.homeassistant import (
 )
 from ops_deploy.services.homeassistant.lifecycle import FILES, backup_metadata
 from ops_deploy.testing import FakeRun, run_deploy_fake
-from tests.lifecycle_scripts import check_archive_publication, lock_stub, needs_rsync, repack, write_restore_pair
+from tests.lifecycle_scripts import (
+    archive_selection,
+    check_archive_publication,
+    check_archive_selection,
+    lock_stub,
+    needs_rsync,
+    repack,
+    write_restore_pair,
+)
 
 STAMP = "20261103T120000"
 LATER = "20261103T130000"
@@ -1361,3 +1369,16 @@ def test_concurrent_homeassistant_runs(tmp_path: Path, holder: str) -> None:
                 proc.wait(timeout=5)
     retry = run_script(other_restore, "restore.sh", tmp_path)
     assert retry.returncode == 0, retry.stderr
+
+
+@needs_restore_bash
+@pytest.mark.parametrize("case", ["large-tie", "explicit", "empty", "search-error"])
+def test_restore_archive_selection(tmp_path: Path, case: str) -> None:
+    paths = tree(tmp_path)
+    archive = paths["backups"] / preflight_archive(paths)
+    name = archive_selection(archive, case)
+    done = run_script(
+        restore_command(paths, archive=name, validate_checksums=False, dry_run=True), "restore.sh", tmp_path
+    )
+    check_archive_selection(done, case)
+    assert calls(tmp_path) == []

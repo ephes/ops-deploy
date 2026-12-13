@@ -21,6 +21,7 @@ from ops_deploy.helpers.traefik import DYNAMIC_DIR, route_guard_command
 
 COMMON = Path(__file__).parent / "common.sh"
 ARCHIVE_PERMISSIONS = Path(__file__).parent / "archive_permissions.sh"
+LATEST_ARCHIVE = Path(__file__).parent / "latest_archive.sh"
 CHECKSUM_MANIFEST = Path(__file__).parent / "checksum_manifest.sh"
 
 

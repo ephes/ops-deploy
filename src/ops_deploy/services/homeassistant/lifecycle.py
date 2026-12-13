@@ -53,7 +53,7 @@ from pyinfra.operations import files, python, server
 from ops_deploy.base._common import AbsolutePath, output
 from ops_deploy.core.config import ServiceName, UnixUser
 from ops_deploy.helpers.traefik import route_guard_command
-from ops_deploy.services._lifecycle import CHECKSUM_MANIFEST, flag, private_local_dir, script
+from ops_deploy.services._lifecycle import CHECKSUM_MANIFEST, LATEST_ARCHIVE, flag, private_local_dir, script
 from ops_deploy.services._lifecycle.local_backup import MountGuard, SnapshotRetention, pack_snapshot, retention
 
 FILES = Path(__file__).parent / "files"
@@ -378,7 +378,7 @@ def deploy_homeassistant_restore(cfg: HomeAssistantRestoreConfig) -> None:
                     "HEALTH_RETRIES": str(cfg.health_retries),
                     "HEALTH_DELAY": str(cfg.health_delay),
                 },
-                helpers=(FILES / "lock.sh",),
+                helpers=(FILES / "lock.sh", LATEST_ARCHIVE),
             )
         ],
         _shell_executable="bash",
