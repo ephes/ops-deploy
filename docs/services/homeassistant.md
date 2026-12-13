@@ -1207,9 +1207,10 @@ root manifest and refuses a malformed line or a NUL byte in it. Older archives
 can omit nested files of that name.
 
 A restore accepts a named archive or `latest`. The latter selects the newest
-regular `*.tar.gz` file directly in the search root by modification time,
-skipping symlinks. Ties go to the last filename in byte order. With `check_disk_space` enabled (default), it checks that staging has
-room for the uncompressed archive contents before extracting into
+non-hidden regular `*.tar.gz` file directly in the search root by modification time,
+skipping symlinks. Ties go to the last filename in byte order. With
+`check_disk_space` enabled (default), it checks that staging has room for the
+uncompressed archive contents before extracting into
 `<staging_dir>/<archive>-<timestamp>.<random suffix>`. It requires exactly one snapshot
 directory with `config/` and `data/` (logs and the Thread/Matter directories
 selected for restore are optional; each present one a real directory, not a symlink), the metadata fields

@@ -149,7 +149,9 @@ def archive_selection(archive: Path, case: str) -> str:
         (nested / "newer.tar.gz").touch()
         link = root / "symlink.tar.gz"
         link.symlink_to(archive)
-        for path in (nested, nested / "newer.tar.gz", link):
+        hidden = root / ".upload.tar.gz"
+        hidden.touch()
+        for path in (nested, nested / "newer.tar.gz", link, hidden):
             os.utime(path, ns=(timestamp + 1000, timestamp + 1000), follow_symlinks=False)
     return "latest"
 

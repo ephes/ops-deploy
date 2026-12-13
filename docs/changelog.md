@@ -16,7 +16,8 @@
   ambiguous empty directories in older backups.
 
 - Home Assistant and Nyxmon restores select `latest` reliably in large backup
-  directories, break modification-time ties by filename, and report search errors.
+  directories, skip hidden files, break modification-time ties by filename, and
+  report search errors.
 
 - Nyxmon restore now rolls back the main and monitor unit files alongside the
   site, including removing newly introduced definitions. A unit rollback or

@@ -247,8 +247,8 @@ symlinks or descending into snapshot directories.
 
 1. Validate. With `required_mount`, check the mount first. The site path is
    resolved (`realpath`), so the snapshot always lies beside the real site
-   directory. Choose a named archive or `latest`, the newest regular `*.tar.gz` file
-   directly in the search root by modification time, skipping symlinks. Ties go
+   directory. Choose a named archive or `latest`, the newest non-hidden regular
+   `*.tar.gz` file directly in the search root by modification time, skipping symlinks. Ties go
    to the last filename in byte order. Unpack it into this run's own directory
    `<staging_dir>/<timestamp>.<random suffix>` (`mktemp`; default
    `staging_dir` is `/tmp/nyxmon-restore`), check the metadata fields and

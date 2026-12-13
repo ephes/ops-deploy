@@ -10,7 +10,7 @@ latest = None
 try:
     with os.scandir(root) as entries:
         for entry in entries:
-            if entry.name.endswith(b".tar.gz"):
+            if not entry.name.startswith(b".") and entry.name.endswith(b".tar.gz"):
                 info = entry.stat(follow_symlinks=False)
                 if stat.S_ISREG(info.st_mode):
                     candidate = (info.st_mtime_ns, entry.name)
