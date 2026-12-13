@@ -1,6 +1,6 @@
 # Print the newest regular archive directly in the search root.
 latest_archive() {
-    python3 - "$1" <<'PY'
+    python3 -I - "$1" <<'PY'
 import os
 import stat
 import sys
