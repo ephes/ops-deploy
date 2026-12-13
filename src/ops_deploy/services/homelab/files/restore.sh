@@ -38,12 +38,23 @@ if [ -L "$STAGING" ] || [ ! -O "$STAGING" ] || [ -n "$writable_base" ]; then
     exit 1
 fi
 STAGING=$(mktemp -d "$STAGING/run.XXXXXXXX")
+partial=""
 safety=""
+phase=preflight
+was_running=0
 success=0
 
 cleanup() {
-    # A reserved pre-restore copy that never received the site goes again.
-    if [ -n "$safety" ]; then rmdir -- "$safety" 2>/dev/null || true; fi
+    if [ "$phase" = stopped ] && [ "$was_running" = 1 ]; then
+        if ! systemctl start "$SERVICE"; then
+            echo "Failed to start $SERVICE on the unchanged site $SITE; start it manually." >&2
+        fi
+    fi
+    if [ -n "$partial" ] && [ -d "$partial" ]; then
+        if ! rmdir -- "$partial" 2>/dev/null; then
+            echo "Incomplete pre-restore copy at $partial; do not use it for recovery." >&2
+        fi
+    fi
     if [ "$CLEANUP" = 1 ]; then rm -rf "$STAGING"; else echo "Restore staging kept at $STAGING" >&2; fi
     if [ "$SAFETY" = 1 ] && [ "$SAFETY_DELETE" = 1 ] && [ -n "$safety" ] && [ "$success" = 1 ]; then rm -rf "$safety"; fi
     if [ -n "$safety" ] && [ -e "$safety" ]; then
@@ -151,11 +162,12 @@ lock_homelab restore
 # Reserve this run's pre-restore copy before any service call; never reuse an
 # earlier copy with the same timestamp.
 if [ "$SAFETY" = 1 ]; then
-    if ! mkdir -m 0700 -- "$SITE.$SAFETY_PREFIX-$STAMP" 2>/dev/null; then
-        echo "$SITE.$SAFETY_PREFIX-$STAMP already exists or cannot be created; refusing to overwrite a pre-restore copy" >&2
+    snapshot="$SITE.$SAFETY_PREFIX-$STAMP"
+    if [ -e "$snapshot" ] || [ -L "$snapshot" ] || ! mkdir -m 0700 -- "$snapshot.incomplete" 2>/dev/null; then
+        echo "Cannot reserve $snapshot or $snapshot.incomplete; refusing to overwrite a pre-restore copy" >&2
         exit 1
     fi
-    safety="$SITE.$SAFETY_PREFIX-$STAMP"
+    partial="$snapshot.incomplete"
 fi
 # A changed route is written only while no Traefik transaction holds its lock;
 # check that before anything changes, so a held lock never stops homelab.
@@ -169,15 +181,27 @@ if has configs/traefik.yml && ! cmp -s "$payload/configs/traefik.yml" "$TRAEFIK"
 fi
 # Stop first (and fail if that fails): neither the safety snapshot nor the
 # database replacement may run against a live SQLite database.
+state=$(systemctl is-active "$SERVICE") || [ "$?" = 3 ]
+case "$state" in
+    active|activating|reloading|refreshing) was_running=1 ;;
+    inactive|deactivating|failed) ;;
+    *) echo "Unexpected activity state '$state' for $SERVICE; restore stopped before service changes." >&2; exit 1 ;;
+esac
 systemctl stop "$SERVICE"
+phase=stopped
 if [ "$SAFETY" = 1 ]; then
-    ensure_dir "$USER_NAME" "$GROUP_NAME" "$MEDIA_MODE" "$safety"
-    rsync -a "$SITE/" "$safety/"
+    ensure_dir "$USER_NAME" "$GROUP_NAME" "$MEDIA_MODE" "$partial"
+    rsync -a "$SITE/" "$partial/"
+    mv -- "$partial" "$snapshot"
+    safety="$snapshot"
+    partial=""
 fi
 
 delete=()
 [ "$RSYNC_DELETE" = 1 ] && delete=(--delete)
 rebuild_static=0
+# Directory creation and permission changes are live writes too.
+phase=restoring
 for spec in ${planned_dirs[@]+"${planned_dirs[@]}"}; do
     name=${spec%%:*}
     dest=${spec#*:}

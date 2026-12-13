@@ -289,6 +289,52 @@ def test_restore_refuses_an_existing_pre_restore_copy_before_any_service_call(tm
     assert (p["site"] / ".env").read_text() == "MARKER=original\n"
 
 
+@pytest.mark.parametrize(("state", "start_fails"), [("active", False), ("active", True), ("inactive", False)])
+def test_restore_partial_snapshot_preserves_the_original_site(tmp_path: Path, state: str, start_fails: bool) -> None:
+    p = tree(tmp_path)
+    archive = minimal_archive(p)
+    command = restore_command(p, archive=archive.name, safe_snapshot_delete=True)
+    stubs = """
+systemctl() {
+    echo "$1" >>"$LOG"
+    case $1 in is-active) echo "$STATE"; [ "$STATE" = active ] || return 3;; start) [ "$START_FAILS" = 0 ];; esac
+}
+rsync() { cp "$SITE/.env" "${@: -1}"; echo "No space left on device" >&2; return 23; }
+"""
+    done = run_restore(command, tmp_path, stubs=stubs, STATE=state, START_FAILS=str(int(start_fails)))
+
+    assert done.returncode == 23
+    assert "No space left on device" in done.stderr
+    assert calls(tmp_path) == ["is-active", "stop"] + (["start"] if state == "active" else [])
+    assert ("Failed to start homelab" in done.stderr) == start_fails
+    (partial,) = tmp_path.glob("site.pre-restore-*")
+    assert partial.suffix == ".incomplete"
+    assert f"Incomplete pre-restore copy at {partial}" in done.stderr
+    assert "database and .env included" not in done.stderr
+    assert (partial / ".env").read_text() == (p["site"] / ".env").read_text() == "MARKER=original\n"
+    assert not (partial / "db.sqlite3").exists()
+
+
+@needs_rsync
+def test_restore_live_write_failure_keeps_complete_snapshot_and_service_stopped(tmp_path: Path) -> None:
+    p = tree(tmp_path)
+    archive = minimal_archive(p)
+    payload = archive.parent / "manual"
+    (payload / "env").mkdir()
+    (payload / "env/.env").write_text("MARKER=archive\n")
+    repack(payload)
+    stubs = 'copy_file() { echo partial >"$5"; return 9; }\n'
+    done = run_restore(restore_command(p, archive=archive.name, safe_snapshot_delete=True), tmp_path, stubs=stubs)
+
+    assert done.returncode == 9
+    assert calls(tmp_path) == ["systemctl is-active homelab", "systemctl stop homelab"]
+    (snapshot,) = tmp_path.glob("site.pre-restore-*")
+    assert snapshot.suffix != ".incomplete"
+    assert f"kept at {snapshot}" in done.stderr
+    assert (snapshot / ".env").read_text() == "MARKER=original\n"
+    assert (p["site"] / ".env").read_text() == "partial\n"
+
+
 def test_restore_refuses_a_staging_base_below_a_parent_others_can_write(tmp_path: Path) -> None:
     p = tree(tmp_path)
     archive = minimal_archive(p)
@@ -344,6 +390,7 @@ def test_overlapping_restores_isolate_staging_and_exclude_another_writer(tmp_pat
     barrier = """
 systemctl() {
     echo "systemctl $*" >>"$LOG"
+    if [ "$1" = is-active ]; then echo active; return 0; fi
     echo "$STAGING" >"$LOG.ready.tmp"
     mv "$LOG.ready.tmp" "$LOG.ready"
     for ((i=0; i<200; i++)); do
@@ -374,7 +421,7 @@ systemctl() {
             second = run_restore(other, tmp_path)
             assert second.returncode != 0
             assert "Cannot lock" in second.stderr
-            assert calls(tmp_path) == ["systemctl stop homelab"]
+            assert calls(tmp_path) == ["systemctl is-active homelab", "systemctl stop homelab"]
             cfg = HomelabBackupConfig(
                 host_name="m", site_path=str(tmp_path / "absent"), root=str(tmp_path / "backup"), fetch_local=False
             )
@@ -382,7 +429,7 @@ systemctl() {
             assert blocked.returncode != 0
             assert "Cannot lock" in blocked.stderr
             assert not Path(cfg.root).exists()
-            assert calls(tmp_path) == ["systemctl stop homelab"]
+            assert calls(tmp_path) == ["systemctl is-active homelab", "systemctl stop homelab"]
             assert marker.is_file()
         finally:
             (tmp_path / "calls.log.release").touch()
@@ -391,7 +438,7 @@ systemctl() {
     # The first stop failed. A retry can acquire the same lock immediately.
     retry = run_restore(writer, tmp_path, SYSTEMCTL_STOP_FAILS="1")
     assert retry.returncode != 0
-    assert calls(tmp_path) == ["systemctl stop homelab"] * 2
+    assert calls(tmp_path) == ["systemctl is-active homelab", "systemctl stop homelab"] * 2
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
@@ -560,7 +607,7 @@ def test_restore_script_puts_the_backup_back_and_keeps_a_pre_restore_copy(tmp_pa
     assert (p["site"] / ".env").read_text() == "MARKER=original\n"
     assert (p["site"] / "media").stat().st_mode & 0o777 == 0o755
     log = calls(tmp_path)
-    assert log[0] == "systemctl stop homelab"
+    assert log[:2] == ["systemctl is-active homelab", "systemctl stop homelab"]
     assert any(
         line.startswith("runuser -u homelab -- env DJANGO_SETTINGS_MODULE=") and "check --deploy" in line
         for line in log

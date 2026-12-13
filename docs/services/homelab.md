@@ -303,21 +303,28 @@ complete checksums, explicitly set `validate_checksums=False` on
 3. Acquire the host's Homelab restore lock
    (`/run/ops-deploy-homelab-restore.lock`, `0600`). A competing writer exits
    before any service call. The lock is released automatically when the restore
-   exits. Then it reserves `<site>.pre-restore-<timestamp>` (with
-   `create_safe_snapshot`); an existing entry of that name stops the restore
-   here, so an earlier copy is never overwritten. A reserved copy that stays
+   exits. With `create_safe_snapshot`, it reserves
+   `<site>.pre-restore-<timestamp>.incomplete`. An existing partial or
+   completed copy for that timestamp stops the restore before any service call. A reserved copy that stays
    empty is removed again on exit. The `manage.py` runs as `homelab` do not
    receive the lock's descriptor; the restore keeps holding it while they run. When the archived route differs from the live one and a Traefik
    transaction holds its lock, stop here too (nothing changed yet). A lock
    taken later, during the copy, leaves the route as it is; the restore
    finishes, starts `homelab` and then fails, keeping the pre-restore copy.
-4. Stop `homelab` (a failure stops the restore), copy the site to
-   `<site>.pre-restore-<timestamp>`, put back static, media and cache
+4. Record the service state and stop `homelab`. A failed stop aborts the restore.
+   Once the site copy succeeds, rename it to `<site>.pre-restore-<timestamp>`.
+   If copying fails, the original site is untouched. The restore starts a previously
+   running service again and reports a failed start. A nonempty partial copy keeps
+   its `.incomplete` suffix and must never be used for recovery.
+5. Put back static, media and cache
    (`rsync -a --checksum`, with `--delete` when configured), the database (copied beside the live file, then the stale
    `-wal`/`-shm`/`-journal` go and the copy is renamed into place), `.env`, the unit and the route, fix ownership, reload systemd and
    Traefik when their files changed, run `manage.py check --deploy` and
    `showmigrations` as `homelab`, check the database's integrity, restart
    `homelab` and probe the health URL (6 tries, 3 s apart).
+
+A failure during live writes leaves the service stopped and the completed site copy
+available for manual recovery when snapshots are enabled.
 
 Cleanup removes only the current work directory. With `cleanup=False`, the
 script keeps it and prints its path. Each retained copy can include the database

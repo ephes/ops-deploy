@@ -30,6 +30,10 @@
   default, including during dry runs. Legacy archives can use the existing
   explicit checksum opt-out.
 
+- Homelab restore restarts a previously running service if its pre-restore
+  copy fails and reports a failed start. Partial copies retain an `.incomplete`
+  suffix. A failure during live writes leaves the complete copy for manual recovery.
+
 - SnappyMail restore checks now validate the archive even when the data
   parent is missing. They report the incomplete target preflight and exit
   nonzero without creating the parent or touching services.
