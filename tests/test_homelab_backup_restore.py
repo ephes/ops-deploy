@@ -322,6 +322,7 @@ rsync() { cp "$SITE/.env" "${@: -1}"; echo "No space left on device" >&2; return
         ("kill -INT $PPID", 130),
         ("kill -TERM $PPID", 143),
         ('mkdir "${2%.incomplete/}"; touch "${2%.incomplete/}/other"', 1),
+        ('mkdir "${2%.incomplete/}"', 1),
     ],
 )
 def test_restore_interrupted_copy_or_taken_name_restarts_the_service(tmp_path: Path, event: str, code: int) -> None:
@@ -335,7 +336,9 @@ def test_restore_interrupted_copy_or_taken_name_restarts_the_service(tmp_path: P
     assert calls(tmp_path) == [f"systemctl {action} homelab" for action in ("is-active", "stop", "start")]
     assert "database and .env included" not in done.stderr
     taken = [path for path in tmp_path.glob("site.pre-restore-*") if path.suffix != ".incomplete"]
-    assert [[child.name for child in path.iterdir()] for path in taken] == ([["other"]] if code == 1 else [])
+    assert [[child.name for child in path.iterdir()] for path in taken] == (
+        [["other"] if "touch" in event else []] if code == 1 else []
+    )
 
 
 def test_restore_unknown_service_stops_before_snapshot(tmp_path: Path) -> None:

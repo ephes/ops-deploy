@@ -199,8 +199,12 @@ systemctl stop "$SERVICE"
 if [ "$SAFETY" = 1 ]; then
     ensure_dir "$USER_NAME" "$GROUP_NAME" "$MEDIA_MODE" "$partial"
     rsync -a "$SITE/" "$partial/"
-    # rename(2) on the exact path: mv would move into a directory that appeared there.
-    python3 -I -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$partial" "$snapshot"
+    # mv would move the copy into a directory that appeared under the final name.
+    if [ -e "$snapshot" ] || [ -L "$snapshot" ]; then
+        echo "$snapshot appeared during the copy; refusing to use it as the pre-restore copy" >&2
+        exit 1
+    fi
+    mv -- "$partial" "$snapshot"
     safety="$snapshot"
     partial=""
 fi
