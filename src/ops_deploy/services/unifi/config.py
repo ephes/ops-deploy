@@ -48,6 +48,10 @@ class UnifiConfig(RoleConfig):
     manage_firewall: bool = True
     create_homeassistant_user: bool = False
     homeassistant_username: Word = "homeassistant"
+    # A site admin for operator automation, reconciled like the HA account
+    # but with the admin role; its password is not stored on the host.
+    create_ops_admin_user: bool = False
+    ops_admin_username: Word = "ops-admin"
     jvm_min_heap_mb: int = Field(default=1024, ge=128, le=131072)
     jvm_max_heap_mb: int = Field(default=2048, ge=128, le=131072)
     mongodb_logrotate_enabled: bool = True
@@ -82,6 +86,10 @@ class UnifiConfig(RoleConfig):
     def _heaps(self) -> UnifiConfig:
         if self.routine and self.routine.package_version.split("-", 1)[0] != self.routine.package_url.split("/")[-2]:
             raise ValueError("selected package URL must match its full version")
+        if self.create_ops_admin_user and self.routine is None:
+            raise ValueError("create_ops_admin_user requires routine selection")
+        if self.create_ops_admin_user and self.ops_admin_username == self.homeassistant_username:
+            raise ValueError("ops_admin_username must differ from homeassistant_username")
         if self.jvm_min_heap_mb > self.jvm_max_heap_mb:
             raise ValueError("jvm_min_heap_mb must not exceed jvm_max_heap_mb")
         return self

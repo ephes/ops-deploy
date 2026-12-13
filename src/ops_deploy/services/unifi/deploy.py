@@ -65,7 +65,11 @@ PRIVATE_LOGS_CHECK = (
 def payload(cfg: UnifiConfig, secrets: SecretValues) -> str:
     """Secret stdin, never part of argv or pyinfra's rendered command."""
 
-    keys = ("mongodb_password", "homeassistant_password") if cfg.create_homeassistant_user else ("mongodb_password",)
+    keys: tuple[str, ...] = (
+        ("mongodb_password", "homeassistant_password") if cfg.create_homeassistant_user else ("mongodb_password",)
+    )
+    if cfg.create_ops_admin_user:
+        keys += ("ops_admin_password",)
     secrets.require(keys)
     password = secrets["mongodb_password"]
     # The role's URI template does not percent-encode userinfo. Refuse ambiguous
@@ -74,6 +78,10 @@ def payload(cfg: UnifiConfig, secrets: SecretValues) -> str:
         raise ValueError("mongodb_password must be non-placeholder URI-unreserved text")
     if cfg.create_homeassistant_user and "CHANGEME" in secrets["homeassistant_password"]:
         raise ValueError("homeassistant_password must not be a placeholder")
+    if cfg.create_ops_admin_user and (
+        "CHANGEME" in secrets["ops_admin_password"] or len(secrets["ops_admin_password"]) < 20
+    ):
+        raise ValueError("ops_admin_password must be a non-placeholder of at least 20 characters")
     return json.dumps(
         {
             "installed_package_version": cfg.installed_package_version,
@@ -82,6 +90,9 @@ def payload(cfg: UnifiConfig, secrets: SecretValues) -> str:
             "create_homeassistant_user": cfg.create_homeassistant_user,
             "homeassistant_username": cfg.homeassistant_username,
             "homeassistant_password": secrets["homeassistant_password"] if cfg.create_homeassistant_user else "",
+            "create_ops_admin_user": cfg.create_ops_admin_user,
+            "ops_admin_username": cfg.ops_admin_username,
+            "ops_admin_password": secrets["ops_admin_password"] if cfg.create_ops_admin_user else "",
             "manage_firewall": cfg.manage_firewall,
             "routine": cfg.routine is not None,
             "selected_package_version": cfg.routine.package_version if cfg.routine else cfg.installed_package_version,
@@ -224,9 +235,10 @@ def deploy_unifi(cfg: UnifiConfig, secrets: SecretValues) -> None:
     command = shlex.join(["python3", "-I", "-c", HEALTH, str(cfg.healthcheck_timeout)])
     mark_read_only(server.shell(name="Verify UniFi status endpoint", commands=[command]))
     if cfg.routine is not None:
-        from .routine import reconcile_ha
+        from .routine import reconcile_ha, reconcile_ops_admin
 
         reconcile_ha(name="Reconcile UniFi Home Assistant account and credential", cfg=cfg, secrets=secrets)
+        reconcile_ops_admin(name="Reconcile UniFi ops admin account", cfg=cfg, secrets=secrets)
     verify_probe(
         PREFLIGHT_COMMAND,
         name="existing UniFi invariants",

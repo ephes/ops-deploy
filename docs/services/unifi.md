@@ -92,6 +92,15 @@ records; matching records get empty permissions. The password is persisted as
 role: complete the controller setup wizard and rerun. No other users, sites,
 device adoption records or controller data are changed.
 
+With `create_ops_admin_user=True` (routine selection only) the same mechanism
+reconciles one more local account, `ops_admin_username` (default
+`ops-admin`), with the `admin` role on the default site, for operator
+automation through the controller API. It needs the `ops_admin_password`
+secret (at least 20 characters, no placeholder), which travels on stdin only
+and, unlike the HA password, is not stored on the host. No super-site
+privilege is granted. Only that account's admin document and default-site
+privileges are written; a check run reports `pending` without writing.
+
 Fresh MongoDB/bootstrap and lifecycle backup/restore are outside this
 initialized-install deployment contract; removal is the separate
 [port of `unifi_remove`](#removal). The Linux fixture bootstraps its own
@@ -338,6 +347,7 @@ other rules. Traefik uses its watched dynamic route and is not restarted.
 | `traefik_entrypoints`, `traefik_certresolver` | `("web-secure",)`, `"letsencrypt"` | `None` resolver emits `tls: {}` |
 | `traefik_ip_allowlist` | `()` | source networks; empty leaves controller login protection |
 | `create_homeassistant_user`, `homeassistant_username` | `False`, `"homeassistant"` | routine reconciliation; assertion only in compatibility mode |
+| `create_ops_admin_user`, `ops_admin_username` | `False`, `"ops-admin"` | default-site admin account (secret `ops_admin_password`); requires `routine`, name must differ from the HA account |
 | `mongodb_logrotate_enabled` | `True` | install the MongoDB rotation policy when enabled; leave the existing policy in place when disabled |
 | `mongodb_monitor_script_enabled` | `True` | install the daily monitor when enabled; remove `/etc/cron.daily/mongodb-log-check` when disabled |
 | `mongodb_log_max_size_mb` | `500` | threshold in MiB for the monitor and the managed policy’s `maxsize` |

@@ -22,6 +22,8 @@ PACKAGE = resources("ops_deploy.services.unifi")
 # Share the audited private mongosh client without invoking its CLI entry point.
 CLIENT = PACKAGE.joinpath("files/preflight.py").read_text().split('if __name__ == "__main__":')[0]
 HA = CLIENT + PACKAGE.joinpath("files/ha.py").read_text()
+# ha.py's definitions (password hashing) without its entry point.
+OPS_ADMIN = HA.split("\ntry:\n    ha_main")[0] + "\n\n" + PACKAGE.joinpath("files/ops_admin.py").read_text()
 MONGO = PACKAGE.joinpath("files/mongo_config.py").read_text()
 
 
@@ -38,6 +40,10 @@ def prepare_routine(cfg: UnifiConfig, stdin: str) -> tuple[bool, bool]:
     ha = probe(command(HA, "check"), name="UniFi HA reconciliation", stdin=stdin)
     if mongo not in {"current", "pending"} or ha not in {"current", "pending", "no-site"}:
         raise DeployError("unifi: routine reconciliation probe failed")
+    if cfg.create_ops_admin_user:
+        ops = probe(command(OPS_ADMIN, "check"), name="UniFi ops admin reconciliation", stdin=stdin)
+        if ops not in {"current", "pending", "no-site"}:
+            raise DeployError("unifi: ops admin reconciliation probe failed")
     installed = probe(
         "if out=$(dpkg-query -W '-f=${Version}' unifi 2>/dev/null); then printf %s \"$out\"; "
         'else rc=$?; [ "$rc" = 1 ] && [ -z "$out" ] && echo absent; fi',
@@ -165,3 +171,18 @@ def reconcile_ha(cfg: UnifiConfig, secrets: SecretValues) -> Generator[StringCom
         group="unifi",
         mode="0600",
     )
+
+
+@operation()
+def reconcile_ops_admin(cfg: UnifiConfig, secrets: SecretValues) -> Generator[StringCommand, None, None]:
+    """Default-site admin for operator automation; no password file on the host."""
+    from .deploy import payload
+
+    if not cfg.create_ops_admin_user:
+        return
+    stdin = payload(cfg, secrets)
+    ops = probe(command(OPS_ADMIN, "check"), name="UniFi ops admin reconciliation after startup", stdin=stdin)
+    if ops not in {"current", "pending", "no-site"}:
+        raise DeployError("unifi: ops admin reconciliation probe failed")
+    if ops == "pending":
+        yield StringCommand(command(OPS_ADMIN, "apply"), **stdin_arguments(stdin))
