@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shlex
 import shutil
@@ -245,11 +246,20 @@ def restore_command(p: dict[str, Path], **extra: Any) -> str:
     return command.replace("RESTORE_LOCK=/run/", f"RESTORE_LOCK={shlex.quote(str(p['site'].parent))}/")
 
 
+def pack_minimal_payload(payload: Path) -> Path:
+    manifest = payload / "manifest.sha256"
+    files = sorted(path for path in payload.rglob("*") if path != manifest and path.is_file())
+    manifest.write_text(
+        "".join(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  ./{path.relative_to(payload)}\n" for path in files)
+    )
+    return repack(payload)
+
+
 def minimal_archive(p: dict[str, Path]) -> Path:
     payload = p["backups"] / "manual"
     payload.mkdir(parents=True)
     (payload / "metadata.yml").write_text('slug: "homelab"\ntimestamp: now\nhost: m\nops_library_version: "2.60.0"\n')
-    return repack(payload)
+    return pack_minimal_payload(payload)
 
 
 def run_backup(command: str, tmp_path: Path, *, stubs: str = "") -> subprocess.CompletedProcess[str]:
@@ -436,7 +446,7 @@ def test_restore_staged_database_must_stay_inside_its_own_run(tmp_path: Path) ->
     live = p["site"] / "db.sqlite3"
     before = live.read_bytes()
 
-    done = run_restore(restore_command(p, archive=repack(payload).name), tmp_path)
+    done = run_restore(restore_command(p, archive=pack_minimal_payload(payload).name), tmp_path)
 
     assert done.returncode != 0
     assert "resolves outside" in done.stderr
@@ -847,7 +857,7 @@ def test_restore_optional_media(tmp_path: Path, flag_value: str) -> None:
             metadata.write(f"include_media: {flag_value}\n")
     else:
         (payload / "media/legacy").touch()
-    repack(payload)
+    pack_minimal_payload(payload)
     dest = tmp_path / "external-media"
     dest.mkdir(mode=0o700)
     live = dest / "live"
@@ -885,7 +895,7 @@ def test_restore_compares_file_contents(tmp_path: Path, delete: bool) -> None:
     shutil.copy2(stable, payload / "media/unchanged")
     inode = stable.stat().st_ino
     (media / "extra").touch()
-    repack(payload)
+    pack_minimal_payload(payload)
     command = restore_command(p, archive=archive.name, use_rsync_delete=delete, create_safe_snapshot=False)
     done = run_restore(command, tmp_path)
 
@@ -903,7 +913,7 @@ def test_restore_refuses_media_inside_skipped_cache(tmp_path: Path) -> None:
     (payload / "media").mkdir()
     with (payload / "metadata.yml").open("a") as metadata:
         metadata.write("include_media: True\n")
-    repack(payload)
+    pack_minimal_payload(payload)
     cache = p["site"] / "cache"
     media = cache / "uploads"
     media.mkdir()
@@ -923,7 +933,7 @@ def test_restore_creates_a_missing_skipped_directory(tmp_path: Path) -> None:
     (payload / "media").mkdir()
     with (payload / "metadata.yml").open("a") as metadata:
         metadata.write("include_media: False\n")
-    repack(payload)
+    pack_minimal_payload(payload)
     dest = tmp_path / "absent-media"
     done = run_restore(
         restore_command(p, media_root=str(dest), archive=archive.name, create_safe_snapshot=False), tmp_path
@@ -941,7 +951,7 @@ def test_restore_refuses_media_reached_through_a_skipped_cache_link(tmp_path: Pa
     (payload / "media").mkdir()
     with (payload / "metadata.yml").open("a") as metadata:
         metadata.write("include_media: True\n")
-    repack(payload)
+    pack_minimal_payload(payload)
     outside = tmp_path / "outside-cache"
     outside.mkdir()
     media = tmp_path / "media"
@@ -963,7 +973,7 @@ def test_restore_refuses_a_skipped_cache_link_reached_through_a_parent_link(tmp_
     (payload / "media").mkdir()
     with (payload / "metadata.yml").open("a") as metadata:
         metadata.write("include_media: True\n")
-    repack(payload)
+    pack_minimal_payload(payload)
     outside = tmp_path / "outside-cache"
     outside.mkdir()
     live = tmp_path / "live"
@@ -1000,7 +1010,7 @@ def test_restore_refuses_two_planned_copies_before_service_stop(tmp_path: Path, 
         (payload / name).mkdir()
     with (payload / "metadata.yml").open("a") as metadata:
         metadata.write("include_media: True\ninclude_cache: True\n")
-    repack(payload)
+    pack_minimal_payload(payload)
     cache = p["site"] / "cache"
     media = cache / "uploads"
     media.mkdir()

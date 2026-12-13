@@ -282,7 +282,11 @@ route (`0600`), writes the role's `metadata.yml` (`sqlite_mode` `hot`,
 With checksums enabled, the backup hashes every regular payload file, including
 nested files named `manifest.sha256`. A listing, sort or checksum failure stops
 the backup before packing. Restore checks the entries recorded in the archive's
-root manifest. Older archives can omit nested files of that name.
+root manifest. Restore and dry-run validation require one matching checksum for every
+regular payload file. Missing, malformed or incomplete manifests stop the run
+before service actions. For an independently verified legacy archive without
+complete checksums, explicitly set `validate_checksums=False` on
+`HomelabRestoreConfig` for that restore.
 
 **Restore.** One host script, in the role's order:
 

@@ -300,6 +300,7 @@ def deploy_nyxmon_restore(cfg: NyxmonRestoreConfig) -> None:
                     "HEALTH_RETRIES": str(cfg.health_retries),
                     "HEALTH_DELAY": str(cfg.health_delay),
                 },
+                helpers=(FILES.parents[1] / "_lifecycle" / "verify_manifest.sh",),
                 call=(FILES / "restore.sh").read_text(),
             )
         ],

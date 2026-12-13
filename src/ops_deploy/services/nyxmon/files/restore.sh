@@ -128,7 +128,7 @@ for field in "${REQUIRED_FIELDS[@]}"; do
         exit 1
     fi
 done
-if [ "$VALIDATE" = 1 ]; then (cd "$content" && sha256sum --quiet -c manifest.sha256); fi
+if [ "$VALIDATE" = 1 ]; then verify_checksum_manifest "$content"; fi
 
 database="$content/database/$(basename "$DB")"
 # The database is required either way; verify_sqlite adds the integrity check.

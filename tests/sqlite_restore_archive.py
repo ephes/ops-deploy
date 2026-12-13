@@ -80,7 +80,8 @@ def make_archive(root: Path, database: str) -> Path:
                 if database == "wal":
                     conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("CREATE TABLE archived (v TEXT)")
-        files.append(db)
+        if database != "linked":
+            files.append(db)
         if database == "sidecar":
             # A valid WAL with a committed, uncheckpointed change that SQLite
             # would replay into the staged database.

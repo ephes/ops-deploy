@@ -368,7 +368,7 @@ def deploy_homelab_restore(cfg: HomelabRestoreConfig) -> None:
                     "HEALTH_DELAY": str(cfg.healthcheck_delay),
                     "EXPECTED": cfg.expected_content,
                 },
-                helpers=(FILES / "lock.sh",),
+                helpers=(FILES / "lock.sh", FILES.parents[1] / "_lifecycle" / "verify_manifest.sh"),
                 call=(FILES / "restore.sh").read_text(),
             )
         ],

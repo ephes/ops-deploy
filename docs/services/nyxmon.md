@@ -233,7 +233,11 @@ retention, the recorded snapshots are pruned after packing, before the fetch.
 With checksums enabled, the backup hashes every regular payload file, including
 nested files named `manifest.sha256`. A listing, sort or checksum failure stops
 the backup before packing. Restore checks the entries recorded in the archive's
-root manifest. Older archives can omit nested files of that name.
+root manifest. Restore and dry-run validation require one matching checksum for every
+regular payload file. Missing, malformed or incomplete manifests stop the run
+before service actions. For an independently verified legacy archive without
+complete checksums, explicitly set `validate_checksums=False` on
+`NyxmonRestoreConfig` for that restore.
 
 New archives use `umask 077` and finish at `0600`. Every backup also restricts
 existing regular archives directly in the root to `0600`, without following

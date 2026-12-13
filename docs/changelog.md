@@ -26,6 +26,10 @@
 - Home Assistant, Homelab and Nyxmon restores now copy changed files in selected
   directories even when their size and modification time match the archive.
 
+- Homelab and Nyxmon restores now require complete SHA-256 manifests by
+  default, including during dry runs. Legacy archives can use the existing
+  explicit checksum opt-out.
+
 - SnappyMail restore checks now validate the archive even when the data
   parent is missing. They report the incomplete target preflight and exit
   nonzero without creating the parent or touching services.

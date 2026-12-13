@@ -131,7 +131,7 @@ if [ "$archived" != "$LIBRARY_VERSION" ]; then
     echo "Version mismatch detected (archive=$archived, current=$LIBRARY_VERSION) - continuing" \
         "due to homelab_restore_allow_version_mismatch=true." >&2
 fi
-if [ "$VALIDATE" = 1 ] && has manifest.sha256; then (cd "$payload" && sha256sum --quiet -c manifest.sha256); fi
+if [ "$VALIDATE" = 1 ]; then verify_checksum_manifest "$payload"; fi
 
 database="database/$(basename "$DB")"
 if has "$database" || [ -L "$payload/$database" ]; then verify_sqlite_database "$payload/$database" "$STAGING"; fi
