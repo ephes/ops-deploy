@@ -1,0 +1,23 @@
+# Managed by ops-deploy: mail_backend spam_learning
+# Rspamd learns from the user. A message copied or moved into {{ mail_backend_spam_junk_mailbox }} is learned as spam,
+# one moved out of it (not into a trash mailbox) as ham.
+
+protocol imap {
+  mail_plugins = $mail_plugins imap_sieve
+}
+
+plugin {
+  sieve_plugins = sieve_imapsieve sieve_extprograms
+  # pipe only in these administrator scripts, never in users' own scripts
+  sieve_global_extensions = +vnd.dovecot.pipe +vnd.dovecot.environment
+  sieve_pipe_bin_dir = {{ mail_backend_spam_learning_bin_dir }}
+
+  imapsieve_mailbox1_name = {{ mail_backend_spam_junk_mailbox }}
+  imapsieve_mailbox1_causes = COPY APPEND
+  imapsieve_mailbox1_before = file:{{ mail_backend_spam_learning_sieve_dir }}/learn-spam.sieve
+
+  imapsieve_mailbox2_name = *
+  imapsieve_mailbox2_from = {{ mail_backend_spam_junk_mailbox }}
+  imapsieve_mailbox2_causes = COPY
+  imapsieve_mailbox2_before = file:{{ mail_backend_spam_learning_sieve_dir }}/learn-ham.sieve
+}

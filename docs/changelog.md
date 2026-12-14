@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- mail_spam: `bayes_autolearn` (default `true`, unchanged) can turn off Rspamd's
+  Bayes autolearn, which on a small host fills the ham class with monitoring
+  probes until ordinary mail looks like spam. `bayes_training` (default
+  unset) runs a one-shot training from Dovecot mailboxes once per `id`,
+  optionally after backing up (`rspamadm statistics_dump`, one verified dump
+  per attempt, never overwritten) and deleting the Bayes statistics; a dry run reports how many
+  messages each source selects.
+
+- mail_backend: `spam_learning_enabled` (default `false`) lets Rspamd learn from
+  users through Dovecot IMAPSieve: moving a message into Junk learns it as
+  spam, moving it out (not into Trash or another
+  `spam_learning_ignore_mailboxes` folder, which may be `[Gmail]/Spam`) as ham. Its files carry a marker line;
+  files without it are neither replaced nor removed.
+
 - mail_spam: `composites` (default unset: `local.d/composites.conf` is left
   alone) writes Rspamd composite rules, each a name, a symbol expression, a
   score, an optional description and a policy (default `leave`, keeping the

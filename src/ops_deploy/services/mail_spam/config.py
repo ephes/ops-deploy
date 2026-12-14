@@ -58,6 +58,63 @@ class Composite(BaseModel):
         return self
 
 
+class TrainingSource(BaseModel):
+    """Messages of one Dovecot user that a Bayes training learns as one class."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    learn: Literal["spam", "ham"]
+    user: str
+    # A doveadm search query, one argument per item (for example
+    # ["mailbox", "Junk", "NOT", "HEADER", "DKIM-Signature", ""]).
+    query: tuple[str, ...]
+    # The last ``limit`` matches in doveadm's order (mailbox, then UID: the newest).
+    limit: StrictInt = 1000
+
+    @model_validator(mode="after")
+    def _plain_source(self) -> TrainingSource:
+        if not re.fullmatch(r"[A-Za-z0-9_+.=-]+@[A-Za-z0-9.-]+", self.user):
+            raise ValueError("training source needs one exact Dovecot user")
+        if not self.query or len(self.query) > 32:
+            raise ValueError("training query needs one to 32 doveadm search arguments")
+        for item in self.query:
+            # No option-like first character: doveadm would read it as an option.
+            if len(item) > 200 or item.startswith("-") or re.search(r"[\x00-\x1f\x7f]", item):
+                raise ValueError("training query arguments must be short text without controls or a leading -")
+        if not 0 < self.limit <= 10000:
+            raise ValueError("training source limit must be between 1 and 10000")
+        return self
+
+
+class BayesTraining(BaseModel):
+    """One-shot Bayes training, run once per ``id`` (see deploy.bayes_training)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    id: str
+    # Back up (rspamadm statistics_dump) and delete the learned Bayes statistics first.
+    reset: StrictBool = False
+    sources: tuple[TrainingSource, ...]
+    # After a reset each class must reach this many learned messages (Rspamd's
+    # classifier min_learns, default 200), or the training is not done.
+    min_learns: StrictInt = 200
+
+    @model_validator(mode="after")
+    def _plain_training(self) -> BayesTraining:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", self.id):
+            raise ValueError("training id must be lower-case letters, digits and dashes")
+        if not self.sources:
+            raise ValueError("a training needs at least one source")
+        if not 0 <= self.min_learns <= 10000:
+            raise ValueError("min_learns must be between 0 and 10000")
+        if self.reset:
+            # A reset that relearns too little of a class leaves a classifier that never decides.
+            for learn in ("spam", "ham"):
+                if sum(source.limit for source in self.sources if source.learn == learn) < max(self.min_learns, 1):
+                    raise ValueError("a training that resets must be able to learn min_learns of spam and of ham")
+        if sum(source.limit for source in self.sources) > 20000:
+            raise ValueError("a training may learn at most 20000 messages")
+        return self
+
+
 class MailSpamConfig(BaseServiceConfig):
     monitoring_probe: MonitoringProbe | None = None
     milter_socket: str | None = None
@@ -106,6 +163,11 @@ class MailSpamConfig(BaseServiceConfig):
     neural_enabled: StrictBool | None = None
     # None leaves local.d/composites.conf alone; a tuple (even empty) writes it (see deploy.COMPOSITES_MARKER).
     composites: tuple[Composite, ...] | None = None
+    # Rspamd's own autolearn (classifier-bayes.conf): learns from its verdicts, Bayes included.
+    bayes_autolearn: StrictBool = True
+    # A one-shot training from Dovecot mailboxes; None runs none.
+    bayes_training: BayesTraining | None = None
+    bayes_training_state_dir: str = "/var/lib/ops-deploy/mail-spam/bayes-training"
     local_config_path: str = "/etc/rspamd/local.d"
     override_config_path: str = "/etc/rspamd/override.d"
     rspamd_repo_url: str = "https://rspamd.com/apt-stable/"
@@ -127,6 +189,12 @@ class MailSpamConfig(BaseServiceConfig):
         for score in (self.reject_score, self.add_header_score, self.greylist_score, self.rewrite_subject_score):
             if score is not None and score < 0:
                 raise ValueError("spam scores must be nonnegative or null")
+        if self.bayes_training is not None and not (self.redis_enabled and self.web_enabled):
+            # The training learns through the local controller into the Redis statistics.
+            raise ValueError("Bayes training needs the Redis backend and the controller")
+        state_dir = self.bayes_training_state_dir
+        if not re.fullmatch(r"(/[A-Za-z0-9._-]+)+", state_dir) or ".." in PurePosixPath(state_dir).parts:
+            raise ValueError("Bayes training state directory must be a plain absolute path")
         names = [composite.name for composite in self.composites or ()]
         if len(names) != len(set(names)):
             raise ValueError("composite names must be unique")

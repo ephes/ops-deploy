@@ -160,6 +160,11 @@ role prefix is omitted). `null` keeps the corresponding optional role behavior.
 | `spam_to_junk_enabled` | `false` |
 | `spam_junk_mailbox` | `"Junk"` |
 | `sieve_before_dir` | `"/etc/dovecot/sieve/before.d"` |
+| `spam_learning_enabled` | `false` |
+| `spam_learning_controller` | `"127.0.0.1:11334"` |
+| `spam_learning_ignore_mailboxes` | `["Trash", "Deleted Messages"]` |
+| `spam_learning_sieve_dir` | `"/etc/dovecot/sieve/learn"` |
+| `spam_learning_bin_dir` | `"/usr/local/lib/dovecot/sieve-pipe"` |
 | `dkim_enabled` | `true` |
 | `dkim_selector` | `"mail"` |
 | `dkim_key_path` | `"/etc/opendkim/keys"` |

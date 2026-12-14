@@ -1,0 +1,13 @@
+# Managed by ops-deploy: mail_backend spam_learning
+require ["vnd.dovecot.pipe", "copy", "imapsieve", "environment", "variables"];
+
+if environment :matches "imap.mailbox" "*" {
+  set "mailbox" "${1}";
+}
+# Deleting a message out of Junk says nothing about it; a copy within Junk
+# is no ham (and the spam rule pipes it already).
+if string :is "${mailbox}" {{ ([mail_backend_spam_junk_mailbox] + mail_backend_spam_learning_ignore_mailboxes) | tojson }} {
+  stop;
+}
+
+pipe :copy "rspamd-learn" ["ham"];

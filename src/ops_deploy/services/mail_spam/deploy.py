@@ -10,7 +10,7 @@ from io import StringIO
 from pathlib import Path, PurePosixPath
 
 from pydantic import SecretStr
-from pyinfra import host
+from pyinfra import host, logger
 from pyinfra.api import DeployError, StringCommand, deploy, operation
 from pyinfra.api.operation import OperationMeta
 from pyinfra.facts.deb import DebPackages
@@ -30,6 +30,7 @@ from ops_deploy.services.mail_spam.config import MailSpamConfig
 from ops_deploy.services.mail_spam.render import render_role
 
 CONTROLLER = (Path(__file__).parent / "files" / "mail_spam_controller.py").read_text()
+TRAINER = (Path(__file__).parent / "files" / "bayes_training.py").read_text()
 PASSWORD_MARKER = "__OPS_DEPLOY_STABLE_CONTROLLER_PASSWORD__"
 
 
@@ -130,6 +131,69 @@ def _controller(payload: SecretStr) -> Generator[StringCommand, None, None]:
     yield StringCommand(controller_command("apply"), _stdin=StdinLines(raw), _get_pty=False, _shell_executable="sh")
 
 
+def trainer_command(mode: str) -> str:
+    if mode not in {"check", "apply"}:
+        raise ValueError("invalid Bayes training action")
+    return shlex.join(["python3", "-I", "-c", TRAINER, mode])
+
+
+def training_payload(cfg: MailSpamConfig, secrets: SecretValues) -> SecretStr | None:
+    """The trainer's stdin; the Redis credential only when the training resets."""
+
+    training = cfg.bayes_training
+    if training is None:
+        return None
+    payload = {
+        "id": training.id,
+        "reset": training.reset,
+        "min_learns": training.min_learns,
+        "sources": [source.model_dump(mode="json") for source in training.sources],
+        "state_dir": cfg.bayes_training_state_dir,
+        "controller": f"{cfg.web_bind}:{cfg.web_port}",
+    }
+    if training.reset:
+        payload.update(
+            redis_host=cfg.redis_host, redis_port=cfg.redis_port, redis_password=secrets.get("redis_password", "")
+        )
+    return SecretStr(json.dumps(payload))
+
+
+def training_pending(cfg: MailSpamConfig, payload: SecretStr) -> bool:
+    """Whether the configured training still has to run; refuses before any change otherwise.
+
+    Runs while the deploy plans (a dry run too): a training already recorded is
+    done; a pending one must select messages in every source.
+    """
+
+    output = probe(trainer_command("check"), name="Bayes training state", stdin=payload.get_secret_value())
+    try:
+        state = json.loads(output or "null")
+    except ValueError:
+        state = None
+    if not isinstance(state, dict) or state.get("state") not in {"done", "pending"}:
+        raise DeployError("mail_spam: Bayes training state is unknown; nothing was changed")
+    assert cfg.bayes_training is not None
+    if state["state"] == "done":
+        return False
+    selected = state.get("selected")
+    if not isinstance(selected, list) or len(selected) != len(cfg.bayes_training.sources) or not all(selected):
+        raise DeployError("mail_spam: a Bayes training source selects no messages; nothing was changed")
+    if state.get("enough") is not True:
+        raise DeployError("mail_spam: the Bayes training selects fewer than min_learns of a class; nothing was changed")
+    logger.info(f"Bayes training {cfg.bayes_training.id} pending; messages per source: {selected}")
+    return True
+
+
+@operation()
+def _bayes_training(payload: SecretStr, pending: bool) -> Generator[StringCommand, None, None]:
+    if not pending:
+        host.noop("Bayes training has run already")
+        return
+    yield StringCommand(
+        trainer_command("apply"), _stdin=StdinLines(payload.get_secret_value()), _get_pty=False, _shell_executable="sh"
+    )
+
+
 def resolver_check(cfg: MailSpamConfig) -> OperationMeta:
     script = (
         "import subprocess,sys; p=subprocess.run(['dig','+short','+time=3','+tries=3','-p',sys.argv[2],"
@@ -160,6 +224,9 @@ def deploy_mail_spam(cfg: MailSpamConfig, secrets: SecretValues) -> None:
         raise ValueError("Rspamd package repository requires the host distribution codename")
     neural = neural_conf_path(cfg)  # before any operation: a foreign neural.conf stops the deploy here
     composites = composites_conf_path(cfg)  # likewise a foreign composites.conf
+    training = training_payload(cfg, secrets)
+    # Likewise a broken training (its query, an empty source) before anything changes.
+    training_due = training is not None and training_pending(cfg, training)
     apt.packages(name="Ensure Rspamd repository transport dependencies", packages=["ca-certificates", "gnupg"])
     files.directory(
         name="Ensure Rspamd scoped keyring directory",
@@ -405,3 +472,6 @@ def deploy_mail_spam(cfg: MailSpamConfig, secrets: SecretValues) -> None:
     finish_restart(postfix)
     finish_restart(postfix_reload)
     finish_restart(resolver)
+    if training is not None:
+        # After the restart: the new classifier settings (autolearn) are live while it learns.
+        _bayes_training(name="Run one-shot Bayes training", payload=training, pending=training_due)

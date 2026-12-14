@@ -8,7 +8,7 @@ optional isolated Unbound resolver. Postfix must already exist. Pass
 
 Repository/key migration is scoped to the declared original legacy line/key and
 current signed repository. Installed packages remain at their current versions.
-The service does not train, rebuild or flush Bayesian/Redis state. Existing
+The service does not train, rebuild or flush Bayesian/Redis state unless `bayes_training` asks for it (below). Existing
 controller hashes are verified by the native `rspamadm pw --check` bounded PTY
 interface: return status, prompt completion and terminal marker all have to agree.
 Malformed/truncated/timed-out probes refuse mutation. A matching hash is retained.
@@ -81,6 +81,107 @@ composites:
     score: 4.0
     description: "Envelope recipient missing from To/Cc, no DKIM"
 ```
+
+`bayes_autolearn` (default `true`) is the classifier's `autolearn` in
+`local.d/classifier-bayes.conf`. With it, Rspamd learns from its own results:
+mail scoring above its spam threshold as spam, mail with a negative score as
+ham (a message the classifier already puts in that class is skipped). The
+Bayes score is part of that result. On a small host the ham side fills with
+monitoring probes and other mail that whitelists and DKIM push below zero:
+hundreds of nearly identical short messages. Bayes divides each token's count
+by the number of messages learned for its class, so those probes make the
+words of ordinary mail look rare in ham, and real mail is rated as spam.
+`false` turns autolearn off; let users teach it instead (mail_backend
+`spam_learning_enabled`) and train it once with `bayes_training`.
+
+`bayes_training` (default unset) runs a one-shot training from Dovecot
+mailboxes on the same host, once per `id`:
+
+```yaml
+bayes_training:
+  id: retrain-2026-12
+  reset: true
+  sources:
+    - learn: spam
+      user: someone@example.org
+      query: ["mailbox", "Junk", "NOT", "HEADER", "DKIM-Signature", ""]
+      limit: 500
+    - learn: ham
+      user: someone@example.org
+      query: ["mailbox", "INBOX", "SAVEDBEFORE", "2026-03-01"]
+      limit: 1000
+```
+
+Each source is one Dovecot user, a `doveadm search` query (one argument per
+item; none may start with `-`) and `limit`, the number of matches it takes
+from the end of doveadm's order (by mailbox, then UID: the newest). While the
+deploy plans, also in a dry run, a check counts the messages each source
+selects (logged as "Bayes training ... pending") or finds the training's
+record; a source that selects nothing, a reset whose sources select fewer
+than `min_learns` messages of a class, or a failed check stops the deploy
+before anything changes. After rspamd is restarted and healthy (so a new
+`bayes_autolearn` is live), the training runs as root on the host:
+
+1. under a lock in the state directory (one training at a time), it
+   re-reads the record and selects the messages again;
+2. with `reset: true`, it first checks that Rspamd's effective Redis
+   settings (`rspamadm configdump` of `redis`, `classifier` and
+   `statistics_dump`) name exactly `redis_host:redis_port`, with no database,
+   prefix, Sentinel or separate read/write servers anywhere (also not in the
+   classifier, its statfiles or the dump settings), that the learn cache
+   keeps its default name, that `min_learns` is at least the classifier's own
+   `min_learns`, and that the learn counters in Redis (`RS`) equal what the
+   running Rspamd reports (`/stat`). It refuses when the statfile sets name
+   another prefix than `RS` (per-user statistics). It then saves the
+   statistics with `rspamadm statistics_dump dump` to
+   `<state dir>/<id>.<number>.dump` (`001`, `002`, … in the order they were written; mode 0600, fsynced;
+   `rspamadm statistics_dump restore` reads it back). The dump must hold the
+   learn counters and exactly the token hashes Redis has (each once, each a
+   nonempty hash), or nothing is deleted. No dump is ever overwritten: each
+   is the nonempty statistics as one attempt found them before deleting
+   anything, and an attempt that finds them empty writes none. To roll back,
+   restore the first dump of the `id`, but only if the first attempt found
+   statistics at all: when the classifier was empty before the training there
+   is no original to restore, and `001` then holds a failed attempt's partial
+   training.
+   Only then does it delete the Bayes keys: the learn
+   counters (`RS`), the token hashes (`RS_<number>`),
+   `BAYES_SPAM_keys`/`BAYES_HAM_keys` and the learn cache (`learned_ids`),
+   nothing else in that Redis database;
+3. it fetches each message with `doveadm fetch` and posts it to the
+   controller's `/learnspam` or `/learnham` (four at a time, never through a
+   proxy) with `Learn-Type: bulk`, so Rspamd learns it even when the
+   classifier already agrees. A message already learned as that class counts
+   as skipped;
+4. it writes the record `<state dir>/<id>.json` (counts only, written
+   atomically) when no more than 5 % of the messages failed (too short,
+   unreadable) and, after a reset, the learn counters in Redis (each learn
+   counts there at once; `/stat` lags up to 30 seconds) reach `min_learns`
+   (default 200, Rspamd's own minimum before Bayes decides) per class. The training then never runs again for that `id`. Otherwise the
+   deploy fails and the next deploy runs it again (with `reset`, with a new
+   dump and a new reset).
+
+`bayes_training_state_dir` defaults to
+`/var/lib/ops-deploy/mail-spam/bayes-training`; the training creates it
+(0700, synced) and checks every component from `/` down before it creates
+or trusts anything there: each must be a real directory, root-owned, not
+writable by others. The check while planning trusts a record only there. A
+reset needs sources whose limits can reach `min_learns` for spam and for ham. The training needs
+`redis_enabled` and `web_enabled` (it learns through the controller, which
+accepts it from loopback without a password). The Redis credential reaches
+the host script on stdin, only for a reset. Output and record hold counts,
+never message data. Removing `bayes_training` from the configuration later
+changes nothing on the host. Choose the sources so that each holds what its
+class says: a Junk folder filled by Rspamd itself repeats Rspamd's own
+mistakes.
+
+The reset deletes keys by Rspamd's own names (`RS_<number>`,
+`learned_ids…`) in database 0 of the Redis server Rspamd uses (it refuses
+any other database); if another application could use such names there, give
+Rspamd a Redis instance of its own. The reset does not stop other learners: a message learned between the key
+scan and the deletion (an IMAPSieve learn from a user's move) can leave a few
+tokens behind. Run a reset before enabling mail_backend's
+`spam_learning_enabled`, or at a quiet moment.
 
 These APIs translate the existing role variables and packaged templates. Package
 operations ensure presence; an installed package is not opportunistically upgraded.
@@ -165,6 +266,9 @@ role prefix is omitted). `null` keeps the corresponding optional role behavior.
 | `external_relay_enabled` | `false` |
 | `neural_enabled` | `null` |
 | `composites` | `null` |
+| `bayes_autolearn` | `true` |
+| `bayes_training` | `null` |
+| `bayes_training_state_dir` | `"/var/lib/ops-deploy/mail-spam/bayes-training"` |
 | `local_config_path` | `"/etc/rspamd/local.d"` |
 | `override_config_path` | `"/etc/rspamd/override.d"` |
 | `rspamd_repo_url` | `"https://rspamd.com/apt-stable/"` |

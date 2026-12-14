@@ -88,6 +88,13 @@ class MailBackendConfig(BaseServiceConfig):
     spam_to_junk_enabled: StrictBool = False
     spam_junk_mailbox: str = "Junk"
     sieve_before_dir: str = "/etc/dovecot/sieve/before.d"
+    # Rspamd learns from IMAP moves: into spam_junk_mailbox as spam, out of it
+    # (not into a spam_learning_ignore_mailboxes one) as ham. Dovecot IMAPSieve.
+    spam_learning_enabled: StrictBool = False
+    spam_learning_controller: str = "127.0.0.1:11334"
+    spam_learning_ignore_mailboxes: tuple[str, ...] = ("Trash", "Deleted Messages")
+    spam_learning_sieve_dir: str = "/etc/dovecot/sieve/learn"
+    spam_learning_bin_dir: str = "/usr/local/lib/dovecot/sieve-pipe"
     dkim_enabled: StrictBool = True
     dkim_selector: str = "mail"
     dkim_key_path: str = "/etc/opendkim/keys"
@@ -145,7 +152,32 @@ class MailBackendConfig(BaseServiceConfig):
             network = ipaddress.ip_network(client, strict=True)
             if network.prefixlen != network.max_prefixlen or str(network) != client:
                 raise ValueError("local-delivery clients must be canonical single-host CIDRs")
-        for path in (self.vmail_path, self.dkim_key_path, self.sieve_before_dir, self.tls_cert, self.tls_key):
+        if self.spam_to_junk_enabled and re.search(r'["\\]', self.spam_junk_mailbox):
+            # Interpolated into a quoted Sieve string (10-spam-to-junk.sieve).
+            raise ValueError("Junk mailbox name must not contain quotes or backslashes")
+        if self.spam_learning_enabled:
+            if not self.sieve_enabled:
+                raise ValueError("spam learning needs Sieve")
+            if not re.fullmatch(r"[A-Za-z0-9.-]+:[0-9]{1,5}", self.spam_learning_controller):
+                raise ValueError("spam learning controller must be host:port")
+            # The Junk name is written into Dovecot settings unquoted; ignored names only
+            # into a JSON-quoted Sieve string list, so they may carry brackets ([Gmail]/Spam).
+            names = [(self.spam_junk_mailbox, r"[A-Za-z0-9][A-Za-z0-9 ._/-]*")]
+            names += [(name, r"[A-Za-z0-9\[][A-Za-z0-9 ._/\[\]-]*") for name in self.spam_learning_ignore_mailboxes]
+            for mailbox, pattern in names:
+                if not re.fullmatch(pattern, mailbox) or mailbox.endswith(" "):
+                    raise ValueError("Junk and ignored mailbox names must be plain names")
+            if self.spam_junk_mailbox in self.spam_learning_ignore_mailboxes:
+                raise ValueError("the Junk mailbox cannot be an ignored mailbox")
+        for path in (
+            self.vmail_path,
+            self.dkim_key_path,
+            self.sieve_before_dir,
+            self.spam_learning_sieve_dir,
+            self.spam_learning_bin_dir,
+            self.tls_cert,
+            self.tls_key,
+        ):
             if not path.startswith("/") or ".." in PurePosixPath(path).parts:
                 raise ValueError("mail paths must be absolute without parent traversal")
         for value in self.model_dump().values():

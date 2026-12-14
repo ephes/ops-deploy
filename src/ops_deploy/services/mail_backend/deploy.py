@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import shlex
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from io import StringIO
 from pathlib import Path
 
@@ -13,7 +13,7 @@ from pyinfra import host, logger
 from pyinfra.api import DeployError, StringCommand, deploy, operation
 from pyinfra.api.operation import OperationMeta
 from pyinfra.facts.deb import DebPackages
-from pyinfra.facts.files import File
+from pyinfra.facts.files import File, FindInFile
 from pyinfra.operations import apt, files, server, systemd
 
 from ops_deploy.core.secrets import SecretContent, SecretValues
@@ -74,6 +74,88 @@ def _password(secrets: SecretValues, name: str, *, connect_string: bool = False)
             f"mail backend {name} must not contain whitespace, \\ or # nor start with ' (Dovecot connect string)"
         )
     return value
+
+
+SPAM_LEARNING_CONF = "/etc/dovecot/conf.d/95-spam-learning.conf"
+SPAM_LEARNING_SCRIPTS = ("learn-spam", "learn-ham")
+# A whole line of every text file the spam learning installs. Without it the
+# file is someone else's: the deploy neither replaces nor removes it.
+SPAM_LEARNING_MARKER = "Managed by ops-deploy: mail_backend spam_learning"
+
+
+def _spam_learning_ours(path: str) -> bool | None:
+    """``None``: absent; ``True``: written by this role; ``False``: someone else's file."""
+
+    found = host.get_fact(FindInFile, path=path, pattern=SPAM_LEARNING_MARKER)
+    if found is None:
+        return None
+    return any(line == "# " + SPAM_LEARNING_MARKER for line in found)
+
+
+def spam_learning(
+    cfg: MailBackendConfig,
+    secrets: SecretValues,
+    put: Callable[..., OperationMeta],
+    dovecot_inputs: list[OperationMeta],
+) -> None:
+    """IMAPSieve: Rspamd learns from moves into and out of the Junk mailbox (or removes what this role installed).
+
+    The Sieve scripts are global (root-owned, precompiled): Dovecot runs them as
+    the mail user, who cannot write a compiled copy next to them. ``pipe`` is
+    allowed only there (``sieve_global_extensions``), never in users' scripts.
+    """
+
+    pipe = cfg.spam_learning_bin_dir + "/rspamd-learn"
+    scripts = {name: f"{cfg.spam_learning_sieve_dir}/{name}" for name in SPAM_LEARNING_SCRIPTS}
+    owned = {
+        path: _spam_learning_ours(path)
+        for path in (SPAM_LEARNING_CONF, pipe, *(base + ".sieve" for base in scripts.values()))
+    }
+    if not cfg.spam_learning_enabled:
+        for path, ours in owned.items():
+            if not ours:
+                continue
+            dovecot_inputs.append(files.file(name="Remove disabled spam learning resource", path=path, present=False))
+            if path.endswith(".sieve"):
+                binary = path.removesuffix(".sieve") + ".svbin"
+                dovecot_inputs.append(
+                    files.file(name="Remove disabled spam learning resource", path=binary, present=False)
+                )
+        return
+    # A compiled script without our source next to it is someone else's too.
+    stray = [
+        base
+        for base in scripts.values()
+        if owned[base + ".sieve"] is None and host.get_fact(File, path=base + ".svbin") is not None
+    ]
+    if stray or any(ours is False for ours in owned.values()):
+        raise DeployError(
+            "mail_backend: a spam learning file exists that ops-deploy did not write; it is left as it is."
+            " Move it away or leave spam_learning_enabled off"
+        )
+    for path in (cfg.spam_learning_sieve_dir, cfg.spam_learning_bin_dir):
+        files.directory(name="Ensure spam learning directory", path=path, user="root", group="root", mode="0755")
+    dovecot_inputs.append(
+        files.put(
+            name="Install spam learning pipe",
+            src=StringIO(render_role("dovecot/learn/rspamd-learn.j2", cfg, secrets)),
+            dest=pipe,
+            user="root",
+            group="root",
+            mode="0755",
+        )
+    )
+    conf = put("dovecot/conf.d/95-spam-learning.conf.j2", SPAM_LEARNING_CONF)
+    dovecot_inputs.append(conf)
+    for name, base in scripts.items():
+        script = put(f"dovecot/learn/{name}.sieve.j2", base + ".sieve")
+        dovecot_inputs.append(script)
+        compiled = host.get_fact(File, path=base + ".svbin")
+        # sievec reads the Dovecot settings (the pipe extension), so a changed conf recompiles too.
+        if script.will_change or conf.will_change or compiled is None:
+            dovecot_inputs.append(
+                server.shell(name="Compile spam learning Sieve", commands=[shlex.join(["sievec", base + ".sieve"])])
+            )
 
 
 DOVECOT_TIME_SYNC_DROPIN = "/etc/systemd/system/dovecot.service.d/10-time-sync.conf"
@@ -283,6 +365,7 @@ def deploy_mail_backend(cfg: MailBackendConfig, secrets: SecretValues) -> None:
                     present=False,
                 )
             )
+    spam_learning(cfg, secrets, put, dovecot_inputs)
     if cfg.dkim_enabled:
         for path in ("/etc/opendkim", cfg.dkim_key_path):
             files.directory(name="Ensure OpenDKIM directory", path=path, user="opendkim", group="opendkim", mode="0750")

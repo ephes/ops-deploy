@@ -8,7 +8,7 @@ optional isolated Unbound resolver. Postfix must already exist. Pass
 
 Repository/key migration is scoped to the declared original legacy line/key and
 current signed repository. Installed packages remain at their current versions.
-The service does not train, rebuild or flush Bayesian/Redis state. Existing
+The service does not train, rebuild or flush Bayesian/Redis state unless `bayes_training` asks for it (see docs/services/mail_spam.md). Existing
 controller hashes are verified by the native `rspamadm pw --check` bounded PTY
 interface: return status, prompt completion and terminal marker all have to agree.
 Malformed/truncated/timed-out probes refuse mutation. A matching hash is retained.
@@ -109,6 +109,9 @@ role prefix is omitted). `null` keeps the corresponding optional role behavior.
 | `resolver_state_dir` | `"/var/lib/unbound/rspamd"` |
 | `external_relay_enabled` | `false` |
 | `composites` | `null` (see docs/services/mail_spam.md) |
+| `bayes_autolearn` | `true` |
+| `bayes_training` | `null` (see docs/services/mail_spam.md) |
+| `bayes_training_state_dir` | `"/var/lib/ops-deploy/mail-spam/bayes-training"` |
 | `local_config_path` | `"/etc/rspamd/local.d"` |
 | `override_config_path` | `"/etc/rspamd/override.d"` |
 | `rspamd_repo_url` | `"https://rspamd.com/apt-stable/"` |

@@ -152,6 +152,49 @@ the wait off, a wait an administrator configured in another drop-in does not
 count as this one; it takes effect at Dovecot's next start. The deploy stops
 if the wait binary is not an executable regular file. Tests: `tests/test_mail_backend_dovecot_time_sync.py`.
 
+## Rspamd learns from the user (IMAPSieve)
+
+`spam_learning_enabled` (default `false`) lets Rspamd's Bayes classifier learn
+from what users do in their mail clients. A message copied or moved into
+`spam_junk_mailbox` (also an IMAP `APPEND` there) is learned as spam; one moved
+out of it is learned as ham, unless it goes to a mailbox in
+`spam_learning_ignore_mailboxes` (default `Trash` and `Deleted Messages`:
+deleting a message out of Junk says nothing about it; a copy within Junk is
+never ham). Add other trash or spam folders there too, such as the
+`[Gmail]/Trash` and `[Gmail]/Spam` folders of a Gmail import: moving spam
+from Junk into them would otherwise teach Rspamd that it is ham. These names
+may contain brackets; the Junk name must be a plain name. Delivery into Junk by
+`spam_to_junk_enabled` (LMTP) does not count: only IMAP actions do.
+
+The deploy writes `/etc/dovecot/conf.d/95-spam-learning.conf` (the `imap_sieve`
+plugin for IMAP, `sieve_imapsieve` and `sieve_extprograms`, the two IMAPSieve
+rules), two global Sieve scripts in `spam_learning_sieve_dir` (default
+`/etc/dovecot/sieve/learn`, root-owned and precompiled with `sievec`: Dovecot
+runs them as the mail user, who cannot write a compiled copy there) and the
+pipe program `rspamd-learn` in `spam_learning_bin_dir` (default
+`/usr/local/lib/dovecot/sieve-pipe`). The `pipe` extension is enabled only for
+global scripts (`sieve_global_extensions`), so users' own Sieve scripts cannot
+run programs. `rspamd-learn` sends the message to the Rspamd controller at
+`spam_learning_controller` (default `127.0.0.1:11334`) with `rspamc learn_spam`
+or `learn_ham`; the controller accepts learning without a password from its
+`secure_ip` addresses (Rspamd's default: loopback). A fixed outcome
+(`learned`, `already-learned`, `failed (exit N)`) goes to syslog under the tag
+`rspamd-learn`, never rspamc's own output, which can name the message; a
+failed learn never fails the user's move.
+Learning a message again as the other class makes Rspamd unlearn the first one.
+
+Any change to these files restarts Dovecot with the rest of its configuration,
+validated by `doveconf -n`. Each of the four text files carries the line
+`# Managed by ops-deploy: mail_backend spam_learning`. With learning enabled,
+an existing file at one of these paths without that line stops the deploy
+before anything changes, and so does a compiled script (`.svbin`) without
+its source; with it disabled (the default), the deploy removes
+only files with that line (and the compiled copies of such scripts) and
+leaves everything else, also an IMAPSieve setup of the administrator's own.
+With learning enabled, the Junk and ignored mailbox names must be plain names
+(letters, digits, space, `.`, `_`, `/`, `-`). With `spam_to_junk_enabled`, the Junk
+mailbox name may not contain `"` or `\`.
+
 ## Local tests of the mail host scripts
 
 The nspawn harness in `tests/integration/mail_core/` runs the mail stack
@@ -258,6 +301,11 @@ role prefix is omitted). `null` keeps the corresponding optional role behavior.
 | `spam_to_junk_enabled` | `false` |
 | `spam_junk_mailbox` | `"Junk"` |
 | `sieve_before_dir` | `"/etc/dovecot/sieve/before.d"` |
+| `spam_learning_enabled` | `false` |
+| `spam_learning_controller` | `"127.0.0.1:11334"` |
+| `spam_learning_ignore_mailboxes` | `["Trash", "Deleted Messages"]` |
+| `spam_learning_sieve_dir` | `"/etc/dovecot/sieve/learn"` |
+| `spam_learning_bin_dir` | `"/usr/local/lib/dovecot/sieve-pipe"` |
 | `dkim_enabled` | `true` |
 | `dkim_selector` | `"mail"` |
 | `dkim_key_path` | `"/etc/opendkim/keys"` |

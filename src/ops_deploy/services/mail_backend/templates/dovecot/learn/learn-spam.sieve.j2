@@ -1,0 +1,4 @@
+# Managed by ops-deploy: mail_backend spam_learning
+require ["vnd.dovecot.pipe", "copy", "imapsieve"];
+
+pipe :copy "rspamd-learn" ["spam"];

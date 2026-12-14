@@ -1,0 +1,18 @@
+#!/bin/sh
+# Managed by ops-deploy: mail_backend spam_learning
+# Dovecot's IMAPSieve pipes a message here when the user moves it into or out
+# of Junk. A fixed outcome goes to syslog (tag rspamd-learn): rspamc's own
+# output can name the message. The move itself never fails.
+case "$1" in
+  spam|ham) ;;
+  *) exit 64 ;;
+esac
+out=$(/usr/bin/rspamc -h {{ mail_backend_spam_learning_controller }} -t 30 "learn_$1" 2>&1)
+rc=$?
+case "$out" in
+  *"success = true"*) outcome=learned ;;
+  *"already learned"*) outcome=already-learned ;;
+  *) outcome="failed (exit $rc)" ;;
+esac
+logger -t rspamd-learn -p mail.info -- "learn_$1: $outcome"
+exit 0
