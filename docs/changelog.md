@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- mail_backend: the spam learning Sieve scripts compile on a real Dovecot.
+  `sievec` treats every script as personal and rejected `vnd.dovecot.pipe` and
+  `imapsieve` there; the deploy now compiles them with a throwaway
+  configuration that adds the global-only `vnd.dovecot.pipe` and
+  `vnd.dovecot.environment` to `sieve_extensions` for that compile.
+
 - mail_spam: `bayes_autolearn` (default `true`, unchanged) can turn off Rspamd's
   Bayes autolearn, which on a small host fills the ham class with monitoring
   probes until ordinary mail looks like spam. `bayes_training` (default

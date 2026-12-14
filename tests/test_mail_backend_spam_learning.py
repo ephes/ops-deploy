@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 import subprocess
 from io import StringIO
 from pathlib import Path
@@ -15,7 +16,12 @@ from pyinfra.operations import files
 from ops_deploy.core.config import ConfigValidationError
 from ops_deploy.core.secrets import SecretRef, SecretValues
 from ops_deploy.services.mail_backend import MailBackendConfig
-from ops_deploy.services.mail_backend.deploy import SPAM_LEARNING_CONF, SPAM_LEARNING_MARKER, spam_learning
+from ops_deploy.services.mail_backend.deploy import (
+    GLOBAL_SIEVEC,
+    SPAM_LEARNING_CONF,
+    SPAM_LEARNING_MARKER,
+    spam_learning,
+)
 from ops_deploy.services.mail_backend.render import render_role
 from ops_deploy.testing import run_deploy_fake
 from tests import fakehost
@@ -154,8 +160,10 @@ def test_enabled_installs_compiles_and_feeds_the_dovecot_restart() -> None:
     assert run.upload(SPAM_LEARNING_CONF)
     assert run.upload(PIPE).startswith(b"#!/bin/sh\n")
     assert run.upload(f"{LEARN}/learn-spam.sieve")
-    compiles = [command for command in run.executed_commands if command.startswith("sievec ")]
-    assert compiles == [f"sievec {LEARN}/learn-spam.sieve", f"sievec {LEARN}/learn-ham.sieve"]
+    compiles = [command for command in run.executed_commands if "sievec -c" in command]
+    assert compiles == [
+        shlex.join(["sh", "-c", GLOBAL_SIEVEC, "sievec", f"{LEARN}/learn-{kind}.sieve"]) for kind in ("spam", "ham")
+    ]
     assert len(inputs) == 6  # pipe, conf, two scripts and their compiles: Dovecot restarts on any change
 
 
@@ -190,3 +198,23 @@ def test_enabled_refuses_a_compiled_script_without_its_source() -> None:
     assert run.error is not None
     assert "did not write" in str(run.error)
     assert not run.uploads
+
+
+def test_global_compile_adds_the_global_extensions_for_this_compile_only(tmp_path: Path) -> None:
+    conf = tmp_path / "throwaway.conf"
+    for tool, body in {
+        "mktemp": f': > "{conf}"\necho "{conf}"\n',
+        "doveconf": 'echo "+fileinto +copy"\n',
+        "sievec": 'cat "$2" > "$0.conf"\necho "$@" > "$0.args"\n',
+    }.items():
+        (tmp_path / tool).write_text("#!/bin/sh\n" + body)
+        (tmp_path / tool).chmod(0o755)
+    env = {"PATH": f"{tmp_path}:/usr/bin:/bin"}
+    run = subprocess.run(["sh", "-c", GLOBAL_SIEVEC, "sievec", "/x/learn-spam.sieve"], env=env, check=False)
+    assert run.returncode == 0
+    assert (tmp_path / "sievec.conf").read_text() == (
+        "!include /etc/dovecot/dovecot.conf\nplugin {\n"
+        "  sieve_extensions = +fileinto +copy +vnd.dovecot.pipe +vnd.dovecot.environment\n}\n"
+    )
+    assert (tmp_path / "sievec.args").read_text().split() == ["-c", str(conf), "/x/learn-spam.sieve"]
+    assert not conf.exists()  # the throwaway configuration is removed

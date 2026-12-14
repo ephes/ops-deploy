@@ -151,11 +151,28 @@ def spam_learning(
         script = put(f"dovecot/learn/{name}.sieve.j2", base + ".sieve")
         dovecot_inputs.append(script)
         compiled = host.get_fact(File, path=base + ".svbin")
-        # sievec reads the Dovecot settings (the pipe extension), so a changed conf recompiles too.
+        # sievec reads the Dovecot settings (the plugins), so a changed conf recompiles too.
         if script.will_change or conf.will_change or compiled is None:
             dovecot_inputs.append(
-                server.shell(name="Compile spam learning Sieve", commands=[shlex.join(["sievec", base + ".sieve"])])
+                server.shell(
+                    name="Compile spam learning Sieve",
+                    commands=[shlex.join(["sh", "-c", GLOBAL_SIEVEC, "sievec", base + ".sieve"])],
+                )
             )
+
+
+# sievec compiles every script as a personal one, where the global-only extensions
+# (sieve_global_extensions: pipe, environment) are unknown, and its -x/-o options apply
+# before the Sieve plugins load. So it reads a throwaway configuration that includes
+# Dovecot's and adds them to sieve_extensions for this compile only; Dovecot itself
+# never sees it, and users' own scripts keep the configured extensions.
+GLOBAL_SIEVEC = (
+    "set -eu; conf=$(mktemp); trap 'rm -f \"$conf\"' EXIT; "
+    "ext=$(doveconf -h plugin/sieve_extensions); "
+    "printf '!include /etc/dovecot/dovecot.conf\\nplugin {\\n  sieve_extensions = %s %s\\n}\\n' "
+    '"$ext" "+vnd.dovecot.pipe +vnd.dovecot.environment" > "$conf"; '
+    'sievec -c "$conf" "$1"'
+)
 
 
 DOVECOT_TIME_SYNC_DROPIN = "/etc/systemd/system/dovecot.service.d/10-time-sync.conf"

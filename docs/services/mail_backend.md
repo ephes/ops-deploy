@@ -174,7 +174,11 @@ runs them as the mail user, who cannot write a compiled copy there) and the
 pipe program `rspamd-learn` in `spam_learning_bin_dir` (default
 `/usr/local/lib/dovecot/sieve-pipe`). The `pipe` extension is enabled only for
 global scripts (`sieve_global_extensions`), so users' own Sieve scripts cannot
-run programs. `rspamd-learn` sends the message to the Rspamd controller at
+run programs. `sievec` compiles every script as a personal one and does not
+know those extensions, so the deploy compiles the two scripts with a throwaway
+configuration (a temporary file that includes `/etc/dovecot/dovecot.conf` and
+adds `vnd.dovecot.pipe` and `vnd.dovecot.environment` to `sieve_extensions`).
+Dovecot itself never reads it. `rspamd-learn` sends the message to the Rspamd controller at
 `spam_learning_controller` (default `127.0.0.1:11334`) with `rspamc learn_spam`
 or `learn_ham`; the controller accepts learning without a password from its
 `secure_ip` addresses (Rspamd's default: loopback). A fixed outcome
