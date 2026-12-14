@@ -66,7 +66,7 @@ the deploy before anything changes. Each entry has `name` (an upper-case symbol
 name), `expression` (symbol names combined with `&`, `|`, `!`, parentheses and
 Rspamd's `~`/`^`/`-` prefixes), `score`, an optional ASCII `description`, and
 `policy` (default `"leave"`, which keeps the combined symbols and their scores;
-Rspamd's own default `"remove_all"` would drop them). `score` must be finite;
+Rspamd's own default `"remove_all"` would drop them). `score` must be a finite number from -1000 to 1000;
 the description may not contain braces (Rspamd reads the file as a template
 first). With `leave`, a rule that requires a symbol another composite
 neutralises (`FORGED_RECIPIENTS_FORWARDING` takes the weight off

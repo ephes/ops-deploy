@@ -150,6 +150,9 @@ def test_composites_conf_renders_rules_and_the_marker() -> None:
         {"description": "ticket {#123#}"},
         {"score": float("inf")},
         {"score": float("nan")},
+        {"score": 10**400},
+        {"score": 9223372036854775808},
+        {"score": -1000.5},
         {"policy": "drop"},
     ],
 )

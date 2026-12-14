@@ -49,8 +49,9 @@ class Composite(BaseModel):
             raise ValueError("composite name must be an upper-case Rspamd symbol name")
         if not re.fullmatch(r"[A-Za-z0-9_ &|!()~^-]+", self.expression) or not re.search(r"[A-Z]", self.expression):
             raise ValueError("composite expression may only combine symbol names with & | ! ( ) ~ ^ -")
-        if not math.isfinite(self.score):
-            raise ValueError("composite score must be a finite number")
+        # Finite and far inside UCL's integer range (a huge int would overflow float()).
+        if (isinstance(self.score, float) and not math.isfinite(self.score)) or abs(self.score) > 1000:
+            raise ValueError("composite score must be a finite number between -1000 and 1000")
         # Rspamd reads included files as templates before parsing them: no braces.
         if not re.fullmatch(r"[ -~]*", self.description) or any(char in self.description for char in '\\"{}'):
             raise ValueError("composite description must be printable ASCII without quotes, backslashes or braces")
