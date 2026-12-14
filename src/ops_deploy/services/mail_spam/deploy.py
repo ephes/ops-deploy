@@ -34,7 +34,7 @@ PASSWORD_MARKER = "__OPS_DEPLOY_STABLE_CONTROLLER_PASSWORD__"
 
 
 # The local.d files written on every deploy (redis.conf and classifier-bayes.conf only with Redis;
-# neural.conf only with neural_enabled set, see NEURAL_MARKER).
+# neural.conf only with neural_enabled set, see NEURAL_MARKER; composites.conf only with composites set).
 LOCAL_FILES = (
     "options.inc",
     "external_relay.conf",
@@ -50,13 +50,33 @@ LOCAL_FILES = (
 NEURAL_MARKER = "Managed by ops-deploy: mail_spam neural_enabled"
 
 
-def neural_conf_is_foreign(found: list[str] | None) -> bool:
-    """Whether ``FindInFile(path, NEURAL_MARKER)`` describes a neural.conf this role did not write.
+# The same for local.d/composites.conf, written only while ``composites`` is set.
+COMPOSITES_MARKER = "Managed by ops-deploy: mail_spam composites"
+
+
+def managed_conf_is_foreign(found: list[str] | None, marker: str) -> bool:
+    """Whether ``FindInFile(path, marker)`` describes a file this role did not write.
 
     ``None`` is an absent file, ``[]`` one (or a directory) without the marker line.
     """
 
-    return found is not None and not any(line == "# " + NEURAL_MARKER for line in found)
+    return found is not None and not any(line == "# " + marker for line in found)
+
+
+def neural_conf_is_foreign(found: list[str] | None) -> bool:
+    """Whether ``FindInFile(path, NEURAL_MARKER)`` describes a neural.conf this role did not write."""
+
+    return managed_conf_is_foreign(found, NEURAL_MARKER)
+
+
+def _managed_conf_path(cfg: MailSpamConfig, name: str, marker: str, field: str) -> str:
+    path = cfg.local_config_path + "/" + name
+    if managed_conf_is_foreign(host.get_fact(FindInFile, path=path, pattern=marker), marker):
+        raise DeployError(
+            f"mail_spam: {path} exists and was not written by ops-deploy; it is left as it is."
+            f" Carry its settings over or move it away, or leave {field} unset"
+        )
+    return path
 
 
 def neural_conf_path(cfg: MailSpamConfig) -> str | None:
@@ -67,13 +87,18 @@ def neural_conf_path(cfg: MailSpamConfig) -> str | None:
 
     if cfg.neural_enabled is None:
         return None
-    path = cfg.local_config_path + "/neural.conf"
-    if neural_conf_is_foreign(host.get_fact(FindInFile, path=path, pattern=NEURAL_MARKER)):
-        raise DeployError(
-            f"mail_spam: {path} exists and was not written by ops-deploy; it is left as it is."
-            " Carry its settings over or move it away, or leave neural_enabled unset"
-        )
-    return path
+    return _managed_conf_path(cfg, "neural.conf", NEURAL_MARKER, "neural_enabled")
+
+
+def composites_conf_path(cfg: MailSpamConfig) -> str | None:
+    """The local.d/composites.conf to write, or ``None`` while ``composites`` is unset.
+
+    Raises before anything changes when the file exists but this role did not write it.
+    """
+
+    if cfg.composites is None:
+        return None
+    return _managed_conf_path(cfg, "composites.conf", COMPOSITES_MARKER, "composites")
 
 
 def controller_command(mode: str) -> str:
@@ -134,6 +159,7 @@ def deploy_mail_spam(cfg: MailSpamConfig, secrets: SecretValues) -> None:
     if not re.fullmatch(r"[a-z][a-z0-9-]*", release):
         raise ValueError("Rspamd package repository requires the host distribution codename")
     neural = neural_conf_path(cfg)  # before any operation: a foreign neural.conf stops the deploy here
+    composites = composites_conf_path(cfg)  # likewise a foreign composites.conf
     apt.packages(name="Ensure Rspamd repository transport dependencies", packages=["ca-certificates", "gnupg"])
     files.directory(
         name="Ensure Rspamd scoped keyring directory",
@@ -259,6 +285,8 @@ def deploy_mail_spam(cfg: MailSpamConfig, secrets: SecretValues) -> None:
         )
     if neural is not None:
         rspamd_inputs.append(put("local.d/neural.conf.j2", neural))
+    if composites is not None:
+        rspamd_inputs.append(put("local.d/composites.conf.j2", composites))
     if cfg.redis_enabled:
         rspamd_inputs += [
             put("local.d/redis.conf.j2", cfg.local_config_path + "/redis.conf", secret=True, mode="0640"),

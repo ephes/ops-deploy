@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from pathlib import PurePosixPath
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, model_validator
 
@@ -26,6 +27,29 @@ class MonitoringProbe(BaseModel):
             raise ValueError("monitoring probe needs exact sender and recipient identities")
         if not self.subject_prefix or re.search(r"[\x00-\x1f\x7f]", self.subject_prefix):
             raise ValueError("monitoring probe subject must be nonempty without controls")
+        return self
+
+
+class Composite(BaseModel):
+    """One Rspamd composite rule (local.d/composites.conf): a score for a combination of symbols."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    name: str
+    expression: str
+    score: StrictInt | float
+    description: str = ""
+    # "leave" keeps the combined symbols and their scores; Rspamd's own default
+    # ("remove_all") would drop them from the result.
+    policy: Literal["leave", "remove_weight", "remove_symbol", "remove_all"] = "leave"
+
+    @model_validator(mode="after")
+    def _plain_rule(self) -> Composite:
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]*", self.name):
+            raise ValueError("composite name must be an upper-case Rspamd symbol name")
+        if not re.fullmatch(r"[A-Za-z0-9_ &|!()~^-]+", self.expression) or not re.search(r"[A-Z]", self.expression):
+            raise ValueError("composite expression may only combine symbol names with & | ! ( ) ~ ^ -")
+        if not re.fullmatch(r"[ -~]*", self.description) or any(char in self.description for char in '\\"'):
+            raise ValueError("composite description must be printable ASCII without quotes or backslashes")
         return self
 
 
@@ -75,6 +99,8 @@ class MailSpamConfig(BaseServiceConfig):
     external_relay_enabled: StrictBool = False
     # None leaves local.d/neural.conf alone; True/False writes it (see deploy.NEURAL_MARKER).
     neural_enabled: StrictBool | None = None
+    # None leaves local.d/composites.conf alone; a tuple (even empty) writes it (see deploy.COMPOSITES_MARKER).
+    composites: tuple[Composite, ...] | None = None
     local_config_path: str = "/etc/rspamd/local.d"
     override_config_path: str = "/etc/rspamd/override.d"
     rspamd_repo_url: str = "https://rspamd.com/apt-stable/"
@@ -96,6 +122,9 @@ class MailSpamConfig(BaseServiceConfig):
         for score in (self.reject_score, self.add_header_score, self.greylist_score, self.rewrite_subject_score):
             if score is not None and score < 0:
                 raise ValueError("spam scores must be nonnegative or null")
+        names = [composite.name for composite in self.composites or ()]
+        if len(names) != len(set(names)):
+            raise ValueError("composite names must be unique")
         if self.monitoring_probe is not None:
             # Role parity: a local or trusted-relay source would let external
             # mail relayed through it inherit the exemption, and external_relay

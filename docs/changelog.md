@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- mail_spam: `composites` (default unset: `local.d/composites.conf` is left
+  alone) writes Rspamd composite rules, each a name, a symbol expression, a
+  score, an optional description and a policy (default `leave`, keeping the
+  combined symbols). Like `neural.conf`, a `composites.conf` without the line
+  `# Managed by ops-deploy: mail_spam composites` stops the deploy instead of
+  being replaced.
+
 - Homelab backups share the restore lock. Offline backups leave an inactive
   or failed service down and attempt to restart a previously active service
   even after a stop or SQLite copy error.

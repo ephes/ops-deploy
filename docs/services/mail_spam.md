@@ -57,6 +57,27 @@ are; deleting the profile entry would make Rspamd start a new profile and lose
 the vectors. To turn the module back on, set `neural_enabled: true` and deploy
 again.
 
+`composites` adds Rspamd composite rules through `local.d/composites.conf`: a
+score for a combination of symbols that each score too little alone. Unset
+(`null`, the default) the role leaves that file alone; a list (an empty one
+too) writes it, guarded by the line `# Managed by ops-deploy: mail_spam
+composites` exactly like `neural.conf` above: a foreign `composites.conf` stops
+the deploy before anything changes. Each entry has `name` (an upper-case symbol
+name), `expression` (symbol names combined with `&`, `|`, `!`, parentheses and
+Rspamd's `~`/`^`/`-` prefixes), `score`, an optional ASCII `description`, and
+`policy` (default `"leave"`, which keeps the combined symbols and their scores;
+Rspamd's own default `"remove_all"` would drop them). The deploy validates the
+result with `rspamadm configtest` like every other managed file. Example, for
+image spam that names a foreign address in To and carries no DKIM signature:
+
+```yaml
+composites:
+  - name: FOREIGN_TO_NO_DKIM
+    expression: "FORGED_RECIPIENTS & R_DKIM_NA & !MAILLIST"
+    score: 4.0
+    description: "Envelope recipient missing from To/Cc, no DKIM"
+```
+
 These APIs translate the existing role variables and packaged templates. Package
 operations ensure presence; an installed package is not opportunistically upgraded.
 There is no remove/restore lifecycle in these deploy functions.
@@ -139,6 +160,7 @@ role prefix is omitted). `null` keeps the corresponding optional role behavior.
 | `resolver_state_dir` | `"/var/lib/unbound/rspamd"` |
 | `external_relay_enabled` | `false` |
 | `neural_enabled` | `null` |
+| `composites` | `null` |
 | `local_config_path` | `"/etc/rspamd/local.d"` |
 | `override_config_path` | `"/etc/rspamd/override.d"` |
 | `rspamd_repo_url` | `"https://rspamd.com/apt-stable/"` |

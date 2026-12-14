@@ -108,6 +108,7 @@ role prefix is omitted). `null` keeps the corresponding optional role behavior.
 | `resolver_config` | `"/etc/unbound/rspamd-resolver.conf"` |
 | `resolver_state_dir` | `"/var/lib/unbound/rspamd"` |
 | `external_relay_enabled` | `false` |
+| `composites` | `null` (see docs/services/mail_spam.md) |
 | `local_config_path` | `"/etc/rspamd/local.d"` |
 | `override_config_path` | `"/etc/rspamd/override.d"` |
 | `rspamd_repo_url` | `"https://rspamd.com/apt-stable/"` |

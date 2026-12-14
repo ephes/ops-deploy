@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 from pyinfra.api import DeployError, deploy
 from pyinfra.api.operation import OperationMeta
 
@@ -16,8 +16,15 @@ from ops_deploy.services.mail_backend import MailBackendConfig
 from ops_deploy.services.mail_backend.config import DomainAlias
 from ops_deploy.services.mail_backend.deploy import _catalog
 from ops_deploy.services.mail_spam import MailSpamConfig
-from ops_deploy.services.mail_spam.config import MonitoringProbe
-from ops_deploy.services.mail_spam.deploy import LOCAL_FILES, NEURAL_MARKER, neural_conf_is_foreign, neural_conf_path
+from ops_deploy.services.mail_spam.config import Composite, MonitoringProbe
+from ops_deploy.services.mail_spam.deploy import (
+    COMPOSITES_MARKER,
+    LOCAL_FILES,
+    NEURAL_MARKER,
+    composites_conf_path,
+    neural_conf_is_foreign,
+    neural_conf_path,
+)
 from ops_deploy.services.mail_spam.render import render_role
 from ops_deploy.testing import run_deploy_fake
 
@@ -101,6 +108,90 @@ def test_a_foreign_neural_conf_stops_the_deploy(enabled: bool) -> None:
         assert paths == []
     assert not neural_conf_is_foreign(None)
     assert neural_conf_is_foreign([])
+
+
+RULE = Composite(
+    name="FOREIGN_TO_NO_DKIM",
+    expression="FORGED_RECIPIENTS & R_DKIM_NA & !MAILLIST",
+    score=4.0,
+    description="Envelope recipient missing from To/Cc, no DKIM",
+)
+
+
+def test_composites_conf_renders_rules_and_the_marker() -> None:
+    secrets = SecretValues(SecretRef("mail-secrets.yml"), {"redis_password": ""})
+    assert "composites.conf" not in LOCAL_FILES
+    assert MailSpamConfig().composites is None
+    body = render_role("local.d/composites.conf.j2", MailSpamConfig(composites=(RULE,)), secrets)
+    lines = body.splitlines()
+    assert "# " + COMPOSITES_MARKER in lines
+    assert lines[lines.index("FOREIGN_TO_NO_DKIM {") :] == [
+        "FOREIGN_TO_NO_DKIM {",
+        '  expression = "FORGED_RECIPIENTS & R_DKIM_NA & !MAILLIST";',
+        "  score = 4.0;",
+        '  policy = "leave";',
+        '  description = "Envelope recipient missing from To/Cc, no DKIM";',
+        "}",
+    ]
+    empty = render_role("local.d/composites.conf.j2", MailSpamConfig(composites=()), secrets)
+    assert [line for line in empty.splitlines() if line and not line.startswith("#")] == []
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"name": "lower_case"},
+        {"name": "BAD NAME"},
+        {"expression": 'A & B"; reject = true; x = "'},
+        {"expression": "A\nB"},
+        {"expression": " & "},
+        {"description": 'quote"inside'},
+        {"description": "caf\u00e9"},
+        {"policy": "drop"},
+    ],
+)
+def test_composite_refuses_text_outside_the_rule_grammar(fields: dict[str, str]) -> None:
+    values: dict[str, Any] = {"name": "RULE", "expression": "A & B", "score": 1, **fields}
+    with pytest.raises(ValidationError, match="Composite"):
+        Composite(**values)
+
+
+def test_composite_names_must_be_unique() -> None:
+    with pytest.raises(ConfigValidationError, match="MailSpamConfig"):
+        MailSpamConfig(composites=(RULE, RULE))
+
+
+COMPOSITES_CONF = "/etc/rspamd/local.d/composites.conf"
+
+
+def _composites_path(cfg: MailSpamConfig, found: str | None) -> tuple[list[str | None], Any]:
+    paths: list[str | None] = []
+
+    @deploy("Composites conf")
+    def check() -> None:
+        paths.append(composites_conf_path(cfg))
+
+    responses = {} if found is None else {COMPOSITES_CONF: found}
+    run = run_deploy_fake(check, responses=responses)
+    return paths, run
+
+
+def test_composites_conf_is_left_alone_while_unset() -> None:
+    paths, run = _composites_path(MailSpamConfig(), "anything")
+    assert run.error is None
+    assert paths == [None]
+    assert not any("composites" in command for command in run.fact_commands)
+
+
+def test_composites_conf_is_written_when_absent_or_ours_and_refused_when_foreign() -> None:
+    for found in (None, "# " + COMPOSITES_MARKER):
+        paths, run = _composites_path(MailSpamConfig(composites=()), found)
+        assert run.error is None
+        assert paths == [COMPOSITES_CONF]
+    paths, run = _composites_path(MailSpamConfig(composites=(RULE,)), "__pyinfra_exists_" + COMPOSITES_CONF)
+    assert isinstance(run.error, DeployError)
+    assert "leave composites unset" in str(run.error)
+    assert paths == []
 
 
 def test_legacy_domain_alias_needs_hosted_alias_domain() -> None:
