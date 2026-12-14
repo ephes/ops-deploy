@@ -58,7 +58,6 @@ system_health:
 
 # Lovelace UI
 lovelace:
-  mode: storage
   dashboards:
     lovelace-generated:
       mode: yaml
