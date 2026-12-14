@@ -112,7 +112,7 @@ def test_a_foreign_neural_conf_stops_the_deploy(enabled: bool) -> None:
 
 RULE = Composite(
     name="FOREIGN_TO_NO_DKIM",
-    expression="FORGED_RECIPIENTS & R_DKIM_NA & !MAILLIST",
+    expression="FORGED_RECIPIENTS & R_DKIM_NA & !MAILLIST & !FORGED_RECIPIENTS_FORWARDING",
     score=4.0,
     description="Envelope recipient missing from To/Cc, no DKIM",
 )
@@ -127,7 +127,7 @@ def test_composites_conf_renders_rules_and_the_marker() -> None:
     assert "# " + COMPOSITES_MARKER in lines
     assert lines[lines.index("FOREIGN_TO_NO_DKIM {") :] == [
         "FOREIGN_TO_NO_DKIM {",
-        '  expression = "FORGED_RECIPIENTS & R_DKIM_NA & !MAILLIST";',
+        '  expression = "FORGED_RECIPIENTS & R_DKIM_NA & !MAILLIST & !FORGED_RECIPIENTS_FORWARDING";',
         "  score = 4.0;",
         '  policy = "leave";',
         '  description = "Envelope recipient missing from To/Cc, no DKIM";',
@@ -147,10 +147,13 @@ def test_composites_conf_renders_rules_and_the_marker() -> None:
         {"expression": " & "},
         {"description": 'quote"inside'},
         {"description": "caf\u00e9"},
+        {"description": "ticket {#123#}"},
+        {"score": float("inf")},
+        {"score": float("nan")},
         {"policy": "drop"},
     ],
 )
-def test_composite_refuses_text_outside_the_rule_grammar(fields: dict[str, str]) -> None:
+def test_composite_refuses_text_outside_the_rule_grammar(fields: dict[str, Any]) -> None:
     values: dict[str, Any] = {"name": "RULE", "expression": "A & B", "score": 1, **fields}
     with pytest.raises(ValidationError, match="Composite"):
         Composite(**values)

@@ -66,14 +66,18 @@ the deploy before anything changes. Each entry has `name` (an upper-case symbol
 name), `expression` (symbol names combined with `&`, `|`, `!`, parentheses and
 Rspamd's `~`/`^`/`-` prefixes), `score`, an optional ASCII `description`, and
 `policy` (default `"leave"`, which keeps the combined symbols and their scores;
-Rspamd's own default `"remove_all"` would drop them). The deploy validates the
+Rspamd's own default `"remove_all"` would drop them). `score` must be finite;
+the description may not contain braces (Rspamd reads the file as a template
+first). With `leave`, a rule that requires a symbol another composite
+neutralises (`FORGED_RECIPIENTS_FORWARDING` takes the weight off
+`FORGED_RECIPIENTS`) should exclude that composite too. The deploy validates the
 result with `rspamadm configtest` like every other managed file. Example, for
 image spam that names a foreign address in To and carries no DKIM signature:
 
 ```yaml
 composites:
   - name: FOREIGN_TO_NO_DKIM
-    expression: "FORGED_RECIPIENTS & R_DKIM_NA & !MAILLIST"
+    expression: "FORGED_RECIPIENTS & R_DKIM_NA & !MAILLIST & !FORGED_RECIPIENTS_FORWARDING"
     score: 4.0
     description: "Envelope recipient missing from To/Cc, no DKIM"
 ```

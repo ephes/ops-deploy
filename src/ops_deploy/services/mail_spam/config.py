@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import math
 import re
 from pathlib import PurePosixPath
 from typing import Literal
@@ -48,8 +49,11 @@ class Composite(BaseModel):
             raise ValueError("composite name must be an upper-case Rspamd symbol name")
         if not re.fullmatch(r"[A-Za-z0-9_ &|!()~^-]+", self.expression) or not re.search(r"[A-Z]", self.expression):
             raise ValueError("composite expression may only combine symbol names with & | ! ( ) ~ ^ -")
-        if not re.fullmatch(r"[ -~]*", self.description) or any(char in self.description for char in '\\"'):
-            raise ValueError("composite description must be printable ASCII without quotes or backslashes")
+        if not math.isfinite(self.score):
+            raise ValueError("composite score must be a finite number")
+        # Rspamd reads included files as templates before parsing them: no braces.
+        if not re.fullmatch(r"[ -~]*", self.description) or any(char in self.description for char in '\\"{}'):
+            raise ValueError("composite description must be printable ASCII without quotes, backslashes or braces")
         return self
 
 
