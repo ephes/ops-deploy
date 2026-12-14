@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- homeassistant: a deploy restarts Home Assistant when its running process
+  started before the newest distribution in its virtualenv, even when this run
+  changes no package. A run stopped after the package install (for example by
+  a failed check_config) used to leave the old process serving frontend assets
+  that were gone from disk until the next manual restart. A dry run lists the
+  restart. Packages Home Assistant installs into the virtualenv itself at
+  runtime also count, so such a host restarts once on its next deploy.
+
+- homeassistant: the generated `configuration.yaml` no longer sets
+  `lovelace: mode: storage`. Home Assistant 2026.12 removed the option, and
+  `check_config` rejects it; storage mode is the default. Existing hosts keep
+  their file while `overwrite_config` is false.
+
 - mail_backend: the spam learning Sieve scripts compile on a real Dovecot.
   `sievec` treats every script as personal and rejected `vnd.dovecot.pipe` and
   `imapsieve` there; the deploy now compiles them with a throwaway

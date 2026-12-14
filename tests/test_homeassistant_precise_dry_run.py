@@ -384,6 +384,7 @@ def _stubbed(monkeypatch: pytest.MonkeyPatch, *, layout: bool, uv: bool, probes:
     monkeypatch.setattr(module, "configure_layout", configure_layout)
     monkeypatch.setattr(module, "install_uv", lambda *args, **kwargs: uv)
     monkeypatch.setattr(module, "configure_python_runtime", python)
+    monkeypatch.setattr(module, "stale_restart", lambda cfg: None)
     monkeypatch.setattr(module, "configure_files", configuration)
     monkeypatch.setattr(module, "plan_probes", lambda: probes)
     return seen

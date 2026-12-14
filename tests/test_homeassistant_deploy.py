@@ -95,6 +95,7 @@ def stub_composition(monkeypatch: pytest.MonkeyPatch, *, count: int = 0, uv: boo
 
     monkeypatch.setattr(module, "require_linux", call("linux"))
     monkeypatch.setattr(module, "_selection", lambda cfg, kind: {"exists": uv} if kind == "uv" else {"count": count})
+    monkeypatch.setattr(module, "stale_restart", lambda cfg: None)
     monkeypatch.setattr(
         module,
         "security_preflight",

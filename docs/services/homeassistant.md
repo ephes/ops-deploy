@@ -255,7 +255,18 @@ Deferred HA restart notification uses the original successful-output expression
 flag. A current audit therefore executes without requesting a restart. Failure
 remains failed with any actual partial effects; premature notification access
 is rejected by OperationMeta. SDK tests and the bound original Jinja expression
-cover this distinction. Exact native UV/application/cache behavior and full
+cover this distinction.
+
+Because a current audit requests no restart, a run that stopped after the
+install (for example at `Validate upgraded Home Assistant configuration`) would
+leave the old process running against the new files. The deploy therefore also
+restarts Home Assistant when its main process started before the newest
+`*.dist-info` in the virtualenv (`process_age.py`, probed at registration, so a
+dry run lists the restart). A stopped unit or a missing virtualenv is not
+stale. Packages Home Assistant installs at runtime count as well: such a host
+restarts once on its next deploy.
+
+Exact native UV/application/cache behavior and full
 deployment/handler composition remain pending. Do not advertise this component
 as global physical no-I/O or completed HA deployment qualification.
 

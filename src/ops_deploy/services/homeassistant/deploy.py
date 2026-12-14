@@ -42,6 +42,7 @@ from .ota_provider import install_ota_provider
 from .pinned_assets import install_pinned_assets
 from .pipelines import PipelineResult, manage_pipelines
 from .planning import changed, executing, plan_probes, resolved_at_execution
+from .process_age import stale_restart
 from .python_runtime import configure_python_runtime
 from .runtime_config import HomeAssistantRuntimeConfig
 from .security import security_preflight, verify_security, write_constraints
@@ -277,6 +278,8 @@ def deploy_homeassistant(*, cfg: HomeAssistantDeployConfig) -> None:
     )
     pending.homeassistant.append(python.homeassistant_changed)
     pending.matter.append(python.matter_changed)
+    if (stale := stale_restart(runtime)) is not None:
+        pending.homeassistant.append(stale)
     if runtime.manage_matter_server:
         # Started per firmware update from PATH: no Matter restart needed.
         install_ota_provider(runtime)
