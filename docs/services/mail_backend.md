@@ -182,7 +182,9 @@ Dovecot itself never reads it. `rspamd-learn` sends the message to the Rspamd co
 `spam_learning_controller` (default `127.0.0.1:11334`) with `rspamc learn_spam`
 or `learn_ham`; the controller accepts learning without a password from its
 `secure_ip` addresses (Rspamd's default: loopback). A fixed outcome
-(`learned`, `already-learned`, `failed (exit N)`) goes to syslog under the tag
+(`learned`, `already-learned`, `skipped` when Bayes already rates the message
+that class with high confidence and Rspamd's learn condition declines it,
+`failed (exit N)`) goes to syslog under the tag
 `rspamd-learn`, never rspamc's own output, which can name the message; a
 failed learn never fails the user's move.
 Learning a message again as the other class makes Rspamd unlearn the first one.

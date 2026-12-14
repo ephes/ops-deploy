@@ -12,6 +12,8 @@ rc=$?
 case "$out" in
   *"success = true"*) outcome=learned ;;
   *"already learned"*) outcome=already-learned ;;
+  # Rspamd's learn condition: Bayes already puts the message in that class.
+  *"learn conditions denied"*) outcome=skipped ;;
   *) outcome="failed (exit $rc)" ;;
 esac
 logger -t rspamd-learn -p mail.info -- "learn_$1: $outcome"

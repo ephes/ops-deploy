@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- mail_backend: the spam learning pipe logs `skipped` instead of
+  `failed (exit 0)` when Rspamd's learn condition declines a message because
+  Bayes already puts it in that class.
+
 - homeassistant: a deploy restarts Home Assistant when its running process
   started before the newest distribution in its virtualenv, even when this run
   changes no package. A run stopped after the package install (for example by

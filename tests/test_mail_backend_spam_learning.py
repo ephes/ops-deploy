@@ -101,6 +101,29 @@ def test_pipe_accepts_only_spam_or_ham_and_never_fails_the_move(tmp_path: Path) 
 
 
 @pytest.mark.parametrize(
+    ("reply", "code", "outcome"),
+    [
+        ("success = true;", 0, "learned"),
+        ('error = "<secret-id@example.test> has been already learned as ham, ignore it";', 0, "already-learned"),
+        # Verbatim reply of Rspamd 4.3 when Bayes already rates the message ham.
+        ('error = "all learn conditions denied learning ham in default classifier";', 0, "skipped"),
+        ("connection refused", 1, "failed (exit 1)"),
+    ],
+)
+def test_pipe_logs_a_fixed_outcome_per_reply(tmp_path: Path, reply: str, code: int, outcome: str) -> None:
+    body = render("dovecot/learn/rspamd-learn.j2").replace("/usr/bin/rspamc", str(tmp_path / "rspamc"))
+    (tmp_path / "rspamc").write_text(f"#!/bin/sh\necho 'Results for file: stdin'\necho '{reply}'\nexit {code}\n")
+    (tmp_path / "logger").write_text('#!/bin/sh\necho "$@" >> "$0.args"\n')
+    script = tmp_path / "rspamd-learn"
+    script.write_text(body)
+    for path in (tmp_path / "rspamc", tmp_path / "logger", script):
+        path.chmod(0o755)
+    run = subprocess.run(["sh", str(script), "ham"], input=b"message", env={"PATH": f"{tmp_path}:/usr/bin:/bin"})
+    assert run.returncode == 0
+    assert (tmp_path / "logger.args").read_text() == f"-t rspamd-learn -p mail.info -- learn_ham: {outcome}\n"
+
+
+@pytest.mark.parametrize(
     "changes",
     [
         {"sieve_enabled": False},
