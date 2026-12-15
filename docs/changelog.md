@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- homeassistant (2026-12-15): ApexCharts card 3.0.0 (was 2.2.3), a major
+  release: cards without `layout` get the `modern` layout, a header with the
+  series states and a new tooltip; `range_selector.navigation.step`/`max`
+  are removed, `EVAL:` is deprecated for `[[[ ]]]`. Asset digest from the
+  GitHub release, equal to the downloaded file. Dashboards that keep the 2.x
+  look set `layout: classic`; the dashboard resource carries
+  `?v=3.0.0`. Takes effect with the homeassistant deploy.
+
 - paperless (2026-12-15): Paperless-ngx 3.6.1 (was 3.5.1). One new
   migration (`documents.0031`, OCR templates, new tables only), Django
   5.2.20, psycopg 3.3.8, tantivy 0.27 with index schema version 5 (same

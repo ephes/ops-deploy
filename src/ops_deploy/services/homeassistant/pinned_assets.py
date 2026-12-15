@@ -114,8 +114,8 @@ class TimelineCardConfig(_PinnedConfig):
 
 
 class ApexchartsCardConfig(_PinnedConfig):
-    version: PinVersion = "2.2.3"
-    sha256: Sha256 = "346780707773fb90c45e9eeaf8acb010d16a8089e86563a242cc4e1d8995f718"
+    version: PinVersion = "3.0.0"
+    sha256: Sha256 = "7687b46472c2daccac20b3570a3b37e685b642f4caa0f4b4e8b5ee3cefa1e00c"
 
     def url(self) -> str:
         if self.download_url is not None:

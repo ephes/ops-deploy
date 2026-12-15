@@ -1080,13 +1080,16 @@ Ansible role's `homeassistant_gps_timeline_enabled` and
 `homeassistant_timeline_card_enabled`; the ApexCharts card is pyinfra only).
 The [ApexCharts card](https://github.com/RomRider/apexcharts-card) draws
 history graphs (series from states or attributes, e.g. a thermostat's
-setpoint) in dashboards:
+setpoint) in dashboards. Since 3.0.0 a card without `layout` uses the
+`modern` layout and shows its header with the series states; `layout:
+classic` keeps the 2.x look (see upstream's "Migrating from v2"). The
+dashboard configuration is not part of the deploy:
 
 | | Pin | sha256 | Installed as |
 |---|---|---|---|
 | GPS Timeline | tag `0.1.2` (commit `19787def0d47d083b3451a9d2b6318c5655c1ed1`), `https://github.com/iamyacin/gps-timeline/archive/refs/tags/0.1.2.tar.gz` | `c653ea1a55f73844ad65b1a1d0ec207ac7681607fc99d088bc40889dcea4e18a` | `config/custom_components/gps_timeline/` (only that subtree of the archive), archive kept in `site/downloads/` |
 | Location Timeline Card | release `v2.0.6`, `https://github.com/iamyacin/timeline_card/releases/download/v2.0.6/timeline_card.js` (3,111,406 bytes) | `e955e967be35e6bc24a5473d79f973ff4f62f33585f7a8d235135659fa287ab0` | `config/www/timeline_card.js` |
-| ApexCharts card | release `v2.2.3`, `https://github.com/RomRider/apexcharts-card/releases/download/v2.2.3/apexcharts-card.js` (1,627,706 bytes) | `346780707773fb90c45e9eeaf8acb010d16a8089e86563a242cc4e1d8995f718` | `config/www/apexcharts-card.js` |
+| ApexCharts card | release `v3.0.0`, `https://github.com/RomRider/apexcharts-card/releases/download/v3.0.0/apexcharts-card.js` (2,491,119 bytes) | `7687b46472c2daccac20b3570a3b37e685b642f4caa0f4b4e8b5ee3cefa1e00c` | `config/www/apexcharts-card.js` |
 
 A small helper (`files/pinned_assets.py`, run with the system Python) does the
 work on the host:
@@ -1118,7 +1121,7 @@ work on the host:
 - The cards are `timeline_card.js` and `apexcharts-card.js` (owner `homeassistant`, 0644) in `www/`
   (owner `homeassistant`, 0755). The file name stays the same across upgrades;
   the dashboard resource carries the version (`/local/timeline_card.js?v=2.0.6`,
-  `/local/apexcharts-card.js?v=2.2.3`); resources are registered in the UI
+  `/local/apexcharts-card.js?v=3.0.0`); resources are registered in the UI
   (or its websocket API), not by the deploy.
 - Home Assistant restarts (through the normal pending restart) only when the
   integration or the card changed. It serves `/local` only when `www/` existed

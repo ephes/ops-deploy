@@ -360,7 +360,7 @@ def test_apexcharts_card_is_pinned_off_by_default_and_lands_in_www(tmp_path: Pat
 
     card = ApexchartsCardConfig()
     assert card.enabled is False
-    assert card.url() == "https://github.com/RomRider/apexcharts-card/releases/download/v2.2.3/apexcharts-card.js"
+    assert card.url() == "https://github.com/RomRider/apexcharts-card/releases/download/v3.0.0/apexcharts-card.js"
     with pytest.raises(ValueError, match="sha256 together"):
         ApexchartsCardConfig(version="2.2.4")
     payload = json.loads(apexcharts_card_payload(runtime(tmp_path), card, "check").get_secret_value())
