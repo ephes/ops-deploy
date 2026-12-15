@@ -167,6 +167,13 @@ def ensure_user(cfg):
 ACL_WRITE = re.compile(r"\ballow\b.*\b(write|append|add_file|add_subdirectory|delete|delete_child|writeattr|writeextattr|writesecurity|chown)\b")
 
 
+def acl_lines(path):
+    """The ACL entries macOS's ls -lde prints under the path (none elsewhere)."""
+    if sys.platform != "darwin":
+        return []
+    return run(["/bin/ls", "-lde", path]).stdout.splitlines()[1:]
+
+
 def root_parent(path):
     """Refuse unless every directory above ``path`` is a real root-owned directory
     without group/other write bits or a write ACL: nobody else can swap ``path``."""
@@ -175,7 +182,7 @@ def root_parent(path):
         info = os.lstat(current)
         if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
             raise RuntimeError("%s must be a real root-owned directory not writable by others" % current)
-        listing = run(["/bin/ls", "-lde", current]).stdout.splitlines()[1:]
+        listing = acl_lines(current)
         if any(ACL_WRITE.search(line) for line in listing):
             raise RuntimeError("%s has an ACL that lets others change it" % current)
         parent = os.path.dirname(current)
@@ -308,7 +315,7 @@ def _ancestors_trusted(path, owner_uid):
             raise RuntimeError("owner path %s runs through %s of UID %d" % (path, current, info.st_uid))
         if info.st_mode & 0o022 and not (info.st_mode & stat.S_ISVTX and info.st_uid == 0):
             raise RuntimeError("owner path %s runs through %s, writable by others" % (path, current))
-        listing = run(["/bin/ls", "-lde", current]).stdout.splitlines()[1:]
+        listing = acl_lines(current)
         if any(ACL_WRITE.search(line) for line in listing):
             raise RuntimeError("owner path %s runs through %s, which an ACL lets others change" % (path, current))
     return True

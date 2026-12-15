@@ -162,14 +162,19 @@ target = os.path.join(home, "Happy", "Config", "happy.toml")
 # deploy did not write (for example a real installation of a misnamed account);
 # the check and the replace are not atomic, which only the account itself could
 # exploit, against its own file.
-try:
-    existing = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-except FileNotFoundError:
-    pass
-else:
+def classify():
+    try:
+        existing = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return
     with os.fdopen(existing, "rb") as handle:
         if not handle.read(len(MANAGED)) == MANAGED:
             sys.exit("%s exists and is not managed by ops-deploy happy_agent" % target)
+try:
+    classify()
+    classified = True
+except PermissionError:
+    classified = False  # a directory mode of the account's own; repaired below, then classified
 current = home
 for part in ("Happy", "Config"):
     current = os.path.join(current, part)
@@ -180,6 +185,8 @@ for part in ("Happy", "Config"):
     if not stat.S_ISDIR(os.lstat(current).st_mode):
         sys.exit("%s is not a directory" % current)
     os.chmod(current, 0o700)
+if not classified:
+    classify()
 fd, temporary = tempfile.mkstemp(prefix=".happy-agent-", dir=current)
 try:
     with os.fdopen(fd, "wb") as handle:
