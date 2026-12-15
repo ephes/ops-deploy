@@ -62,7 +62,7 @@ was tried and denied.
 
 | Command | What it does |
 | --- | --- |
-| `health [--wait N]` | launchd state, API readiness with the daemon and protocol version (`api: ready (version 2026.12.3, protocol 22)`), Tailcat, the accounts and their credential source |
+| `health [--wait N]` | launchd state, API readiness with the daemon and protocol version (`api: ready (version 2026.12.3, protocol 36)`), Tailcat, the accounts and their credential source |
 | `claude-token [ACCOUNT]` | reads a token from `claude setup-token` (hidden prompt or stdin) and saves it for the account (default `claude`) with `PUT /v0/providers/<account>/token`, then runs one inference check |
 | `claude-token --new` | the same for a further Claude account, never `claude`: the first `claude_accounts` ID that the daemon lists and still has switched off (it turns on with the token). It stops before reading a token when none is free, and chooses again under a lock (`~/.happy/agent/happy-agent-ctl.lock`) after reading it, so two runs never fill the same account. With none free: add an ID to `claude_accounts` and deploy. Happy Agent 2026.12.3 cannot add accounts through its API (`POST /v0/providers` answers `404`); a daemon whose health reports `providerAccounts` gets `POST /v0/providers` instead |
 | `codex-login` | `codex login --device-auth` as the account (its own `CODEX_HOME`, a file login), then a provider scan and one inference check |
