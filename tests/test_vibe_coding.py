@@ -697,7 +697,41 @@ def test_git_https_scripts_behave_as_planned(tmp_path: Path) -> None:
     assert sh(write).returncode == 1
     assert target.read_text() == "[alias]\n\tst = status\n"
     target.unlink()
+    os.mkfifo(target)
+    assert state() == "foreign"
+    assert sh(write).returncode == 1
+    target.unlink()
     target.symlink_to(tmp_path / "elsewhere")
     assert state() == "link"
     assert sh(write).returncode == 1
     assert not (tmp_path / "elsewhere").exists()
+
+
+@pytest.mark.parametrize(
+    ("main", "dropin", "ok"),
+    [
+        ("Include /etc/ssh/sshd_config.d/*.conf\nMatch User vibe\n  AllowAgentForwarding no\n", "", True),
+        ("include /etc/ssh/sshd_config.d/*.conf\n", "", True),
+        ("Include /etc/ssh/other/*.conf\n", "", False),
+        ("Include /etc/ssh/sshd_config.d/*.conf\n", "Include /tmp/x.conf\n", False),
+        ("Match Address 10.0.0.0/8\n  AllowAgentForwarding yes\n", "", False),
+        ("", "Match LocalPort 2222\n  allowagentforwarding YES\n", False),
+    ],
+)
+def test_forwarding_check_fails_closed_on_includes_and_other_grants(
+    tmp_path: Path, main: str, dropin: str, ok: bool
+) -> None:
+    from ops_deploy.services.vibe_coding.host_scripts import no_forwarding_check
+
+    config, dropins = tmp_path / "sshd_config", tmp_path / "d"
+    dropins.mkdir()
+    config.write_text(main)
+    (dropins / "x.conf").write_text(dropin)
+    command = no_forwarding_check("vibe", str(config)).replace("/etc/ssh/sshd_config.d ", f"{dropins} ")
+    command = command.replace("/etc/ssh/sshd_config.d\n", f"{dropins}\n")
+    if command.endswith("/etc/ssh/sshd_config.d"):
+        command = command[: -len("/etc/ssh/sshd_config.d")] + str(dropins)
+    # sshd itself is out of scope here: the effective-setting clause is replaced by "true".
+    command = "true" + command[command.index(" && ") :]
+    assert "/etc/ssh/sshd_config.d " not in command
+    assert (subprocess.run(["/bin/sh", "-c", command]).returncode == 0) is ok

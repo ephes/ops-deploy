@@ -61,7 +61,8 @@ def file_state(path, digest, owner, mode):
         raise RuntimeError("%s is not a regular file" % path)
     with open(path, "rb") as handle:
         same = sha(handle.read()) == digest
-    return same and (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (owner[0], owner[1], mode)
+    owned = (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (owner[0], owner[1], mode)
+    return same and owned and not write_acl(path)  # an ACL grant: rewritten without one
 
 
 def dir_state(path, owner, mode):
@@ -75,6 +76,8 @@ def dir_state(path, owner, mode):
 
 
 def ensure_dir(path, owner, mode):
+    if os.path.islink(path):
+        raise RuntimeError("%s is a symlink" % path)
     if not os.path.lexists(path):
         os.mkdir(path, mode)
     if not dir_state(path, owner, mode):
@@ -85,13 +88,17 @@ def ensure_dir(path, owner, mode):
 ACL_WRITE = re.compile(r"\ballow\b.*\b(write|append|add_file|add_subdirectory|delete_child|writeattr|writeextattr|writesecurity|chown)\b")
 
 
+def write_acl(path):
+    """Whether a macOS ACL entry lets anyone change ``path`` (POSIX bits miss those grants)."""
+    listing = run(["/bin/ls", "-lde", path]).stdout.splitlines()[1:]
+    return any(ACL_WRITE.search(line) for line in listing)
+
+
 def _root_dir(path):
     info = os.lstat(path)
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
         raise RuntimeError("%s must be a root-owned directory not writable by others" % path)
-    # POSIX bits miss macOS ACL grants: no entry may allow anyone to change the directory.
-    listing = run(["/bin/ls", "-lde", path]).stdout.splitlines()[1:]
-    if any(ACL_WRITE.search(line) for line in listing):
+    if write_acl(path):
         raise RuntimeError("%s has an ACL that lets others change it" % path)
 
 
@@ -112,17 +119,14 @@ def trusted_dir(path, depth=0):
         candidate = os.path.join(current, part)
         info = os.lstat(candidate)
         if stat.S_ISLNK(info.st_mode):
-            if info.st_uid != 0:
-                raise RuntimeError("%s is a symlink not owned by root" % candidate)
-            current = trusted_dir(os.path.normpath(os.path.join(current, os.readlink(candidate))), depth + 1)
+            target = os.readlink(candidate)
+            if info.st_uid != 0 or ".." in target.split("/"):
+                raise RuntimeError("%s must be a root-owned symlink without .. in its target" % candidate)
+            current = trusted_dir(os.path.normpath(os.path.join(current, target)), depth + 1)
         else:
             _root_dir(candidate)
             current = candidate
     return current
-
-
-def overlaps(a, b):
-    return a == b or a.startswith(b.rstrip("/") + "/") or b.startswith(a.rstrip("/") + "/")
 
 
 # Run as the agent account (sudo -u, env -i, HOME set): read or write its daemon config.
@@ -206,6 +210,22 @@ def write_file(path, content, owner, mode):
 
 
 # --- paths ------------------------------------------------------------------
+
+
+def resolved(cfg):
+    """``cfg`` with every root-side path below install_dir, the plist directory and the log
+    parent rebased onto its validated real path: privileged work uses what was checked."""
+    cfg = dict(cfg)
+    for key, base in (("install_dir", os.path.dirname(cfg["install_dir"])),
+                      ("plist_path", os.path.dirname(cfg["plist_path"])),
+                      ("log_dir", os.path.dirname(cfg["log_dir"]))):
+        real = trusted_dir(base)
+        if real == base:
+            continue
+        for name, value in list(cfg.items()):
+            if name != "home" and isinstance(value, str) and value.startswith(base + "/"):
+                cfg[name] = real + value[len(base):]
+    return cfg
 
 
 def ctl_config_path(cfg):
@@ -351,11 +371,9 @@ def apply(cfg, contents):
     if not (state["config"] and state["config_dir"]):
         as_agent(cfg, AGENT_WRITE, contents["config"].encode())
     log_parent = trusted_dir(os.path.dirname(cfg["log_dir"]))
-    log_dir = os.path.join(log_parent, os.path.basename(cfg["log_dir"]))
-    for protected in (trusted_dir(cfg["install_dir"]), trusted_dir(os.path.dirname(cfg["plist_path"]))):
-        if overlaps(log_dir, protected):
-            raise RuntimeError("log_dir %s overlaps the root-owned %s" % (log_dir, protected))
-    ensure_dir(log_dir, user, 0o700)
+    # The config keeps log_dir a happy-agent-* entry directly in /var/log: no overlap with
+    # install_dir or /Library/LaunchDaemons is possible, and ensure_dir refuses a symlink.
+    ensure_dir(os.path.join(log_parent, os.path.basename(cfg["log_dir"])), user, 0o700)
     if not state["ctl"]:
         write_file(cfg["ctl"], contents["ctl"].encode(), root, 0o755)
     if not state["ctl_config"]:
@@ -379,9 +397,10 @@ def apply(cfg, contents):
 
 def verify(cfg):
     ctl = os.path.join(trusted_dir(cfg["install_dir"]), os.path.basename(cfg["ctl"]))
-    info = os.lstat(ctl)
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
-        raise RuntimeError("%s must be a root-owned file not writable by others" % ctl)
+    for path in (ctl, ctl_config_path(cfg)):
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or write_acl(path):
+            raise RuntimeError("%s must be a root-owned file nobody else can change" % path)
     result = subprocess.run(
         ["/usr/bin/python3", "-I", "-B", ctl, "--instance", cfg["launchd_label"], "health", "--wait", "120"],
         text=True,
@@ -410,6 +429,8 @@ def main():
     cfg = json.loads(base64.b64decode(sys.argv[2]))
     if platform.system() != "Darwin" or os.geteuid() != 0:
         raise RuntimeError("happy_agent requires Darwin and a privileged connection")
+    if action in ("status", "apply", "verify"):
+        cfg = resolved(cfg)
     if action == "status":
         print("current" if current(cfg) else "changed")
     elif action == "apply":

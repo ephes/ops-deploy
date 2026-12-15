@@ -388,22 +388,29 @@ def test_adoption_reowns_only_old_uid_entries_without_following_symlinks(tmp_pat
     with (
         patch.object(module, "record", side_effect=lambda kind, name: records[kind]),
         patch.object(module, "run", return_value=ps),
-        patch.object(module.os, "lchown") as lchown,
+        patch.object(module.os, "fchown") as fchown,
+        patch.object(module.os, "chown") as chown,
     ):
         assert module.adopt_pending(cfg)
-        module.adopt(cfg)
-    calls = [Path(call.args[0]) for call in lchown.call_args_list]
+        changed_paths = module.adopt(cfg)
+    calls = [Path(path) for path in changed_paths]
     # models_dir lies inside site_path (the default layout): every entry is changed exactly once.
     assert len(calls) == len(set(calls))
-    changed = set(calls)
-    assert changed == {
+    assert set(calls) == {
         site,
         site / "models",
         site / "models" / "blobs",
         site / "models" / "blobs" / "sha256-x",
         site / "link",
     }
-    assert {call.args[1:] for call in lchown.call_args_list} == {(4242, 4243)}
+    # Directories by descriptor, the rest relative to the parent's descriptor, never followed.
+    assert fchown.call_count == 3
+    assert {call.args[1:] for call in fchown.call_args_list} == {(4242, 4243)}
+    assert sorted(call.args[0] for call in chown.call_args_list) == ["link", "sha256-x"]
+    assert all(
+        call.args[1:] == (4242, 4243) and call.kwargs["follow_symlinks"] is False and "dir_fd" in call.kwargs
+        for call in chown.call_args_list
+    )
 
 
 def test_adoption_refuses_while_the_service_user_keeps_the_old_uid(tmp_path: Path) -> None:
@@ -470,11 +477,13 @@ def test_adoption_refuses_while_a_process_of_the_old_uid_runs(tmp_path: Path) ->
     with (
         patch.object(module, "record", side_effect=lambda kind, name: records[kind]),
         patch.object(module, "run", return_value=ps),
-        patch.object(module.os, "lchown") as lchown,
+        patch.object(module.os, "fchown") as fchown,
+        patch.object(module.os, "chown") as chown,
         pytest.raises(RuntimeError, match="still run"),
     ):
         module.adopt(cfg)
-    lchown.assert_not_called()
+    fchown.assert_not_called()
+    chown.assert_not_called()
 
 
 @pytest.mark.parametrize("changes", [{"manage_user": False}, {"uid": 442}])
@@ -507,3 +516,18 @@ def test_apply_refuses_the_old_uid_even_without_entries_to_adopt(converged_host:
         pytest.raises(RuntimeError, match="still has the UID"),
     ):
         module.apply(cfg)
+
+
+def test_adoption_preflights_every_root_before_reporting_pending(tmp_path: Path) -> None:
+    module = host_script()
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "model").write_bytes(b"x")
+    (tmp_path / "real-logs").mkdir()
+    (tmp_path / "logs").symlink_to(tmp_path / "real-logs")
+    cfg = OllamaConfig(
+        site_path=site, models_dir=site, log_dir=tmp_path / "logs", adopt_from_uid=os.getuid()
+    ).model_dump(mode="json")
+    # The first root alone has old-UID entries; the symlinked last root still stops it up front.
+    with pytest.raises(RuntimeError, match="runs through a symlink"):
+        module.adopt_pending(cfg)

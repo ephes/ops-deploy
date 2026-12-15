@@ -6,13 +6,14 @@ import base64
 import hashlib
 import importlib.util
 import json
+import os
 import platform
 import plistlib
 import stat
 import subprocess
 import sys
 import tomllib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import ModuleType
 from typing import Any
 from unittest.mock import patch
@@ -88,6 +89,9 @@ def test_invalid_token_is_refused(token: str) -> None:
         {"log_dir": "/usr/local/libexec/happy-agent"},
         {"log_dir": "/usr/local/libexec/happy-agent/logs"},
         {"log_dir": "/Library/LaunchDaemons"},
+        {"log_dir": "/var/log/other"},
+        {"log_dir": "/var/log/sub/happy-agent-vibe"},
+        {"install_dir": "/var/log/happy-agent-bin"},
     ],
 )
 def test_invalid_config_rejected(changes: dict[str, Any]) -> None:
@@ -271,3 +275,46 @@ def test_ctl_reads_accounts_without_credentials_and_probe_reports_denials(tmp_pa
         locked.chmod(0o700)
     result = json.loads((tmp_path / "result.json").read_text())
     assert result["probes"] == {str(locked / "secret"): "denied", str(tmp_path / "missing"): "FileNotFoundError"}
+
+
+def test_log_dir_may_name_the_real_var_log() -> None:
+    assert config(log_dir="/private/var/log/happy-agent-x").log_dir == PurePosixPath("/private/var/log/happy-agent-x")
+
+
+def test_connection_export_escapes_del() -> None:
+    ctl = load("happy_agent_ctl")
+    assert tomllib.loads("name = " + ctl.toml_string("a\x7fb 🚀"))["name"] == "a\x7fb 🚀"
+
+
+def test_trusted_dir_refuses_dotdot_in_a_symlink_target() -> None:
+    host = load("happy_agent_host")
+    real_lstat = os.lstat
+
+    def lstat(path: str) -> os.stat_result:
+        if path == "/usr/local":
+            info = list(real_lstat("/usr"))
+            info[0] = stat.S_IFLNK | 0o755
+            info[4] = 0
+            return os.stat_result(info)
+        return real_lstat(path)
+
+    with (
+        patch.object(host.os, "lstat", side_effect=lstat),
+        patch.object(host.os, "readlink", return_value="x/../../etc"),
+        patch.object(host, "write_acl", return_value=False),
+        pytest.raises(RuntimeError, match=r"without \.\. in its target"),
+    ):
+        host.trusted_dir("/usr/local/libexec")
+
+
+def test_a_file_with_a_write_acl_is_not_current(tmp_path: Path) -> None:
+    host = load("happy_agent_host")
+    target = tmp_path / "ctl"
+    target.write_bytes(b"x")
+    owner = (os.getuid(), os.getgid())
+    os.chmod(target, 0o644)
+    digest = host.sha(b"x")
+    with patch.object(host, "write_acl", return_value=False):
+        assert host.file_state(str(target), digest, owner, 0o644)
+    with patch.object(host, "write_acl", return_value=True):
+        assert not host.file_state(str(target), digest, owner, 0o644)

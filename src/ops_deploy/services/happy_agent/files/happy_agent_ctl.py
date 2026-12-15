@@ -252,7 +252,8 @@ def codex_scan(cfg):
 
 
 def toml_string(value):
-    return json.dumps(value, ensure_ascii=False)
+    # DEL is the one control character JSON leaves literal; TOML rejects it.
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
 def read_as_agent(cfg):

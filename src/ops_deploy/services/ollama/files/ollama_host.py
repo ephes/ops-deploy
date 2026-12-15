@@ -204,38 +204,103 @@ def directories(cfg, apply=False):
     return current
 
 
-def _adopt_entries(cfg):
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def _open_root(top):
+    """A descriptor for ``top``, opened component by component without following any symlink."""
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in [p for p in top.split("/") if p]:
+            child = os.open(part, DIR_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = child
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _adopt_entries(cfg, uid=None, gid=None):
     """Entries below the managed directories still owned by adopt_from_uid.
 
-    Directories are descended without following symlinks; nothing else is read.
+    Every configured root is checked first (no symlink on its way). The walk
+    then runs on directory descriptors (O_NOFOLLOW), so a component swapped
+    meanwhile cannot redirect it; each entry is visited once (nested roots,
+    hard links). With ``uid``/``gid`` the entries change owner on the way:
+    directories by their open descriptor, everything else relative to its
+    parent's descriptor without following symlinks. Yields the paths.
     """
     old = cfg.get("adopt_from_uid")
     if old is None:
         return
-    seen = set()
-    for top in dict.fromkeys((cfg["site_path"], cfg["models_dir"], cfg["log_dir"])):
+    tops = list(dict.fromkeys((cfg["site_path"], cfg["models_dir"], cfg["log_dir"])))
+    for top in tops:
         if os.path.realpath(top) != os.path.normpath(top):
             raise RuntimeError("%s runs through a symlink; not adopting it" % top)
-        stack = [top]
-        while stack:
-            path = stack.pop()
-            try:
-                info = os.lstat(path)
-            except FileNotFoundError:
-                continue
-            identity = (info.st_dev, info.st_ino)
-            if identity in seen:
-                continue  # nested roots (models_dir inside site_path) and hard links: once
-            seen.add(identity)
+    seen = set()
+    for top in tops:
+        try:
+            fd = _open_root(top)
+        except FileNotFoundError:
+            continue
+        stack = [(fd, top)]
+        try:
+            info = os.fstat(fd)
+            if (info.st_dev, info.st_ino) in seen:
+                continue  # walked already below another root
+            seen.add((info.st_dev, info.st_ino))
             if info.st_uid == old:
-                yield path, identity
-            if stat.S_ISDIR(info.st_mode):
-                with os.scandir(path) as entries:
-                    stack.extend(entry.path for entry in entries)
+                if uid is not None:
+                    os.fchown(fd, uid, gid)
+                yield top
+            while stack:
+                dfd, path = stack.pop()
+                try:
+                    with os.scandir(dfd) as entries:
+                        names = [entry.name for entry in entries]
+                    for name in names:
+                        child_path = os.path.join(path, name)
+                        try:
+                            info = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                        except FileNotFoundError:
+                            continue
+                        identity = (info.st_dev, info.st_ino)
+                        if identity in seen:
+                            continue
+                        seen.add(identity)
+                        if stat.S_ISDIR(info.st_mode):
+                            cfd = os.open(name, DIR_FLAGS, dir_fd=dfd)
+                            opened = os.fstat(cfd)
+                            if (opened.st_dev, opened.st_ino) != identity:
+                                os.close(cfd)
+                                raise RuntimeError("%s changed while adopting the model store" % child_path)
+                            stack.append((cfd, child_path))
+                            if opened.st_uid == old:
+                                if uid is not None:
+                                    os.fchown(cfd, uid, gid)
+                                yield child_path
+                        elif info.st_uid == old:
+                            if uid is not None:
+                                # Not following: a swap to a symlink changes only that link.
+                                os.chown(name, uid, gid, dir_fd=dfd, follow_symlinks=False)
+                            yield child_path
+                finally:
+                    if dfd != fd:
+                        os.close(dfd)
+        finally:
+            for dfd, _path in stack:
+                if dfd != fd:
+                    os.close(dfd)
+            os.close(fd)
 
 
 def adopt_pending(cfg):
-    return next(_adopt_entries(cfg), None) is not None
+    entries = _adopt_entries(cfg)
+    try:
+        return next(entries, None) is not None
+    finally:
+        entries.close()
 
 
 def adoption_target(cfg):
@@ -258,11 +323,7 @@ def adopt(cfg):
     busy = {int(value) for value in listed.stdout.split()} & {old, uid}
     if busy:
         raise RuntimeError("processes of UID %s still run; not adopting the model store" % sorted(busy))
-    for path, identity in list(_adopt_entries(cfg)):
-        info = os.lstat(path)
-        if (info.st_dev, info.st_ino) != identity or info.st_uid != old:
-            raise RuntimeError("%s changed while adopting the model store" % path)
-        os.lchown(path, uid, gid)
+    return list(_adopt_entries(cfg, uid, gid))
 
 
 def plist_current(cfg):

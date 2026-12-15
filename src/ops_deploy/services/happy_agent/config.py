@@ -80,9 +80,13 @@ class HappyAgentConfig(RoleConfig):
         if self.install_dir == self.home or self.home in self.install_dir.parents:
             raise ValueError("install_dir must be outside the account's home (root-owned)")
         assert self.log_dir is not None
-        for protected in (self.install_dir, PurePosixPath("/Library/LaunchDaemons")):
-            if self.log_dir == protected or protected in self.log_dir.parents or self.log_dir in protected.parents:
-                raise ValueError(f"log_dir must not overlap {protected} (the account owns it)")
+        # The account owns log_dir: keep it a happy-agent-* entry directly in /var/log, so it
+        # cannot overlap install_dir or /Library/LaunchDaemons under any alias.
+        logs = (PurePosixPath("/var/log"), PurePosixPath("/private/var/log"))
+        if self.log_dir.parent not in logs or not self.log_dir.name.startswith("happy-agent-"):
+            raise ValueError("log_dir must be /var/log/happy-agent-<name>")
+        if any(base == self.install_dir or base in self.install_dir.parents for base in logs):
+            raise ValueError("install_dir must not be in /var/log")
         return self
 
     @property

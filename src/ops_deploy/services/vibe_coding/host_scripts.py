@@ -403,8 +403,9 @@ def git_https_state_command(user: str, path: str, content: str, marker: str) -> 
     script = (
         f"f={q(path)}; "
         'if [ -L "$f" ]; then echo link; elif [ ! -e "$f" ]; then echo absent; '
-        f'elif [ "$(sha256sum < "$f" | cut -d " " -f 1)" = {digest} ]; then echo current; '
-        f'elif [ "$(head -n 1 "$f")" = {q(marker.rstrip(chr(10)))} ]; then echo ours; '
+        'elif [ ! -f "$f" ]; then echo foreign; '
+        f'elif [ "$(timeout 10 sha256sum < "$f" | cut -d " " -f 1)" = {digest} ]; then echo current; '
+        f'elif [ "$(timeout 10 head -n 1 "$f")" = {q(marker.rstrip(chr(10)))} ]; then echo ours; '
         "else echo foreign; fi"
     )
     return _as_user(user, script)
@@ -418,7 +419,8 @@ def git_https_write_command(user: str, path: str, content: str, marker: str) -> 
     script = (
         f'f={q(path)}; d=$(dirname "$f"); '
         'if [ -L "$f" ]; then echo "$f is a symlink; not touching it" >&2; exit 1; fi; '
-        f'if [ -e "$f" ] && [ "$(head -n 1 "$f")" != {q(marker.rstrip(chr(10)))} ]; then '
+        'if [ -e "$f" ] && [ ! -f "$f" ]; then echo "$f is not a regular file; not touching it" >&2; exit 1; fi; '
+        f'if [ -e "$f" ] && [ "$(timeout 10 head -n 1 "$f")" != {q(marker.rstrip(chr(10)))} ]; then '
         'echo "$f is not managed by this deploy; merge its GitHub HTTPS entries by hand" >&2; exit 1; fi; '
         'mkdir -p "$d" && t=$(mktemp "$d/.config.XXXXXX") && '
         f'printf %s {q(encoded)} | base64 -d > "$t" && chmod 0644 "$t" && mv -f "$t" "$f"'
@@ -427,6 +429,8 @@ def git_https_write_command(user: str, path: str, content: str, marker: str) -> 
 
 
 OTHER_FORWARDING = "^[[:space:]]*allowagentforwarding[[:space:]]+yes"
+INCLUDE = "^[[:space:]]*include[[:space:]]"
+ALLOWED_INCLUDE = "[[:space:]]*include[[:space:]]+/etc/ssh/sshd_config\\.d/\\*\\.conf[[:space:]]*"
 
 
 def user_match(user: str) -> str:
@@ -438,9 +442,13 @@ def no_forwarding_check(user: str, config: str) -> str:
     no line of ``config`` or ``/etc/ssh/sshd_config.d`` turns it on anywhere (an earlier ``Match``
     for an address or port would win for those logins, which a test from localhost cannot see)."""
 
+    # Fail closed on the include graph: the only Include allowed is Debian's
+    # sshd_config.d/*.conf from the main file, so the scan covers every file sshd reads.
     return (
         f"sshd -T -C {user_match(user)} -f {config} | grep -qx 'allowagentforwarding no' && "
-        f"! grep -rhiqE '{OTHER_FORWARDING}' {config} /etc/ssh/sshd_config.d"
+        f"! grep -rhiqE '{OTHER_FORWARDING}' {config} /etc/ssh/sshd_config.d && "
+        f"! grep -hiE '{INCLUDE}' {config} | grep -viqxE '{ALLOWED_INCLUDE}' && "
+        f"! grep -rhiqE '{INCLUDE}' /etc/ssh/sshd_config.d"
     )
 
 

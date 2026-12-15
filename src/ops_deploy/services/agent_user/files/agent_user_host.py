@@ -335,8 +335,14 @@ def check_current(cfg):
 def install_check(cfg):
     wheel = grp.getgrnam("wheel").gr_gid
     directory = cfg["check_dir"]
-    root_parent(directory)
-    os.makedirs(directory, mode=0o755, exist_ok=True)
+    # Created one component at a time, each only below a parent already checked.
+    current = "/"
+    for part in [p for p in directory.split("/") if p]:
+        current = os.path.join(current, part)
+        root_parent(current)
+        if not os.path.lexists(current):
+            os.mkdir(current, 0o755)
+            os.chown(current, 0, wheel)
     root_parent(os.path.join(directory, "isolation-check"))
     os.chown(directory, 0, wheel)
     os.chmod(directory, 0o755)
