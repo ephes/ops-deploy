@@ -23,11 +23,6 @@
   forwarding in the sshd Match block, and git then reaches GitHub over HTTPS
   with the managed GitHub CLI login instead of the operator's agent.
 
-- ollama: `adopt_from_uid` moves the service to a new account. After the old
-  job is unloaded, entries in the model store and logs still owned by that UID
-  are re-owned to the new user (no symlink is followed). Without it the model
-  store is still never listed.
-
 - mail_backend: the spam learning pipe logs `skipped` instead of
   `failed (exit 0)` when Rspamd's learn condition declines a message because
   Bayes already puts it in that class.

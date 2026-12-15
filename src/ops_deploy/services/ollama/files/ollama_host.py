@@ -3,8 +3,7 @@
 Status, verify and launchd-status are read-only. Apply converges the installation
 and unload stops its system job. The removal actions (launchd-status and unload)
 use only launchd_label and skip installation preparation. No action enumerates
-or changes model-store contents, except the opt-in adopt_from_uid move to a new
-service account (adopt_pending/adopt): it re-owns only entries the old UID owns.
+or changes model-store contents.
 """
 
 import base64
@@ -204,142 +203,6 @@ def directories(cfg, apply=False):
     return current
 
 
-DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-
-
-def _open_root(top):
-    """A descriptor for ``top``, opened component by component with O_NOFOLLOW.
-
-    A symlink on the way is followed only when root owns it and the directory
-    holding it is root's and not writable by others (``/var`` -> ``private/var``);
-    nobody else can redirect such a link.
-    """
-    parts = [p for p in top.split("/") if p]
-    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
-    hops = 0
-    try:
-        while parts:
-            part = parts.pop(0)
-            info = os.stat(part, dir_fd=fd, follow_symlinks=False)
-            if stat.S_ISLNK(info.st_mode):
-                holder = os.fstat(fd)
-                hops += 1
-                if info.st_uid != 0 or holder.st_uid != 0 or holder.st_mode & 0o022 or hops > 8:
-                    raise RuntimeError("%s runs through a symlink root does not control" % top)
-                target = os.readlink(part, dir_fd=fd)
-                if target.startswith("/") or ".." in target.split("/"):
-                    raise RuntimeError("%s runs through a symlink root does not control" % top)
-                parts = [p for p in target.split("/") if p] + parts
-                continue
-            child = os.open(part, DIR_FLAGS, dir_fd=fd)
-            os.close(fd)
-            fd = child
-    except BaseException:
-        os.close(fd)
-        raise
-    return fd
-
-
-def _adopt_entries(cfg, uid=None, gid=None):
-    """Entries below the managed directories still owned by adopt_from_uid.
-
-    Every configured root is opened first, component by component without
-    following a symlink, so a bad root stops the deploy before anything is
-    unloaded. The walk then works on descriptors only, one directory level at a
-    time (descriptor use grows with depth): each entry is opened relative to
-    its parent with O_NOFOLLOW, its identity and owner are checked on the open
-    descriptor, and with ``uid``/``gid`` it changes owner through that
-    descriptor (fchown). Symlinks are skipped (their owner grants nothing);
-    each object is visited once (nested roots, hard links). Yields the paths.
-    """
-    old = cfg.get("adopt_from_uid")
-    if old is None:
-        return
-    roots = []
-    try:
-        for top in dict.fromkeys((cfg["site_path"], cfg["models_dir"], cfg["log_dir"])):
-            try:
-                roots.append((_open_root(top), top))
-            except FileNotFoundError:
-                continue
-            except OSError as error:
-                raise RuntimeError("%s cannot be opened without following a symlink: %s" % (top, error))
-        seen = set()
-
-        def visit(fd, path):
-            info = os.fstat(fd)
-            if (info.st_dev, info.st_ino) in seen:
-                return
-            seen.add((info.st_dev, info.st_ino))
-            if info.st_uid == old:
-                if uid is not None:
-                    os.fchown(fd, uid, gid)
-                yield path
-            if not stat.S_ISDIR(info.st_mode):
-                return
-            with os.scandir(fd) as entries:
-                names = [entry.name for entry in entries]
-            for name in names:
-                child = os.path.join(path, name)
-                try:
-                    lstat = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                except FileNotFoundError:
-                    continue
-                if stat.S_ISLNK(lstat.st_mode):
-                    continue
-                flags = DIR_FLAGS if stat.S_ISDIR(lstat.st_mode) else os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-                try:
-                    cfd = os.open(name, flags, dir_fd=fd)
-                except OSError as error:
-                    raise RuntimeError("%s cannot be opened for adoption: %s" % (child, error))
-                try:
-                    opened = os.fstat(cfd)
-                    if (opened.st_dev, opened.st_ino) != (lstat.st_dev, lstat.st_ino):
-                        raise RuntimeError("%s changed while adopting the model store" % child)
-                    for found in visit(cfd, child):
-                        yield found
-                finally:
-                    os.close(cfd)
-
-        for fd, top in roots:
-            for found in visit(fd, top):
-                yield found
-    finally:
-        for fd, _top in roots:
-            os.close(fd)
-
-
-def adopt_pending(cfg):
-    entries = _adopt_entries(cfg)
-    try:
-        return next(entries, None) is not None
-    finally:
-        entries.close()
-
-
-def adoption_target(cfg):
-    """The service account's uid and gid; refused while it still has adopt_from_uid."""
-    user, group = record("Users", cfg["user"]), record("Groups", cfg["group"])
-    uid, gid = int(user["UniqueID"]), int(group["PrimaryGroupID"])
-    if uid == cfg["adopt_from_uid"]:
-        raise RuntimeError("Ollama service user still has the UID to adopt from")
-    return uid, gid
-
-
-def adopt(cfg):
-    uid, gid = adoption_target(cfg)
-    old = cfg["adopt_from_uid"]
-    # Nobody but root may write below the store while it changes owner: no
-    # process of the old or the new UID runs (the job is unloaded by now).
-    listed = run(["/bin/ps", "-axo", "uid="], check=False)
-    if listed.returncode or not listed.stdout.strip():
-        raise RuntimeError("cannot list processes before adopting the model store")
-    busy = {int(value) for value in listed.stdout.split()} & {old, uid}
-    if busy:
-        raise RuntimeError("processes of UID %s still run; not adopting the model store" % sorted(busy))
-    return list(_adopt_entries(cfg, uid, gid))
-
-
 def plist_current(cfg):
     target = Path(cfg["launchd_plist_path"])
     if not target.exists():
@@ -385,11 +248,7 @@ def current(cfg):
     loaded, running = launchd(cfg)
     foreign = foreign_processes(cfg)
     brew_running = package and cfg["disable_brew_service"] and brew_job(cfg)
-    pending = adopt_pending(cfg)
-    return (
-        package and not cfg["brew_update"] and identities and dirs and plist and loaded and running
-        and not foreign and not brew_running and not pending
-    )
+    return package and not cfg["brew_update"] and identities and dirs and plist and loaded and running and not foreign and not brew_running
 
 
 def publish_plist(cfg):
@@ -427,27 +286,18 @@ def apply(cfg):
         if again.returncode == 0 and again.stdout == observed:
             os.kill(pid, signal.SIGTERM)
     ensure_identity(cfg)
+    directories(cfg, apply=True)
     changed = not plist_current(cfg)
     loaded, running = launchd(cfg)
-    if cfg.get("adopt_from_uid") is not None:
-        adoption_target(cfg)  # refused while the account keeps the old UID, store or not
-    pending = cfg.get("adopt_from_uid") is not None and adopt_pending(cfg)
-    if changed or pending:
+    if changed:
         # Keep the old plist until unload completes. An unload failure must
         # remain detectable as content/metadata drift on the next deploy.
-        # Also unload for a pending adoption with an unchanged plist (a
-        # renumbered account): the job must not create files meanwhile.
         unload(cfg)
-    if pending:
-        # After the unload: the old account's job can no longer create files.
-        adopt(cfg)
-    directories(cfg, apply=True)
-    if changed:
         publish_plist(cfg)
-    if changed or pending or not loaded:
+    if changed or not loaded:
         run(["/bin/launchctl", "bootstrap", "system", cfg["launchd_plist_path"]])
         run(["/bin/launchctl", "enable", "system/" + cfg["launchd_label"]])
-    if changed or pending or not loaded or not running:
+    if changed or not loaded or not running:
         run(["/bin/launchctl", "kickstart", "-k", "system/" + cfg["launchd_label"]])
 
 
