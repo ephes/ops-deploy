@@ -4,9 +4,9 @@
 
 - happy_agent (2026-12-15): `connection_reader` (default none) publishes the
   daemon's connection entry (id, name, Tailcat address and port, never the
-  token) as `<install_dir>/<launchd_label>.connection.json`, owned by that
-  account, `0400`, rewritten after the health check when the daemon's entry
-  differs. A deploy controller that logs in as that account without
+  token) as `<install_dir>/<launchd_label>.connection`, owned by that
+  account, `0400`, without ACLs, rewritten after the health check when it
+  differs from the daemon's planned entry and after every converge. A deploy controller that logs in as that account without
   passwordless sudo (atlas: the owner) reads it instead of
   `sudo -n happy-agent-ctl connection --json`. Without a reader nothing
   changes; a stale entry is removed by the converge, and `enabled = false`

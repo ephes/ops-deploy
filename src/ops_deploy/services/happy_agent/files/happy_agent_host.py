@@ -439,7 +439,7 @@ def apply(cfg, contents):
     if os.path.lexists(pending_path(cfg)):
         os.unlink(pending_path(cfg))
     if not state["no_stale_connection"]:
-        os.unlink(cfg["connection_path"])
+        os.unlink(cfg["connection_path"])  # install_dir is resolved and validated above
 
 
 def trusted_ctl(cfg):
@@ -500,7 +500,9 @@ def reader_ids(cfg):
 
 
 def connection_entry(cfg):
-    """The daemon's entry as the control tool prints it (`connection --json`, no token)."""
+    """The daemon's entry as the control tool prints it (`connection --json`, no token),
+    refused unless id, name and port are the planned ones (the installed tool's config
+    may still be the previous deploy's)."""
     result = run_ctl(cfg, trusted_ctl(cfg), "connection", "--json")
     if result.returncode:
         raise RuntimeError("reading the connection entry failed: %s" % result.stderr.strip()[-300:])
@@ -508,35 +510,71 @@ def connection_entry(cfg):
     entry = json.loads(lines[-1]) if lines else None
     if not isinstance(entry, dict) or set(entry) != CONNECTION_KEYS:
         raise RuntimeError("the control tool printed no connection entry")
+    planned = {"id": cfg["connection_id"], "name": cfg["connection_name"], "port": cfg["tailcat_port"]}
+    if any(entry[key] != value for key, value in planned.items()):
+        raise RuntimeError("the control tool's connection entry is not the planned one")
     return (json.dumps(entry, sort_keys=True) + "\n").encode()
 
 
+def any_acl(path):
+    """Whether ``path`` carries any macOS ACL entry (a read grant would expose it too)."""
+    return len(run(["/bin/ls", "-lde", path]).stdout.splitlines()) > 1
+
+
+def connection_file(cfg):
+    """The entry's path below the validated install_dir; None while that is missing."""
+    try:
+        base = trusted_dir(cfg["install_dir"])
+    except FileNotFoundError:
+        return None
+    return os.path.join(base, os.path.basename(cfg["connection_path"]))
+
+
 def connection_status(cfg):
-    """`current` when the published entry matches the daemon's (or, without a reader,
-    none is published). Anything unreadable (no tool or daemon yet) is `changed`."""
+    """`current` when the published entry matches the daemon's planned entry (or, without
+    a reader, none is published). Anything unreadable (no tool or daemon yet) is `changed`."""
+    path = connection_file(cfg)
     if not cfg.get("connection_reader"):
-        return "changed" if os.path.lexists(cfg["connection_path"]) else "current"
+        return "changed" if path and os.path.lexists(path) else "current"
     try:
         content = connection_entry(cfg)
         owner = reader_ids(cfg)
+        current = path is not None and file_state(path, sha(content), owner, 0o400) and not any_acl(path)
     except (OSError, KeyError, RuntimeError, ValueError):
         return "changed"
-    return "current" if file_state(cfg["connection_path"], sha(content), owner, 0o400) else "changed"
+    return "current" if current else "changed"
 
 
 def publish_connection(cfg):
+    path = connection_file(cfg)
     if not cfg.get("connection_reader"):
-        if os.path.lexists(cfg["connection_path"]):
-            os.unlink(cfg["connection_path"])
+        if path and os.path.lexists(path):
+            os.unlink(path)
         return
-    trusted_dir(cfg["install_dir"])
-    write_file(cfg["connection_path"], connection_entry(cfg), reader_ids(cfg), 0o400)
+    if path is None:
+        raise RuntimeError("install_dir %s is missing" % cfg["install_dir"])
+    content, owner = connection_entry(cfg), reader_ids(cfg)
+    descriptor, temporary = tempfile.mkstemp(prefix=".happy-agent-", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            os.fchown(handle.fileno(), *owner)
+            os.fchmod(handle.fileno(), 0o400)
+            # An ACL inherited from install_dir could let others read the address.
+            run(["/bin/chmod", "-N", temporary])
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
 
 
 def disabled_current(cfg):
+    entry = connection_file(cfg)
     return (
         not os.path.lexists(cfg["plist_path"])
-        and not os.path.lexists(cfg["connection_path"])
+        and not (entry and os.path.lexists(entry))
         and not launchd(cfg)[0]
     )
 
@@ -546,8 +584,9 @@ def disable(cfg):
         bootout(cfg)
     if os.path.lexists(cfg["plist_path"]):
         os.unlink(cfg["plist_path"])
-    if os.path.lexists(cfg["connection_path"]):
-        os.unlink(cfg["connection_path"])
+    entry = connection_file(cfg)  # below the validated install_dir only
+    if entry and os.path.lexists(entry):
+        os.unlink(entry)
 
 
 def main():

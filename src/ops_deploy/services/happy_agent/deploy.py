@@ -164,7 +164,8 @@ def deploy_happy_agent(cfg: HappyAgentConfig, secrets: Mapping[str, str]) -> Non
         if host.get_fact(Command, command=host_command(data, "disabled-status")) != "current":
             server.shell(name="Unload the Happy Agent LaunchDaemon", commands=[host_command(data, "disable")])
         return
-    if host.get_fact(Command, command=host_command(data, "status")) != "current":
+    converged = host.get_fact(Command, command=host_command(data, "status")) == "current"
+    if not converged:
         secret_stdin(
             name="Converge Happy Agent binary, config, LaunchDaemon and control tool",
             command=host_command(data, "apply"),
@@ -175,11 +176,11 @@ def deploy_happy_agent(cfg: HappyAgentConfig, secrets: Mapping[str, str]) -> Non
     if host.get_fact(Command, command=host_command(data, "node-status")) != "current":
         server.shell(name="Set the Happy Agent display name", commands=[host_command(data, "node-name")])
     mark_read_only(server.shell(name="Verify Happy Agent health and Tailcat", commands=[host_command(data, "verify")]))
-    # After the check, which waits for the Tailcat address. Checked before the
-    # converge like the name: a fresh install reads as changed.
-    if (
-        cfg.connection_reader is not None
-        and host.get_fact(Command, command=host_command(data, "connection-status")) != "current"
+    # After the check, which waits for the Tailcat address. The probe compares
+    # with the planned id, name and port; a converge (new config, restart) may
+    # change the address, so it always publishes again.
+    if cfg.connection_reader is not None and (
+        not converged or host.get_fact(Command, command=host_command(data, "connection-status")) != "current"
     ):
         server.shell(
             name=f"Publish the connection entry for {cfg.connection_reader}",

@@ -131,8 +131,11 @@ class HappyAgentConfig(RoleConfig):
 
     @property
     def connection_path(self) -> PurePosixPath:
+        # Not *.json: happy-agent-ctl finds an instance's config as <label>.json
+        # (the only one without --instance), and no label's config can be named
+        # like another label's entry.
         assert self.launchd_label is not None
-        return self.install_dir / f"{self.launchd_label}.connection.json"
+        return self.install_dir / f"{self.launchd_label}.connection"
 
     @property
     def plist_path(self) -> PurePosixPath:
