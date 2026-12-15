@@ -5,7 +5,8 @@ Installed root-owned by ops-deploy happy_agent; run it with sudo. Before it
 touches anything of the daemon (token, socket, Tailcat files, projects) it drops
 to the agent account for good, so the account's files never steer root. It
 never prints a token, except into the private file `connection` writes, and
-prints only validated short values from the daemon.
+prints only validated short values from the daemon (and, for `connection
+--json`, the daemon's Tailcat address, which the deploy controller reads).
 
   health [--wait SECONDS]        launchd state, API readiness, Tailcat, accounts
   claude-token [ACCOUNT|--new]   save a `claude setup-token` token (read from stdin);
@@ -14,6 +15,11 @@ prints only validated short values from the daemon.
   codex-login                    Codex device login as the agent account
   verify [ACCOUNT ...]           one inference check per account
   connection --output FILE       [connections.<id>] entry for the owner's Happy
+  connection --json              id, name, Tailcat address and port as JSON on
+                                 stdout (no token), for the deploy controller
+  node-name [--check [--name N]] set the daemon's display name (config.node.name);
+                                 --check: print current/changed against the
+                                 configured (or planned) name, change nothing
   selftest                       a terminal in the daemon proves who it runs as
 
 Python 3.9+, stdlib only.
@@ -364,6 +370,71 @@ def connection(cfg, output):
     print("wrote %s (mode 0600); it holds the daemon token" % output)
 
 
+def connection_json(cfg):
+    """The owner's connection entry without its token: the deploy takes the
+    token from its own secrets and reads only the live Tailcat address here."""
+    if not cfg["tailcat_enabled"]:
+        sys.exit("happy-agent-ctl: Tailcat is off for this daemon")
+    values = read_as_agent(cfg)
+    json.dump({
+        "id": cfg["connection_id"], "name": cfg["connection_name"],
+        "address": values["address"], "port": cfg["tailcat_port"],
+    }, sys.stdout)
+    sys.stdout.write("\n")
+
+
+def wait_ready(cfg, wait):
+    deadline = time.time() + wait
+    while True:
+        try:
+            status, body = api(cfg, "GET", "/v0/health", timeout=10)
+            if status == 200 and body.get("status") == "ready":
+                return
+        except (OSError, http.client.HTTPException):
+            pass
+        if time.time() >= deadline:
+            sys.exit("happy-agent-ctl: daemon not ready")
+        time.sleep(2)
+
+
+def node_section(body):
+    config = body.get("config") if isinstance(body.get("config"), dict) else body
+    node = config.get("node") if isinstance(config, dict) else None
+    return node if isinstance(node, dict) else {}
+
+
+def node_name(cfg, check, wait, name=None):
+    """The daemon's display name (`config.node.name`) through PATCH /v0/config.
+
+    Happy Agent keeps the name in its database once it has started; `[node] name`
+    in happy.toml only names a fresh installation, so the deploy sets it here.
+    `name` (check only) compares with a planned name instead of the installed
+    config, which a deploy rewrites only after its plan."""
+    want = name if check and name else cfg.get("node_name")
+    if not want:
+        sys.exit("happy-agent-ctl: no node_name configured")
+    if not check:
+        wait_ready(cfg, wait)
+    status, body = api(cfg, "GET", "/v0/config")
+    if status != 200:
+        sys.exit("happy-agent-ctl: reading the daemon config failed: HTTP %d" % status)
+    if node_section(body).get("name") == want:
+        print("current")
+        return True
+    if check:
+        print("changed")
+        return True
+    status, body = api(cfg, "PATCH", "/v0/config", {"node": {"name": want}})
+    if status != 200:
+        sys.exit("happy-agent-ctl: setting the node name failed: HTTP %d %s" % (status, clean(body.get("code"))))
+    if node_section(body).get("name") != want:
+        status, body = api(cfg, "GET", "/v0/config")
+        if status != 200 or node_section(body).get("name") != want:
+            sys.exit("happy-agent-ctl: the daemon did not keep the node name")
+    print("node name set")
+    return True
+
+
 def probe(output, paths):
     """Runs inside the daemon's terminal, as the agent account."""
     result = {"user": pwd.getpwuid(os.getuid()).pw_name, "umask": oct(os.umask(0o077)), "probes": {}}
@@ -442,7 +513,14 @@ def main():
     token_parser.add_argument("--new", action="store_true", help="use a further Claude account, never `claude`")
     sub.add_parser("codex-login")
     sub.add_parser("verify").add_argument("accounts", nargs="*")
-    sub.add_parser("connection").add_argument("--output", required=True)
+    connection_parser = sub.add_parser("connection")
+    connection_target = connection_parser.add_mutually_exclusive_group(required=True)
+    connection_target.add_argument("--output")
+    connection_target.add_argument("--json", action="store_true")
+    name_parser = sub.add_parser("node-name")
+    name_parser.add_argument("--check", action="store_true")
+    name_parser.add_argument("--name", help="with --check: the planned name to compare with")
+    name_parser.add_argument("--wait", type=int, default=120)
     sub.add_parser("selftest")
     probe_parser = sub.add_parser("selftest-probe")
     probe_parser.add_argument("output")
@@ -455,7 +533,10 @@ def main():
     os.umask(0o077)
     cfg = load(args.instance)
     if args.command == "connection":
-        connection(cfg, args.output)
+        if args.json:
+            connection_json(cfg)
+        else:
+            connection(cfg, args.output)
         sys.exit(0)
     # Root-only steps first, then root is dropped for every daemon call.
     state = launchd_state(cfg)
@@ -469,6 +550,10 @@ def main():
         ok = claude_token(cfg, args.account, args.new)
     elif args.command == "codex-login":
         ok = codex_scan(cfg)
+    elif args.command == "node-name":
+        if args.name is not None and not args.check:
+            sys.exit("happy-agent-ctl: --name only goes with --check")
+        ok = node_name(cfg, args.check, args.wait, args.name)
     elif args.command == "verify":
         status, config = api(cfg, "GET", "/v0/config")
         if status != 200:

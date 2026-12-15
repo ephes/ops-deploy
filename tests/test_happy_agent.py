@@ -118,7 +118,9 @@ def test_invalid_config_rejected(changes: dict[str, Any]) -> None:
 
 
 def test_token_never_reaches_a_command_line() -> None:
-    run = run_deploy_fake(deploy_happy_agent, config(), SECRETS, responses={" status ": ["changed"]})
+    run = run_deploy_fake(
+        deploy_happy_agent, config(), SECRETS, responses={" status ": ["changed"], " node-status ": ["current"]}
+    )
     assert run.succeeded
     assert [" apply " in c for c in run.executed_commands] == [True, False]
     for command in run.executed_commands + run.fact_commands:
@@ -132,11 +134,41 @@ def test_token_never_reaches_a_command_line() -> None:
 
 
 def test_converged_host_only_verifies() -> None:
-    run = run_deploy_fake(deploy_happy_agent, config(), SECRETS, responses={" status ": ["current"]})
+    run = run_deploy_fake(
+        deploy_happy_agent, config(), SECRETS, responses={" status ": ["current"], " node-status ": ["current"]}
+    )
     assert run.succeeded
     assert run.mutating_changed_ops == []
     assert len(run.executed_commands) == 1
     assert " verify " in run.executed_commands[0]
+
+
+def test_node_name_is_set_after_the_converge_and_before_the_check() -> None:
+    run = run_deploy_fake(
+        deploy_happy_agent, config(), SECRETS, responses={" status ": ["changed"], " node-status ": ["changed"]}
+    )
+    assert run.succeeded
+    actions = [c.split()[-2] for c in run.executed_commands]
+    assert actions == ["apply", "node-name", "verify"]
+
+
+def test_node_name_defaults_to_the_connection_name() -> None:
+    assert config().node_name == "vibe (Happy Agent)"
+    assert config(connection_name="vibe@studio").node_name == "vibe@studio"
+    cfg = config(connection_name="vibe@studio", node_name="Vibe Studio")
+    assert ctl_config(cfg)["node_name"] == "Vibe Studio"
+
+
+@pytest.mark.parametrize("name", ["", "x" * 129, "tab\there"])
+def test_invalid_node_name_rejected(name: str) -> None:
+    with pytest.raises(pydantic.ValidationError):
+        config(node_name=name)
+
+
+def test_a_connection_name_too_long_for_a_node_name_needs_its_own() -> None:
+    with pytest.raises(pydantic.ValidationError, match="node_name"):
+        config(connection_name="n" * 129)
+    assert config(connection_name="n" * 129, node_name="short").node_name == "short"
 
 
 def test_disabled_unloads_without_needing_the_token() -> None:
@@ -503,3 +535,90 @@ def test_new_claude_token_chooses_again_under_the_lock(ctl_cfg: dict[str, Any]) 
         ("PUT", "/v0/providers/claude_3/token", True),
         ("POST", "/v0/providers/claude_3/verify", False),
     ]
+
+
+class NodeDaemon:
+    """GET and PATCH /v0/config for the node name, recorded."""
+
+    def __init__(self, name: str, keeps: bool = True) -> None:
+        self.name = name
+        self.keeps = keeps
+        self.patches: list[Any] = []
+
+    def __call__(self, cfg: Any, method: str, path: str, body: Any = None, timeout: int = 60) -> tuple[int, Any]:
+        if path == "/v0/health":
+            return 200, {"status": "ready"}
+        if (method, path) == ("PATCH", "/v0/config"):
+            self.patches.append(body)
+            if self.keeps:
+                self.name = body["node"]["name"]
+        if path == "/v0/config":
+            return 200, {"config": {"node": {"name": self.name, "avatar": None}}}
+        return 404, {}
+
+
+def test_node_name_check_and_set(ctl_cfg: dict[str, Any], capsys: pytest.CaptureFixture[str]) -> None:
+    ctl = load("happy_agent_ctl")
+    cfg = dict(ctl_cfg, node_name="vibe@studio")
+    daemon = NodeDaemon("studio")
+    with patch.object(ctl, "api", daemon):
+        assert ctl.node_name(cfg, check=True, wait=0)
+        assert capsys.readouterr().out.strip() == "changed"
+        assert daemon.patches == []
+        assert ctl.node_name(cfg, check=False, wait=0)
+        assert daemon.patches == [{"node": {"name": "vibe@studio"}}]
+        assert ctl.node_name(cfg, check=True, wait=0)
+        assert ctl.node_name(cfg, check=False, wait=0)
+    assert capsys.readouterr().out.split() == ["node", "name", "set", "current", "current"]
+    assert len(daemon.patches) == 1
+
+
+def test_node_name_check_compares_with_the_planned_name(
+    ctl_cfg: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The installed config still names the old value, which the daemon has.
+    ctl = load("happy_agent_ctl")
+    with patch.object(ctl, "api", NodeDaemon("old name")):
+        ctl.node_name(dict(ctl_cfg, node_name="old name"), check=True, wait=0, name="vibe@studio")
+    assert capsys.readouterr().out.strip() == "changed"
+    host = load("happy_agent_host")
+    done = subprocess.CompletedProcess([], 0, stdout="current\n", stderr="")
+    with (
+        patch.object(host, "trusted_ctl", return_value="/ctl"),
+        patch.object(host, "run_ctl", return_value=done) as run,
+    ):
+        host.node_status({"launchd_label": "x", "node_name": "vibe@studio"})
+    assert run.call_args.args[2:] == ("node-name", "--check", "--name=vibe@studio")
+
+
+def test_node_name_fails_when_the_daemon_does_not_keep_it(ctl_cfg: dict[str, Any]) -> None:
+    ctl = load("happy_agent_ctl")
+    with patch.object(ctl, "api", NodeDaemon("studio", keeps=False)), pytest.raises(SystemExit, match="did not keep"):
+        ctl.node_name(dict(ctl_cfg, node_name="vibe@studio"), check=False, wait=0)
+
+
+def test_connection_json_carries_the_address_but_never_the_token(
+    ctl_cfg: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    ctl = load("happy_agent_ctl")
+    cfg = dict(
+        ctl_cfg, connection_id="vibe-studio", connection_name="vibe@studio", tailcat_enabled=True, tailcat_port=24779
+    )
+    with patch.object(ctl, "read_as_agent", return_value={"address": "tcADDRESS", "token": TOKEN}):
+        ctl.connection_json(cfg)
+    out = capsys.readouterr().out
+    assert json.loads(out) == {"id": "vibe-studio", "name": "vibe@studio", "address": "tcADDRESS", "port": 24779}
+    assert TOKEN not in out
+    with pytest.raises(SystemExit, match="Tailcat is off"):
+        ctl.connection_json(dict(cfg, tailcat_enabled=False))
+
+
+def test_node_status_is_changed_until_the_control_tool_answers_current() -> None:
+    host = load("happy_agent_host")
+    cfg = {"launchd_label": "de.example.happy-agent.vibe", "node_name": "vibe@studio"}
+    with patch.object(host, "trusted_ctl", side_effect=RuntimeError("no tool yet")):
+        assert host.node_status(cfg) == "changed"
+    for code, out, expected in ((0, "current\n", "current"), (0, "changed\n", "changed"), (1, "", "changed")):
+        done = subprocess.CompletedProcess([], code, stdout=out, stderr="")
+        with patch.object(host, "trusted_ctl", return_value="/ctl"), patch.object(host, "run_ctl", return_value=done):
+            assert host.node_status(cfg) == expected

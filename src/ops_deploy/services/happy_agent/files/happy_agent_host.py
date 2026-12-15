@@ -438,22 +438,51 @@ def apply(cfg, contents):
         os.unlink(pending_path(cfg))
 
 
-def verify(cfg):
+def trusted_ctl(cfg):
     ctl = os.path.join(trusted_dir(cfg["install_dir"]), os.path.basename(cfg["ctl"]))
     for path in (ctl, ctl_config_path(cfg)):
         info = os.lstat(path)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or write_acl(path):
             raise RuntimeError("%s must be a root-owned file nobody else can change" % path)
-    result = subprocess.run(
-        ["/usr/bin/python3", "-I", "-B", ctl, "--instance", cfg["launchd_label"], "health", "--wait", "120"],
+    return ctl
+
+
+def run_ctl(cfg, ctl, *args):
+    return subprocess.run(
+        ["/usr/bin/python3", "-I", "-B", ctl, "--instance", cfg["launchd_label"], *args],
         text=True,
         capture_output=True,
         cwd="/",
         timeout=180,
     )
+
+
+def verify(cfg):
+    result = run_ctl(cfg, trusted_ctl(cfg), "health", "--wait", "120")
     sys.stdout.write(result.stdout)
     if result.returncode:
         raise RuntimeError("Happy Agent is not healthy: %s" % result.stderr.strip()[-400:])
+
+
+def node_status(cfg):
+    """`current` when the running daemon already has the configured node name.
+    Anything else (no control tool or daemon yet, an unreadable answer) is
+    `changed`, so the deploy sets the name after converging."""
+    try:
+        ctl = trusted_ctl(cfg)
+    except (OSError, RuntimeError):
+        return "changed"
+    # The planned name: the installed control tool's config may still hold the
+    # previous one, which the converge replaces only after this check.
+    result = run_ctl(cfg, ctl, "node-name", "--check", "--name=" + cfg["node_name"])
+    return "current" if result.returncode == 0 and result.stdout.strip() == "current" else "changed"
+
+
+def set_node_name(cfg):
+    result = run_ctl(cfg, trusted_ctl(cfg), "node-name")
+    sys.stdout.write(result.stdout)
+    if result.returncode:
+        raise RuntimeError("setting the node name failed: %s" % result.stderr.strip()[-400:])
 
 
 def disabled_current(cfg):
@@ -472,7 +501,7 @@ def main():
     cfg = json.loads(base64.b64decode(sys.argv[2]))
     if platform.system() != "Darwin" or os.geteuid() != 0:
         raise RuntimeError("happy_agent requires Darwin and a privileged connection")
-    if action in ("status", "apply", "verify"):
+    if action in ("status", "apply", "verify", "node-status", "node-name"):
         cfg = resolved(cfg)
     if action == "status":
         print("current" if current(cfg) else "changed")
@@ -480,6 +509,10 @@ def main():
         apply(cfg, json.loads(sys.stdin.readline()))
     elif action == "verify":
         verify(cfg)
+    elif action == "node-status":
+        print(node_status(cfg))
+    elif action == "node-name":
+        set_node_name(cfg)
     elif action == "disabled-status":
         print("current" if disabled_current(cfg) else "changed")
     elif action == "disable":

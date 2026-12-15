@@ -13,6 +13,8 @@ from ops_deploy.core.config import UnixUser
 
 Line = Annotated[str, Field(min_length=1, pattern=r"^[^\r\n\x00]*$")]
 ProviderId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
+# Happy's node name: 1-128 printable characters (`PATCH /v0/config`).
+NodeName = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[^\x00-\x1f\x7f]+$")]
 # Accounts every Happy Agent has; a claude_accounts entry must not redefine one.
 BUILT_IN_ACCOUNTS = frozenset({"antigravity", "bedrock", "claude", "codex", "grok"})
 
@@ -50,6 +52,11 @@ class HappyAgentConfig(RoleConfig):
     selftest_probe_paths: tuple[PurePosixPath, ...] = ()
     connection_id: ProviderId | None = None
     connection_name: Line | None = None
+    # The installation's own display name (`config.node.name`), set through the
+    # daemon's API. Happy Desktop labels a remote machine with it and, without a
+    # node avatar, shows its first letter in the connection rail. Default:
+    # connection_name.
+    node_name: NodeName | None = None
 
     @field_validator("home", "install_dir", "log_dir", "selftest_probe_paths")
     @classmethod
@@ -76,6 +83,11 @@ class HappyAgentConfig(RoleConfig):
         for key, value in defaults.items():
             if getattr(self, key) is None:
                 object.__setattr__(self, key, value)
+        if self.node_name is None:
+            object.__setattr__(self, "node_name", self.connection_name)
+        assert self.node_name is not None
+        if not 1 <= len(self.node_name) <= 128 or any(ord(c) < 32 or ord(c) == 127 for c in self.node_name):
+            raise ValueError("node_name must be 1-128 printable characters")
         if self.path is None:
             object.__setattr__(
                 self, "path", f"{self.home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"

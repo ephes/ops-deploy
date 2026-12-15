@@ -37,6 +37,18 @@ Connect as root. Deploy `agent_user` first: the account and its home must exist.
 The verify step waits up to 120 s for the authenticated `/v0/health` to report
 `ready` and, with Tailcat on, for its address.
 
+`node_name` (default: `connection_name`) is the installation's display name
+(`config.node.name`). Happy Agent keeps it in its database from its first
+start on (`[node] name` in `happy.toml` only names a fresh installation, which
+otherwise takes the Mac's name), so the deploy sets it through the API: a
+read-only check (`happy-agent-ctl node-name --check`) and, when it differs,
+`happy-agent-ctl node-name` (`PATCH /v0/config`) after the converge. Happy
+Desktop labels the remote machine with this name and shows its first letter
+in the connection rail when the node has no avatar; give every daemon a name
+whose first letter differs from the owner's other machines.
+[happy_connections](happy_connections.md) registers the daemon in the owner's
+own Happy Agent.
+
 ## happy-agent-ctl
 
 Run as root (`sudo /usr/local/libexec/happy-agent/happy-agent-ctl ...`; it
@@ -56,6 +68,8 @@ was tried and denied.
 | `codex-login` | `codex login --device-auth` as the account (its own `CODEX_HOME`, a file login), then a provider scan and one inference check |
 | `verify [ACCOUNT ...]` | one inference check per account (default: every enabled account with a credential) |
 | `connection --output FILE` | reads the Tailcat address and daemon token in a child running as the account, then writes the `[connections.<id>]` entry for the owner's Happy, `0600`, as the invoking user (needs `sudo` from that user) |
+| `connection --json` | prints `id`, `name`, the Tailcat `address` and `port` as one JSON line, without the token: what a deploy controller reads to write the entry with [happy_connections](happy_connections.md), taking the token from its own secrets. The address is unguessable and only reaches Happy's authentication boundary, but treat it as private |
+| `node-name [--check]` | the daemon's display name: `--check` prints `current` or `changed` and changes nothing; without it, waits for the daemon (`--wait`, 120 s) and sets `node_name` with `PATCH /v0/config` when it differs |
 | `selftest` | registers a scratch project, opens a terminal in the daemon that checks who it runs as and that each `selftest_probe_paths` entry is unreadable, prints `PASS`/`FAIL` and archives the project. A smoke test of a cooperative daemon: the result file lives in the account's scratch project, so a compromised account could fake it; the isolation proof is agent_user's check, run by root |
 
 Never copy the owner's own Claude or Codex login (keychain item,

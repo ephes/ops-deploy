@@ -111,6 +111,7 @@ def ctl_config(cfg: HappyAgentConfig) -> dict[str, Any]:
         "probe_paths": [str(p) for p in cfg.selftest_probe_paths],
         "connection_id": cfg.connection_id,
         "connection_name": cfg.connection_name,
+        "node_name": cfg.node_name,
         "tailcat_enabled": cfg.tailcat_enabled,
         "tailcat_port": cfg.tailcat_port,
         "claude_accounts": list(cfg.claude_accounts),
@@ -168,4 +169,8 @@ def deploy_happy_agent(cfg: HappyAgentConfig, secrets: Mapping[str, str]) -> Non
             command=host_command(data, "apply"),
             content=SecretContent(json.dumps(data["contents"]) + "\n"),
         )
+    # Checked before the converge runs: a fresh install (no control tool or
+    # daemon yet) reads as changed and gets its name once the daemon is up.
+    if host.get_fact(Command, command=host_command(data, "node-status")) != "current":
+        server.shell(name="Set the Happy Agent display name", commands=[host_command(data, "node-name")])
     mark_read_only(server.shell(name="Verify Happy Agent health and Tailcat", commands=[host_command(data, "verify")]))

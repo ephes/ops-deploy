@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- happy_agent, happy_connections (2026-12-15): Happy Desktop connects to
+  agent-account daemons without manual steps. New module `happy_connections`
+  (macOS, owner side) writes one managed block of `[connections.<id>]` tables
+  (name, Tailcat address, port, token; address and token from the deploy's
+  secrets, on stdin only) into the owner's `happy.toml`, keeps everything
+  outside its marker lines byte for byte, and checks each loaded connection
+  through the owner's running daemon (`GET /v0/connections/<id>/api/v0/health`);
+  an entry the daemon has not loaded yet prints the one owner step, a reload of
+  Happy Agent from Happy Desktop. `happy_agent` gets `node_name` (default
+  `connection_name`), set through `PATCH /v0/config` after the converge, since
+  Happy Desktop labels a remote machine with its node name and shows its first
+  letter in the connection rail; `happy-agent-ctl` gets `node-name [--check]`
+  and `connection --json` (the address for the deploy controller, never the
+  token). Takes effect with the happy_agent deploy (node name) and the new
+  happy_connections deploy.
+
 - django_site (2026-12-15): `route.cert_domains`, the certificate's names as
   `tls.domains` on every HTTPS router (first `main`, rest `sans`; each must be
   in the HTTPS rule). Empty by default, so existing routes render unchanged.
