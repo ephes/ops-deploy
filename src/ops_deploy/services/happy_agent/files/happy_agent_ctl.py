@@ -50,6 +50,7 @@ SHAPES = {
     "version": re.compile(r"[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,3}([.+-][A-Za-z0-9]{1,12})?"),
     "model": re.compile(r"[A-Za-z0-9._:/-]{1,32}"),
     "bool": re.compile(r"True|False|true|false"),
+    "number": re.compile(r"[0-9]{1,6}"),
 }
 
 
@@ -57,6 +58,16 @@ def clean(value, shape="word"):
     """A daemon value of the expected shape, else "?"."""
     text = str(value)
     return text if SHAPES[shape].fullmatch(text) else "?"
+
+
+def daemon_version(value):
+    """The version from GET /v0/health: {"protocol": 22, "daemon": "2026.12.3"} (a plain string before)."""
+    if not isinstance(value, dict):
+        return clean(value, "version")
+    text = clean(value.get("daemon", "?"), "version")
+    if "protocol" in value:
+        text += ", protocol %s" % clean(value["protocol"], "number")
+    return text
 
 
 class UnixConnection(http.client.HTTPConnection):
@@ -166,7 +177,7 @@ def health(cfg, wait, state):
             sys.exit("happy-agent-ctl: daemon not ready (%s)" % last)
         time.sleep(2)
     print("launchd: %s" % state)
-    print("api: ready (version %s)" % clean(body.get("version", "?"), "version"))
+    print("api: ready (version %s)" % daemon_version(body.get("version", "?")))
     if cfg["tailcat_enabled"]:
         address = os.path.join(agent_dir(cfg), "tailcat", "address")
         while not os.path.exists(address) and time.time() < deadline:

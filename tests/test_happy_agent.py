@@ -311,6 +311,23 @@ def test_selftest_requires_a_denial_for_every_configured_path() -> None:
     assert ctl.clean(TOKEN.lower()) == "?"
 
 
+def test_health_prints_the_daemon_version_object(capsys: pytest.CaptureFixture[str]) -> None:
+    # Happy Agent 2026.12.3 answers GET /v0/health with "version": {"protocol": 22, "daemon": ...}.
+    ctl = load("happy_agent_ctl")
+    health = {"status": "ready", "ready": True, "version": {"protocol": 22, "daemon": "2026.12.3"}}
+
+    def daemon(cfg: Any, method: str, path: str, body: Any = None, timeout: int = 60) -> tuple[int, Any]:
+        return (200, health) if path == "/v0/health" else (200, {"config": {"providers": {}}})
+
+    with patch.object(ctl, "api", daemon):
+        ctl.health({"tailcat_enabled": False}, 0, "loaded")
+    assert "api: ready (version 2026.12.3, protocol 22)\n" in capsys.readouterr().out
+    assert ctl.daemon_version("2026.12.3") == "2026.12.3"
+    assert ctl.daemon_version({"daemon": "2026.12.3"}) == "2026.12.3"
+    assert ctl.daemon_version({"protocol": True, "daemon": TOKEN}) == "?, protocol ?"
+    assert ctl.daemon_version(None) == "?"
+
+
 def test_ctl_reads_accounts_without_credentials_and_probe_reports_denials(tmp_path: Path) -> None:
     ctl = load("happy_agent_ctl")
     rows = ctl.providers(

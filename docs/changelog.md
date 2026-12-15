@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- happy_agent (2026-12-15): `happy-agent-ctl health` prints the daemon version
+  again: Happy Agent reports `version` in `GET /v0/health` as an object
+  (`{"protocol": 22, "daemon": "2026.12.3"}`), which the tool showed as
+  `api: ready (version ?)`; it now prints
+  `api: ready (version 2026.12.3, protocol 22)` and still accepts a plain
+  version string. Takes effect with the happy_agent deploy.
+
 - happy_agent, happy_connections (2026-12-15): Happy Desktop connects to
   agent-account daemons without manual steps. New module `happy_connections`
   (macOS, owner side) writes one managed block of `[connections.<id>]` tables
