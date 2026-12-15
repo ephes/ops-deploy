@@ -44,6 +44,7 @@ from ops_deploy.services.vibe_coding import host_scripts as scripts
 from ops_deploy.services.vibe_coding.config import VibeCodingConfig
 from ops_deploy.services.vibe_coding.render import (
     GIT_HTTPS_CONFIG,
+    GIT_HTTPS_MARKER,
     GITHUB_HOST,
     SSHD_MARKER,
     blockinfile,
@@ -288,6 +289,11 @@ def _github_cli(cfg: VibeCodingConfig, dirs: _Dirs, enabled: bool, username: str
     )
     if not cfg.agent_forwarding:
         git_config = cfg.home / ".config/git/config"
+        existing = scripts.read_text(output(scripts.read_probe(str(git_config))))
+        if existing is not None and existing != GIT_HTTPS_CONFIG and not existing.startswith(GIT_HTTPS_MARKER):
+            raise DeployError(
+                f"{git_config} exists and is not managed by this deploy; merge its GitHub HTTPS entries by hand"
+            )
         dirs.ensure(git_config.parent, "0755")
         files.put(
             name=f"Write {git_config} (git over HTTPS with the GitHub CLI login)",
@@ -441,11 +447,17 @@ def _sshd(cfg: VibeCodingConfig) -> None:
     if current is None:
         raise DeployError(f"Path {SSHD_CONFIG} does not exist !")
     wanted = blockinfile(current, sshd_block(cfg.user, cfg.agent_forwarding), SSHD_MARKER)
+    no_forwarding_for = None if cfg.agent_forwarding else cfg.user
     if wanted == current:
+        if no_forwarding_for:
+            # Unchanged file: still prove the effective setting (an earlier Match block wins).
+            check = scripts.no_forwarding_check(no_forwarding_for, SSHD_CONFIG)
+            if output(f"if {check}; then echo refused; else echo allowed; fi") != "refused":
+                raise DeployError(f"sshd still allows agent forwarding for {cfg.user}; check earlier Match blocks")
         return
     staged = "/etc/ssh/.sshd_config.ops-deploy-vibe-coding"
     files.put(name="Stage the sshd_config with the vibe Match block", src=StringIO(wanted), dest=staged, mode="0600")
     server.shell(
         name=f"Install {SSHD_CONFIG} after sshd -t and reload {SSHD_SERVICE}",
-        commands=[scripts.sshd_install_command(staged, current, reload_command(SSHD_SERVICE))],
+        commands=[scripts.sshd_install_command(staged, current, reload_command(SSHD_SERVICE), no_forwarding_for)],
     )

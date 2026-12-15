@@ -1,8 +1,11 @@
+#!/usr/bin/python3 -I
 """happy-agent-ctl: owner tool for a Happy Agent daemon that runs as an agent account.
 
-Installed root-owned by ops-deploy happy_agent; run it with sudo. It talks to the
-daemon over its Unix socket with the daemon's own token and never prints a
-token, except `connection`, which writes the connection entry to a private file.
+Installed root-owned by ops-deploy happy_agent; run it with sudo. Before it
+touches anything of the daemon (token, socket, Tailcat files, projects) it drops
+to the agent account for good, so the account's files never steer root. It
+never prints a token, except into the private file `connection` writes, and
+prints only validated short values from the daemon.
 
   health [--wait SECONDS]        launchd state, API readiness, Tailcat, accounts
   claude-token [ACCOUNT|--new]   save a `claude setup-token` token (read from stdin)
@@ -22,12 +25,20 @@ import http.client
 import json
 import os
 import pwd
+import re
 import socket
 import subprocess
 import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+PLAIN = re.compile(r"[A-Za-z0-9._:@+/-]{1,64}")
+
+
+def clean(value):
+    """A daemon value fit for a terminal or deploy log, else "?"."""
+    text = str(value)
+    return text if PLAIN.fullmatch(text) else "?"
 
 
 class UnixConnection(http.client.HTTPConnection):
@@ -97,6 +108,20 @@ def need_root():
         sys.exit("happy-agent-ctl: run with sudo")
 
 
+def become_agent(cfg):
+    """Drop root for good: from here on the kernel checks every file and socket as the agent."""
+    entry = pwd.getpwnam(cfg["user"])
+    if entry.pw_uid == 0 or entry.pw_gid == 0:
+        sys.exit("happy-agent-ctl: the agent account must not be root")
+    os.setgroups([])
+    os.setgid(entry.pw_gid)
+    os.setuid(entry.pw_uid)
+    if os.getuid() != entry.pw_uid or os.geteuid() != entry.pw_uid:
+        sys.exit("happy-agent-ctl: could not drop to %s" % cfg["user"])
+    os.environ.update(HOME=cfg["home"], USER=cfg["user"], LOGNAME=cfg["user"])
+    os.chdir("/")
+
+
 def launchd_state(cfg):
     result = subprocess.run(["/bin/launchctl", "print", "system/" + cfg["label"]], capture_output=True, text=True)
     if result.returncode:
@@ -107,7 +132,7 @@ def launchd_state(cfg):
     return "loaded"
 
 
-def health(cfg, wait):
+def health(cfg, wait, state):
     deadline = time.time() + wait
     last = "no answer"
     while True:
@@ -115,15 +140,15 @@ def health(cfg, wait):
             status, body = api(cfg, "GET", "/v0/health", timeout=10)
             if status == 200 and body.get("status") == "ready" and body.get("ready", True):
                 break
-            last = "HTTP %d %s" % (status, body.get("status"))
+            last = "HTTP %d %s" % (status, clean(body.get("status")))
         except (OSError, http.client.HTTPException) as error:
             last = type(error).__name__
         if time.time() >= deadline:
-            print("launchd: %s" % launchd_state(cfg))
+            print("launchd: %s" % state)
             sys.exit("happy-agent-ctl: daemon not ready (%s)" % last)
         time.sleep(2)
-    print("launchd: %s" % launchd_state(cfg))
-    print("api: ready (version %s)" % body.get("version", "?"))
+    print("launchd: %s" % state)
+    print("api: ready (version %s)" % clean(body.get("version", "?")))
     if cfg["tailcat_enabled"]:
         address = os.path.join(agent_dir(cfg), "tailcat", "address")
         while not os.path.exists(address) and time.time() < deadline:
@@ -132,8 +157,11 @@ def health(cfg, wait):
             sys.exit("happy-agent-ctl: Tailcat has no address yet")
         print("tailcat: open on port %d" % cfg["tailcat_port"])
     status, config = api(cfg, "GET", "/v0/config")
+    if status != 200:
+        sys.exit("happy-agent-ctl: reading the daemon config failed: HTTP %d" % status)
     for provider in providers(config):
-        print("account %(id)s: type=%(type)s enabled=%(enabled)s credential=%(credential)s" % provider)
+        print("account %s: type=%s enabled=%s credential=%s" % tuple(
+            clean(provider[key]) for key in ("id", "type", "enabled", "credential")))
 
 
 def providers(config):
@@ -171,8 +199,9 @@ def verify_accounts(cfg, accounts):
     failed = False
     for account in accounts:
         status, body = api(cfg, "POST", "/v0/providers/%s/verify" % account, {"level": "inference"}, timeout=180)
-        outcome = body.get("status") if status == 200 else "HTTP %d" % status
-        print("verify %s: %s%s" % (account, outcome, (" (" + body.get("modelId", "") + ")") if outcome == "passed" else ""))
+        outcome = clean(body.get("status")) if status == 200 else "HTTP %d" % status
+        model = (" (%s)" % clean(body.get("modelId", ""))) if outcome == "passed" else ""
+        print("verify %s: %s%s" % (clean(account), outcome, model))
         failed = failed or outcome != "passed"
     return not failed
 
@@ -182,17 +211,19 @@ def claude_token(cfg, account, new):
     if new:
         status, body = api(cfg, "POST", "/v0/providers", {"type": "claude"})
         if status != 201:
-            sys.exit("happy-agent-ctl: adding a Claude account failed: HTTP %d %s" % (status, body.get("code")))
-        account = body["providerId"]
+            sys.exit("happy-agent-ctl: adding a Claude account failed: HTTP %d %s" % (status, clean(body.get("code"))))
+        account = clean(body.get("providerId"))
+        if account == "?":
+            sys.exit("happy-agent-ctl: the daemon returned no usable account id")
         print("new account: %s" % account)
     status, body = api(cfg, "PUT", "/v0/providers/%s/token" % account, {"token": secret})
     if status != 200:
-        sys.exit("happy-agent-ctl: saving the token failed: HTTP %d %s" % (status, body.get("code")))
+        sys.exit("happy-agent-ctl: saving the token failed: HTTP %d %s" % (status, clean(body.get("code"))))
     print("token saved for %s" % account)
     return verify_accounts(cfg, [account])
 
 
-def codex_login(cfg):
+def codex_device_login(cfg):
     codex = None
     for directory in cfg["path"].split(":"):
         candidate = os.path.join(directory, "codex")
@@ -204,23 +235,62 @@ def codex_login(cfg):
     result = as_user(cfg, [codex, "login", "--device-auth"])
     if result.returncode:
         sys.exit("happy-agent-ctl: codex login failed")
+
+
+def codex_scan(cfg):
     api(cfg, "POST", "/v0/providers/scan", {})
     return verify_accounts(cfg, ["codex"])
+
+
+def toml_string(value):
+    return json.dumps(value, ensure_ascii=False)
+
+
+def read_as_agent(cfg):
+    """Tailcat address and token, read by a child that runs as the agent."""
+    reader, writer = os.pipe()
+    child = os.fork()
+    if child == 0:
+        try:
+            os.close(reader)
+            become_agent(cfg)
+            with open(os.path.join(agent_dir(cfg), "tailcat", "address")) as handle:
+                address = handle.read().strip()
+            os.write(writer, json.dumps({"address": address, "token": token(cfg)}).encode())
+            os._exit(0)
+        except BaseException:
+            os._exit(1)
+    os.close(writer)
+    chunks = []
+    while True:
+        chunk = os.read(reader, 65536)
+        if not chunk:
+            break
+        chunks.append(chunk)
+    os.close(reader)
+    _, status = os.waitpid(child, 0)
+    if status:
+        sys.exit("happy-agent-ctl: reading the Tailcat address and token as %s failed" % cfg["user"])
+    values = json.loads(b"".join(chunks))
+    if not re.fullmatch(r"[A-Za-z0-9_-]{20,200}", values["token"]) or not re.fullmatch(r"[!#-\[\]-~]{1,512}", values["address"]):
+        sys.exit("happy-agent-ctl: the daemon's token or Tailcat address looks wrong")
+    return values
 
 
 def connection(cfg, output):
     owner_uid = int(os.environ.get("SUDO_UID", "0"))
     owner_gid = int(os.environ.get("SUDO_GID", "0"))
-    with open(os.path.join(agent_dir(cfg), "tailcat", "address")) as handle:
-        address = handle.read().strip()
+    if not owner_uid:
+        sys.exit("happy-agent-ctl: run connection with sudo from the owner's account")
+    values = read_as_agent(cfg)
     entry = "[connections.%s]\nname = %s\naddress = %s\nport = %d\ntoken = %s\n" % (
-        cfg["connection_id"], json.dumps(cfg["connection_name"]), json.dumps(address),
-        cfg["tailcat_port"], json.dumps(token(cfg)),
+        cfg["connection_id"], toml_string(cfg["connection_name"]), toml_string(values["address"]),
+        cfg["tailcat_port"], toml_string(values["token"]),
     )
-    if owner_uid:
-        # Write as the invoking owner, not as root: the path is theirs.
-        os.setegid(owner_gid)
-        os.seteuid(owner_uid)
+    # Write as the invoking owner, not as root: the path is theirs.
+    os.setgroups([])
+    os.setgid(owner_gid)
+    os.setuid(owner_uid)
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
     descriptor = os.open(output, flags, 0o600)
     with os.fdopen(descriptor, "w") as handle:
@@ -245,16 +315,24 @@ def probe(output, paths):
     os.rename(output + ".tmp", output)
 
 
+def selftest_checks(cfg, result):
+    probes = result.get("probes") if isinstance(result.get("probes"), dict) else {}
+    checks = [("session runs as %s" % cfg["user"], result.get("user") == cfg["user"], clean(result.get("user")))]
+    # Every configured path must have been tried and denied; a missing entry fails.
+    for path in cfg["probe_paths"]:
+        outcome = probes.get(path, "not tried")
+        checks.append(("cannot read %s" % path, outcome == "denied", clean(outcome)))
+    return checks
+
+
 def selftest(cfg):
+    """Runs as the agent (become_agent): every path below is the agent's own."""
     folder = os.path.join(cfg["home"], "projects", "happy-selftest")
-    entry = pwd.getpwnam(cfg["user"])
-    if not os.path.isdir(folder):
-        os.mkdir(folder, 0o700)
-        os.chown(folder, entry.pw_uid, entry.pw_gid)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
     output = os.path.join(folder, "result-%d.json" % int(time.time()))
     status, body = api(cfg, "POST", "/v0/projects", {"path": folder})
     if status != 200:
-        sys.exit("happy-agent-ctl: registering the selftest project failed: HTTP %d %s" % (status, body.get("code")))
+        sys.exit("happy-agent-ctl: registering the selftest project failed: HTTP %d %s" % (status, clean(body.get("code"))))
     project = body["project"]["id"]
     try:
         workspace = project
@@ -268,7 +346,7 @@ def selftest(cfg):
         command = "/usr/bin/python3 -I -B %s selftest-probe %s %s" % (os.path.join(HERE, "happy-agent-ctl"), output, encoded)
         status, body = api(cfg, "POST", "/v0/workspaces/%s/terminals" % workspace, {"command": command})
         if status not in (200, 201):
-            sys.exit("happy-agent-ctl: opening a terminal failed: HTTP %d %s" % (status, body.get("code")))
+            sys.exit("happy-agent-ctl: opening a terminal failed: HTTP %d %s" % (status, clean(body.get("code"))))
         terminal = body["terminal"]["id"]
         for _ in range(60):
             if os.path.exists(output):
@@ -282,12 +360,10 @@ def selftest(cfg):
     with open(output) as handle:
         result = json.load(handle)
     os.unlink(output)
-    checks = [("session runs as %s" % cfg["user"], result["user"] == cfg["user"], result["user"])]
-    for path, outcome in sorted(result["probes"].items()):
-        checks.append(("cannot read %s" % path, outcome == "denied", outcome))
+    checks = selftest_checks(cfg, result)
     for name, ok, detail in checks:
         print("%s %s: %s" % ("PASS" if ok else "FAIL", name, detail))
-    print("umask in the session: %s" % result["umask"])
+    print("umask in the session: %s" % clean(result.get("umask")))
     return all(ok for _, ok, _ in checks)
 
 
@@ -313,20 +389,29 @@ def main():
     need_root()
     os.umask(0o077)
     cfg = load(args.instance)
+    if args.command == "connection":
+        connection(cfg, args.output)
+        sys.exit(0)
+    # Root-only steps first, then root is dropped for every daemon call.
+    state = launchd_state(cfg)
+    if args.command == "codex-login":
+        codex_device_login(cfg)
+    become_agent(cfg)
     if args.command == "health":
-        health(cfg, args.wait)
+        health(cfg, args.wait, state)
         return
     if args.command == "claude-token":
         ok = claude_token(cfg, args.account, args.new)
     elif args.command == "codex-login":
-        ok = codex_login(cfg)
+        ok = codex_scan(cfg)
     elif args.command == "verify":
         status, config = api(cfg, "GET", "/v0/config")
+        if status != 200:
+            sys.exit("happy-agent-ctl: reading the daemon config failed: HTTP %d" % status)
         accounts = args.accounts or [p["id"] for p in providers(config) if p["enabled"] and p["credential"]]
+        if not accounts:
+            sys.exit("happy-agent-ctl: no account to verify")
         ok = verify_accounts(cfg, accounts)
-    elif args.command == "connection":
-        connection(cfg, args.output)
-        ok = True
     else:
         ok = selftest(cfg)
     sys.exit(0 if ok else 1)

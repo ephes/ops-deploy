@@ -3,7 +3,9 @@
 status, disabled-status and verify are read-only. apply reads the rendered
 files (the daemon config holds the API token) as JSON on stdin; nothing secret
 is ever in argv or printed. The binary is a pinned, checksum-verified release
-installed root-owned; the daemon runs as the unprivileged account.
+installed root-owned; the daemon runs as the unprivileged account. Root never
+opens a path inside the account's home: the daemon config is read and written
+by a child running as the account, so the kernel checks those paths as it.
 """
 
 import base64
@@ -40,7 +42,10 @@ def run(args, check=True):
 
 
 def ids(cfg):
-    return pwd.getpwnam(cfg["user"]).pw_uid, grp.getgrnam(cfg["group"]).gr_gid
+    uid, gid = pwd.getpwnam(cfg["user"]).pw_uid, grp.getgrnam(cfg["group"]).gr_gid
+    if uid == 0 or gid == 0:
+        raise RuntimeError("the Happy Agent account must not be root or in group 0")
+    return uid, gid
 
 
 def sha(data):
@@ -77,13 +82,94 @@ def ensure_dir(path, owner, mode):
         os.chmod(path, mode)
 
 
-def root_parents(path):
-    current = os.path.dirname(path)
-    while current not in ("", "/"):
-        info = os.lstat(current)
-        if stat.S_ISLNK(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
-            raise RuntimeError("%s must be a root-owned directory not writable by others" % current)
+def _root_dir(path):
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise RuntimeError("%s must be a root-owned directory not writable by others" % path)
+
+
+def trusted_dir(path):
+    """The real path of an existing directory nobody but root can redirect.
+
+    Every directory that holds a component of ``path`` (symlinks such as /var
+    resolved) and every directory of the resolved path is root-owned and not
+    writable by group or others.
+    """
+    lexical = path
+    while lexical != "/":
+        lexical = os.path.dirname(lexical)
+        _root_dir(os.path.realpath(lexical))
+    real = os.path.realpath(path)
+    current = real
+    while True:
+        _root_dir(current)
+        if current == "/":
+            return real
         current = os.path.dirname(current)
+
+
+# Run as the agent account (sudo -u, env -i, HOME set): read or write its daemon config.
+AGENT_STATUS = r"""
+import hashlib, json, os, stat
+home = os.environ["HOME"]
+out = {}
+for rel in ("Happy", "Happy/Config"):
+    try:
+        info = os.lstat(os.path.join(home, rel))
+        out[rel] = stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700 and info.st_uid == os.getuid()
+    except FileNotFoundError:
+        out[rel] = False
+try:
+    fd = os.open(os.path.join(home, "Happy", "Config", "happy.toml"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+except OSError:
+    out["config"] = None
+else:
+    info = os.fstat(fd)
+    with os.fdopen(fd, "rb") as handle:
+        data = handle.read() if stat.S_ISREG(info.st_mode) else b""
+    out["config"] = [hashlib.sha256(data).hexdigest(), stat.S_IMODE(info.st_mode), stat.S_ISREG(info.st_mode)]
+print(json.dumps(out))
+"""
+
+AGENT_WRITE = r"""
+import os, stat, sys, tempfile
+content = sys.stdin.buffer.read()
+current = os.environ["HOME"]
+for part in ("Happy", "Config"):
+    current = os.path.join(current, part)
+    try:
+        os.mkdir(current, 0o700)
+    except FileExistsError:
+        pass
+    if not stat.S_ISDIR(os.lstat(current).st_mode):
+        sys.exit("%s is not a directory" % current)
+    os.chmod(current, 0o700)
+fd, temporary = tempfile.mkstemp(prefix=".happy-agent-", dir=current)
+try:
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(content)
+        handle.flush()
+        os.fsync(handle.fileno())
+        os.fchmod(handle.fileno(), 0o600)
+    os.replace(temporary, os.path.join(current, "happy.toml"))
+finally:
+    if os.path.exists(temporary):
+        os.unlink(temporary)
+"""
+
+
+def as_agent(cfg, code, data=b""):
+    ids(cfg)
+    result = subprocess.run(
+        [
+            "/usr/bin/sudo", "-n", "-u", cfg["user"], "/usr/bin/env", "-i", "HOME=" + cfg["home"],
+            "USER=" + cfg["user"], "PATH=/usr/bin:/bin", "/usr/bin/python3", "-I", "-B", "-c", code,
+        ],
+        input=data, capture_output=True, cwd="/", timeout=120,
+    )
+    if result.returncode:
+        raise RuntimeError("agent-side step failed: %s" % result.stderr.decode("utf-8", "replace").strip()[-300:])
+    return result.stdout.decode()
 
 
 def write_file(path, content, owner, mode):
@@ -105,20 +191,26 @@ def write_file(path, content, owner, mode):
 # --- paths ------------------------------------------------------------------
 
 
-def config_dir(cfg):
-    return os.path.join(cfg["home"], "Happy", "Config")
-
-
-def config_path(cfg):
-    return os.path.join(config_dir(cfg), "happy.toml")
-
-
 def ctl_config_path(cfg):
     return os.path.join(cfg["install_dir"], cfg["launchd_label"] + ".json")
 
 
 def marker_path(cfg):
     return os.path.join(cfg["install_dir"], cfg["version"], ".archive-sha256")
+
+
+def pending_path(cfg):
+    # Present from the first changed file until the daemon was (re)started on it.
+    return os.path.join(cfg["install_dir"], ".restart-pending-" + cfg["launchd_label"])
+
+
+def install_trusted(cfg):
+    """False while install_dir is missing; raises when someone but root could redirect it."""
+    try:
+        trusted_dir(cfg["install_dir"])
+    except FileNotFoundError:
+        return False
+    return True
 
 
 # --- binary -----------------------------------------------------------------
@@ -203,15 +295,18 @@ def bootout(cfg):
 def parts(cfg):
     user, root = ids(cfg), (0, wheel())
     hashes = cfg["hashes"]
+    agent = json.loads(as_agent(cfg, AGENT_STATUS))
+    config = agent["config"]
+    installed = install_trusted(cfg)
     return {
-        "binary": binary_current(cfg),
-        "config_dir": dir_state(os.path.join(cfg["home"], "Happy"), user, 0o700)
-        and dir_state(config_dir(cfg), user, 0o700),
-        "config": file_state(config_path(cfg), hashes["config"], user, 0o600),
+        "binary": installed and binary_current(cfg),
+        "config_dir": agent["Happy"] and agent["Happy/Config"],
+        "config": config is not None and config == [hashes["config"], 0o600, True],
         "log_dir": dir_state(cfg["log_dir"], user, 0o700),
         "plist": file_state(cfg["plist_path"], hashes["plist"], root, 0o644),
-        "ctl": file_state(cfg["ctl"], hashes["ctl"], root, 0o755),
-        "ctl_config": file_state(ctl_config_path(cfg), hashes["ctl_config"], root, 0o644),
+        "ctl": installed and file_state(cfg["ctl"], hashes["ctl"], root, 0o755),
+        "ctl_config": installed and file_state(ctl_config_path(cfg), hashes["ctl_config"], root, 0o644),
+        "no_restart_pending": not os.path.lexists(pending_path(cfg)),
     }
 
 
@@ -228,20 +323,18 @@ def apply(cfg, contents):
         if sha(value.encode()) != cfg["hashes"][key]:
             raise RuntimeError("stdin content %s does not match its planned hash" % key)
     state = parts(cfg)
-    os.makedirs(cfg["install_dir"], mode=0o755, exist_ok=True)
-    root_parents(os.path.join(cfg["install_dir"], "x"))
-    ensure_dir(cfg["install_dir"], root, 0o755)
+    parent = trusted_dir(os.path.dirname(cfg["install_dir"]))
+    ensure_dir(os.path.join(parent, os.path.basename(cfg["install_dir"])), root, 0o755)
+    trusted_dir(cfg["install_dir"])
+    restart = not (state["binary"] and state["config"] and state["no_restart_pending"])
+    if restart:
+        write_file(pending_path(cfg), b"", root, 0o600)
     if not state["binary"]:
         install_binary(cfg)
-    home_info = os.lstat(cfg["home"])
-    if stat.S_ISLNK(home_info.st_mode) or home_info.st_uid != user[0]:
-        raise RuntimeError("home %s must be a real directory of %s" % (cfg["home"], cfg["user"]))
-    ensure_dir(os.path.join(cfg["home"], "Happy"), user, 0o700)
-    ensure_dir(config_dir(cfg), user, 0o700)
-    if not state["config"]:
-        write_file(config_path(cfg), contents["config"].encode(), user, 0o600)
-    root_parents(os.path.join(cfg["log_dir"], "x"))
-    ensure_dir(cfg["log_dir"], user, 0o700)
+    if not (state["config"] and state["config_dir"]):
+        as_agent(cfg, AGENT_WRITE, contents["config"].encode())
+    log_parent = trusted_dir(os.path.dirname(cfg["log_dir"]))
+    ensure_dir(os.path.join(log_parent, os.path.basename(cfg["log_dir"])), user, 0o700)
     if not state["ctl"]:
         write_file(cfg["ctl"], contents["ctl"].encode(), root, 0o755)
     if not state["ctl_config"]:
@@ -251,17 +344,23 @@ def apply(cfg, contents):
         if loaded:
             bootout(cfg)
             loaded = False
-        root_parents(cfg["plist_path"])
+        trusted_dir(os.path.dirname(cfg["plist_path"]))
         write_file(cfg["plist_path"], contents["plist"].encode(), root, 0o644)
     if not loaded:
         run(["/bin/launchctl", "bootstrap", "system", cfg["plist_path"]])
         run(["/bin/launchctl", "enable", "system/" + cfg["launchd_label"]])
-    elif not (state["binary"] and state["config"]) or not running:
+    elif restart or not running:
         # The daemon reads its config only at startup; SIGTERM shuts it down gracefully.
         run(["/bin/launchctl", "kickstart", "-k", "system/" + cfg["launchd_label"]])
+    if os.path.lexists(pending_path(cfg)):
+        os.unlink(pending_path(cfg))
 
 
 def verify(cfg):
+    trusted_dir(cfg["install_dir"])
+    info = os.lstat(cfg["ctl"])
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise RuntimeError("%s must be a root-owned file not writable by others" % cfg["ctl"])
     result = subprocess.run(
         ["/usr/bin/python3", "-I", "-B", cfg["ctl"], "--instance", cfg["launchd_label"], "health", "--wait", "120"],
         text=True,

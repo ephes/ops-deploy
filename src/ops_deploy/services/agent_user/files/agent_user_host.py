@@ -2,7 +2,9 @@
 
 status and verify are read-only. apply converges the group, the user record,
 the home directory, the owner's private paths and the root-owned isolation
-check. Nothing the agent account owns is ever opened by following a symlink.
+check. Root creates only the home directory itself (in a root-owned parent);
+everything below it is created by a child that runs as the account, so the
+kernel checks those paths as the account.
 """
 
 import base64
@@ -16,9 +18,6 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-
-NO_FOLLOW = os.O_NOFOLLOW | os.O_CLOEXEC
-
 
 def run(args, check=True, cwd="/"):
     result = subprocess.run(args, text=True, capture_output=True, cwd=cwd)
@@ -63,6 +62,8 @@ def hidden_users():
 
 def processes_of(uid):
     result = run(["/bin/ps", "-axo", "uid="], check=False)
+    if result.returncode or not result.stdout.strip():
+        raise RuntimeError("cannot list processes to check UID %s" % uid)
     return [line for line in result.stdout.split() if line.strip() == str(uid)]
 
 
@@ -98,11 +99,15 @@ def ensure_group(cfg):
 
 
 def memberships(cfg):
-    """Forbidden groups that list the user explicitly."""
+    """Forbidden groups that list the user explicitly, by short name or by GeneratedUID."""
+    guid = first(record("Users", cfg["user"]), "GeneratedUID")
     found = []
     for name in cfg["forbidden_groups"]:
         group = record("Groups", name)
-        if group and cfg["user"] in (group.get("GroupMembership") or []):
+        if group and (
+            cfg["user"] in (group.get("GroupMembership") or [])
+            or (guid is not None and guid in (group.get("GroupMembers") or []))
+        ):
             found.append(name)
     return found
 
@@ -114,6 +119,15 @@ def user_current(cfg):
     if any(first(user, key) != value for key, value in desired_user(cfg).items()):
         return False
     return "AuthenticationAuthority" not in user and cfg["user"] in hidden_users() and not memberships(cfg)
+
+
+def renumber_precheck(cfg):
+    """Refuse before anything changes while the record to renumber still has processes."""
+    user = record("Users", cfg["user"])
+    current = first(user, "UniqueID")
+    if current is not None and current != str(cfg["uid"]) and current == str(cfg.get("replace_uid")):
+        if processes_of(current):
+            raise RuntimeError("processes still run as UID %s; move them to their own account first" % current)
 
 
 def ensure_user(cfg):
@@ -196,33 +210,70 @@ def make_dir(path, uid, gid):
         os.chmod(path, 0o700)
 
 
+# Runs as the account (sudo -u, env -i): its directories and seed files.
+AGENT_SEED = r"""
+import json, os, stat, sys
+plan = json.load(sys.stdin)
+home = os.environ["HOME"]
+for rel in plan["dirs"]:
+    current = home
+    for part in rel.split("/"):
+        current = os.path.join(current, part)
+        try:
+            os.mkdir(current, 0o700)
+        except FileExistsError:
+            pass
+        if not stat.S_ISDIR(os.lstat(current).st_mode):
+            sys.exit("%s is not a real directory" % current)
+        os.chmod(current, 0o700)
+for rel, content in sorted(plan["seeds"].items()):
+    try:
+        fd = os.open(os.path.join(home, rel), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        continue  # the account's own file (or link) now; never replaced
+    with os.fdopen(fd, "w") as handle:
+        handle.write(content)
+"""
+
+
+def as_account(cfg, code, data):
+    result = subprocess.run(
+        [
+            "/usr/bin/sudo", "-n", "-u", cfg["user"], "/usr/bin/env", "-i", "HOME=" + cfg["home"],
+            "USER=" + cfg["user"], "PATH=/usr/bin:/bin", "/usr/bin/python3", "-I", "-B", "-c", code,
+        ],
+        input=data, text=True, capture_output=True, cwd="/",
+    )
+    if result.returncode:
+        raise RuntimeError("account-side step failed: %s" % result.stderr.strip()[-300:])
+
+
 def ensure_home(cfg):
     uid, gid, home = cfg["uid"], cfg["gid"], cfg["home"]
     if os.path.lexists(home):
         archive_home(cfg)
+    # The home's parent (/Users) is root-owned: root may create and fix the home itself.
     make_dir(home, uid, gid)
-    for rel in sorted(set(cfg["home_dirs"]) | {os.path.dirname(r) for r in cfg["seeds"] if os.path.dirname(r)}):
-        current = home
-        for part in rel.split("/"):
-            current = os.path.join(current, part)
-            make_dir(current, uid, gid)
-    for rel, content in sorted(cfg["seeds"].items()):
-        target = os.path.join(home, rel)
-        try:
-            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NO_FOLLOW, 0o600)
-        except FileExistsError:
-            continue  # the agent's own file (or link) now; never replaced
-        with os.fdopen(fd, "w") as handle:
-            handle.write(content)
-            os.fchown(handle.fileno(), uid, gid)
+    dirs = sorted(set(cfg["home_dirs"]) | {os.path.dirname(r) for r in cfg["seeds"] if os.path.dirname(r)})
+    as_account(cfg, AGENT_SEED, json.dumps({"dirs": dirs, "seeds": cfg["seeds"]}))
 
 
 # --- the owner's side -------------------------------------------------------
 
 
+def _no_link_between(path):
+    """Refuse a path whose directories (below /) include a symlink: chmod must hit the named object."""
+    current = os.path.dirname(path)
+    while current not in ("", "/"):
+        if os.path.islink(current):
+            raise RuntimeError("owner path %s runs through the symlink %s" % (path, current))
+        current = os.path.dirname(current)
+
+
 def private_changes(cfg):
     changes = []
     for path in cfg["owner_private_paths"]:
+        _no_link_between(path)
         try:
             info = os.lstat(path)
         except FileNotFoundError:
@@ -319,6 +370,7 @@ def current(cfg):
 
 
 def apply(cfg):
+    renumber_precheck(cfg)
     ensure_group(cfg)
     ensure_user(cfg)
     ensure_home(cfg)

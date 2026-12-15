@@ -221,7 +221,7 @@ def _adopt_entries(cfg):
             except FileNotFoundError:
                 continue
             if info.st_uid == old:
-                yield path
+                yield path, (info.st_dev, info.st_ino)
             if stat.S_ISDIR(info.st_mode):
                 with os.scandir(path) as entries:
                     stack.extend(entry.path for entry in entries)
@@ -234,9 +234,21 @@ def adopt_pending(cfg):
 def adopt(cfg):
     user, group = record("Users", cfg["user"]), record("Groups", cfg["group"])
     uid, gid = int(user["UniqueID"]), int(group["PrimaryGroupID"])
-    if uid == cfg["adopt_from_uid"]:
+    old = cfg["adopt_from_uid"]
+    if uid == old:
         raise RuntimeError("Ollama service user still has the UID to adopt from")
-    for path in list(_adopt_entries(cfg)):
+    # Nobody but root may write below the store while it changes owner: no
+    # process of the old or the new UID runs (the job is unloaded by now).
+    listed = run(["/bin/ps", "-axo", "uid="], check=False)
+    if listed.returncode or not listed.stdout.strip():
+        raise RuntimeError("cannot list processes before adopting the model store")
+    busy = {int(value) for value in listed.stdout.split()} & {old, uid}
+    if busy:
+        raise RuntimeError("processes of UID %s still run; not adopting the model store" % sorted(busy))
+    for path, identity in list(_adopt_entries(cfg)):
+        info = os.lstat(path)
+        if (info.st_dev, info.st_ino) != identity or info.st_uid != old:
+            raise RuntimeError("%s changed while adopting the model store" % path)
         os.lchown(path, uid, gid)
 
 
@@ -329,20 +341,23 @@ def apply(cfg):
     ensure_identity(cfg)
     changed = not plist_current(cfg)
     loaded, running = launchd(cfg)
-    if changed:
+    pending = cfg.get("adopt_from_uid") is not None and adopt_pending(cfg)
+    if changed or pending:
         # Keep the old plist until unload completes. An unload failure must
         # remain detectable as content/metadata drift on the next deploy.
+        # Also unload for a pending adoption with an unchanged plist (a
+        # renumbered account): the job must not create files meanwhile.
         unload(cfg)
-    if cfg.get("adopt_from_uid") is not None:
+    if pending:
         # After the unload: the old account's job can no longer create files.
         adopt(cfg)
     directories(cfg, apply=True)
     if changed:
         publish_plist(cfg)
-    if changed or not loaded:
+    if changed or pending or not loaded:
         run(["/bin/launchctl", "bootstrap", "system", cfg["launchd_plist_path"]])
         run(["/bin/launchctl", "enable", "system/" + cfg["launchd_label"]])
-    if changed or not loaded or not running:
+    if changed or pending or not loaded or not running:
         run(["/bin/launchctl", "kickstart", "-k", "system/" + cfg["launchd_label"]])
 
 

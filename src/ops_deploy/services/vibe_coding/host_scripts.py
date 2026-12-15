@@ -389,11 +389,28 @@ def npm_tools_command(mode: str, cfg: VibeCodingConfig, source: str) -> str:
 # -- sshd -------------------------------------------------------------------------
 
 
-def sshd_install_command(staged: str, planned: str, reload: str) -> str:
-    """Replace sshd_config with ``staged`` only if it is still ``planned``, sshd accepts the new file and
-    root's effective settings stay the same; reload ssh, and on any failure after the
-    replacement restore the old file and reload again."""
+def user_match(user: str) -> str:
+    return f"user={user},host=localhost,addr=127.0.0.1"
 
+
+def no_forwarding_check(user: str, config: str) -> str:
+    """Shell test: sshd's effective setting for a new login of ``user`` refuses agent forwarding."""
+
+    return f"sshd -T -C {user_match(user)} -f {config} | grep -qx 'allowagentforwarding no'"
+
+
+def sshd_install_command(staged: str, planned: str, reload: str, no_forwarding_for: str | None = None) -> str:
+    """Replace sshd_config with ``staged`` only if it is still ``planned``, sshd accepts the new file,
+    root's effective settings stay the same and, with ``no_forwarding_for``, that user's effective
+    setting refuses agent forwarding (an earlier ``Match`` block wins in OpenSSH); reload ssh, and on
+    any failure after the replacement restore the old file and reload again."""
+
+    forwarding = (
+        f"{no_forwarding_check(no_forwarding_for, chr(34) + '$new' + chr(34))} "
+        f'|| fail "the new configuration still allows agent forwarding for {no_forwarding_for}; nothing changed"; '
+        if no_forwarding_for
+        else ""
+    )
     digest = hashlib.sha256(planned.encode("utf-8", "surrogateescape")).hexdigest()
     return (
         f"set -u; cfg=$(readlink -f /etc/ssh/sshd_config); new={q(staged)}; "
@@ -410,6 +427,7 @@ def sshd_install_command(staged: str, planned: str, reload: str) -> str:
         '|| fail "sshd -T fails for the new configuration; nothing changed"; '
         '[ "$before" = "$after" ] '
         '|| fail "the new configuration would change the effective sshd settings of root; nothing changed"; '
+        f"{forwarding}"
         'cp -p "$cfg" "$bak" || fail "could not back up $cfg; nothing changed"; '
         'mv -f "$new" "$cfg" || { rm -f "$bak"; fail "could not replace $cfg; nothing changed"; }; '
         f'if sshd -t -f "$cfg" && {{ {reload}; }}; then rm -f "$bak"; exit 0; fi; '

@@ -155,9 +155,9 @@ def known_hosts(current: str | None, lookup: str, key: str = GITHUB_KEY) -> str 
 
 # Written when ``agent_forwarding`` is off and the GitHub CLI login is managed:
 # git uses the gh token over HTTPS, also for ``git@github.com:`` remotes.
+GIT_HTTPS_MARKER = "# Managed by ops-deploy vibe_coding (agent_forwarding: false)\n"
 GIT_HTTPS_CONFIG = (
-    "# Managed by ops-deploy vibe_coding (agent_forwarding: false)\n"
-    '[credential "https://github.com"]\n'
+    GIT_HTTPS_MARKER + '[credential "https://github.com"]\n'
     "\thelper =\n"
     "\thelper = !gh auth git-credential\n"
     '[url "https://github.com/"]\n'

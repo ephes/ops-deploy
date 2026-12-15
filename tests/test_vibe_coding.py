@@ -616,8 +616,13 @@ def test_agent_forwarding_off_closes_sshd_and_uses_gh_for_git(tmp_path: Path) ->
 
     assert "AllowAgentForwarding no\n" in sshd_block("vibe", agent_forwarding=False)
     config = cfg(tmp_path, agent_forwarding=False)
-    run = run_deploy_fake(deploy_vibe_coding, config, secrets(), responses=converged(config))
+    git_probe = f"p={HOME}/.config/git/config;"
+    run = run_deploy_fake(deploy_vibe_coding, config, secrets(), responses=converged(config, **{git_probe: ["absent"]}))
     assert run.succeeded, run.error
+    install = next(c for c in run.executed_commands if "sshd -t -f" in c)
+    assert (
+        "sshd -T -C user=vibe,host=localhost,addr=127.0.0.1 -f \"$new\" | grep -qx 'allowagentforwarding no'" in install
+    )
     changed = run.mutating_changed_ops
     assert f"Vibe coding | Write {HOME}/.config/git/config (git over HTTPS with the GitHub CLI login)" in changed
     assert changed[-2:] == [
@@ -632,3 +637,34 @@ def test_agent_forwarding_off_closes_sshd_and_uses_gh_for_git(tmp_path: Path) ->
     # Without a managed GitHub CLI login there is no token to use: no git config.
     off = run_deploy_fake(deploy_vibe_coding, config, secrets(username="", token=""), responses=converged(config))
     assert not any(".config/git/config" in name for name in off.mutating_changed_ops)
+
+
+def test_agent_forwarding_off_keeps_a_foreign_git_config_and_checks_an_unchanged_sshd(tmp_path: Path) -> None:
+    from ops_deploy.services.vibe_coding.render import GIT_HTTPS_CONFIG
+
+    config = cfg(tmp_path, agent_forwarding=False)
+    git_probe = f"p={HOME}/.config/git/config;"
+    closed = blockinfile(SSHD_BASE, sshd_block("vibe", agent_forwarding=False), SSHD_MARKER)
+    foreign = run_deploy_fake(
+        deploy_vibe_coding,
+        config,
+        secrets(),
+        responses=converged(config, **{git_probe: present("[alias]\n\tst = status\n")}),
+    )
+    assert "merge its GitHub HTTPS entries by hand" in str(foreign.error)
+    base = {git_probe: present(GIT_HTTPS_CONFIG), "p=$(readlink -f /etc/ssh/sshd_config)": present(closed)}
+    allowed = run_deploy_fake(
+        deploy_vibe_coding,
+        config,
+        secrets(),
+        responses=converged(config, **base, **{"sshd -T -C user=vibe": ["allowed"]}),
+    )
+    assert "still allows agent forwarding" in str(allowed.error)
+    refused = run_deploy_fake(
+        deploy_vibe_coding,
+        config,
+        secrets(),
+        responses=converged(config, **base, **{"sshd -T -C user=vibe": ["refused"]}),
+    )
+    assert refused.succeeded, refused.error
+    assert not any("sshd" in name for name in refused.mutating_changed_ops)

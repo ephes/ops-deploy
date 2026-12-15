@@ -27,10 +27,11 @@ Connect as root. Deploy `agent_user` first: the account and its home must exist.
 | Part | Behaviour |
 | --- | --- |
 | Binary | The pinned release `happy-agent-<version>-<target>.tar.gz` is downloaded with the system `curl`, checked against `archive_sha256`, its single member extracted (no other tar entry is written), checked with `codesign --verify --strict` and installed root-owned `0755` as `<install_dir>/<version>/happy-agent` (default `/usr/local/libexec/happy-agent`). The account cannot replace it, and the daemon does not update itself |
-| Config | `~/Happy/Config/happy.toml` of the account, `0600`, replaced whenever it differs: `[profile]`, `[feature.team] enabled = false`, `[api] token` (the secret `api_token`), `[feature.tailcat]`, `[defaults] permission_mode` (default `auto`, never Full access), `[harnesses.happy] providers` (default `["codex"]`: Claude subscriptions run only through the unmodified Claude Code, the `claude_code` harness) and the `claude_code` and `codex_cli` harnesses. It holds no account tables: accounts live in the daemon-owned `providers.toml` and are added through the API (`happy-agent-ctl` below) |
+| Config | `~/Happy/Config/happy.toml` of the account, `0600`, replaced whenever it differs. Root never opens a path in the account's home: a child running as the account (`sudo -u`) reads and writes this file and its directories. The account can still edit its own config between deploys; the next deploy puts it back. Contents: `[profile]`, `[feature.team] enabled = false`, `[api] token` (the secret `api_token`), `[feature.tailcat]`, `[defaults] permission_mode` (default `auto`, never Full access), `[harnesses.happy] providers` (default `["codex"]`: Claude subscriptions run only through the unmodified Claude Code, the `claude_code` harness) and the `claude_code` and `codex_cli` harnesses. It holds no account tables: accounts live in the daemon-owned `providers.toml` and are added through the API (`happy-agent-ctl` below) |
 | LaunchDaemon | `/Library/LaunchDaemons/<launchd_label>.plist` (default label `de.wersdoerfer.happy-agent.<user>`): `UserName`/`GroupName` the account, `HOME`, `PATH`, `CODEX_HOME`, `Umask` `077`, `RunAtLoad`, `KeepAlive`, logs in `log_dir` (default `/var/log/happy-agent-<user>`, `0700`, owned by the account) |
 | Control tool | `<install_dir>/happy-agent-ctl` (root-owned) and `<install_dir>/<launchd_label>.json` (paths only, no secrets) |
-| Restart | A changed plist reloads the job (bootout, bootstrap); a changed binary or config restarts it with `launchctl kickstart -k` (SIGTERM, a graceful shutdown); an unchanged deploy leaves the running daemon alone |
+| Restart | A changed plist reloads the job (bootout, bootstrap); a changed binary or config restarts it with `launchctl kickstart -k` (SIGTERM, a graceful shutdown); an unchanged deploy leaves the running daemon alone. `<install_dir>/.restart-pending-<launchd_label>` marks a restart that has not happened yet (a failed kickstart): the next deploy restarts the daemon |
+| Trusted paths | `install_dir`, the parent of `log_dir` (default `/var/log`, resolved through the `/var` symlink) and `/Library/LaunchDaemons` must be root-owned and not writable by group or others along their whole path; otherwise the deploy stops. The account must not be root |
 | `enabled = false` | Unloads the job and removes the plist; binary, config and the account's data stay |
 
 The verify step waits up to 120 s for the authenticated `/v0/health` to report
@@ -38,8 +39,14 @@ The verify step waits up to 120 s for the authenticated `/v0/health` to report
 
 ## happy-agent-ctl
 
-Run as root (`sudo`). It talks to the daemon over its Unix socket with the
-daemon's own token and prints no token or credential.
+Run as root (`sudo /usr/local/libexec/happy-agent/happy-agent-ctl ...`; it
+starts with `#!/usr/bin/python3 -I`). Before it touches the daemon's token,
+socket, Tailcat files or projects it drops root for good and runs as the
+account, so the account's files cannot steer root. It prints no token or
+credential and only short validated values from the daemon (anything else
+shows as `?`). `verify` fails when the daemon config cannot be read or no
+account is found; `selftest` fails unless every `selftest_probe_paths` entry
+was tried and denied.
 
 | Command | What it does |
 | --- | --- |
@@ -48,7 +55,7 @@ daemon's own token and prints no token or credential.
 | `claude-token --new` | the same for a further Claude account (`POST /v0/providers`, IDs `claude_2`, ...) |
 | `codex-login` | `codex login --device-auth` as the account (its own `CODEX_HOME`, a file login), then a provider scan and one inference check |
 | `verify [ACCOUNT ...]` | one inference check per account (default: every enabled account with a credential) |
-| `connection --output FILE` | writes the `[connections.<id>]` entry (Tailcat address, port, daemon token) for the owner's Happy, `0600`, as the invoking user |
+| `connection --output FILE` | reads the Tailcat address and daemon token in a child running as the account, then writes the `[connections.<id>]` entry for the owner's Happy, `0600`, as the invoking user (needs `sudo` from that user) |
 | `selftest` | registers a scratch project, opens a terminal in the daemon that checks who it runs as and that each `selftest_probe_paths` entry is unreadable, prints `PASS`/`FAIL` and archives the project |
 
 Never copy the owner's own Claude or Codex login (keychain item,

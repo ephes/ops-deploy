@@ -208,13 +208,52 @@ def test_seed_files_never_replace_or_follow_existing_entries(tmp_path: Path) -> 
     (home / ".gitconfig").symlink_to(target)
     cfg = host_cfg(home=str(home))
     cfg["uid"], cfg["gid"] = os.getuid(), os.getgid()
-    module.ensure_home(cfg)
+
+    def as_account(cfg: dict[str, Any], code: str, data: str) -> None:
+        # The real step runs this code through sudo -u <account>; here as the test user.
+        subprocess.run([sys.executable, "-I", "-c", code], input=data, text=True, env={"HOME": cfg["home"]}, check=True)
+
+    with patch.object(module, "as_account", side_effect=as_account):
+        module.ensure_home(cfg)
     assert (home / ".zshrc").read_text() == "mine\n"
     assert not target.exists()
     assert (home / ".codex/config.toml").read_text() == cfg["seeds"][".codex/config.toml"]
     assert stat.S_IMODE((home / ".codex/config.toml").stat().st_mode) == 0o600
     assert all(stat.S_IMODE((home / d).stat().st_mode) == 0o700 for d in ("projects", "workspaces", ".local/bin"))
     assert module.home_current(cfg)
+
+
+def test_files_below_the_home_are_made_by_the_account_not_by_root() -> None:
+    module = load("agent_user_host")
+    cfg = host_cfg()
+    with patch.object(module.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")) as run:
+        module.as_account(cfg, module.AGENT_SEED, "{}")
+    argv = run.call_args.args[0]
+    assert argv[:4] == ["/usr/bin/sudo", "-n", "-u", cfg["user"]]
+    assert "HOME=" + cfg["home"] in argv
+
+
+def test_owner_path_through_a_symlinked_directory_is_refused(tmp_path: Path) -> None:
+    module = load("agent_user_host")
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "key").write_text("x")
+    (tmp_path / "alias").symlink_to(real)
+    with pytest.raises(RuntimeError, match="runs through the symlink"):
+        module.private_changes({"owner_private_paths": [str(tmp_path / "alias" / "key")]})
+
+
+def test_membership_by_generated_uid_counts_and_ps_failure_refuses() -> None:
+    module = load("agent_user_host")
+    records = {
+        ("Users", "vibe"): {"GeneratedUID": ["GUID-1"]},
+        ("Groups", "admin"): {"GroupMembers": ["GUID-1"]},
+    }
+    with patch.object(module, "record", side_effect=lambda kind, name: records.get((kind, name))):
+        assert module.memberships({"user": "vibe", "forbidden_groups": ["staff", "admin"]}) == ["admin"]
+    failed = subprocess.CompletedProcess([], 1, "", "ps: error")
+    with patch.object(module, "run", return_value=failed), pytest.raises(RuntimeError, match="cannot list processes"):
+        module.processes_of(442)
 
 
 def test_owner_paths_only_lose_group_and_other_bits(tmp_path: Path) -> None:
@@ -286,3 +325,17 @@ def test_isolation_check_reports_readable_owner_files(tmp_path: Path) -> None:
     assert f"PASS cannot read {locked / 'inner'}: permission denied" in result.stdout
     assert "never printed" not in result.stdout
     assert not any(name.startswith(".agent-user-write-probe") for name in os.listdir(owner_home))
+
+
+def test_renumbering_with_live_processes_refuses_before_any_change() -> None:
+    module = load("agent_user_host")
+    cfg = host_cfg()
+    cfg["replace_uid"] = 442
+    with (
+        patch.object(module, "record", return_value={"UniqueID": ["442"]}),
+        patch.object(module, "processes_of", return_value=["442"]),
+        patch.object(module, "ensure_group") as ensure_group,
+        pytest.raises(RuntimeError, match="processes still run"),
+    ):
+        module.apply(cfg)
+    ensure_group.assert_not_called()

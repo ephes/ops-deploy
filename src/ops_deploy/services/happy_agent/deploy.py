@@ -28,8 +28,9 @@ TOKEN = re.compile(r"^[A-Za-z0-9_-]{43}$")
 
 
 def _toml(value: object) -> str:
-    # JSON strings, arrays and booleans are valid TOML (ASCII, \u escapes).
-    return json.dumps(value)
+    # JSON strings, arrays and booleans are valid TOML when non-ASCII stays
+    # literal (JSON's surrogate-pair escapes are not valid TOML).
+    return json.dumps(value, ensure_ascii=False)
 
 
 def render_config(cfg: HappyAgentConfig, api_token: str) -> str:

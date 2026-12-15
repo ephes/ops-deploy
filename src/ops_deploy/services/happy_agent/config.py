@@ -75,6 +75,8 @@ class HappyAgentConfig(RoleConfig):
                 self, "path", f"{self.home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
             )
         assert self.home is not None
+        if self.user == "root" or self.group in ("wheel", "root"):
+            raise ValueError("the Happy Agent account must not be root")
         if self.install_dir == self.home or self.home in self.install_dir.parents:
             raise ValueError("install_dir must be outside the account's home (root-owned)")
         return self

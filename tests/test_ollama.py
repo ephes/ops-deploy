@@ -384,8 +384,10 @@ def test_adoption_reowns_only_old_uid_entries_without_following_symlinks(tmp_pat
         site_path=site, models_dir=site / "models", log_dir=site / "logs", adopt_from_uid=os.getuid()
     ).model_dump(mode="json")
     records = {"Users": {"UniqueID": "4242"}, "Groups": {"PrimaryGroupID": "4243"}}
+    ps = subprocess.CompletedProcess([], 0, "0\n1\n", "")
     with (
         patch.object(module, "record", side_effect=lambda kind, name: records[kind]),
+        patch.object(module, "run", return_value=ps),
         patch.object(module.os, "lchown") as lchown,
     ):
         assert module.adopt_pending(cfg)
@@ -425,6 +427,7 @@ def test_adoption_runs_after_unload_and_before_the_new_plist(converged_host: Any
     order: list[str] = []
     module.plist_current.return_value = False
     with (
+        patch.object(module, "adopt_pending", return_value=True),
         patch.object(module, "unload", side_effect=lambda c: order.append("unload")),
         patch.object(module, "adopt", side_effect=lambda c: order.append("adopt")),
         patch.object(module, "publish_plist", side_effect=lambda c: order.append("publish")),
@@ -432,6 +435,41 @@ def test_adoption_runs_after_unload_and_before_the_new_plist(converged_host: Any
         module.directories.side_effect = lambda c, apply=False: order.append("directories")
         module.apply(cfg)
     assert order == ["unload", "adopt", "directories", "publish"]
+
+
+def test_pending_adoption_unloads_even_with_an_unchanged_plist(converged_host: Any) -> None:
+    # A renumbered account keeps its plist: the job must still stop before the store changes owner.
+    module, _brew, _run = converged_host
+    cfg = OllamaConfig(brew_user="owner", user="ollama", adopt_from_uid=442).model_dump(mode="json")
+    cfg["resolved_binary"] = "/installed/ollama"
+    order: list[str] = []
+    module.plist_current.return_value = True
+    with (
+        patch.object(module, "adopt_pending", return_value=True),
+        patch.object(module, "unload", side_effect=lambda c: order.append("unload")),
+        patch.object(module, "adopt", side_effect=lambda c: order.append("adopt")),
+        patch.object(module, "publish_plist", side_effect=lambda c: order.append("publish")),
+    ):
+        module.directories.side_effect = lambda c, apply=False: order.append("directories")
+        module.apply(cfg)
+    assert order == ["unload", "adopt", "directories"]
+
+
+def test_adoption_refuses_while_a_process_of_the_old_uid_runs(tmp_path: Path) -> None:
+    module = host_script()
+    cfg = OllamaConfig(site_path=tmp_path, models_dir=tmp_path, log_dir=tmp_path, adopt_from_uid=442).model_dump(
+        mode="json"
+    )
+    records = {"Users": {"UniqueID": "443"}, "Groups": {"PrimaryGroupID": "443"}}
+    ps = subprocess.CompletedProcess([], 0, "0\n442\n", "")
+    with (
+        patch.object(module, "record", side_effect=lambda kind, name: records[kind]),
+        patch.object(module, "run", return_value=ps),
+        patch.object(module.os, "lchown") as lchown,
+        pytest.raises(RuntimeError, match="still run"),
+    ):
+        module.adopt(cfg)
+    lchown.assert_not_called()
 
 
 @pytest.mark.parametrize("changes", [{"manage_user": False}, {"uid": 442}])

@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import importlib.util
 import json
+import platform
 import plistlib
+import stat
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from types import ModuleType
@@ -74,7 +79,8 @@ def test_invalid_token_is_refused(token: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "changes", [{"install_dir": "/Users/vibe/bin"}, {"version": "latest"}, {"archive_sha256": "x"}]
+    "changes",
+    [{"install_dir": "/Users/vibe/bin"}, {"version": "latest"}, {"archive_sha256": "x"}, {"user": "root"}],
 )
 def test_invalid_config_rejected(changes: dict[str, Any]) -> None:
     with pytest.raises(pydantic.ValidationError):
@@ -129,23 +135,111 @@ def test_kickstart_only_when_binary_or_config_changed() -> None:
     public = json.loads(base64.b64decode(host_command(data, "status").split()[-1].strip("'")))
     state = {k: True for k in ("binary", "config_dir", "config", "log_dir", "plist", "ctl", "ctl_config")}
     state["config"] = False
+    state["no_restart_pending"] = True
+    pending = "/usr/local/libexec/happy-agent/.restart-pending-de.wersdoerfer.happy-agent.vibe"
     with (
         patch.object(module, "ids", return_value=(600, 600)),
         patch.object(module, "wheel", return_value=0),
         patch.object(module, "parts", return_value=state),
-        patch.object(module, "root_parents"),
+        patch.object(module, "trusted_dir", side_effect=lambda path: path),
         patch.object(module, "ensure_dir"),
-        patch.object(module.os, "makedirs"),
-        patch.object(module.os, "lstat", return_value=type("S", (), {"st_mode": 0o040700, "st_uid": 600})()),
+        patch.object(module, "as_agent") as as_agent,
         patch.object(module, "write_file") as write,
         patch.object(module, "launchd", return_value=(True, True)),
         patch.object(module, "run") as run,
+        patch.object(module.os.path, "lexists", return_value=True),
+        patch.object(module.os, "unlink") as unlink,
     ):
         module.apply(public, data["contents"])
-    assert [call.args[0] for call in write.call_args_list] == ["/Users/vibe/Happy/Config/happy.toml"]
+    # The config is written by the account itself, never by root inside its home.
+    assert [(call.args[1], call.args[2]) for call in as_agent.call_args_list] == [
+        (module.AGENT_WRITE, data["contents"]["config"].encode())
+    ]
+    assert [call.args[0] for call in write.call_args_list] == [pending]
     assert [call.args[0] for call in run.call_args_list] == [
         ["/bin/launchctl", "kickstart", "-k", "system/de.wersdoerfer.happy-agent.vibe"]
     ]
+    assert [call.args[0] for call in unlink.call_args_list] == [pending]
+
+
+def test_a_pending_restart_is_retried_after_a_failed_kickstart() -> None:
+    module = load("happy_agent_host")
+    data = payload(config(), SECRETS)
+    public = json.loads(base64.b64decode(host_command(data, "status").split()[-1].strip("'")))
+    state = dict.fromkeys(("binary", "config_dir", "config", "log_dir", "plist", "ctl", "ctl_config"), True)
+    state["no_restart_pending"] = False
+    with (
+        patch.object(module, "ids", return_value=(600, 600)),
+        patch.object(module, "wheel", return_value=0),
+        patch.object(module, "parts", return_value=state),
+        patch.object(module, "trusted_dir", side_effect=lambda path: path),
+        patch.object(module, "ensure_dir"),
+        patch.object(module, "as_agent") as as_agent,
+        patch.object(module, "write_file"),
+        patch.object(module, "launchd", return_value=(True, True)),
+        patch.object(module, "run") as run,
+        patch.object(module.os.path, "lexists", return_value=True),
+        patch.object(module.os, "unlink"),
+    ):
+        module.apply(public, data["contents"])
+    as_agent.assert_not_called()
+    assert run.call_args_list[-1].args[0][:3] == ["/bin/launchctl", "kickstart", "-k"]
+
+
+def test_trusted_dir_resolves_root_symlinks_and_refuses_user_directories(tmp_path: Path) -> None:
+    module = load("happy_agent_host")
+    assert module.trusted_dir("/usr/bin") == "/usr/bin"
+    with pytest.raises(RuntimeError, match="root-owned"):
+        module.trusted_dir(str(tmp_path))
+    with pytest.raises(FileNotFoundError):
+        module.trusted_dir("/usr/bin/does-not-exist-happy")
+    if platform.system() == "Darwin":
+        # /var is a symlink to /private/var on macOS: the default log_dir's parent.
+        assert module.trusted_dir("/var/log") == "/private/var/log"
+
+
+def test_root_account_is_refused_on_the_host() -> None:
+    module = load("happy_agent_host")
+    with (
+        patch.object(module.pwd, "getpwnam", return_value=type("P", (), {"pw_uid": 0})()),
+        patch.object(module.grp, "getgrnam", return_value=type("G", (), {"gr_gid": 600})()),
+        pytest.raises(RuntimeError, match="must not be root"),
+    ):
+        module.ids({"user": "root", "group": "vibe"})
+
+
+def test_agent_side_config_write_and_status(tmp_path: Path) -> None:
+    module = load("happy_agent_host")
+    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    content = b'[profile]\nname = "x"\n'
+    subprocess.run([sys.executable, "-I", "-c", module.AGENT_WRITE], input=content, env=env, check=True)
+    written = tmp_path / "Happy/Config/happy.toml"
+    assert written.read_bytes() == content
+    assert stat.S_IMODE(written.stat().st_mode) == 0o600
+    assert stat.S_IMODE((tmp_path / "Happy").stat().st_mode) == 0o700
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", module.AGENT_STATUS], env=env, check=True, capture_output=True, text=True
+    ).stdout
+    status = json.loads(out)
+    assert status["Happy"]
+    assert status["Happy/Config"]
+    assert status["config"] == [hashlib.sha256(content).hexdigest(), 0o600, True]
+
+
+def test_config_keeps_non_ascii_names_valid_toml() -> None:
+    rendered = render_config(config(profile_name="Jöchen 🚀"), TOKEN)
+    assert tomllib.loads(rendered)["profile"]["name"] == "Jöchen 🚀"
+
+
+def test_selftest_requires_a_denial_for_every_configured_path() -> None:
+    ctl = load("happy_agent_ctl")
+    cfg = {"user": "vibe", "probe_paths": ["/Users/owner/.ssh/config", "/Users/owner/.codex/auth.json"]}
+    empty = ctl.selftest_checks(cfg, {"user": "vibe", "probes": {}})
+    assert [ok for _, ok, _ in empty] == [True, False, False]
+    full = {path: "denied" for path in cfg["probe_paths"]}
+    assert all(ok for _, ok, _ in ctl.selftest_checks(cfg, {"user": "vibe", "probes": full}))
+    assert ctl.clean("2026.12.3") == "2026.12.3"
+    assert ctl.clean("\x1b[31mred") == "?"
 
 
 def test_ctl_reads_accounts_without_credentials_and_probe_reports_denials(tmp_path: Path) -> None:
