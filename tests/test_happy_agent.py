@@ -347,4 +347,5 @@ def test_log_dir_must_not_be_a_protected_directory_by_identity(tmp_path: Path) -
 
 def test_protected_walk_ends_for_a_double_slash_root() -> None:
     module = load("happy_agent_host")
-    module.refuse_protected({"install_dir": "//usr", "plist_path": "//Library/LaunchDaemons/x.plist"}, "/nonexistent-log")
+    cfg = {"install_dir": "//usr", "plist_path": "//Library/LaunchDaemons/x.plist"}
+    module.refuse_protected(cfg, "/nonexistent-log")
