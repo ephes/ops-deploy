@@ -222,6 +222,10 @@ def test_scripts_shipped_inline_are_fish_safe() -> None:
         # The media backups and restores ship the same preserver the same way.
         "services/_lifecycle/files/media_lifecycle_host.py",
     }
+    # The Happy Agent control tool travels as a JSON string in the converge
+    # payload on protected stdin (secret_stdin); the host program writes it to
+    # a file. It is never put into shell source.
+    stdin_happy_agent = {"services/happy_agent/files/happy_agent_ctl.py"}
     offenders = [
         str(path.relative_to(SRC))
         for path in sorted(shipped)
@@ -237,6 +241,7 @@ def test_scripts_shipped_inline_are_fish_safe() -> None:
         | uploaded_obs_daily
         | encoded_certbot
         | encoded_wagtail
+        | stdin_happy_agent
         and fish_unsafe(f"sh -c {shlex.quote(path.read_text())}")
     ]
     assert len(shipped) > 20
