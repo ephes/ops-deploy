@@ -26,7 +26,8 @@ DEFAULT_UV_SYNC_ARGS = ("--frozen", "--no-dev", "--no-default-groups")
 
 # uv's Python download catalog at a fixed commit of astral-sh/uv: d228b22
 # (astral-sh/uv#23535) added CPython 3.15.3 and 3.14.11 after the 0.13.14
-# release, so no released uv can download them yet ("No download found"). uv
+# release; uv 0.13.14 and older cannot download them ("No download found"),
+# 0.13.15 lists them itself. uv
 # reads the catalog only when it has to download an interpreter (an installed
 # one is found without it) and checks every archive against the SHA-256 the
 # catalog lists; the commit id fixes the catalog's content. While it is set,

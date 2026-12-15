@@ -59,11 +59,11 @@ class UvInstallConfig(RoleConfig):
     # Explicit opt-in: Linux defaults and its existing installation path remain unchanged.
     darwin: bool = False
     # Version and checksums change together (the role's defaults).
-    version: Version = "0.13.10"
+    version: Version = "0.13.15"
     checksums: dict[str, Sha256] = Field(
         default_factory=lambda: {
-            "x86_64-unknown-linux-gnu": "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c",
-            "aarch64-unknown-linux-gnu": "14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2",
+            "x86_64-unknown-linux-gnu": "0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab",
+            "aarch64-unknown-linux-gnu": "9c7ffc5ef480251577f6388ef1c09b5d717a61df5b23bdbd03ebf63ee9102767",
         }
     )
     # Must be world-readable: every service user runs uv from here.

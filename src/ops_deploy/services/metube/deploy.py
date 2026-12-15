@@ -201,7 +201,7 @@ def _node(cfg: MetubeConfig) -> None:
 def deploy_metube(cfg: MetubeConfig, basic_auth: BasicAuth | None = None) -> None:
     if cfg.traefik_enabled and basic_auth is None:
         raise ValueError("MeTube Traefik exposure requires basic auth")
-    if cfg.uv_version != "0.13.10":
+    if cfg.uv_version != "0.13.15":
         raise ValueError("MeTube uv selection needs matching reviewed release checksums")
     # Resolve exactly once with the established source verifier, before any
     # host operation; neither a moving branch nor a stale lock can slip in.
@@ -244,14 +244,14 @@ def deploy_metube(cfg: MetubeConfig, basic_auth: BasicAuth | None = None) -> Non
         update=True,
         cache_time=3600,
     )
-    # This staged API explicitly selects 0.13.10 above. Do not silently inherit
+    # This staged API explicitly selects 0.13.15 above. Do not silently inherit
     # a newer shared default or pair this URL with that release's checksums.
     deploy_uv_install(
         cfg=UvInstallConfig(
             version=cfg.uv_version,
             checksums={
-                "x86_64-unknown-linux-gnu": "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c",
-                "aarch64-unknown-linux-gnu": "14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2",
+                "x86_64-unknown-linux-gnu": "0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab",
+                "aarch64-unknown-linux-gnu": "9c7ffc5ef480251577f6388ef1c09b5d717a61df5b23bdbd03ebf63ee9102767",
             },
         )
     )
@@ -274,8 +274,8 @@ def deploy_metube(cfg: MetubeConfig, basic_auth: BasicAuth | None = None) -> Non
             recursive=False,
         )
     files.directory(path=str(cfg.env_dir), user="root", group="root", mode="0755")
-    # The interpreter first: uv 0.13.10's built-in catalog lacks a newer
-    # release such as 3.15.3. A failed install leaves staging and the live venv
+    # The interpreter first, from the pinned catalog (uv before 0.13.15 has no
+    # 3.15.3 in its built-in one). A failed install leaves staging and the live venv
     # alone; the stage and live syncs then find it in the service user's store.
     ensure_python(
         user=cfg.user,

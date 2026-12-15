@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Toolchain pins (2026-12-15): uv 0.13.15 for the deployment selections
+  (`UvInstallConfig` default, `HomeAssistantUvConfig`, `PaperlessUvConfig`,
+  MeTube's explicit selection; was 0.13.10). No advisory; 0.13.15 lists
+  CPython 3.15.3 and 3.14.11 in its own download catalog. The pinned catalog
+  (`helpers.python.PYTHON_CATALOG_URL`) stays until every host's uv is
+  0.13.15 or newer. Checksums from the release's `.sha256` files, equal to
+  the GitHub asset digests. The downgrade tests use 0.13.16 as the newer uv.
+
 - logyard (2026-12-15): Loki query limits. `Loki` gains
   `querier_max_concurrent` (default 6) and `max_query_parallelism` (default
   3, also written as `tsdb_max_query_parallelism`), so one broad search no

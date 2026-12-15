@@ -177,7 +177,7 @@ Differences:
   contents and skips a sync when only timestamps differ.
 - The bcrypt hash is computed on the controller; the role's
   `apache2-utils` package (`htpasswd`) is not installed.
-- `uv_install` runs only when `uv` is set. Its default pins uv (0.13.10
+- `uv_install` runs only when `uv` is set. Its default pins uv (0.13.15
   today). With the default options (`update_existing` on, `force_reinstall`
   off) an older pair, or a pair whose binaries are at most the pin but
   disagree or miss one (`uvx`), is reinstalled; a consistent newer pair is
