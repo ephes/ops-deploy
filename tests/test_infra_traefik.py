@@ -374,21 +374,21 @@ def test_host_files_are_golden(name: str) -> None:
 
 
 def test_default_release_upgrades_old_binary_with_verified_checksum() -> None:
-    checksum = "sha256:555c207423f39f74acc204f5e791b64e953959c6b9394c62a144361a259fdc40"
+    checksum = "sha256:f2e544f0d445b084085cedde63385810ad28713edecbc6f37969bceb7f407b34"
     cfg = TraefikDeployConfig(checksum=checksum, letsencrypt_email="ops@example.org", arch="amd64")
-    assert cfg.version == "3.8.1"
+    assert cfg.version == "3.8.2"
     result = ok(converged(cfg), cfg)
-    install = next(command for command in result.executed_commands if "traefik_v3.8.1_linux_amd64.tar.gz" in command)
-    assert "traefik_v3.8.1_linux_amd64.tar.gz" in install
+    install = next(command for command in result.executed_commands if "traefik_v3.8.2_linux_amd64.tar.gz" in command)
+    assert "traefik_v3.8.2_linux_amd64.tar.gz" in install
     assert checksum.removeprefix("sha256:") in install
-    assert "Traefik | Check the installed Traefik is 3.8.1" in result.mutating_changed_ops
+    assert "Traefik | Check the installed Traefik is 3.8.2" in result.mutating_changed_ops
 
 
 @pytest.mark.parametrize(
     ("machine", "arch", "checksum"),
     [
-        ("x86_64", "amd64", "555c207423f39f74acc204f5e791b64e953959c6b9394c62a144361a259fdc40"),
-        ("aarch64", "arm64", "5415b70fb74cccd1c4dbfbcd18645a4f4915b9e7d32faed47ceab54fa7383198"),
+        ("x86_64", "amd64", "f2e544f0d445b084085cedde63385810ad28713edecbc6f37969bceb7f407b34"),
+        ("aarch64", "arm64", "4ad6ad7f9c76696171c67616c56162667124addde22bee76738fb9a3282b1f25"),
     ],
 )
 def test_smoke_bootstrap_selects_the_verified_patch(machine: str, arch: str, checksum: str) -> None:
@@ -405,4 +405,4 @@ def test_smoke_bootstrap_selects_the_verified_patch(machine: str, arch: str, che
         capture_output=True,
         check=True,
     )
-    assert result.stdout.splitlines() == ["3.8.1", arch, checksum]
+    assert result.stdout.splitlines() == ["3.8.2", arch, checksum]

@@ -11,17 +11,17 @@ set -euo pipefail
 
 PUBKEY="$1"
 UV_VERSION="0.13.4"
-TRAEFIK_VERSION="3.8.1"  # current repository release pin
+TRAEFIK_VERSION="3.8.2"  # current repository release pin
 POSTGRES_VERSION="17"  # what macmini runs
 
 case "$(uname -m)" in
     x86_64)
         ARCH=amd64
-        TRAEFIK_SHA256=555c207423f39f74acc204f5e791b64e953959c6b9394c62a144361a259fdc40
+        TRAEFIK_SHA256=f2e544f0d445b084085cedde63385810ad28713edecbc6f37969bceb7f407b34
         ;;
     aarch64)
         ARCH=arm64
-        TRAEFIK_SHA256=5415b70fb74cccd1c4dbfbcd18645a4f4915b9e7d32faed47ceab54fa7383198
+        TRAEFIK_SHA256=4ad6ad7f9c76696171c67616c56162667124addde22bee76738fb9a3282b1f25
         ;;
     *) echo "unsupported architecture $(uname -m)" >&2; exit 1 ;;
 esac

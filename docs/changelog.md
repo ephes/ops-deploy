@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- traefik_deploy: the default release is 3.8.2 (from 3.8.1; under the owner's
+  standing approval for the 3.8 line). Bug fixes only, no advisory. Archive
+  digests checked against the release's checksums file and the GitHub asset
+  digests (amd64 `f2e544f0…`, arm64 `4ad6ad7f…`). heis and verfuerth take it
+  with their ordinary deploy and their `*_traefik_checksum`; the smoke VM
+  provisions 3.8.2. No 3.8.2 migration item applies here (review in
+  ops-control's `docs/TRAEFIK_UPDATES.md`).
+
 - Mastodon: upgrade the nvm Git tag from v0.41.0 to v0.42.0 (tag commit
   `2c3c814`), which fixes ten advisories published on 2026-12-12, three of
   them high (GHSA-m832-vhw2-3vrr, GHSA-54hj-mm25-7846, GHSA-4gjg-3xjc-m52h).

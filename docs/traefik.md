@@ -33,22 +33,27 @@ deploy_traefik(
 deploy_traefik_remove(TraefikRemoveConfig(confirm=True))
 ```
 
-## Traefik 3.8.1 pin
+## Traefik 3.8.2 pin
 
-The default release is 3.8.1 (published 2026-12-07; default since
-2026-12-10), a patch of the 3.8 line the owner approved on 2026-11-24 (3.8.0
-was the default from 2026-11-24). Linux archives were downloaded on
-2026-12-10 and matched the exact filenames in the official
-[checksum manifest](https://github.com/traefik/traefik/releases/download/v3.8.1/traefik_v3.8.1_checksums.txt)
-and the GitHub asset digests:
+The default release is 3.8.2 (published 2026-12-10; default since
+2026-12-15), a patch of the 3.8 line the owner approved on 2026-11-24 (3.8.1
+was the default from 2026-12-10, 3.8.0 from 2026-11-24). The official
+[checksum manifest](https://github.com/traefik/traefik/releases/download/v3.8.2/traefik_v3.8.2_checksums.txt)
+matches the GitHub asset digests, and four `traefik-patch` runs of
+2026-12-15 resolved the same amd64 digest:
 
 | Archive | SHA-256 |
 | --- | --- |
-| linux_amd64 | `555c207423f39f74acc204f5e791b64e953959c6b9394c62a144361a259fdc40` |
-| linux_arm64 | `5415b70fb74cccd1c4dbfbcd18645a4f4915b9e7d32faed47ceab54fa7383198` |
+| linux_amd64 | `f2e544f0d445b084085cedde63385810ad28713edecbc6f37969bceb7f407b34` |
+| linux_arm64 | `4ad6ad7f9c76696171c67616c56162667124addde22bee76738fb9a3282b1f25` |
 
 No signature or attestation asset is advertised; verification is HTTPS plus
-the published checksum. 3.8.1 fixes GHSA-h422-c34x-hh7w (entrypoint TLS
+the published checksum. 3.8.2 has bug fixes only (lego 5.9.0, go1.27.5, TLS
+options on servers transports); its
+[migration notes](https://doc.traefik.io/traefik/v3.8/migrate/v3/#v382)
+(servers transport TLS options, `core.strictHTTPServersTransport`, a
+post-quantum warning for every TLS option and servers transport) need no edit
+of the templates here. The previous default 3.8.1 fixes GHSA-h422-c34x-hh7w (entrypoint TLS
 options shared across routers), GHSA-mr26-95m4-7g93 (WASM plugin mounts
 follow symlinks) and GHSA-wggr-xpvg-397w (Kubernetes
 `crossProviderNamespaces: []`), all high. Its
@@ -831,7 +836,7 @@ recovery is covered under [The rollback set](#the-rollback-set).
 
 | Field | Default | |
 |---|---|---|
-| `version` | `"3.8.1"` | the deploy's default release |
+| `version` | `"3.8.2"` | the deploy's default release |
 | `checksum` | required | `sha256:<hex>` of the release archive; the role allows none |
 | `arch` | `None` | `None`: from `uname -m` (`x86_64`, `aarch64`, `armv7l`, `armv6l`) |
 | `letsencrypt_email` | required | the role refuses its `CHANGEME@` placeholder; here a plain address is required |
