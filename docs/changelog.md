@@ -8,6 +8,12 @@
   Upstream publishes no release assets or checksum manifest for this
   Git-based installation.
 
+- mail_backend: Dovecot's `vsz_limit` for `service imap` rises from 256M to
+  1G and `default_vsz_limit` from Dovecot's 256M to 512M. A 250 MB
+  `dovecot.index.cache` of a 115k-message INBOX no longer fits into 256M, and
+  its mmap failed with "Cannot allocate memory" (takes effect with the
+  mail_backend deploy, which restarts Dovecot).
+
 - agent_user (new, macOS): a separate, unprivileged account for coding agents
   (UID from 501, own group, no password, hidden, not in `staff`, `admin` or
   `com.apple.access_ssh`), its `0700` home with seed files created once, the
