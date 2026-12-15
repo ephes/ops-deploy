@@ -1,8 +1,8 @@
 """Standalone macOS convergence for the agent account; Python 3.9+, stdlib only.
 
 status and verify are read-only. apply converges the group, the user record,
-the home directory, the owner's private paths and the root-owned isolation
-check. Root creates only the home directory itself (in a root-owned parent);
+the home directory, the owner's private paths, the orphaned paths of deleted
+accounts and the root-owned isolation check. Root creates only the home directory itself (in a root-owned parent);
 everything below it is created by a child that runs as the account, so the
 kernel checks those paths as the account.
 """
@@ -429,12 +429,116 @@ def verify(cfg):
 # --- actions ----------------------------------------------------------------
 
 
+# --- orphaned paths of deleted accounts -------------------------------------
+
+
+def _has_account(uid, known):
+    if uid not in known:
+        try:
+            pwd.getpwuid(uid)
+            known[uid] = True
+        except KeyError:
+            known[uid] = False
+    return known[uid]
+
+
+def _raise(error):
+    raise error
+
+
+def _orphaned(info, dev, known):
+    return info.st_dev == dev and not _has_account(info.st_uid, known)
+
+
+def foreign_entries(path):
+    """None for a missing path; else every entry (the directory included) that
+    belongs to an existing account or lies on another file system. A directory
+    that is itself a mount point counts as foreign."""
+    try:
+        top = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(top.st_mode) or not stat.S_ISDIR(top.st_mode):
+        raise RuntimeError("orphaned path %s is not a real directory" % path)
+    dev = os.lstat(os.path.dirname(os.path.normpath(path))).st_dev
+    known, foreign = {}, []
+    for parent, dirs, names in os.walk(path, onerror=_raise):
+        entries = [parent] if parent == path else []
+        entries += [os.path.join(parent, name) for name in dirs + names]
+        for entry in entries:
+            info = os.lstat(entry)
+            if not _orphaned(info, dev, known):
+                foreign.append(entry)
+    return foreign
+
+
+def _delete_below(dir_fd, dev, label):
+    """Delete everything below an open directory, checking each entry again
+    right before it goes; nothing is followed, nothing foreign is touched."""
+    for entry in list(os.scandir(dir_fd)):
+        info = os.stat(entry.name, dir_fd=dir_fd, follow_symlinks=False)
+        where = os.path.join(label, entry.name)
+        if not _orphaned(info, dev, {}):  # no cached lookup: checked as it goes
+            raise RuntimeError("orphaned path changed during the cleanup: %s belongs to an existing account" % where)
+        if stat.S_ISDIR(info.st_mode):
+            fd = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+            try:
+                opened = os.fstat(fd)
+                if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+                    raise RuntimeError("orphaned path changed during the cleanup: %s" % where)
+                _delete_below(fd, dev, where)
+            finally:
+                os.close(fd)
+            os.rmdir(entry.name, dir_fd=dir_fd)
+        else:
+            os.unlink(entry.name, dir_fd=dir_fd)
+
+
+def orphans_current(cfg):
+    return not any(os.path.lexists(path) for path in cfg["orphaned_paths"])
+
+
+def remove_orphans(cfg):
+    """Check every path first; delete only when all of them are clean."""
+    targets = []
+    for path in cfg["orphaned_paths"]:
+        if not os.path.lexists(path):
+            continue
+        root_parent(path)
+        foreign = foreign_entries(path)
+        if foreign:
+            raise RuntimeError(
+                "orphaned path %s holds %d entries of existing accounts or other file systems, e.g. %s"
+                % (path, len(foreign), foreign[0])
+            )
+        info = os.lstat(path)
+        targets.append((path, info.st_dev, info.st_ino))
+    # A process that can still change a tree (one left running under the
+    # deleted UID) can only move in what it may already delete itself: a
+    # rename needs write access to the source directory, and unlinking a hard
+    # link removes only that name. Every entry is checked again right before
+    # it goes, and nothing is followed.
+    for path, dev, ino in targets:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            opened = os.fstat(fd)
+            if (opened.st_dev, opened.st_ino) != (dev, ino) or _has_account(opened.st_uid, {}):
+                raise RuntimeError("orphaned path %s changed during the cleanup" % path)
+            _delete_below(fd, dev, path)
+            if _has_account(os.fstat(fd).st_uid, {}):
+                raise RuntimeError("orphaned path %s changed during the cleanup" % path)
+        finally:
+            os.close(fd)
+        os.rmdir(path)
+
+
 def current(cfg):
     return (
         group_current(cfg)
         and user_current(cfg)
         and home_current(cfg)
         and not private_changes(cfg)
+        and orphans_current(cfg)
         and check_current(cfg)
     )
 
@@ -445,6 +549,7 @@ def apply(cfg):
     ensure_user(cfg)
     ensure_home(cfg)
     tighten_private(cfg)
+    remove_orphans(cfg)
     install_check(cfg)
 
 

@@ -10,6 +10,14 @@
   provisions 3.8.2. No 3.8.2 migration item applies here (review in
   ops-control's `docs/TRAEFIK_UPDATES.md`).
 
+- agent_user: `orphaned_paths` deletes directories a deleted account left
+  behind (e.g. the home of a removed service account) when the directory and
+  everything in it belong to UIDs without an account record on the parent's
+  file system; any other entry or a mount point in it, or a symlink or
+  non-directory at the configured path itself, stops the deploy before
+  anything is deleted. Deletion goes entry by entry without following links,
+  each entry checked again right before it goes; missing paths are skipped.
+
 - Mastodon: upgrade the nvm Git tag from v0.41.0 to v0.42.0 (tag commit
   `2c3c814`), which fixes ten advisories published on 2026-12-12, three of
   them high (GHSA-m832-vhw2-3vrr, GHSA-54hj-mm25-7846, GHSA-4gjg-3xjc-m52h).

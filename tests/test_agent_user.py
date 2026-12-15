@@ -10,7 +10,7 @@ import pwd
 import stat
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import ModuleType
 from typing import Any
 from unittest.mock import patch
@@ -74,6 +74,15 @@ def test_defaults_derive_home_and_path() -> None:
         {"home": "/Users/owner/vibe"},
         {"legacy_home_archive": "/Users/vibe/old"},
         {"replace_uid": 600},
+        {"orphaned_paths": ("/opt",)},
+        {"orphaned_paths": ("/Users/owner/old",)},
+        {"orphaned_paths": ("/Users/vibe",)},
+        {"orphaned_paths": ("/usr/local",)},
+        {"orphaned_paths": ("opt/llm",)},
+        {"orphaned_paths": ("/USERS/Owner/old",)},
+        {"orphaned_paths": ("/opt/Cafe\u0301", "/opt/caf\u00e9")},
+        {"orphaned_paths": ("/opt/llm", "/opt/llm/models")},
+        {"check_dir": "/opt/caf\u00e9/check", "orphaned_paths": ("/opt/Cafe\u0301",)},
     ],
 )
 def test_invalid_config_rejected(changes: dict[str, Any]) -> None:
@@ -422,3 +431,124 @@ def test_owner_path_through_a_group_writable_directory_is_refused(tmp_path: Path
 def test_double_slash_paths_are_refused() -> None:
     with pytest.raises(pydantic.ValidationError):
         config(home="//Users/owner")
+
+
+def test_orphaned_path_outside_the_homes_is_accepted() -> None:
+    assert config(orphaned_paths=("/opt/llm",)).orphaned_paths == (PurePosixPath("/opt/llm"),)
+
+
+def test_orphaned_tree_of_a_deleted_account_is_removed(tmp_path: Path) -> None:
+    module = load("agent_user_host")
+    orphan = tmp_path / "llm"
+    (orphan / "Library/Preferences").mkdir(parents=True)
+    (orphan / ".ollama").mkdir()
+    (orphan / ".ollama/id").write_text("x")
+    os.symlink("/etc/passwd", orphan / "link")
+    cfg = {"orphaned_paths": [str(orphan), str(tmp_path / "absent" / "below")]}
+    assert not module.orphans_current(cfg)
+    with (
+        patch.object(module, "_has_account", return_value=False),
+        patch.object(module, "root_parent") as root_parent,
+    ):
+        module.remove_orphans(cfg)
+    # The missing path (even with a missing parent) is skipped before any check.
+    root_parent.assert_called_once_with(str(orphan))
+    assert not orphan.exists()
+    assert Path("/etc/passwd").exists()
+    assert module.orphans_current(cfg)
+
+
+def test_orphaned_tree_with_an_existing_accounts_file_is_refused(tmp_path: Path) -> None:
+    module = load("agent_user_host")
+    orphan = tmp_path / "llm"
+    orphan.mkdir()
+    (orphan / "kept").write_text("x")
+    # The test's own files belong to an existing account (the runner's).
+    assert module.foreign_entries(str(orphan)) == [str(orphan), str(orphan / "kept")]
+    with patch.object(module, "root_parent"), pytest.raises(RuntimeError, match="existing accounts"):
+        module.remove_orphans({"orphaned_paths": [str(orphan)]})
+    assert (orphan / "kept").exists()
+
+
+def test_orphaned_path_that_is_a_symlink_or_file_is_refused(tmp_path: Path) -> None:
+    module = load("agent_user_host")
+    target = tmp_path / "target"
+    target.mkdir()
+    os.symlink(target, tmp_path / "link")
+    (tmp_path / "file").write_text("x")
+    for name in ("link", "file"):
+        with pytest.raises(RuntimeError, match="not a real directory"):
+            module.foreign_entries(str(tmp_path / name))
+    assert target.exists()
+
+
+def test_orphaned_paths_need_root_owned_parents(tmp_path: Path) -> None:
+    module = load("agent_user_host")
+    orphan = tmp_path / "llm"
+    orphan.mkdir()
+    with pytest.raises(RuntimeError, match="root-owned"):
+        module.remove_orphans({"orphaned_paths": [str(orphan)]})
+    assert orphan.exists()
+
+
+def test_no_orphaned_path_is_deleted_while_another_one_is_refused(tmp_path: Path) -> None:
+    module = load("agent_user_host")
+    first, second = tmp_path / "first", tmp_path / "second"
+    (first / "a").mkdir(parents=True)
+    (second / "b").mkdir(parents=True)
+    owned = os.lstat(second / "b").st_uid
+    with (
+        patch.object(module, "_has_account", side_effect=lambda uid, known: False),
+        patch.object(module, "foreign_entries", side_effect=[[], [str(second / "b")]]),
+        patch.object(module, "root_parent"),
+        patch.object(module, "run") as run,
+        pytest.raises(RuntimeError, match="existing accounts"),
+    ):
+        module.remove_orphans({"orphaned_paths": [str(first), str(second)]})
+    run.assert_not_called()
+    assert (first / "a").is_dir()
+    assert os.lstat(second / "b").st_uid == owned
+
+
+def test_entry_of_an_existing_account_found_during_deletion_is_kept(tmp_path: Path) -> None:
+    module = load("agent_user_host")
+    orphan = tmp_path / "llm"
+    orphan.mkdir()
+    (orphan / "late").write_text("x")
+    fd = os.open(orphan, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with pytest.raises(RuntimeError, match="changed during the cleanup"):
+            module._delete_below(fd, os.lstat(tmp_path).st_dev, str(orphan))
+    finally:
+        os.close(fd)
+    assert (orphan / "late").exists()
+
+
+def test_orphaned_path_on_another_file_system_is_foreign(tmp_path: Path) -> None:
+    module = load("agent_user_host")
+    orphan = tmp_path / "llm"
+    orphan.mkdir()
+    real = os.lstat
+
+    def lstat(path: Any) -> Any:
+        info = real(path)
+        if str(path) == str(tmp_path):
+            return os.stat_result((*info[:2], info.st_dev + 1, *info[3:]))
+        return info
+
+    with patch.object(module, "_has_account", return_value=False), patch.object(module.os, "lstat", side_effect=lstat):
+        assert module.foreign_entries(str(orphan)) == [str(orphan)]
+
+
+def test_top_that_gained_an_account_after_the_check_is_kept(tmp_path: Path) -> None:
+    module = load("agent_user_host")
+    orphan = tmp_path / "llm"
+    orphan.mkdir()
+    lookups = iter([False, True])  # orphaned in the check, an account by deletion time
+    with (
+        patch.object(module, "_has_account", side_effect=lambda uid, known: next(lookups)),
+        patch.object(module, "root_parent"),
+        pytest.raises(RuntimeError, match="changed during the cleanup"),
+    ):
+        module.remove_orphans({"orphaned_paths": [str(orphan)]})
+    assert orphan.is_dir()

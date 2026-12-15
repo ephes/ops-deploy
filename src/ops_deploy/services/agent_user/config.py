@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from pathlib import PurePosixPath
 from typing import Annotated
 
@@ -13,6 +14,12 @@ from ops_deploy.core.config import UnixUser
 Line = Annotated[str, Field(pattern=r"^[^\r\n\x00]*$")]
 GroupName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")]
 RelativePath = Annotated[str, Field(pattern=r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")]
+
+
+def _folded(path: PurePosixPath) -> PurePosixPath:
+    """The spelling macOS volumes usually treat as the same name (case- and
+    normalization-insensitive)."""
+    return PurePosixPath(unicodedata.normalize("NFD", str(path)).casefold())
 
 
 class AgentUserConfig(RoleConfig):
@@ -52,6 +59,10 @@ class AgentUserConfig(RoleConfig):
     keychain_services: tuple[Line, ...] = ("Claude Code-credentials",)
     # Directory the agent user must not be able to write to.
     write_probe_dir: PurePosixPath = PurePosixPath("/opt/homebrew/bin")
+    # Directories a deleted account left behind (e.g. a removed service
+    # account's home): deleted when everything in them belongs to UIDs without
+    # an account; anything else stops the deploy. Missing paths are skipped.
+    orphaned_paths: tuple[PurePosixPath, ...] = ()
 
     @field_validator(
         "home",
@@ -62,6 +73,7 @@ class AgentUserConfig(RoleConfig):
         "write_probe_dir",
         "owner_private_paths",
         "probe_paths",
+        "orphaned_paths",
     )
     @classmethod
     def _absolute(cls, value: object) -> object:
@@ -105,6 +117,19 @@ class AgentUserConfig(RoleConfig):
         for probe in self.probe_paths:
             if self.owner_home not in probe.parents:
                 raise ValueError("probe_paths must lie below owner_home")
+        kept = [
+            _folded(p) for p in (self.home, self.owner_home, self.legacy_home_archive, self.check_dir) if p is not None
+        ]
+        orphans = [_folded(p) for p in self.orphaned_paths]
+        for index, orphan in enumerate(self.orphaned_paths):
+            if len(orphan.parts) < 3:
+                raise ValueError("orphaned_paths must lie at least two levels below /")
+            folded = orphans[index]
+            others = orphans[:index] + orphans[index + 1 :]
+            if any(folded == p or folded in p.parents or p in folded.parents for p in others):
+                raise ValueError("orphaned_paths must not repeat or contain each other")
+            if any(folded == p or folded in p.parents or p in folded.parents for p in kept):
+                raise ValueError("orphaned_paths must not overlap the homes, the archive or check_dir")
         if self.owner_home not in self.owner_private_paths:
             raise ValueError("owner_private_paths must include owner_home")
         for private in self.owner_private_paths:
