@@ -41,7 +41,7 @@ assert SPEC.loader is not None
 helper = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(helper)
 
-VERSION = "0.1.0-beta.3"
+VERSION = "0.1.2"
 TOP = f"gps-timeline-{VERSION}"
 
 
@@ -53,7 +53,7 @@ def make_archive(path: Path, *, extra: list[tarfile.TarInfo] | None = None, mani
         f"{TOP}/custom_components/gps_timeline/translations/en.json": b"{}",
     }
     if manifest:
-        entries[f"{TOP}/custom_components/gps_timeline/manifest.json"] = b'{"version": "0.1.0-beta.3"}'
+        entries[f"{TOP}/custom_components/gps_timeline/manifest.json"] = b'{"version": "0.1.2"}'
     with tarfile.open(path, "w:gz") as tar:
         for name in (TOP, f"{TOP}/custom_components", f"{TOP}/custom_components/gps_timeline"):
             info = tarfile.TarInfo(name)
@@ -94,17 +94,17 @@ def component_payload(tmp_path: Path, source: Path, sha: str, action: str) -> di
 def test_defaults_pin_the_spec_artifacts_and_stay_off() -> None:
     gps, card = GpsTimelineConfig(), TimelineCardConfig()
     assert (gps.enabled, card.enabled) == (False, False)
-    assert gps.url() == "https://github.com/iamyacin/gps-timeline/archive/refs/tags/0.1.0-beta.3.tar.gz"
-    assert gps.sha256 == "feb29bc1705181aab9146cacf2c7552a70d969042825734af0435000db1ee34e"
-    assert card.url() == "https://github.com/iamyacin/timeline_card/releases/download/v2.0.5/timeline_card.js"
+    assert gps.url() == "https://github.com/iamyacin/gps-timeline/archive/refs/tags/0.1.2.tar.gz"
+    assert gps.sha256 == "c653ea1a55f73844ad65b1a1d0ec207ac7681607fc99d088bc40889dcea4e18a"
+    assert card.url() == "https://github.com/iamyacin/timeline_card/releases/download/v2.0.6/timeline_card.js"
     assert card.sha256 == "e955e967be35e6bc24a5473d79f973ff4f62f33585f7a8d235135659fa287ab0"
     deploy = HomeAssistantDeployConfig()
     assert (deploy.gps_timeline, deploy.timeline_card) == (gps, card)
     cfg = HomeAssistantRuntimeConfig()
     payload = json.loads(gps_timeline_payload(cfg, gps, "check").get_secret_value())
     assert payload["component"] == "/home/homeassistant/site/config/custom_components/gps_timeline"
-    assert payload["archive"] == "/home/homeassistant/site/downloads/gps-timeline-0.1.0-beta.3.tar.gz"
-    assert payload["member"] == "gps-timeline-0.1.0-beta.3/custom_components/gps_timeline"
+    assert payload["archive"] == "/home/homeassistant/site/downloads/gps-timeline-0.1.2.tar.gz"
+    assert payload["member"] == "gps-timeline-0.1.2/custom_components/gps_timeline"
     card_payload = json.loads(timeline_card_payload(cfg, card, "check").get_secret_value())
     assert card_payload["dest"] == "/home/homeassistant/site/config/www/timeline_card.js"
     assert (payload["user"], card_payload["group"]) == ("homeassistant", "homeassistant")
@@ -368,23 +368,24 @@ def test_apexcharts_card_is_pinned_off_by_default_and_lands_in_www(tmp_path: Pat
     assert payload["sha256"] == card.sha256
 
 
-# The upstream 0.1.0-beta.3 lines the local fix replaces (obs-2026-12-03-2).
+# Upstream 0.1.2: __init__.py reads None-safe (fixed in 0.1.0); services.py
+# still has the line the local fix replaces (obs-2026-12-03-2).
 UPSTREAM_INIT = """
 CONF_ENTITY_ID, CONF_PLACES_ENTITY, CONF_ACTIVITY_ENTITY = "entity_id", "places", "activity"
 
 
 def _find_entry_for_entity(entries, entity_id):
     for entry in entries:
-        if entry.data.get(CONF_ENTITY_ID, "").lower() == entity_id:
+        if (entry.data.get(CONF_ENTITY_ID) or "").lower() == entity_id:
             return entry
         for key in (CONF_PLACES_ENTITY, CONF_ACTIVITY_ENTITY):
-            if entry.data.get(key, "").lower() == entity_id:
+            if (entry.data.get(key) or "").lower() == entity_id:
                 return entry
     return None
 
 
 def _renamed(entry, old_entity_id):
-    return entry.data.get(CONF_ENTITY_ID, "").lower() == old_entity_id
+    return (entry.data.get(CONF_ENTITY_ID) or "").lower() == old_entity_id
 """
 UPSTREAM_SERVICES = """
 def _match(entry, entity_id, CONF_ENTITY_ID="entity_id"):
@@ -408,7 +409,7 @@ def make_patchable_archive(path: Path) -> str:
 
 def test_pinned_archive_carries_the_none_fix() -> None:
     patches = gps_timeline_patches(GpsTimelineConfig().sha256)
-    assert {p["file"] for p in patches} == {"__init__.py", "services.py"}
+    assert {p["file"] for p in patches} == {"services.py"}
     assert gps_timeline_patches("a" * 64) == []
     payload = json.loads(
         gps_timeline_payload(HomeAssistantRuntimeConfig(), GpsTimelineConfig(), "check").get_secret_value()

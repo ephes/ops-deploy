@@ -69,19 +69,13 @@ class _PinnedConfig(RoleConfig):
 # version bump drops them (re-check upstream then). Each entry is
 # (file below the component, old text, new text, expected occurrences); the
 # host helper refuses the install when the count differs.
-# 0.1.0-beta.3: config entries whose optional places/activity entity is None
-# (``entry.data.get(key, "")`` returns None, not "") made every entity registry
-# update raise AttributeError in _find_entry_for_entity (obs-2026-12-03-2).
-# Upstream iamyacin/gps-timeline had no fix as of 2026-12-03.
+# A config entry value that is None (``entry.data.get(key, "")`` returns None,
+# not "") made every entity registry update raise AttributeError in
+# _find_entry_for_entity on 0.1.0-beta.3 (obs-2026-12-03-2). Upstream fixed
+# __init__.py in 0.1.0; 0.1.2's services._find_entry still reads
+# ``entry.data.get(CONF_ENTITY_ID, "").lower()``, so that line keeps the fix.
 GPS_TIMELINE_PATCHES: dict[str, tuple[tuple[str, str, str, int], ...]] = {
-    "feb29bc1705181aab9146cacf2c7552a70d969042825734af0435000db1ee34e": (
-        (
-            "__init__.py",
-            'entry.data.get(CONF_ENTITY_ID, "").lower()',
-            '(entry.data.get(CONF_ENTITY_ID) or "").lower()',
-            2,
-        ),
-        ("__init__.py", 'entry.data.get(key, "").lower()', '(entry.data.get(key) or "").lower()', 1),
+    "c653ea1a55f73844ad65b1a1d0ec207ac7681607fc99d088bc40889dcea4e18a": (
         (
             "services.py",
             'entry.data.get(CONF_ENTITY_ID, "").lower()',
@@ -100,8 +94,8 @@ def gps_timeline_patches(sha256: str) -> list[dict[str, Any]]:
 
 
 class GpsTimelineConfig(_PinnedConfig):
-    version: PinVersion = "0.1.0-beta.3"
-    sha256: Sha256 = "feb29bc1705181aab9146cacf2c7552a70d969042825734af0435000db1ee34e"
+    version: PinVersion = "0.1.2"
+    sha256: Sha256 = "c653ea1a55f73844ad65b1a1d0ec207ac7681607fc99d088bc40889dcea4e18a"
 
     def url(self) -> str:
         if self.download_url is not None:
@@ -110,7 +104,7 @@ class GpsTimelineConfig(_PinnedConfig):
 
 
 class TimelineCardConfig(_PinnedConfig):
-    version: PinVersion = "2.0.5"
+    version: PinVersion = "2.0.6"
     sha256: Sha256 = "e955e967be35e6bc24a5473d79f973ff4f62f33585f7a8d235135659fa287ab0"
 
     def url(self) -> str:

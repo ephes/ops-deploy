@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- homeassistant (2026-12-15): GPS Timeline 0.1.2 (was 0.1.0-beta.3; tag
+  commit 19787de, same SQLite schema version 2, needs Home Assistant
+  2026.11) and Location Timeline Card 2.0.6 (was 2.0.5; a docs-only release,
+  `timeline_card.js` has the same sha256). Upstream fixed the None config
+  entry values in `__init__.py` in 0.1.0; the local fix now covers only
+  `services.py` (`_find_entry`), keyed by the 0.1.2 archive sha256. Takes
+  effect with the homeassistant deploy.
+
 - rustfs (2026-12-15): RustFS 1.0.7 (was 1.0.6), a bug-fix release (scanner
   checkpoints and progress, heal, batch delete, STS) without configuration or
   disk migration. 1.0.7 refuses to start with a root access key under 3 or a

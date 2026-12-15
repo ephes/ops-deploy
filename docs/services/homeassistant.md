@@ -1084,8 +1084,8 @@ setpoint) in dashboards:
 
 | | Pin | sha256 | Installed as |
 |---|---|---|---|
-| GPS Timeline | tag `0.1.0-beta.3` (commit `688f1b094c58c652bc9a49702486cd9d86b05376`), `https://github.com/iamyacin/gps-timeline/archive/refs/tags/0.1.0-beta.3.tar.gz` | `feb29bc1705181aab9146cacf2c7552a70d969042825734af0435000db1ee34e` | `config/custom_components/gps_timeline/` (only that subtree of the archive), archive kept in `site/downloads/` |
-| Location Timeline Card | release `v2.0.5`, `https://github.com/iamyacin/timeline_card/releases/download/v2.0.5/timeline_card.js` (3,111,406 bytes) | `e955e967be35e6bc24a5473d79f973ff4f62f33585f7a8d235135659fa287ab0` | `config/www/timeline_card.js` |
+| GPS Timeline | tag `0.1.2` (commit `19787def0d47d083b3451a9d2b6318c5655c1ed1`), `https://github.com/iamyacin/gps-timeline/archive/refs/tags/0.1.2.tar.gz` | `c653ea1a55f73844ad65b1a1d0ec207ac7681607fc99d088bc40889dcea4e18a` | `config/custom_components/gps_timeline/` (only that subtree of the archive), archive kept in `site/downloads/` |
+| Location Timeline Card | release `v2.0.6`, `https://github.com/iamyacin/timeline_card/releases/download/v2.0.6/timeline_card.js` (3,111,406 bytes) | `e955e967be35e6bc24a5473d79f973ff4f62f33585f7a8d235135659fa287ab0` | `config/www/timeline_card.js` |
 | ApexCharts card | release `v2.2.3`, `https://github.com/RomRider/apexcharts-card/releases/download/v2.2.3/apexcharts-card.js` (1,627,706 bytes) | `346780707773fb90c45e9eeaf8acb010d16a8089e86563a242cc4e1d8995f718` | `config/www/apexcharts-card.js` |
 
 A small helper (`files/pinned_assets.py`, run with the system Python) does the
@@ -1107,16 +1107,17 @@ work on the host:
   `custom_components/.ops-ha-old-*`, which Home Assistant ignores). A matching
   stamp makes a repeat a no-op. The former Ansible role wrote the same stamp, so either
   tool sees the other's install as current.
-- Local fix for `0.1.0-beta.3` (since 2026-12-03): config entries whose
+- Local fix (since 2026-12-03, `0.1.0-beta.3`): config entries whose
   optional places/activity entity is unset store `None`, and
   `entry.data.get(key, "").lower()` then raised `AttributeError` on every
   entity registry update (`_find_entry_for_entity`), so a renamed entity was
-  not followed. The fix reads `(entry.data.get(key) or "").lower()` in
-  `__init__.py` and `services.py`. Upstream had no fix then; on a version bump
-  the fix falls away with the old sha256, so check upstream again.
+  not followed. Upstream fixed `__init__.py` in 0.1.0; for `0.1.2` the fix
+  reads `(entry.data.get(CONF_ENTITY_ID) or "").lower()` only in
+  `services.py` (`_find_entry`). On a version bump the fix falls away with
+  the old sha256, so check upstream again.
 - The cards are `timeline_card.js` and `apexcharts-card.js` (owner `homeassistant`, 0644) in `www/`
   (owner `homeassistant`, 0755). The file name stays the same across upgrades;
-  the dashboard resource carries the version (`/local/timeline_card.js?v=2.0.5`,
+  the dashboard resource carries the version (`/local/timeline_card.js?v=2.0.6`,
   `/local/apexcharts-card.js?v=2.2.3`); resources are registered in the UI
   (or its websocket API), not by the deploy.
 - Home Assistant restarts (through the normal pending restart) only when the
@@ -1138,7 +1139,7 @@ After the first deploy the owner sets it up once in the UI:
 2. Developer tools → Actions: `gps_timeline.backfill` with
    `entity_id: person.jochen_wersdorfer`. This imports what the recorder still
    holds (10 days), so it has to run before the oldest days are purged.
-3. Settings → Dashboards → Resources → add `/local/timeline_card.js?v=2.0.5`
+3. Settings → Dashboards → Resources → add `/local/timeline_card.js?v=2.0.6`
    as a JavaScript module.
 4. A card `type: custom:location-timeline-card` with
    `entities: [person.jochen_wersdorfer]` and `history_source: gps_timeline`
