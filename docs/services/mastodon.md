@@ -1,6 +1,6 @@
 # Mastodon: selected-release deployment of an existing installation
 
-The default nvm Git tag is [v0.41.0](https://github.com/nvm-sh/nvm/releases/tag/v0.41.0).
+The default nvm Git tag is [v0.42.0](https://github.com/nvm-sh/nvm/releases/tag/v0.42.0).
 Pyinfra checks out nvm from Git; this release has no uploaded assets or checksum manifest.
 
 `deploy_mastodon(cfg=MastodonReleaseConfig(...), secrets=...)` updates an existing

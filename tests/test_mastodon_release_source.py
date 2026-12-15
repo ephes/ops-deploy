@@ -238,4 +238,4 @@ def test_propshaft_legacy_string_and_malformed_object_entries(tmp_path: Path, en
 
 
 def test_nvm_default_uses_security_release() -> None:
-    assert release_config().nvm_version == "v0.41.0"
+    assert release_config().nvm_version == "v0.42.0"

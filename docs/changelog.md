@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Mastodon: upgrade the nvm Git tag from v0.41.0 to v0.42.0 (tag commit
+  `2c3c814`), which fixes ten advisories published on 2026-12-12, three of
+  them high (GHSA-m832-vhw2-3vrr, GHSA-54hj-mm25-7846, GHSA-4gjg-3xjc-m52h).
+  Upstream publishes no release assets or checksum manifest for this
+  Git-based installation.
+
 - agent_user (new, macOS): a separate, unprivileged account for coding agents
   (UID from 501, own group, no password, hidden, not in `staff`, `admin` or
   `com.apple.access_ssh`), its `0700` home with seed files created once, the
