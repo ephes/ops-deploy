@@ -432,10 +432,10 @@ def git_https_write_command(user: str, path: str, content: str, marker: str) -> 
 # a trailing comment is allowed.
 _SEP = "([[:space:]]*=[[:space:]]*|[[:space:]]+)"
 _END = "[[:space:]]*(#.*)?"
-FORWARDING_LINE = "^[[:space:]]*\"?allowagentforwarding\"?([[:space:]]|=)"
-FORWARDING_OFF = f"[[:space:]]*\"?allowagentforwarding\"?{_SEP}\"?no\"?{_END}"
-INCLUDE_LINE = "^[[:space:]]*\"?include\"?([[:space:]]|=)"
-ALLOWED_INCLUDE = f"[[:space:]]*\"?include\"?{_SEP}/etc/ssh/sshd_config\\.d/\\*\\.conf{_END}"
+FORWARDING_LINE = '^[[:space:]]*"?allowagentforwarding"?([[:space:]]|=)'
+FORWARDING_OFF = f'[[:space:]]*"?allowagentforwarding"?{_SEP}"?no"?{_END}'
+INCLUDE_LINE = '^[[:space:]]*"?include"?([[:space:]]|=)'
+ALLOWED_INCLUDE = f'[[:space:]]*"?include"?{_SEP}/etc/ssh/sshd_config\\.d/\\*\\.conf{_END}'
 
 
 def user_match(user: str) -> str:
