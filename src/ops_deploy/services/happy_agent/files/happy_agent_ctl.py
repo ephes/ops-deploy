@@ -21,6 +21,8 @@ Python 3.9+, stdlib only.
 
 import argparse
 import base64
+import contextlib
+import fcntl
 import getpass
 import glob
 import http.client
@@ -246,22 +248,39 @@ def free_claude_account(cfg):
         % (", ".join(clean(a) for a in cfg.get("claude_accounts", [])) or "none"))
 
 
+@contextlib.contextmanager
+def account_lock(cfg):
+    """One account change at a time per daemon: choosing and filling an account."""
+    fd = os.open(os.path.join(agent_dir(cfg), "happy-agent-ctl.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def claude_token(cfg, account, new):
-    if new and not capabilities(cfg).get("providerAccounts"):
+    declared = new and not capabilities(cfg).get("providerAccounts")
+    if declared:
         # Before reading the token, so a missing account is reported at once.
-        account = free_claude_account(cfg)
-        new = False
-        print("new account: %s" % account)
+        free_claude_account(cfg)
     secret = read_secret("Token from `claude setup-token`: ")
-    if new:
-        status, body = api(cfg, "POST", "/v0/providers", {"type": "claude"})
-        if status != 201:
-            sys.exit("happy-agent-ctl: adding a Claude account failed: HTTP %d %s" % (status, clean(body.get("code"))))
-        account = body.get("providerId")
-        if not isinstance(account, str) or not WORD.fullmatch(account):
-            sys.exit("happy-agent-ctl: the daemon returned no usable account id")
-        print("new account: %s" % account)
-    status, body = api(cfg, "PUT", "/v0/providers/%s/token" % account, {"token": secret})
+    with account_lock(cfg):
+        if declared:
+            # Chosen again under the lock: a run that filled an account
+            # meanwhile has turned it on.
+            account = free_claude_account(cfg)
+            print("new account: %s" % account)
+        elif new:
+            status, body = api(cfg, "POST", "/v0/providers", {"type": "claude"})
+            if status != 201:
+                sys.exit("happy-agent-ctl: adding a Claude account failed: HTTP %d %s" % (
+                    status, clean(body.get("code"))))
+            account = body.get("providerId")
+            if not isinstance(account, str) or not WORD.fullmatch(account):
+                sys.exit("happy-agent-ctl: the daemon returned no usable account id")
+            print("new account: %s" % account)
+        status, body = api(cfg, "PUT", "/v0/providers/%s/token" % account, {"token": secret})
     if status != 200:
         sys.exit("happy-agent-ctl: saving the token failed: HTTP %d %s" % (status, clean(body.get("code"))))
     print("token saved for %s" % account)

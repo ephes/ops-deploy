@@ -417,20 +417,23 @@ def claude(account: str, enabled: bool) -> dict[str, Any]:
     return {"id": account, "type": "claude", "enabled": enabled, "credential": {"source": "configured"}}
 
 
-CTL_CFG = {"home": "/Users/vibe", "claude_accounts": ["claude_2", "claude_3"]}
+@pytest.fixture
+def ctl_cfg(tmp_path: Path) -> dict[str, Any]:
+    (tmp_path / ".happy" / "agent").mkdir(parents=True)
+    return {"home": str(tmp_path), "claude_accounts": ["claude_2", "claude_3"]}
 
 
-def test_new_claude_token_uses_the_first_declared_account_still_switched_off() -> None:
+def test_new_claude_token_uses_the_first_declared_account_still_switched_off(ctl_cfg: dict[str, Any]) -> None:
     # Happy Agent 2026.12.3: no POST /v0/providers (no providerAccounts capability).
     ctl = load("happy_agent_ctl")
     daemon = FakeDaemon({}, [claude("claude", True), claude("claude_2", True), claude("claude_3", False)])
     with patch.object(ctl, "api", daemon), patch.object(ctl, "read_secret", return_value="sk-ant-oat01-x"):
-        assert ctl.claude_token(CTL_CFG, "claude", True)
+        assert ctl.claude_token(ctl_cfg, "claude", True)
     assert daemon.writes() == [("PUT", "/v0/providers/claude_3/token")]
     assert ("PUT", "/v0/providers/claude_3/token", {"token": "sk-ant-oat01-x"}) in daemon.calls
 
 
-def test_new_claude_token_stops_before_reading_a_token_without_a_free_account() -> None:
+def test_new_claude_token_stops_before_reading_a_token_without_a_free_account(ctl_cfg: dict[str, Any]) -> None:
     ctl = load("happy_agent_ctl")
     # claude_3 is declared but the daemon does not list it yet (not deployed); a
     # switched-off undeclared or built-in account is never taken.
@@ -440,22 +443,38 @@ def test_new_claude_token_stops_before_reading_a_token_without_a_free_account() 
         patch.object(ctl, "read_secret") as secret,
         pytest.raises(SystemExit, match="no free Claude account"),
     ):
-        ctl.claude_token(CTL_CFG, "claude", True)
+        ctl.claude_token(ctl_cfg, "claude", True)
     secret.assert_not_called()
     assert daemon.writes() == []
 
 
-def test_new_claude_token_adds_an_account_where_the_daemon_offers_it() -> None:
+def test_new_claude_token_adds_an_account_where_the_daemon_offers_it(ctl_cfg: dict[str, Any]) -> None:
     ctl = load("happy_agent_ctl")
     daemon = FakeDaemon({"providerAccounts": True}, [claude("claude", True)])
     with patch.object(ctl, "api", daemon), patch.object(ctl, "read_secret", return_value="sk-ant-oat01-x"):
-        assert ctl.claude_token(CTL_CFG, "claude", True)
+        assert ctl.claude_token(ctl_cfg, "claude", True)
     assert daemon.writes() == [("POST", "/v0/providers"), ("PUT", "/v0/providers/claude_4/token")]
 
 
-def test_claude_token_without_new_saves_for_the_named_account() -> None:
+def test_claude_token_without_new_saves_for_the_named_account(ctl_cfg: dict[str, Any]) -> None:
     ctl = load("happy_agent_ctl")
     daemon = FakeDaemon({}, [claude("claude", True)])
     with patch.object(ctl, "api", daemon), patch.object(ctl, "read_secret", return_value="sk-ant-oat01-x"):
-        assert ctl.claude_token(CTL_CFG, "claude", False)
+        assert ctl.claude_token(ctl_cfg, "claude", False)
     assert daemon.writes() == [("PUT", "/v0/providers/claude/token")]
+
+
+def test_new_claude_token_chooses_again_under_the_lock(ctl_cfg: dict[str, Any]) -> None:
+    # Another run fills claude_2 while this one waits for its token: this run
+    # must not overwrite it but take claude_3.
+    ctl = load("happy_agent_ctl")
+    daemon = FakeDaemon({}, [claude("claude", True), claude("claude_2", False), claude("claude_3", False)])
+
+    def token_arrives(prompt: str) -> str:
+        daemon.accounts[1] = claude("claude_2", True)
+        return "sk-ant-oat01-x"
+
+    with patch.object(ctl, "api", daemon), patch.object(ctl, "read_secret", side_effect=token_arrives):
+        assert ctl.claude_token(ctl_cfg, "claude", True)
+    assert daemon.writes() == [("PUT", "/v0/providers/claude_3/token")]
+    assert (Path(ctl_cfg["home"]) / ".happy/agent/happy-agent-ctl.lock").exists()

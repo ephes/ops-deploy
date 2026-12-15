@@ -12,7 +12,9 @@
   saves the setup token for the first declared account the daemon still has
   switched off (`PUT /v0/providers/<id>/token`, which writes it into the
   daemon-owned `runtime.toml`; the account turns on), and stops before
-  reading a token when none is free. The built-in `claude` account is never
+  reading a token when none is free. Choosing and filling an account runs
+  under a lock (`~/.happy/agent/happy-agent-ctl.lock`), so two runs never
+  fill the same account. The built-in `claude` account is never
   touched by `--new`. A daemon that does report `providerAccounts` still gets
   `POST /v0/providers`. A changed `claude_accounts` restarts the daemon like
   any config change.
