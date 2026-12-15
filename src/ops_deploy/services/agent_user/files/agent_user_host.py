@@ -284,25 +284,42 @@ def ensure_home(cfg):
 # --- the owner's side -------------------------------------------------------
 
 
-def _no_link_between(path, owner_uid):
-    """Refuse a path whose directories (below /) include a symlink or belong to
-    anyone but root or the owner: chmod must hit the named object, and no third
-    account can swap a directory between the check and the chmod."""
+def _ancestors_trusted(path, owner_uid):
+    """False when a directory of ``path`` is missing (nothing to tighten). Refuse
+    when one is a symlink, belongs to anyone but root or the owner, or lets other
+    accounts write (group/other bits or an allow-write ACL): chmod must hit the
+    named object, and no third account can swap a directory on the way."""
+    parents = []
     current = os.path.dirname(os.path.normpath(path))
-    while current not in ("", "/"):
-        info = os.lstat(current)
+    while True:
+        parents.append(current)
+        parent = os.path.dirname(current)
+        if parent == current:  # "/" and "//" alike
+            break
+        current = parent
+    for current in reversed(parents):  # from the root down
+        try:
+            info = os.lstat(current)
+        except FileNotFoundError:
+            return False
         if stat.S_ISLNK(info.st_mode):
             raise RuntimeError("owner path %s runs through the symlink %s" % (path, current))
         if info.st_uid not in (0, owner_uid):
             raise RuntimeError("owner path %s runs through %s of UID %d" % (path, current, info.st_uid))
-        current = os.path.dirname(current)
+        if info.st_mode & 0o022 and not (info.st_mode & stat.S_ISVTX and info.st_uid == 0):
+            raise RuntimeError("owner path %s runs through %s, writable by others" % (path, current))
+        listing = run(["/bin/ls", "-lde", current]).stdout.splitlines()[1:]
+        if any(ACL_WRITE.search(line) for line in listing):
+            raise RuntimeError("owner path %s runs through %s, which an ACL lets others change" % (path, current))
+    return True
 
 
 def private_changes(cfg):
     changes = []
     owner_uid = pwd.getpwnam(cfg["owner"]).pw_uid
     for path in cfg["owner_private_paths"]:
-        _no_link_between(path, owner_uid)
+        if not _ancestors_trusted(path, owner_uid):
+            continue
         try:
             info = os.lstat(path)
         except FileNotFoundError:
@@ -381,6 +398,11 @@ def verify(cfg):
     root_parent(check_path(cfg))
     if not check_current(cfg):
         raise RuntimeError("the isolation check at %s is not the deployed root-owned script" % check_path(cfg))
+    # The account's sudo policy as root sees it (no listing password involved).
+    policy = run(["/usr/bin/sudo", "-n", "-l", "-U", cfg["user"]], check=False)
+    if "is not allowed to run sudo" not in policy.stdout + policy.stderr:
+        raise RuntimeError("sudoers grants %s commands; the agent account must have none" % cfg["user"])
+    print("PASS sudoers grants %s nothing (sudo -l -U as root)" % cfg["user"])
     result = run(
         [
             "/bin/launchctl", "asuser", str(cfg["uid"]),

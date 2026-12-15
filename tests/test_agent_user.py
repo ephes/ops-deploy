@@ -286,13 +286,12 @@ def test_owner_paths_only_lose_group_and_other_bits(tmp_path: Path) -> None:
 def test_verify_runs_the_check_as_the_agent_in_its_launchd_context() -> None:
     module = load("agent_user_host")
     cfg = host_cfg()
+    no_sudo = subprocess.CompletedProcess([], 1, "User vibe is not allowed to run sudo on studio.\n", "")
+    passed = subprocess.CompletedProcess([], 0, "RESULT PASS\n", "")
     trusted = patch.object(module, "root_parent"), patch.object(module, "check_current", return_value=True)
-    with (
-        trusted[0],
-        trusted[1],
-        patch.object(module, "run", return_value=subprocess.CompletedProcess([], 0, "RESULT PASS\n", "")) as run,
-    ):
+    with trusted[0], trusted[1], patch.object(module, "run", side_effect=[no_sudo, passed]) as run:
         module.verify(cfg)
+    assert run.call_args_list[0].args[0] == ["/usr/bin/sudo", "-n", "-l", "-U", "vibe"]
     args = run.call_args.args[0]
     assert args[:3] == ["/bin/launchctl", "asuser", "600"]
     assert args[3:7] == ["/usr/bin/sudo", "-n", "-u", "vibe"]
@@ -301,8 +300,18 @@ def test_verify_runs_the_check_as_the_agent_in_its_launchd_context() -> None:
     with (
         patch.object(module, "root_parent"),
         patch.object(module, "check_current", return_value=True),
-        patch.object(module, "run", return_value=subprocess.CompletedProcess([], 1, "FAIL x\n", "")),
+        patch.object(module, "run", side_effect=[no_sudo, subprocess.CompletedProcess([], 1, "FAIL x\n", "")]),
         pytest.raises(RuntimeError, match="isolation check failed"),
+    ):
+        module.verify(cfg)
+    granted = subprocess.CompletedProcess(
+        [], 0, "User vibe may run the following commands:\n    (root) NOPASSWD: /x\n", ""
+    )
+    with (
+        patch.object(module, "root_parent"),
+        patch.object(module, "check_current", return_value=True),
+        patch.object(module, "run", side_effect=[granted]),
+        pytest.raises(RuntimeError, match="sudoers grants vibe commands"),
     ):
         module.verify(cfg)
     with (
@@ -392,3 +401,24 @@ def test_root_operations_need_root_owned_parents(tmp_path: Path) -> None:
     with patch.object(module, "make_dir") as make_dir, pytest.raises(RuntimeError, match="root-owned"):
         module.ensure_home(cfg)
     make_dir.assert_not_called()
+
+
+def test_owner_path_below_a_missing_directory_is_skipped(tmp_path: Path) -> None:
+    module = load("agent_user_host")
+    cfg = {"owner": ME, "owner_private_paths": [str(tmp_path / "absent" / ".env")]}
+    assert module.private_changes(cfg) == []
+
+
+def test_owner_path_through_a_group_writable_directory_is_refused(tmp_path: Path) -> None:
+    module = load("agent_user_host")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o775)
+    (shared / "key").write_text("x")
+    with pytest.raises(RuntimeError, match="writable by others"):
+        module.private_changes({"owner": ME, "owner_private_paths": [str(shared / "key")]})
+
+
+def test_double_slash_paths_are_refused() -> None:
+    with pytest.raises(pydantic.ValidationError):
+        config(home="//Users/owner")

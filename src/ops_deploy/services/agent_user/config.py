@@ -70,7 +70,7 @@ class AgentUserConfig(RoleConfig):
             if item is None:
                 continue
             assert isinstance(item, PurePosixPath)
-            if not item.is_absolute() or item == PurePosixPath("/") or ".." in item.parts:
+            if not item.is_absolute() or str(item).startswith("//") or item == PurePosixPath("/") or ".." in item.parts:
                 raise ValueError("paths must be absolute non-root paths without traversal")
             if any(c in str(item) for c in "\r\n\x00"):
                 raise ValueError("paths must not contain control characters")

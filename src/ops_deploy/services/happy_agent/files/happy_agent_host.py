@@ -156,7 +156,21 @@ AGENT_WRITE = r"""
 import os, stat, sys, tempfile
 content = sys.stdin.buffer.read()
 MANAGED = b"# Managed by ops-deploy happy_agent"
-current = os.environ["HOME"]
+home = os.environ["HOME"]
+target = os.path.join(home, "Happy", "Config", "happy.toml")
+# Classify before changing anything. Never replace a Happy configuration this
+# deploy did not write (for example a real installation of a misnamed account);
+# the check and the replace are not atomic, which only the account itself could
+# exploit, against its own file.
+try:
+    existing = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+except FileNotFoundError:
+    pass
+else:
+    with os.fdopen(existing, "rb") as handle:
+        if not handle.read(len(MANAGED)) == MANAGED:
+            sys.exit("%s exists and is not managed by ops-deploy happy_agent" % target)
+current = home
 for part in ("Happy", "Config"):
     current = os.path.join(current, part)
     try:
@@ -166,17 +180,6 @@ for part in ("Happy", "Config"):
     if not stat.S_ISDIR(os.lstat(current).st_mode):
         sys.exit("%s is not a directory" % current)
     os.chmod(current, 0o700)
-target = os.path.join(current, "happy.toml")
-try:
-    existing = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-except FileNotFoundError:
-    pass
-else:
-    with os.fdopen(existing, "rb") as handle:
-        if not handle.read(len(MANAGED)) == MANAGED:
-            # Never replace a Happy configuration this deploy did not write
-            # (for example the owner's own installation).
-            sys.exit("%s exists and is not managed by ops-deploy happy_agent" % target)
 fd, temporary = tempfile.mkstemp(prefix=".happy-agent-", dir=current)
 try:
     with os.fdopen(fd, "wb") as handle:
