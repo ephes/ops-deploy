@@ -705,11 +705,20 @@ def test_connection_status_and_publish_on_the_host(tmp_path: Path) -> None:
         patch.object(host, "trusted_dir", return_value=str(tmp_path)),
         patch.object(host, "run_ctl", return_value=done) as run_ctl,
         patch.object(host, "reader_ids", return_value=owner),
+        # macOS ACL commands (chmod -N, ls -le) are not portable: faked here.
+        patch.object(host, "run", return_value=subprocess.CompletedProcess([], 0, stdout="", stderr="")) as run,
+        patch.object(host, "write_acl", return_value=False),
+        patch.object(host, "any_acl", return_value=False),
     ):
         assert host.connection_status(cfg) == "changed"
         host.publish_connection(cfg)
         assert json.loads(path.read_text()) == entry
         assert stat.S_IMODE(path.stat().st_mode) == 0o400
+        # Both the staging directory and the file lose their ACLs before the rename.
+        chmods = [c.args[0] for c in run.call_args_list if c.args[0][0] == "/bin/chmod"]
+        assert [c[:2] for c in chmods] == [["/bin/chmod", "-N"]] * 2
+        assert os.path.basename(chmods[1][2]) == "entry"
+        assert sorted(os.listdir(tmp_path)) == ["vibe.connection"]
         assert host.connection_status(cfg) == "current"
         assert run_ctl.call_args.args[2:] == ("connection", "--json")
         moved = dict(entry, address="tcY")
@@ -759,3 +768,22 @@ def test_entry_paths_follow_only_a_validated_install_dir(tmp_path: Path) -> None
         assert not host.disabled_current(dict(cfg, plist_path=str(tmp_path / "none.plist")))
         host.disable(dict(cfg, plist_path=str(tmp_path / "none.plist")))
         assert not entry.exists()
+
+
+def test_resolved_rebases_only_filesystem_fields() -> None:
+    host = load("happy_agent_host")
+    cfg = {
+        "install_dir": "/var/libexec/happy-agent",
+        "ctl": "/var/libexec/happy-agent/happy-agent-ctl",
+        "connection_path": "/var/libexec/happy-agent/x.connection",
+        "plist_path": "/Library/LaunchDaemons/x.plist",
+        "log_dir": "/var/log/happy-agent-vibe",
+        "connection_name": "/var/libexec/Atlas",
+    }
+    real = {"/var/libexec": "/private/var/libexec", "/var/log": "/private/var/log"}
+    with patch.object(host, "trusted_dir", side_effect=lambda path: real.get(path, path)):
+        out = host.resolved(cfg)
+    assert out["ctl"] == "/private/var/libexec/happy-agent/happy-agent-ctl"
+    assert out["connection_path"] == "/private/var/libexec/happy-agent/x.connection"
+    assert out["log_dir"] == "/private/var/log/happy-agent-vibe"
+    assert out["connection_name"] == "/var/libexec/Atlas"

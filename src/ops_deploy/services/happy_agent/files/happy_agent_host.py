@@ -253,6 +253,10 @@ def refuse_protected(cfg, log_dir):
             raise RuntimeError("log_dir %s is a root-owned directory of this deploy" % log_dir)
 
 
+# The filesystem fields resolved() may rebase; names and other strings stay as planned.
+PATH_KEYS = ("install_dir", "binary", "ctl", "plist_path", "log_dir", "connection_path")
+
+
 def resolved(cfg):
     """``cfg`` with every root-side path below install_dir, the plist directory and the log
     parent rebased onto its validated real path: privileged work uses what was checked."""
@@ -263,8 +267,9 @@ def resolved(cfg):
         real = trusted_dir(base)
         if real == base:
             continue
-        for name, value in list(cfg.items()):
-            if name != "home" and isinstance(value, str) and value.startswith(base + "/"):
+        for name in PATH_KEYS:
+            value = cfg.get(name)
+            if isinstance(value, str) and value.startswith(base + "/"):
                 cfg[name] = real + value[len(base):]
     return cfg
 
@@ -554,20 +559,24 @@ def publish_connection(cfg):
     if path is None:
         raise RuntimeError("install_dir %s is missing" % cfg["install_dir"])
     content, owner = connection_entry(cfg), reader_ids(cfg)
-    descriptor, temporary = tempfile.mkstemp(prefix=".happy-agent-", dir=os.path.dirname(path))
+    # A root-only staging directory, its ACL (inherited from install_dir) cleared
+    # before the file exists: nobody else can open the file while it is written.
+    staging = tempfile.mkdtemp(prefix=".staging-connection-", dir=os.path.dirname(path))
     try:
+        run(["/bin/chmod", "-N", staging])
+        os.chmod(staging, 0o700)
+        temporary = os.path.join(staging, "entry")
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400)
         with os.fdopen(descriptor, "wb") as handle:
             os.fchown(handle.fileno(), *owner)
             os.fchmod(handle.fileno(), 0o400)
-            # An ACL inherited from install_dir could let others read the address.
-            run(["/bin/chmod", "-N", temporary])
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
+        run(["/bin/chmod", "-N", temporary])
         os.replace(temporary, path)
     finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def disabled_current(cfg):
