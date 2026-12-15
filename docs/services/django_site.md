@@ -500,7 +500,9 @@ deployed before its DNS points at the host (the order fails while the names
 still resolve elsewhere) keeps Traefik's default certificate after DNS moves.
 `route.cert_domains` (for example `("example.org", "www.example.org")`)
 renders `tls.domains` on every HTTPS router, the first name as `main`, the
-rest as `sans`; every name must occur in the HTTPS rule. The deploy that sets
+rest as `sans`; every name must occur in the HTTPS rule. A non-empty list
+replaces the names Traefik would take from the rule, so list every name the
+certificate must cover. The deploy that sets
 it changes the router, so Traefik orders again. Set it only once DNS answers
 with the host's address everywhere, as Let's Encrypt allows 5 failed
 validations per name and hour.

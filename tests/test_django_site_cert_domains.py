@@ -1,6 +1,7 @@
 """route.cert_domains pins the certificate's names; setting it changes the router (a new ACME order)."""
 
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 import yaml
@@ -13,9 +14,10 @@ from tests.test_django_site_postgres import config
 RULE = "Host(`pod.example.com`) || Host(`www.pod.example.com`)"
 
 
-def _routers(tmp_path: Path, **route) -> dict:
-    route = Route(fqdn="pod.example.com", host_rule=RULE, public_reason="Public site", **route)
-    return yaml.safe_load(render("route.traefik.yml.j2", config(tmp_path, route=route)))["http"]["routers"]
+def _routers(tmp_path: Path, **options: Any) -> dict[str, Any]:
+    route = Route(fqdn="pod.example.com", host_rule=RULE, public_reason="Public site", **options)
+    parsed = cast(dict[str, Any], yaml.safe_load(render("route.traefik.yml.j2", config(tmp_path, route=route))))
+    return cast(dict[str, Any], parsed["http"]["routers"])
 
 
 @pytest.mark.parametrize("wagtail", [True, False])
@@ -43,9 +45,10 @@ def test_a_single_name_has_no_sans(tmp_path: Path) -> None:
     [
         ({"cert_domains": ("other.example.com",)}, "not in the HTTPS rule"),
         ({"cert_domains": ("pod.example.com", "pod.example.com")}, "repeat"),
+        ({"cert_domains": ("pod.example.com", "POD.example.com")}, "repeat"),
         ({"cert_domains": ("pod.example.com",), "cert_resolver": ""}, "cert_resolver"),
     ],
 )
-def test_cert_domains_are_checked(route: dict, message: str) -> None:
+def test_cert_domains_are_checked(route: dict[str, Any], message: str) -> None:
     with pytest.raises(ValidationError, match=message):
         Route(fqdn="pod.example.com", host_rule=RULE, public_reason="Public site", wagtail=True, **route)

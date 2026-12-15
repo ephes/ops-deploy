@@ -488,7 +488,7 @@ class Route(Part):
         if self.cert_domains:
             if not self.cert_resolver:
                 raise ValueError("cert_domains requires a cert_resolver")
-            if len(set(self.cert_domains)) != len(self.cert_domains):
+            if len({d.lower() for d in self.cert_domains}) != len(self.cert_domains):
                 raise ValueError("cert_domains must not repeat a name")
             rule = self.tls_host_rule or self.host_rule
             missing = [d for d in self.cert_domains if f"`{d}`" not in rule]
