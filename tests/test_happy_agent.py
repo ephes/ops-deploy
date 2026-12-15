@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -464,17 +465,41 @@ def test_claude_token_without_new_saves_for_the_named_account(ctl_cfg: dict[str,
     assert daemon.writes() == [("PUT", "/v0/providers/claude/token")]
 
 
+def lock_held(home: str) -> bool:
+    fd = os.open(os.path.join(home, ".happy/agent/happy-agent-ctl.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
 def test_new_claude_token_chooses_again_under_the_lock(ctl_cfg: dict[str, Any]) -> None:
     # Another run fills claude_2 while this one waits for its token: this run
-    # must not overwrite it but take claude_3.
+    # must not overwrite it but take claude_3, and must hold the lock from the
+    # second choice through the token write.
     ctl = load("happy_agent_ctl")
     daemon = FakeDaemon({}, [claude("claude", True), claude("claude_2", False), claude("claude_3", False)])
+    held: list[tuple[str, str, bool]] = []
+    answer = daemon.__call__
+
+    def observed(cfg: Any, method: str, path: str, body: Any = None, timeout: int = 60) -> tuple[int, Any]:
+        held.append((method, path, lock_held(ctl_cfg["home"])))
+        return answer(cfg, method, path, body, timeout)
 
     def token_arrives(prompt: str) -> str:
         daemon.accounts[1] = claude("claude_2", True)
         return "sk-ant-oat01-x"
 
-    with patch.object(ctl, "api", daemon), patch.object(ctl, "read_secret", side_effect=token_arrives):
+    with patch.object(ctl, "api", observed), patch.object(ctl, "read_secret", side_effect=token_arrives):
         assert ctl.claude_token(ctl_cfg, "claude", True)
     assert daemon.writes() == [("PUT", "/v0/providers/claude_3/token")]
-    assert (Path(ctl_cfg["home"]) / ".happy/agent/happy-agent-ctl.lock").exists()
+    assert held == [
+        ("GET", "/v0/health", False),
+        ("GET", "/v0/config", False),
+        ("GET", "/v0/config", True),
+        ("PUT", "/v0/providers/claude_3/token", True),
+        ("POST", "/v0/providers/claude_3/verify", False),
+    ]
