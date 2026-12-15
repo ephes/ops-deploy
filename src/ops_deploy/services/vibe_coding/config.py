@@ -103,6 +103,11 @@ class VibeCodingConfig(BaseServiceConfig):
     zellij_install: bool = True
     zellij_version: Version = "0.46.1"
     sshd_hardening: bool = True
+    # False: the sshd Match block says ``AllowAgentForwarding no`` and, with the
+    # GitHub CLI login managed, git reaches github.com over HTTPS through
+    # ``gh auth git-credential`` (``~/.config/git/config``) instead of the
+    # operator's forwarded agent.
+    agent_forwarding: bool = True
     neovim_checksums: dict[str, Sha256] = Field(default_factory=lambda: dict(NEOVIM_CHECKSUMS))
     lazygit_checksums: dict[str, Sha256] = Field(default_factory=lambda: dict(LAZYGIT_CHECKSUMS))
     zellij_checksums: dict[str, Sha256] = Field(default_factory=lambda: dict(ZELLIJ_CHECKSUMS))

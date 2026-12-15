@@ -19,6 +19,10 @@
   harness) and the root-owned `happy-agent-ctl` for health, Claude setup
   tokens, the Codex device login, the owner's connection entry and a selftest.
 
+- vibe_coding: `agent_forwarding` (default `True`). `False` closes agent
+  forwarding in the sshd Match block, and git then reaches GitHub over HTTPS
+  with the managed GitHub CLI login instead of the operator's agent.
+
 - ollama: `adopt_from_uid` moves the service to a new account. After the old
   job is unloaded, entries in the model store and logs still owned by that UID
   are re-owned to the new user (no symlink is followed). Without it the model

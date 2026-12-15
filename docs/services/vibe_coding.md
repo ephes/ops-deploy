@@ -42,6 +42,7 @@ The role's variables without the `vibe_coding_` prefix, with its defaults.
 | `npm_tools` | the role's four tools | package names only; non-empty needs `install_node` (the role's assert) |
 | `zellij_install`, `zellij_version` | `True`, `0.46.1` | archive and binary checksums |
 | `sshd_hardening` | `True` | |
+| `agent_forwarding` | `True` | `False` writes `AllowAgentForwarding no` into the sshd Match block and, with the GitHub CLI login managed, `~/.config/git/config` with `gh auth git-credential` for `https://github.com` and an `insteadOf` for `git@github.com:` remotes. The file is not removed when the option goes back to `True`. |
 | `secrets` | `None` | file with `github_username` and `github_token` |
 
 The GitHub CLI login is managed when `github_token` is non-empty (the

@@ -609,3 +609,26 @@ def test_zellij_at_the_pinned_version_is_left_alone(tmp_path: Path) -> None:
     run = run_deploy_fake(deploy_vibe_coding, config, secrets(), responses=converged(config))
     assert run.succeeded, run.error
     assert "Vibe coding | Install zellij 0.46.1" not in run.mutating_changed_ops
+
+
+def test_agent_forwarding_off_closes_sshd_and_uses_gh_for_git(tmp_path: Path) -> None:
+    from ops_deploy.services.vibe_coding.render import GIT_HTTPS_CONFIG
+
+    assert "AllowAgentForwarding no\n" in sshd_block("vibe", agent_forwarding=False)
+    config = cfg(tmp_path, agent_forwarding=False)
+    run = run_deploy_fake(deploy_vibe_coding, config, secrets(), responses=converged(config))
+    assert run.succeeded, run.error
+    changed = run.mutating_changed_ops
+    assert f"Vibe coding | Write {HOME}/.config/git/config (git over HTTPS with the GitHub CLI login)" in changed
+    assert changed[-2:] == [
+        "Vibe coding | Stage the sshd_config with the vibe Match block",
+        "Vibe coding | Install /etc/ssh/sshd_config after sshd -t and reload ssh",
+    ]
+    staged = run.upload("/etc/ssh/.sshd_config.ops-deploy-vibe-coding").decode()
+    assert staged == blockinfile(SSHD_BASE, sshd_block("vibe", agent_forwarding=False), SSHD_MARKER)
+    assert run.upload(f"{HOME}/.config/git/config") == GIT_HTTPS_CONFIG.encode()
+    assert "helper = !gh auth git-credential" in GIT_HTTPS_CONFIG
+    assert TOKEN not in run.all_text()
+    # Without a managed GitHub CLI login there is no token to use: no git config.
+    off = run_deploy_fake(deploy_vibe_coding, config, secrets(username="", token=""), responses=converged(config))
+    assert not any(".config/git/config" in name for name in off.mutating_changed_ops)

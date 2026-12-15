@@ -50,14 +50,14 @@ def render(template: str, cfg: VibeCodingConfig, **secrets: str) -> str:
     return _environment().get_template(template).render(**role_vars(cfg, **secrets))
 
 
-def sshd_block(user: str) -> str:
+def sshd_block(user: str, agent_forwarding: bool = True) -> str:
     """The ``block:`` of tasks/sshd.yml (a YAML literal block: one trailing newline)."""
 
     return (
         f"Match User {user}\n"
         "    PasswordAuthentication no\n"
         "    PermitEmptyPasswords no\n"
-        "    AllowAgentForwarding yes\n"
+        f"    AllowAgentForwarding {'yes' if agent_forwarding else 'no'}\n"
         "    PermitUserRC yes\n"
         "    X11Forwarding no\n"
         "    AllowTcpForwarding no\n"
@@ -151,3 +151,16 @@ def known_hosts(current: str | None, lookup: str, key: str = GITHUB_KEY) -> str 
         line for number, line in enumerate(current.splitlines(True), start=1) if not (replace and found_line == number)
     ]
     return "".join(kept) + key_line
+
+
+# Written when ``agent_forwarding`` is off and the GitHub CLI login is managed:
+# git uses the gh token over HTTPS, also for ``git@github.com:`` remotes.
+GIT_HTTPS_CONFIG = (
+    "# Managed by ops-deploy vibe_coding (agent_forwarding: false)\n"
+    '[credential "https://github.com"]\n'
+    "\thelper =\n"
+    "\thelper = !gh auth git-credential\n"
+    '[url "https://github.com/"]\n'
+    "\tinsteadOf = git@github.com:\n"
+    "\tinsteadOf = ssh://git@github.com/\n"
+)

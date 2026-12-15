@@ -43,6 +43,7 @@ from ops_deploy.ops import secret_file
 from ops_deploy.services.vibe_coding import host_scripts as scripts
 from ops_deploy.services.vibe_coding.config import VibeCodingConfig
 from ops_deploy.services.vibe_coding.render import (
+    GIT_HTTPS_CONFIG,
     GITHUB_HOST,
     SSHD_MARKER,
     blockinfile,
@@ -285,6 +286,17 @@ def _github_cli(cfg: VibeCodingConfig, dirs: _Dirs, enabled: bool, username: str
         group=cfg.group,
         mode="0600",
     )
+    if not cfg.agent_forwarding:
+        git_config = cfg.home / ".config/git/config"
+        dirs.ensure(git_config.parent, "0755")
+        files.put(
+            name=f"Write {git_config} (git over HTTPS with the GitHub CLI login)",
+            src=StringIO(GIT_HTTPS_CONFIG),
+            dest=str(git_config),
+            user=cfg.user,
+            group=cfg.group,
+            mode="0644",
+        )
 
 
 def _nodejs(cfg: VibeCodingConfig) -> None:
@@ -428,7 +440,7 @@ def _sshd(cfg: VibeCodingConfig) -> None:
     current = scripts.read_text(output(scripts.read_probe(SSHD_CONFIG, follow=True)))
     if current is None:
         raise DeployError(f"Path {SSHD_CONFIG} does not exist !")
-    wanted = blockinfile(current, sshd_block(cfg.user), SSHD_MARKER)
+    wanted = blockinfile(current, sshd_block(cfg.user, cfg.agent_forwarding), SSHD_MARKER)
     if wanted == current:
         return
     staged = "/etc/ssh/.sshd_config.ops-deploy-vibe-coding"
