@@ -1,6 +1,48 @@
 # Paperless deployment and recovery
 
-## Paperless-ngx 3.5.1 upgrade (from 3.4.2)
+## Paperless-ngx 3.6.1 upgrade (from 3.5.1)
+
+Source review (2026-12-15): official releases
+[3.6.0](https://github.com/paperless-ngx/paperless-ngx/releases/tag/v3.6.0) and
+[3.6.1](https://github.com/paperless-ngx/paperless-ngx/releases/tag/v3.6.1),
+compared with the released 3.5.1 source and lock file.
+
+The official `paperless-ngx-v3.6.1.tar.xz` SHA-256 is
+`df4e292a3cbaf0fea77675f9172dea2f6534f74efa00baf180aea1bf4280327b`
+(downloaded release asset hashed locally, equal to the GitHub release asset
+`digest`).
+
+- **Database:** one new migration, `documents.0031_ocrtemplate_ocrtemplatezone`
+  (OCR templates; it only creates new tables). The existing `migrate` stage
+  runs it with all units stopped, as since 3.5.1. Going back to 3.5.1 needs
+  the database backup taken before the upgrade.
+- **Search:** tantivy 0.27.0 (was 0.26.2) brings a new English stemmer, so
+  upstream raised the index schema version to 5; the field descriptors, and
+  with them the schema fingerprint, are unchanged
+  (`tests/fixtures/paperless/index-schema-3.6.1.json`). The search-language
+  mapping is identical. The version change makes the deploy's index check
+  rebuild the index once (stop, reindex, resume).
+- **Settings:** the environment template needs no change. 3.6.0 adds the
+  optional `PAPERLESS_COOKIE_SECURE` and signs Redis cache entries.
+- **Runtime:** psycopg/psycopg-c 3.3.8 (was 3.3.4), psycopg-pool 3.3.3
+  unchanged (`files/runtime_state.py`); Django 5.2.20 in the lock (security
+  release). The final `fido2==1.1.3` install is unchanged. Python 3.14 and
+  uv 0.13.15 remain suitable.
+- **Rollback to 3.5.1:** as described for 3.5.1 below: restore the
+  pre-upgrade archive with the units stopped (`use_importer=False`,
+  `start_services=()`, `verify_http=False`), then pin the previous ops-deploy
+  revision (the 3.5.1 contract) and deploy it.
+
+For an upgrade in ops-control, take and verify a backup before reviewing the
+deployment plan and applying it:
+
+```bash
+just backup paperless
+just pyinfra-check paperless macmini
+just deploy-one paperless macmini
+```
+
+## Paperless-ngx 3.5.1 upgrade (from 3.4.2, historical)
 
 Source review (2026-11-23): official releases
 [3.5.0](https://github.com/paperless-ngx/paperless-ngx/releases/tag/v3.5.0) and
@@ -323,8 +365,9 @@ The four exact original units are loaded before a managed reindex. Normal
 rollout starts/enables them and restarts only for declared relevant changes.
 Static-file repair does not request a restart, matching the original role.
 Migrations do since the 3.5.1 contract: `migrate` stops all four units first
-(see "Paperless-ngx 3.5.1 upgrade"), so the rollout restarts them; a reindex
-still performs its explicitly managed stop/resume.
+(see "Paperless-ngx 3.5.1 upgrade (from 3.4.2, historical)"), so the
+rollout restarts them; a reindex still performs its explicitly managed
+stop/resume.
 The Traefik route retains the original template and watcher behavior. Final
 health checks require all four units active and the loopback `/api/` response
 to follow only the validated same-origin schema-UI redirect and terminate at

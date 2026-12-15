@@ -19,7 +19,7 @@ MODULE_SPEC.loader.exec_module(MODULE)
 
 
 class Package:
-    version = "3.5.1"
+    version = "3.6.1"
 
     def __init__(self: Any, body: Any) -> None:
         self.body = body
@@ -39,8 +39,8 @@ def installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]
     versions = {
         "fido2": "1.1.3",
         "gunicorn": "23.0.0",
-        "psycopg": "3.3.4",
-        "psycopg-c": "3.3.4",
+        "psycopg": "3.3.8",
+        "psycopg-c": "3.3.8",
         "psycopg-pool": "3.3.3",
     }
     monkeypatch.setattr(MODULE.importlib.metadata, "version", lambda name: versions.get(name, "synthetic"))

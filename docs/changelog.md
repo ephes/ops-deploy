@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- paperless (2026-12-15): Paperless-ngx 3.6.1 (was 3.5.1). One new
+  migration (`documents.0031`, OCR templates, new tables only), Django
+  5.2.20, psycopg 3.3.8, tantivy 0.27 with index schema version 5 (same
+  fingerprint; forces one reindex). Release digest from the GitHub asset,
+  hashed locally. See "Paperless-ngx 3.6.1 upgrade" in
+  `docs/services/paperless.md`. Takes effect with the paperless deploy; take
+  a backup first.
+
 - tests (2026-12-15): `just check` is green again when started without a
   locale (agent sessions, launchd). The USB replication and Syncoid prune
   tests failed at random there: Homebrew's bash on macOS, with no `LANG`,

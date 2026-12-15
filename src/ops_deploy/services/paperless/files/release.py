@@ -17,8 +17,8 @@ import sys
 import tarfile
 import tomllib
 
-VERSION = "3.5.1"
-ARCHIVE_SHA256 = "51fcc4e9ca436c46b3253fa84e90a5392625213ce09ce301cbcded679f2009cb"
+VERSION = "3.6.1"
+ARCHIVE_SHA256 = "df4e292a3cbaf0fea77675f9172dea2f6534f74efa00baf180aea1bf4280327b"
 
 
 class Refusal(ValueError):
