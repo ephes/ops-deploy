@@ -525,9 +525,28 @@ def test_grafana_and_loki_reject_bad_inputs() -> None:
         (Loki, {"data_owner": "root"}),
         (Loki, {"data_dir": "/var/lib/../x"}),
         (Loki, {"schema_from": "yesterday"}),
+        (Loki, {"query_timeout": "1 minute"}),
+        (Loki, {"max_query_length": "30d1h"}),
+        (Loki, {"split_queries_by_interval": "1d"}),
+        (Loki, {"max_query_parallelism": 0}),
+        (Loki, {"max_query_parallelism": 6, "querier_max_concurrent": 6}),
     ):
         with pytest.raises(ValidationError):
             model(**bad)
+
+
+def test_loki_query_limits_render_into_the_config(cfg: LogyardConfig) -> None:
+    """A single search gets fewer query pieces in flight than the querier has workers."""
+
+    limited = cfg.model_copy(
+        update={"loki": Loki(querier_max_concurrent=8, max_query_parallelism=2, query_timeout="45s")}
+    )
+    text = core_module.render_loki_config(limited)
+
+    assert "querier:\n  max_concurrent: 8\n" in text
+    assert "  max_query_parallelism: 2\n  tsdb_max_query_parallelism: 2\n" in text
+    assert "  query_timeout: 45s\n" in text
+    assert "  max_query_length: 721h\n" in text
 
 
 def test_relative_source_path_is_made_absolute(source: Path, monkeypatch: pytest.MonkeyPatch) -> None:

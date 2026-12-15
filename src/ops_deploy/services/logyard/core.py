@@ -95,6 +95,25 @@ class Loki(Part):
     retention_period: Annotated[str, Field(pattern=r"^[0-9]+(ms|s|m|h|d|w|y)$")] = "336h"
     volume_enabled: bool = True
     query_cache_max_size_mb: int = Field(default=100, ge=1)
+    # Query limits. One broad search must not hold every querier worker: the
+    # frontend queues all pieces of all queries first in, first out, so with
+    # Loki's defaults (32 and, for TSDB, 128 pieces per query, 4 workers) the
+    # health endpoint's small queries waited behind a regex scan over every
+    # host for minutes (2026-12-14). A query gets ``max_query_parallelism``
+    # pieces in flight (both settings), the querier ``querier_max_concurrent``
+    # workers, so one search leaves workers free.
+    querier_max_concurrent: int = Field(default=6, ge=1, le=64)
+    max_query_parallelism: int = Field(default=3, ge=1, le=128)
+    split_queries_by_interval: Annotated[str, Field(pattern=r"^[0-9]+(m|h)$")] = "1h"
+    query_timeout: Annotated[str, Field(pattern=r"^[0-9]+(s|m)$")] = "1m"
+    # Longer ranges are refused with 400 before any work (Loki's default).
+    max_query_length: Annotated[str, Field(pattern=r"^[0-9]+(m|h|d)$")] = "721h"
+
+    @model_validator(mode="after")
+    def _parallelism_leaves_workers(self) -> Loki:
+        if self.max_query_parallelism >= self.querier_max_concurrent:
+            raise ValueError("max_query_parallelism must stay below querier_max_concurrent")
+        return self
 
     @field_validator("data_dir")
     @classmethod
@@ -287,6 +306,11 @@ def role_vars(cfg: LogyardConfig) -> dict[str, Any]:
         "logyard_retention_period": cfg.loki.retention_period,
         "logyard_volume_enabled": cfg.loki.volume_enabled,
         "logyard_query_cache_max_size_mb": cfg.loki.query_cache_max_size_mb,
+        "logyard_querier_max_concurrent": cfg.loki.querier_max_concurrent,
+        "logyard_max_query_parallelism": cfg.loki.max_query_parallelism,
+        "logyard_split_queries_by_interval": cfg.loki.split_queries_by_interval,
+        "logyard_query_timeout": cfg.loki.query_timeout,
+        "logyard_max_query_length": cfg.loki.max_query_length,
         "logyard_grafana_datasource_name": grafana.datasource_name,
         "logyard_grafana_datasource_uid": grafana.datasource_uid,
         "logyard_grafana_datasource_is_default": grafana.datasource_is_default,

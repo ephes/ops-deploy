@@ -60,11 +60,25 @@ digests, never the stored password.
 | `source_excludes` | the role's | `.git`, `.venv`, `__pycache__`, `*.pyc`, `.vault_password` |
 | `docker_network_name` | `graphyard-monitoring` | shared with Grafana |
 | `docker` | `DockerInstallConfig()` | |
-| `loki` | `Loki()` | image `grafana/loki:3.5.11`, container, ports 3101/3100, data dir and its numeric owner `10001`, retention `336h`, schema, cache |
+| `loki` | `Loki()` | image `grafana/loki:3.5.11`, container, ports 3101/3100, data dir and its numeric owner `10001`, retention `336h`, schema, cache, query limits (below) |
 | `grafana` | `GrafanaWiring()` | `None` skips the wiring; container `graphyard-grafana`, datasource and dashboards paths in the Graphyard tree |
 | `health` | `HealthEndpoint()` | `None` skips the endpoint; `127.0.0.1:9105/.well-known/logyard`, selector, freshness windows, `units` reported under `$.units.<id>`; `httpd_impl` (`python`), `httpd_rust_version`, `httpd_rust_sha256` select its HTTP server (the role's `logyard_health_impl` and the release pin, see [metrics-httpd switch](metrics_httpd.md)) |
 | `ready_checks` | `ReadyChecks()` | 18 tries, 5 s; `None` skips |
 | `nyxmon` | required | `NyxmonChecks`: database path/user, service name, health URL, interval, suppression URL and reason |
+
+**Query limits.** Loki's query frontend queues the pieces of every query
+first in, first out. With Loki's defaults one query may have 32 pieces (128
+for TSDB) in flight against 4 querier workers, so on 2026-12-14 a regex scan
+over every host and several days held all workers for minutes and the health
+endpoint's small queries ran into Nyxmon's 10 s timeout. `Loki` therefore
+sets `querier_max_concurrent` (default 6, `querier.max_concurrent`) and
+`max_query_parallelism` (default 3, written as both `max_query_parallelism`
+and `tsdb_max_query_parallelism`; it must stay below the worker count), so a
+single search leaves workers free and other queries wait behind a few pieces
+at most. `split_queries_by_interval` (`1h`), `query_timeout` (`1m`: a query
+still running then is cancelled with 504) and `max_query_length` (`721h`, a
+longer range is refused with 400 before any work) are written explicitly with
+Loki's own defaults.
 
 ### What the core deploy does
 

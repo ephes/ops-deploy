@@ -27,6 +27,9 @@ schema_config:
         prefix: "{{ logyard_loki_index_prefix }}"
         period: 24h
 
+querier:
+  max_concurrent: {{ logyard_querier_max_concurrent }}
+
 query_range:
   results_cache:
     cache:
@@ -39,6 +42,11 @@ limits_config:
   volume_enabled: {{ logyard_volume_enabled | ternary('true', 'false') }}
   reject_old_samples: true
   reject_old_samples_max_age: 168h
+  max_query_parallelism: {{ logyard_max_query_parallelism }}
+  tsdb_max_query_parallelism: {{ logyard_max_query_parallelism }}
+  split_queries_by_interval: {{ logyard_split_queries_by_interval }}
+  query_timeout: {{ logyard_query_timeout }}
+  max_query_length: {{ logyard_max_query_length }}
 
 compactor:
   working_directory: /var/lib/loki/compactor

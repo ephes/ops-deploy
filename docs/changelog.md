@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- logyard (2026-12-15): Loki query limits. `Loki` gains
+  `querier_max_concurrent` (default 6) and `max_query_parallelism` (default
+  3, also written as `tsdb_max_query_parallelism`), so one broad search no
+  longer holds every querier worker: on 2026-12-14 a regex scan over every
+  host and several days made the health endpoint's queries time out for six
+  minutes. `split_queries_by_interval` (`1h`), `query_timeout` (`1m`) and
+  `max_query_length` (`721h`) are written explicitly with Loki's defaults.
+  Changes `loki-config.yml` and restarts Loki with the logyard deploy.
+
 - vibe_coding (2026-12-15): Neovim 0.13.0 (was 0.12.6) for
   GHSA-gx93-x2vq-27vj (medium: stack buffer overflow in the TUI client via an
   oversized `grid_line` cell sent by the server, 0.10.0 to 0.12.7), and

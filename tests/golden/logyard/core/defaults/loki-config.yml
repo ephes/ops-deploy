@@ -27,6 +27,9 @@ schema_config:
         prefix: "logyard_index_"
         period: 24h
 
+querier:
+  max_concurrent: 6
+
 query_range:
   results_cache:
     cache:
@@ -39,6 +42,11 @@ limits_config:
   volume_enabled: true
   reject_old_samples: true
   reject_old_samples_max_age: 168h
+  max_query_parallelism: 3
+  tsdb_max_query_parallelism: 3
+  split_queries_by_interval: 1h
+  query_timeout: 1m
+  max_query_length: 721h
 
 compactor:
   working_directory: /var/lib/loki/compactor
