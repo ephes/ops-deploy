@@ -109,8 +109,13 @@ def prepare(c):
     c["packages"] = sorted(set(c["brew_packages"] + (c["ad_analysis_brew_packages"] if c["ad_analysis_enabled"] else [])))
     if c["packages"] and (not c["brew"] or not c["brew_user"]):
         raise RuntimeError("remote worker requires its existing Homebrew binary and declared owner")
-    c["package_spec"] = c["package_name"] + ("[" + ",".join(c["package_extras"]) + "]" if c["package_extras"] else "") + "==" + c["package_version"]
+    c["package_spec"] = package_spec(c)
     return c
+
+
+def package_spec(c):
+    extras = c["package_extras"] + (["cohere"] if c.get("cohere_enabled") and "cohere" not in c["package_extras"] else [])
+    return c["package_name"] + ("[" + ",".join(extras) + "]" if extras else "") + "==" + c["package_version"]
 
 
 def directories(c, apply=False):
@@ -162,6 +167,20 @@ def tool_version(c, binary, package):
         return "", ""
     value = json.loads(result.stdout)
     return value[0], value[1]
+
+
+def cohere_runtime(c):
+    """The installed worker's interpreter finds mlx_audio (the cohere extra, voxhelm 0.1.17+, Apple Silicon).
+
+    ``-P``: the probe runs in the service home, which must not stand in for the package.
+    """
+    if not c.get("cohere_enabled"):
+        return True
+    path = Path(c["binary_path"])
+    python = path.resolve().parent / "python" if path.is_file() else None
+    probe = "import importlib.util,sys;sys.exit(importlib.util.find_spec('mlx_audio') is None)"
+    return bool(python and python.is_file()
+                and run([str(python), "-B", "-P", "-c", probe], c, user=c["service_user"], check=False).returncode == 0)
 
 
 def runtime(c, apply=False):
@@ -350,6 +369,51 @@ def window_model(c, apply=False):
     return True
 
 
+def fetch_pinned(c, path, url, checksum):
+    """Download one pinned artifact next to ``path``; replace it only after its checksum matched."""
+    fd, temporary = tempfile.mkstemp(prefix=".voxhelm-model-", dir=path.parent)
+    try:
+        digest = hashlib.sha256()
+        with os.fdopen(fd, "wb") as output, urllib.request.urlopen(url, timeout=120) as response:
+            while block := response.read(1024 * 1024):
+                digest.update(block)
+                output.write(block)
+            output.flush()
+            os.fsync(output.fileno())
+            os.fchown(output.fileno(), pwd.getpwnam(c["service_user"]).pw_uid, grp.getgrnam(c["service_group"]).gr_gid)
+            os.fchmod(output.fileno(), 0o640)
+        if digest.hexdigest() != checksum:
+            raise RuntimeError("model artifact checksum differs; current cache retained")
+        os.replace(temporary, path)
+        record = Path(c["config_dir"]) / ".native-artifacts.json"
+        pins = json.loads(record.read_text()) if record.exists() else {}
+        pins[str(path)] = {"pin": checksum, "metadata": artifact_metadata(path)}
+        put(str(record), {"owner": "root", "group": c["service_group"], "mode": 0o640, "content": json.dumps(pins, sort_keys=True) + "\n"})
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def cohere_model(c, apply=False):
+    if not c.get("cohere_enabled"):
+        return True
+    if c["cohere_model_source"]:
+        # Another role's pinned copy (the Studio control service's model):
+        # only its presence is checked here, its owner verifies the checksums.
+        if not all(nonempty(Path(c["cohere_model_source"]) / item["dest"]) for item in c["cohere_artifacts"]):
+            raise RuntimeError("configured Cohere model source is incomplete")
+        return True
+    destination = Path(c["cohere_model_dir"])
+    owed = [item for item in c["cohere_artifacts"]
+            if not nonempty(destination / item["dest"]) or model_pin(c, destination / item["dest"]) != item["sha256"]]
+    if not owed or not apply:
+        return not owed
+    directory(str(destination), c["service_user"], c["service_group"], 0o750)
+    for item in owed:
+        fetch_pinned(c, destination / item["dest"], item["url"], item["sha256"])
+    return True
+
+
 def job(c):
     result = run(["/bin/launchctl", "print", "system/" + c["launchd_label"]], c, check=False)
     if result.returncode:
@@ -373,7 +437,8 @@ def restart_intent(c):
 
 
 def current(c):
-    if not directories(c) or not packages(c) or not runtime(c) or not whisper_link(c) or not parakeet(c) or not window_model(c):
+    if (not directories(c) or not packages(c) or not runtime(c) or not cohere_runtime(c) or not whisper_link(c)
+            or not parakeet(c) or not window_model(c) or not cohere_model(c)):
         return False
     if any(not resource_current(path, resource) for path, resource in c["contents"].items()):
         return False
@@ -390,7 +455,7 @@ def apply(c):
     packages(c, True)
     plist = c["launchd_plist_path"]
     plist_changed = not resource_current(plist, c["contents"][plist])
-    changed = not runtime(c) or not parakeet(c) or not window_model(c) or any(
+    changed = not runtime(c) or not parakeet(c) or not window_model(c) or not cohere_model(c) or any(
         not resource_current(path, resource) for path, resource in c["contents"].items())
     intent = restart_intent(c) if c["launchd_manage_state"] else None
     if c["launchd_manage_state"] and changed:
@@ -400,9 +465,13 @@ def apply(c):
         intent = {"reload": plist_changed or bool(intent and intent.get("reload"))}
         put(str(restart_marker(c)), {"owner": "root", "group": "wheel", "mode": 0o600, "content": json.dumps(intent) + "\n"})
     runtime(c, True)
+    if not cohere_runtime(c):
+        # Before the 4.3 GB model: a pin without the extra (before 0.1.17) installs no mlx-audio.
+        raise RuntimeError("the cohere extra installed no mlx-audio; it needs voxhelm 0.1.17 or later")
     whisper_link(c, True)
     parakeet(c, True)
     window_model(c, True)
+    cohere_model(c, True)
     for path, resource in c["contents"].items():
         put(path, resource)
     if c["launchd_manage_state"]:

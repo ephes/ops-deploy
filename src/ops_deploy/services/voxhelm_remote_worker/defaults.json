@@ -76,6 +76,10 @@
   "voxhelm_remote_worker_parakeet_overlap_seconds": 30,
   "voxhelm_remote_worker_parakeet_max_sentence_seconds": "",
   "voxhelm_remote_worker_parakeet_timeout_seconds": 1800,
+  "voxhelm_remote_worker_cohere_enabled": false,
+  "voxhelm_remote_worker_cohere_model_source": "",
+  "voxhelm_remote_worker_cohere_model_dir": "{{ voxhelm_remote_worker_model_cache_dir }}/cohere-transcribe-2.0-bf16-238024eb",
+  "voxhelm_remote_worker_cohere_transcript_mode": "verbatim",
   "voxhelm_remote_worker_ad_analysis_enabled": false,
   "voxhelm_remote_worker_ad_analysis_brew_packages": [
     "whisper-cpp",

@@ -6,14 +6,18 @@ import json
 import os
 import re
 from importlib.resources import files
+from pathlib import PurePosixPath
 from typing import Any, Literal, Self
 
 from jinja2 import StrictUndefined, UndefinedError
 from jinja2.nativetypes import NativeEnvironment
+from packaging.version import InvalidVersion, Version
 from pydantic import Field, model_validator
 
 from ops_deploy.base import RoleConfig
 from ops_deploy.services.voxhelm.artifacts import ArtifactContinuity
+from ops_deploy.services.voxhelm.config import COHERE_REQUIRED_FILES, PinnedArtifact
+from ops_deploy.services.voxhelm.config import DEFAULTS as CONTROL_DEFAULTS
 
 PACKAGE = "ops_deploy.services.voxhelm_remote_worker"
 DEFAULTS: dict[str, Any] = json.loads(files(PACKAGE).joinpath("defaults.json").read_text())
@@ -166,6 +170,22 @@ class VoxhelmRemoteWorkerConfig(RoleConfig):
     voxhelm_remote_worker_parakeet_timeout_seconds: int = Field(
         default=DEFAULTS["voxhelm_remote_worker_parakeet_timeout_seconds"]
     )
+    # Cohere Transcribe 2 for batch jobs that ask for it (voxhelm 0.1.17+): the
+    # "cohere" extra, VOXHELM_COHERE_MODEL_DIR and its transcript mode. The
+    # model is the control service's pinned revision, either an existing copy
+    # (cohere_model_source, e.g. the Studio control service's directory) or a
+    # download into cohere_model_dir. Apple Silicon only.
+    voxhelm_remote_worker_cohere_enabled: bool = Field(default=DEFAULTS["voxhelm_remote_worker_cohere_enabled"])
+    voxhelm_remote_worker_cohere_model_source: str = Field(
+        default=DEFAULTS["voxhelm_remote_worker_cohere_model_source"]
+    )
+    voxhelm_remote_worker_cohere_model_dir: str = Field(default=DEFAULTS["voxhelm_remote_worker_cohere_model_dir"])
+    voxhelm_remote_worker_cohere_transcript_mode: Literal["verbatim", "clean"] = Field(
+        default=DEFAULTS["voxhelm_remote_worker_cohere_transcript_mode"]
+    )
+    voxhelm_remote_worker_cohere_artifacts: list[PinnedArtifact] = Field(
+        default_factory=lambda: [PinnedArtifact(**item) for item in CONTROL_DEFAULTS["voxhelm_cohere_artifacts"]]
+    )
     voxhelm_remote_worker_ad_analysis_enabled: bool = Field(
         default=DEFAULTS["voxhelm_remote_worker_ad_analysis_enabled"]
     )
@@ -281,6 +301,31 @@ class VoxhelmRemoteWorkerConfig(RoleConfig):
             maximum = self.voxhelm_remote_worker_parakeet_max_sentence_seconds
             if maximum != "" and maximum <= 0:
                 raise ValueError("Parakeet maximum sentence duration must be empty or positive")
+        if self.voxhelm_remote_worker_cohere_enabled:
+            # macOS volumes are case-insensitive: Config.json would overwrite config.json.
+            destinations = [item.dest for item in self.voxhelm_remote_worker_cohere_artifacts]
+            if len({dest.lower() for dest in destinations}) != len(destinations) or not (
+                set(destinations) >= COHERE_REQUIRED_FILES
+            ):
+                raise ValueError(
+                    "Cohere artifacts need unique names covering " + ", ".join(sorted(COHERE_REQUIRED_FILES))
+                )
+            try:
+                pinned = Version(self.voxhelm_remote_worker_package_version)
+            except InvalidVersion:
+                pinned = None
+            if pinned is None or pinned < Version("0.1.17"):
+                raise ValueError("Cohere needs voxhelm 0.1.17 or later, the first release with the cohere extra")
+            # The model directory in use: the source, or the download target the
+            # host script creates and hands to the service user.
+            model_dir = self.voxhelm_remote_worker_cohere_model_source or self.voxhelm_remote_worker_cohere_model_dir
+            if (
+                not model_dir.startswith("/")
+                or model_dir.startswith("//")
+                or os.path.normpath(model_dir) != model_dir
+                or len(PurePosixPath(model_dir).parts) < 2
+            ):
+                raise ValueError("Cohere model directory must be a normalized absolute non-root path")
         if self.voxhelm_remote_worker_ad_analysis_enabled and (
             not self.voxhelm_remote_worker_parakeet_enabled
             or not re.fullmatch(r"[0-9a-f]{64}", self.voxhelm_remote_worker_window_model_sha256)

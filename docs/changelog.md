@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- voxhelm_remote_worker: optional Cohere Transcribe 2 for batch jobs
+  (`voxhelm_remote_worker_cohere_enabled`, off by default; needs voxhelm
+  0.1.17). It adds the `cohere` extra to the worker install and
+  `VOXHELM_COHERE_MODEL_DIR`/`VOXHELM_COHERE_TRANSCRIPT_MODE` to
+  `worker.env`. The model is the control service's pinned revision: used in
+  place from `voxhelm_remote_worker_cohere_model_source` (the Studio control
+  service's copy), or downloaded into `voxhelm_remote_worker_cohere_model_dir`
+  with each file checksum-verified before it replaces the old one. The
+  deployment fails before the download when the installed worker has no
+  mlx-audio, and the configuration refuses a pin before 0.1.17. Workers
+  without the flag are unchanged.
+
 - traefik_deploy: the default release is 3.8.2 (from 3.8.1; under the owner's
   standing approval for the 3.8 line). Bug fixes only, no advisory. Archive
   digests checked against the release's checksums file and the GitHub asset

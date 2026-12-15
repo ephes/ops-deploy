@@ -28,6 +28,9 @@ from tests import fakehost
 TOKEN = "owned-synthetic-worker-token-not-a-private-credential"
 
 
+COHERE_PIN = {"voxhelm_remote_worker_package_version": "0.1.17"}
+
+
 def worker_config(**overrides: Any) -> VoxhelmRemoteWorkerConfig:
     return VoxhelmRemoteWorkerConfig.model_validate(
         {
@@ -90,11 +93,80 @@ def test_worker_default_paths_and_caffeinate_template_are_original() -> None:
         {"voxhelm_remote_worker_private_url_hosts": ["host,other"]},
         {"voxhelm_remote_worker_ad_analysis_enabled": True},
         {"voxhelm_remote_worker_model_cache_dir": "/tmp/../other"},
+        {
+            "voxhelm_remote_worker_cohere_enabled": True,
+            **COHERE_PIN,
+            "voxhelm_remote_worker_cohere_model_source": "models/cohere",
+        },
+        {"voxhelm_remote_worker_cohere_enabled": True, **COHERE_PIN, "voxhelm_remote_worker_cohere_artifacts": []},
+        {"voxhelm_remote_worker_cohere_enabled": True, **COHERE_PIN, "voxhelm_remote_worker_cohere_model_dir": ""},
+        {"voxhelm_remote_worker_cohere_enabled": True, **COHERE_PIN, "voxhelm_remote_worker_cohere_model_dir": "//"},
+        {
+            "voxhelm_remote_worker_cohere_enabled": True,
+            **COHERE_PIN,
+            "voxhelm_remote_worker_cohere_model_source": "//models",
+        },
+        {
+            "voxhelm_remote_worker_cohere_enabled": True,
+            **COHERE_PIN,
+            "voxhelm_remote_worker_cohere_artifacts": [
+                item for item in DEFAULTS["voxhelm_cohere_artifacts"] if item["dest"] != "tokenizer.json"
+            ],
+        },
+        {
+            "voxhelm_remote_worker_cohere_enabled": True,
+            **COHERE_PIN,
+            "voxhelm_remote_worker_cohere_artifacts": [
+                *DEFAULTS["voxhelm_cohere_artifacts"],
+                {**DEFAULTS["voxhelm_cohere_artifacts"][0], "dest": "Config.json"},
+            ],
+        },
+        {"voxhelm_remote_worker_cohere_transcript_mode": "tidy"},
+        {"voxhelm_remote_worker_cohere_enabled": True},
+        {"voxhelm_remote_worker_cohere_enabled": True, "voxhelm_remote_worker_package_version": "0.1.16"},
+        {"voxhelm_remote_worker_cohere_enabled": True, "voxhelm_remote_worker_package_version": "0.1.17rc1"},
+        {"voxhelm_remote_worker_cohere_enabled": True, "voxhelm_remote_worker_package_version": "0.1.17.dev1"},
     ],
 )
 def test_worker_invalid_inputs_fail_before_connection(overrides: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         worker_config(**overrides)
+
+
+def worker_env(cfg: VoxhelmRemoteWorkerConfig) -> list[str]:
+    text: str = worker_payload(cfg, worker_secrets())["contents"][cfg.voxhelm_remote_worker_env_file]["content"]
+    return text.splitlines()
+
+
+def test_worker_default_env_leaves_cohere_out() -> None:
+    assert not [line for line in worker_env(worker_config()) if line.startswith("VOXHELM_COHERE")]
+
+
+def test_worker_cohere_renders_the_downloaded_model_dir_and_mode() -> None:
+    cfg = worker_config(
+        voxhelm_remote_worker_cohere_enabled=True,
+        voxhelm_remote_worker_package_version="0.1.17",
+        voxhelm_remote_worker_cohere_transcript_mode="clean",
+    )
+    env = worker_env(cfg)
+    model_dir = "/Users/fixture/Library/Caches/voxhelm/models/cohere-transcribe-2.0-bf16-238024eb"
+    assert cfg.voxhelm_remote_worker_cohere_model_dir == model_dir
+    assert f"VOXHELM_COHERE_MODEL_DIR={model_dir}" in env
+    assert "VOXHELM_COHERE_TRANSCRIPT_MODE=clean" in env
+    # The control service's pinned revision, one list for both roles.
+    assert [item.model_dump() for item in cfg.voxhelm_remote_worker_cohere_artifacts] == DEFAULT_COHERE_ARTIFACTS
+
+
+def test_worker_cohere_model_source_is_used_in_place() -> None:
+    source = "/opt/apps/voxhelm/site/var/models/cohere-transcribe-2.0-bf16-238024eb"
+    cfg = worker_config(
+        voxhelm_remote_worker_cohere_enabled=True,
+        voxhelm_remote_worker_package_version="0.1.17",
+        voxhelm_remote_worker_cohere_model_source=source,
+    )
+    env = worker_env(cfg)
+    assert f"VOXHELM_COHERE_MODEL_DIR={source}" in env
+    assert "VOXHELM_COHERE_TRANSCRIPT_MODE=verbatim" in env
 
 
 def test_worker_disabled_role_does_not_contact_or_stop_existing_service() -> None:
