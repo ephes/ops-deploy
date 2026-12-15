@@ -60,22 +60,24 @@ def inspect_runtime(release_dir):
     supporting = True
     # uv pip check does not select optional extras. The original editable
     # installation explicitly selects postgres, so inspect those distributions
-    # too without importing a database driver or opening a connection.
-    for name, expected in (("psycopg", "3.3.8"), ("psycopg-c", "3.3.8"), ("psycopg-pool", "3.3.3")):
+    # too without importing a database driver or opening a connection. fido2
+    # comes from django-allauth's mfa extra (passkeys): any version it resolves.
+    for name, expected in (
+        ("psycopg", "3.3.8"), ("psycopg-c", "3.3.8"), ("psycopg-pool", "3.3.3"), ("fido2", None),
+    ):
         try:
-            if importlib.metadata.version(name) != expected:
+            installed = importlib.metadata.version(name)
+            if expected is not None and installed != expected:
                 application = False
         except importlib.metadata.PackageNotFoundError:
             application = False
     gunicorn_repair = False
-    for name in ("gunicorn", "whitenoise", "setproctitle", "fido2"):
+    for name in ("gunicorn", "whitenoise", "setproctitle"):
         try:
             installed = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
             supporting = False
             continue
-        if name == "fido2" and installed != "1.1.3":
-            supporting = False
         # The unit passes --forwarder-headers=, which gunicorn 22 and older refuse.
         if name == "gunicorn" and not _major_at_least(installed, GUNICORN_MIN_MAJOR):
             supporting = False

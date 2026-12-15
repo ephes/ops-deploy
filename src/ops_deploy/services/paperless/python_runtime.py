@@ -129,7 +129,6 @@ def install_commands(
     if supporting:
         # gunicorn>=23: the unit's --forwarder-headers= (runtime_state.GUNICORN_MIN_MAJOR).
         commands.append(as_service(cfg, shlex.join([*base, "gunicorn>=23", "whitenoise", "setproctitle"])))
-        commands.append(as_service(cfg, shlex.join([*base, "--force-reinstall", "fido2==1.1.3"])))
     return tuple(commands)
 
 
@@ -141,8 +140,7 @@ def install_packages(cfg: PaperlessConfig, deferred: bool = False) -> Generator[
     else:
         actual = package_state(cfg)
         application = cfg.force_reinstall or not actual["application"]
-        # Editable dependency resolution can replace fido2; the original
-        # supporting/pinned install follows every application installation.
+        # The supporting install follows every application installation.
         supporting = application or not actual["supporting"]
         gunicorn_repair = actual["gunicorn_repair"]
     for command in install_commands(

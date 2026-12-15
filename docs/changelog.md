@@ -11,6 +11,14 @@
   `sudo -n happy-agent-ctl connection --json`. Without a reader nothing
   changes; a stale entry is removed by the converge, and `enabled = false`
   removes it too.
+
+- paperless (2026-12-15): no separate `fido2==1.1.3` install any more. With
+  Paperless-ngx 3.6.1 it downgraded cryptography to 44.0.3, below the
+  release's floor of 50, and every deploy repeated both installs, the full
+  reindex and the restart of all four units. fido2 is now resolved from
+  django-allauth. The next deploy repairs the environment (one last reindex
+  and restart); later deploys find nothing to do.
+
 - happy_agent (2026-12-15): `happy-agent-ctl health` prints the daemon version
   again: Happy Agent reports `version` in `GET /v0/health` as an object
   (`{"protocol": 36, "daemon": "2026.12.3"}`), which the tool showed as

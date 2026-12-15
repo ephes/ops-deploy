@@ -29,10 +29,10 @@ def test_unknown_interpreter_state_refuses(answer: str | None, monkeypatch: pyte
         python_runtime.interpreter_state(PaperlessConfig(traefik_domain="home.example.test"))
 
 
-def test_original_install_commands_keep_all_constraints_and_fido_order() -> None:
+def test_original_install_commands_keep_all_constraints_and_order() -> None:
     cfg = PaperlessConfig(traefik_domain="home.example.test")
     commands = python_runtime.install_commands(cfg, application=True, supporting=True)
-    assert len(commands) == 3
+    assert len(commands) == 2
     scripts = [shlex.split(command)[-1] for command in commands]
     for script in scripts:
         assert script.startswith("cd /home/paperless/site && ")
@@ -40,10 +40,13 @@ def test_original_install_commands_keep_all_constraints_and_fido_order() -> None
     assert "-e '/home/paperless/site/paperless-ngx-v3.6.1[postgres]'" in scripts[0]
     assert scripts[1].endswith(" 'gunicorn>=23' whitenoise setproctitle")
     assert "--reinstall-package" not in scripts[1]
-    assert scripts[2].endswith("--force-reinstall fido2==1.1.3")
+    # No install after the application may pin one of its dependencies: fido2
+    # 1.1.3 pulled cryptography below Paperless 3.6.1's floor, so `uv pip check`
+    # asked for the same installs, a reindex and a restart on every deploy.
+    assert not any("==" in script or "--force-reinstall" in script for script in scripts)
 
 
-def test_healthy_packages_skip_and_app_change_reapplies_fido_after_dependencies(
+def test_healthy_packages_skip_and_app_change_reapplies_supporting_packages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(python_runtime, "state", SimpleNamespace(is_executing=True))
@@ -53,15 +56,15 @@ def test_healthy_packages_skip_and_app_change_reapplies_fido_after_dependencies(
     operation = inspect.unwrap(python_runtime.install_packages)
     assert list(operation(cfg)) == []
     actual["application"] = False
-    assert len(list(operation(cfg))) == 3
+    assert len(list(operation(cfg))) == 2
     actual["application"] = True
     actual["supporting"] = False
-    assert len(list(operation(cfg))) == 2
+    assert len(list(operation(cfg))) == 1
     # gunicorn without readable version metadata: a targeted reinstall first.
     actual["gunicorn_repair"] = True
     first, *rest = list(operation(cfg))
     assert shlex.split(str(first))[-1].endswith("--reinstall-package gunicorn 'gunicorn>=23'")
-    assert len(rest) == 2
+    assert len(rest) == 1
     assert not any("--reinstall-package" in str(command) for command in rest)
 
 

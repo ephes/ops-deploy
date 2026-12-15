@@ -37,7 +37,6 @@ def installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]
     direct = {"url": tmp_path.as_uri(), "dir_info": {"editable": True}}
     monkeypatch.setattr(MODULE.importlib.metadata, "distribution", lambda name: Package(direct))
     versions = {
-        "fido2": "1.1.3",
         "gunicorn": "23.0.0",
         "psycopg": "3.3.8",
         "psycopg-c": "3.3.8",
@@ -80,8 +79,8 @@ def test_known_runtime_recovery_signals(broken: str, tmp_path: Path, monkeypatch
     assert result[field] is False
 
 
-@pytest.mark.parametrize("missing", ["psycopg", "psycopg-c", "psycopg-pool"])
-def test_postgres_extra_is_required_without_import_or_connection(
+@pytest.mark.parametrize("missing", ["psycopg", "psycopg-c", "psycopg-pool", "fido2"])
+def test_extras_are_required_without_import_or_connection(
     missing: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     installed(tmp_path, monkeypatch)

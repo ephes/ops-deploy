@@ -26,8 +26,13 @@ The official `paperless-ngx-v3.6.1.tar.xz` SHA-256 is
   optional `PAPERLESS_COOKIE_SECURE` and signs Redis cache entries.
 - **Runtime:** psycopg/psycopg-c 3.3.8 (was 3.3.4), psycopg-pool 3.3.3
   unchanged (`files/runtime_state.py`); Django 5.2.20 in the lock (security
-  release). The final `fido2==1.1.3` install is unchanged. Python 3.14 and
-  uv 0.13.15 remain suitable.
+  release). The former final `fido2==1.1.3` install is gone: 3.6.1 requires
+  `cryptography>=50`, fido2 1.1.3 allows only `cryptography<45`, so it
+  downgraded cryptography, and `uv pip check` then requested the installs, a
+  reindex and a restart on every deploy. fido2 now follows from django-allauth
+  (`fido2>=1.1.2,<3`, resolved to 2.x), whose passkey code supports 2.x. The
+  next deploy repairs a venv left in that state. Python 3.14 and uv 0.13.15
+  remain suitable.
 - **Rollback to 3.5.1:** as described for 3.5.1 below: restore the
   pre-upgrade archive with the units stopped (`use_importer=False`,
   `start_services=()`, `verify_http=False`), then pin the previous ops-deploy
@@ -287,8 +292,9 @@ checked independently of the historical install marker. Missing or broken
 Python3.14 environments and missing application/supporting distributions request
 repair. `uv pip check` inspects dependency metadata without importing the app:
 exit1 requests repair, while inspection errors refuse. The explicit PostgreSQL
-extra distributions are checked separately. The original editable installation,
-supporting packages and final fido2 pin remain in order. Healthy environments
+extra distributions and fido2 (django-allauth's `mfa` extra, any version) are
+checked separately. The original editable installation,
+then the supporting packages, remain in order. Healthy environments
 are neither recreated nor recursively chowned; only ownership mismatches in
 the installed venv are changed. Ownership traversal pins ancestor and directory
 descriptors so a renamed service-owned directory cannot redirect a root write.
