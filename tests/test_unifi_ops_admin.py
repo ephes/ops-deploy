@@ -121,7 +121,12 @@ def test_check_reports_without_writing() -> None:
     scope = namespace()
     data = json.loads(payload(UnifiConfig(**ROUTINE), SECRETS))
     scripts: list[str] = []
-    scope["mongodb_state"] = lambda _: scripts.append(scope["javascript"](data)) or state(ops=None)
+
+    def fake_state(_: dict[str, Any]) -> dict[str, Any]:
+        scripts.append(scope["javascript"](data))
+        return state(ops=None)
+
+    scope["mongodb_state"] = fake_state
     scope["ops_main"]("check", data)
     assert len(scripts) == 1
     assert "insertOne" not in scripts[0]
