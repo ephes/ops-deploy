@@ -80,7 +80,15 @@ def test_invalid_token_is_refused(token: str) -> None:
 
 @pytest.mark.parametrize(
     "changes",
-    [{"install_dir": "/Users/vibe/bin"}, {"version": "latest"}, {"archive_sha256": "x"}, {"user": "root"}],
+    [
+        {"install_dir": "/Users/vibe/bin"},
+        {"version": "latest"},
+        {"archive_sha256": "x"},
+        {"user": "root"},
+        {"log_dir": "/usr/local/libexec/happy-agent"},
+        {"log_dir": "/usr/local/libexec/happy-agent/logs"},
+        {"log_dir": "/Library/LaunchDaemons"},
+    ],
 )
 def test_invalid_config_rejected(changes: dict[str, Any]) -> None:
     with pytest.raises(pydantic.ValidationError):
@@ -227,8 +235,8 @@ def test_agent_side_config_write_and_status(tmp_path: Path) -> None:
 
 
 def test_config_keeps_non_ascii_names_valid_toml() -> None:
-    rendered = render_config(config(profile_name="Jöchen 🚀"), TOKEN)
-    assert tomllib.loads(rendered)["profile"]["name"] == "Jöchen 🚀"
+    rendered = render_config(config(profile_name="Jöchen 🚀 \x7f"), TOKEN)
+    assert tomllib.loads(rendered)["profile"]["name"] == "Jöchen 🚀 \x7f"
 
 
 def test_selftest_requires_a_denial_for_every_configured_path() -> None:
@@ -238,8 +246,13 @@ def test_selftest_requires_a_denial_for_every_configured_path() -> None:
     assert [ok for _, ok, _ in empty] == [True, False, False]
     full = {path: "denied" for path in cfg["probe_paths"]}
     assert all(ok for _, ok, _ in ctl.selftest_checks(cfg, {"user": "vibe", "probes": full}))
-    assert ctl.clean("2026.12.3") == "2026.12.3"
+    assert ctl.clean("2026.12.3", "version") == "2026.12.3"
+    assert ctl.clean("ready") == "ready"
     assert ctl.clean("\x1b[31mred") == "?"
+    # Nothing shaped like the 43-character API token reaches a log.
+    assert ctl.clean(TOKEN) == "?"
+    assert ctl.clean(TOKEN, "model") == "?"
+    assert ctl.clean(TOKEN.lower()) == "?"
 
 
 def test_ctl_reads_accounts_without_credentials_and_probe_reports_denials(tmp_path: Path) -> None:

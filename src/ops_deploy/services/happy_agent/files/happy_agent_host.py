@@ -82,30 +82,47 @@ def ensure_dir(path, owner, mode):
         os.chmod(path, mode)
 
 
+ACL_WRITE = re.compile(r"\ballow\b.*\b(write|append|add_file|add_subdirectory|delete_child|writeattr|writeextattr|writesecurity|chown)\b")
+
+
 def _root_dir(path):
     info = os.lstat(path)
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
         raise RuntimeError("%s must be a root-owned directory not writable by others" % path)
+    # POSIX bits miss macOS ACL grants: no entry may allow anyone to change the directory.
+    listing = run(["/bin/ls", "-lde", path]).stdout.splitlines()[1:]
+    if any(ACL_WRITE.search(line) for line in listing):
+        raise RuntimeError("%s has an ACL that lets others change it" % path)
 
 
-def trusted_dir(path):
+def trusted_dir(path, depth=0):
     """The real path of an existing directory nobody but root can redirect.
 
-    Every directory that holds a component of ``path`` (symlinks such as /var
-    resolved) and every directory of the resolved path is root-owned and not
-    writable by group or others.
+    Resolves the path component by component: every directory passed through,
+    including those inside symlink targets, is root-owned, not writable by
+    group or others and without a write ACL; every symlink is root's.
     """
-    lexical = path
-    while lexical != "/":
-        lexical = os.path.dirname(lexical)
-        _root_dir(os.path.realpath(lexical))
-    real = os.path.realpath(path)
-    current = real
-    while True:
-        _root_dir(current)
-        if current == "/":
-            return real
-        current = os.path.dirname(current)
+    if depth > 8 or not path.startswith("/"):
+        raise RuntimeError("cannot resolve %s safely" % path)
+    current = "/"
+    _root_dir(current)
+    for part in [p for p in path.split("/") if p not in ("", ".")]:
+        if part == "..":
+            raise RuntimeError("%s must not contain .." % path)
+        candidate = os.path.join(current, part)
+        info = os.lstat(candidate)
+        if stat.S_ISLNK(info.st_mode):
+            if info.st_uid != 0:
+                raise RuntimeError("%s is a symlink not owned by root" % candidate)
+            current = trusted_dir(os.path.normpath(os.path.join(current, os.readlink(candidate))), depth + 1)
+        else:
+            _root_dir(candidate)
+            current = candidate
+    return current
+
+
+def overlaps(a, b):
+    return a == b or a.startswith(b.rstrip("/") + "/") or b.startswith(a.rstrip("/") + "/")
 
 
 # Run as the agent account (sudo -u, env -i, HOME set): read or write its daemon config.
@@ -334,7 +351,11 @@ def apply(cfg, contents):
     if not (state["config"] and state["config_dir"]):
         as_agent(cfg, AGENT_WRITE, contents["config"].encode())
     log_parent = trusted_dir(os.path.dirname(cfg["log_dir"]))
-    ensure_dir(os.path.join(log_parent, os.path.basename(cfg["log_dir"])), user, 0o700)
+    log_dir = os.path.join(log_parent, os.path.basename(cfg["log_dir"]))
+    for protected in (trusted_dir(cfg["install_dir"]), trusted_dir(os.path.dirname(cfg["plist_path"]))):
+        if overlaps(log_dir, protected):
+            raise RuntimeError("log_dir %s overlaps the root-owned %s" % (log_dir, protected))
+    ensure_dir(log_dir, user, 0o700)
     if not state["ctl"]:
         write_file(cfg["ctl"], contents["ctl"].encode(), root, 0o755)
     if not state["ctl_config"]:
@@ -357,12 +378,12 @@ def apply(cfg, contents):
 
 
 def verify(cfg):
-    trusted_dir(cfg["install_dir"])
-    info = os.lstat(cfg["ctl"])
+    ctl = os.path.join(trusted_dir(cfg["install_dir"]), os.path.basename(cfg["ctl"]))
+    info = os.lstat(ctl)
     if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
-        raise RuntimeError("%s must be a root-owned file not writable by others" % cfg["ctl"])
+        raise RuntimeError("%s must be a root-owned file not writable by others" % ctl)
     result = subprocess.run(
-        ["/usr/bin/python3", "-I", "-B", cfg["ctl"], "--instance", cfg["launchd_label"], "health", "--wait", "120"],
+        ["/usr/bin/python3", "-I", "-B", ctl, "--instance", cfg["launchd_label"], "health", "--wait", "120"],
         text=True,
         capture_output=True,
         cwd="/",

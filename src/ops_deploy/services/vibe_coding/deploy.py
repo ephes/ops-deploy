@@ -288,21 +288,19 @@ def _github_cli(cfg: VibeCodingConfig, dirs: _Dirs, enabled: bool, username: str
         mode="0600",
     )
     if not cfg.agent_forwarding:
-        git_config = cfg.home / ".config/git/config"
-        existing = scripts.read_text(output(scripts.read_probe(str(git_config))))
-        if existing is not None and existing != GIT_HTTPS_CONFIG and not existing.startswith(GIT_HTTPS_MARKER):
+        git_config = str(cfg.home / ".config/git/config")
+        # Classified and written as the account: root never reads or writes through its paths.
+        state = output(scripts.git_https_state_command(cfg.user, git_config, GIT_HTTPS_CONFIG, GIT_HTTPS_MARKER))
+        if state in ("link", "foreign"):
             raise DeployError(
-                f"{git_config} exists and is not managed by this deploy; merge its GitHub HTTPS entries by hand"
+                f"{git_config} exists and is not managed by this deploy ({state}); "
+                "merge its GitHub HTTPS entries by hand"
             )
-        dirs.ensure(git_config.parent, "0755")
-        files.put(
-            name=f"Write {git_config} (git over HTTPS with the GitHub CLI login)",
-            src=StringIO(GIT_HTTPS_CONFIG),
-            dest=str(git_config),
-            user=cfg.user,
-            group=cfg.group,
-            mode="0644",
-        )
+        if state != "current":
+            server.shell(
+                name=f"Write {git_config} (git over HTTPS with the GitHub CLI login)",
+                commands=[scripts.git_https_write_command(cfg.user, git_config, GIT_HTTPS_CONFIG, GIT_HTTPS_MARKER)],
+            )
 
 
 def _nodejs(cfg: VibeCodingConfig) -> None:

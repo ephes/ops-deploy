@@ -183,8 +183,13 @@ def test_foreign_home_is_moved_aside_root_only(tmp_path: Path) -> None:
     home, archive = tmp_path / "vibe", tmp_path / "vibe-legacy"
     (home / ".codex").mkdir(parents=True)
     cfg = host_cfg(home=str(home), legacy_home_archive=str(archive), uid=os.getuid() + 1 if os.getuid() >= 501 else 601)
-    with patch.object(module, "run"), patch.object(module.os, "chown") as chown:
+    with (
+        patch.object(module, "run"),
+        patch.object(module, "root_parent") as root_parent,
+        patch.object(module.os, "chown") as chown,
+    ):
         module.archive_home(cfg)
+    root_parent.assert_called_once_with(cfg["legacy_home_archive"])
     chown.assert_called_once_with(str(home), 0, 0)
     assert not home.exists()
     assert (archive / ".codex").is_dir()
@@ -213,7 +218,7 @@ def test_seed_files_never_replace_or_follow_existing_entries(tmp_path: Path) -> 
         # The real step runs this code through sudo -u <account>; here as the test user.
         subprocess.run([sys.executable, "-I", "-c", code], input=data, text=True, env={"HOME": cfg["home"]}, check=True)
 
-    with patch.object(module, "as_account", side_effect=as_account):
+    with patch.object(module, "as_account", side_effect=as_account), patch.object(module, "root_parent"):
         module.ensure_home(cfg)
     assert (home / ".zshrc").read_text() == "mine\n"
     assert not target.exists()
@@ -339,3 +344,14 @@ def test_renumbering_with_live_processes_refuses_before_any_change() -> None:
     ):
         module.apply(cfg)
     ensure_group.assert_not_called()
+
+
+def test_root_operations_need_root_owned_parents(tmp_path: Path) -> None:
+    module = load("agent_user_host")
+    module.root_parent("/usr/bin/anything")
+    with pytest.raises(RuntimeError, match="root-owned"):
+        module.root_parent(str(tmp_path / "home"))
+    cfg = host_cfg(home=str(tmp_path / "home"))
+    with patch.object(module, "make_dir") as make_dir, pytest.raises(RuntimeError, match="root-owned"):
+        module.ensure_home(cfg)
+    make_dir.assert_not_called()

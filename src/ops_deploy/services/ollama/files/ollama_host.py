@@ -212,7 +212,10 @@ def _adopt_entries(cfg):
     old = cfg.get("adopt_from_uid")
     if old is None:
         return
+    seen = set()
     for top in dict.fromkeys((cfg["site_path"], cfg["models_dir"], cfg["log_dir"])):
+        if os.path.realpath(top) != os.path.normpath(top):
+            raise RuntimeError("%s runs through a symlink; not adopting it" % top)
         stack = [top]
         while stack:
             path = stack.pop()
@@ -220,8 +223,12 @@ def _adopt_entries(cfg):
                 info = os.lstat(path)
             except FileNotFoundError:
                 continue
+            identity = (info.st_dev, info.st_ino)
+            if identity in seen:
+                continue  # nested roots (models_dir inside site_path) and hard links: once
+            seen.add(identity)
             if info.st_uid == old:
-                yield path, (info.st_dev, info.st_ino)
+                yield path, identity
             if stat.S_ISDIR(info.st_mode):
                 with os.scandir(path) as entries:
                     stack.extend(entry.path for entry in entries)
@@ -231,12 +238,18 @@ def adopt_pending(cfg):
     return next(_adopt_entries(cfg), None) is not None
 
 
-def adopt(cfg):
+def adoption_target(cfg):
+    """The service account's uid and gid; refused while it still has adopt_from_uid."""
     user, group = record("Users", cfg["user"]), record("Groups", cfg["group"])
     uid, gid = int(user["UniqueID"]), int(group["PrimaryGroupID"])
-    old = cfg["adopt_from_uid"]
-    if uid == old:
+    if uid == cfg["adopt_from_uid"]:
         raise RuntimeError("Ollama service user still has the UID to adopt from")
+    return uid, gid
+
+
+def adopt(cfg):
+    uid, gid = adoption_target(cfg)
+    old = cfg["adopt_from_uid"]
     # Nobody but root may write below the store while it changes owner: no
     # process of the old or the new UID runs (the job is unloaded by now).
     listed = run(["/bin/ps", "-axo", "uid="], check=False)
@@ -341,6 +354,8 @@ def apply(cfg):
     ensure_identity(cfg)
     changed = not plist_current(cfg)
     loaded, running = launchd(cfg)
+    if cfg.get("adopt_from_uid") is not None:
+        adoption_target(cfg)  # refused while the account keeps the old UID, store or not
     pending = cfg.get("adopt_from_uid") is not None and adopt_pending(cfg)
     if changed or pending:
         # Keep the old plist until unload completes. An unload failure must

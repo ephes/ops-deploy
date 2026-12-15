@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path, PurePosixPath
@@ -615,14 +616,12 @@ def test_agent_forwarding_off_closes_sshd_and_uses_gh_for_git(tmp_path: Path) ->
     from ops_deploy.services.vibe_coding.render import GIT_HTTPS_CONFIG
 
     assert "AllowAgentForwarding no\n" in sshd_block("vibe", agent_forwarding=False)
+    assert "helper = !gh auth git-credential" in GIT_HTTPS_CONFIG
     config = cfg(tmp_path, agent_forwarding=False)
-    git_probe = f"p={HOME}/.config/git/config;"
-    run = run_deploy_fake(deploy_vibe_coding, config, secrets(), responses=converged(config, **{git_probe: ["absent"]}))
+    git_state = "runuser -u vibe -- /bin/sh -c 'f=/mnt/cryptdata/vibe/.config/git/config; if [ -L"
+    run = run_deploy_fake(deploy_vibe_coding, config, secrets(), responses=converged(config, **{git_state: ["absent"]}))
     assert run.succeeded, run.error
-    install = next(c for c in run.executed_commands if "sshd -t -f" in c)
-    assert (
-        "sshd -T -C user=vibe,host=localhost,addr=127.0.0.1 -f \"$new\" | grep -qx 'allowagentforwarding no'" in install
-    )
+    assert not run.fish_unsafe_commands
     changed = run.mutating_changed_ops
     assert f"Vibe coding | Write {HOME}/.config/git/config (git over HTTPS with the GitHub CLI login)" in changed
     assert changed[-2:] == [
@@ -631,8 +630,14 @@ def test_agent_forwarding_off_closes_sshd_and_uses_gh_for_git(tmp_path: Path) ->
     ]
     staged = run.upload("/etc/ssh/.sshd_config.ops-deploy-vibe-coding").decode()
     assert staged == blockinfile(SSHD_BASE, sshd_block("vibe", agent_forwarding=False), SSHD_MARKER)
-    assert run.upload(f"{HOME}/.config/git/config") == GIT_HTTPS_CONFIG.encode()
-    assert "helper = !gh auth git-credential" in GIT_HTTPS_CONFIG
+    commands = run.executed_commands
+    install = next(c for c in commands if "sshd -t -f" in c)
+    assert "sshd -T -C user=vibe,host=localhost,addr=127.0.0.1" in install
+    assert "allowagentforwarding[[:space:]]+yes" in install
+    # The git config is written by the account itself, and only if it is still ours or absent.
+    write = next(c for c in commands if "base64 -d" in c and ".config/git/config" in c)
+    assert "runuser -u vibe --" in write
+    assert "not managed by this deploy" in write
     assert TOKEN not in run.all_text()
     # Without a managed GitHub CLI login there is no token to use: no git config.
     off = run_deploy_fake(deploy_vibe_coding, config, secrets(username="", token=""), responses=converged(config))
@@ -640,19 +645,15 @@ def test_agent_forwarding_off_closes_sshd_and_uses_gh_for_git(tmp_path: Path) ->
 
 
 def test_agent_forwarding_off_keeps_a_foreign_git_config_and_checks_an_unchanged_sshd(tmp_path: Path) -> None:
-    from ops_deploy.services.vibe_coding.render import GIT_HTTPS_CONFIG
-
     config = cfg(tmp_path, agent_forwarding=False)
-    git_probe = f"p={HOME}/.config/git/config;"
+    git_state = "runuser -u vibe -- /bin/sh -c 'f=/mnt/cryptdata/vibe/.config/git/config; if [ -L"
     closed = blockinfile(SSHD_BASE, sshd_block("vibe", agent_forwarding=False), SSHD_MARKER)
-    foreign = run_deploy_fake(
-        deploy_vibe_coding,
-        config,
-        secrets(),
-        responses=converged(config, **{git_probe: present("[alias]\n\tst = status\n")}),
-    )
-    assert "merge its GitHub HTTPS entries by hand" in str(foreign.error)
-    base = {git_probe: present(GIT_HTTPS_CONFIG), "p=$(readlink -f /etc/ssh/sshd_config)": present(closed)}
+    for state in ("foreign", "link"):
+        refused = run_deploy_fake(
+            deploy_vibe_coding, config, secrets(), responses=converged(config, **{git_state: [state]})
+        )
+        assert "merge its GitHub HTTPS entries by hand" in str(refused.error)
+    base = {git_state: ["current"], "p=$(readlink -f /etc/ssh/sshd_config)": present(closed)}
     allowed = run_deploy_fake(
         deploy_vibe_coding,
         config,
@@ -667,4 +668,36 @@ def test_agent_forwarding_off_keeps_a_foreign_git_config_and_checks_an_unchanged
         responses=converged(config, **base, **{"sshd -T -C user=vibe": ["refused"]}),
     )
     assert refused.succeeded, refused.error
-    assert not any("sshd" in name for name in refused.mutating_changed_ops)
+    assert not any("sshd" in name or ".config/git" in name for name in refused.mutating_changed_ops)
+
+
+def test_git_https_scripts_behave_as_planned(tmp_path: Path) -> None:
+    from ops_deploy.services.vibe_coding import host_scripts as hs
+    from ops_deploy.services.vibe_coding.render import GIT_HTTPS_CONFIG, GIT_HTTPS_MARKER
+
+    target = tmp_path / "git" / "config"
+
+    def sh(command: str) -> subprocess.CompletedProcess[str]:
+        # Drop the runuser prefix: run the same /bin/sh script as the test user.
+        script = shlex.split(command)[-1]
+        return subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True)
+
+    def state() -> str:
+        return sh(hs.git_https_state_command("u", str(target), GIT_HTTPS_CONFIG, GIT_HTTPS_MARKER)).stdout.strip()
+
+    write = hs.git_https_write_command("u", str(target), GIT_HTTPS_CONFIG, GIT_HTTPS_MARKER)
+    assert state() == "absent"
+    assert sh(write).returncode == 0
+    assert target.read_text() == GIT_HTTPS_CONFIG
+    assert state() == "current"
+    target.write_text(GIT_HTTPS_MARKER + "[old]\n")
+    assert state() == "ours"
+    target.write_text("[alias]\n\tst = status\n")
+    assert state() == "foreign"
+    assert sh(write).returncode == 1
+    assert target.read_text() == "[alias]\n\tst = status\n"
+    target.unlink()
+    target.symlink_to(tmp_path / "elsewhere")
+    assert state() == "link"
+    assert sh(write).returncode == 1
+    assert not (tmp_path / "elsewhere").exists()

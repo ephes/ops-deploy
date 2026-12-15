@@ -32,13 +32,21 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PLAIN = re.compile(r"[A-Za-z0-9._:@+/-]{1,64}")
+# Daemon values that may reach a terminal or deploy log: short and of the
+# expected shape, never long enough to carry a 43-character API token.
+WORD = re.compile(r"[a-z0-9_-]{1,32}")
+SHAPES = {
+    "word": WORD,
+    "version": re.compile(r"[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,3}([.+-][A-Za-z0-9]{1,12})?"),
+    "model": re.compile(r"[A-Za-z0-9._:/-]{1,32}"),
+    "bool": re.compile(r"True|False|true|false"),
+}
 
 
-def clean(value):
-    """A daemon value fit for a terminal or deploy log, else "?"."""
+def clean(value, shape="word"):
+    """A daemon value of the expected shape, else "?"."""
     text = str(value)
-    return text if PLAIN.fullmatch(text) else "?"
+    return text if SHAPES[shape].fullmatch(text) else "?"
 
 
 class UnixConnection(http.client.HTTPConnection):
@@ -148,7 +156,7 @@ def health(cfg, wait, state):
             sys.exit("happy-agent-ctl: daemon not ready (%s)" % last)
         time.sleep(2)
     print("launchd: %s" % state)
-    print("api: ready (version %s)" % clean(body.get("version", "?")))
+    print("api: ready (version %s)" % clean(body.get("version", "?"), "version"))
     if cfg["tailcat_enabled"]:
         address = os.path.join(agent_dir(cfg), "tailcat", "address")
         while not os.path.exists(address) and time.time() < deadline:
@@ -160,8 +168,9 @@ def health(cfg, wait, state):
     if status != 200:
         sys.exit("happy-agent-ctl: reading the daemon config failed: HTTP %d" % status)
     for provider in providers(config):
-        print("account %s: type=%s enabled=%s credential=%s" % tuple(
-            clean(provider[key]) for key in ("id", "type", "enabled", "credential")))
+        print("account %s: type=%s enabled=%s credential=%s" % (
+            clean(provider["id"]), clean(provider["type"]), clean(provider["enabled"], "bool"),
+            clean(provider["credential"])))
 
 
 def providers(config):
@@ -200,7 +209,7 @@ def verify_accounts(cfg, accounts):
     for account in accounts:
         status, body = api(cfg, "POST", "/v0/providers/%s/verify" % account, {"level": "inference"}, timeout=180)
         outcome = clean(body.get("status")) if status == 200 else "HTTP %d" % status
-        model = (" (%s)" % clean(body.get("modelId", ""))) if outcome == "passed" else ""
+        model = (" (%s)" % clean(body.get("modelId", ""), "model")) if outcome == "passed" else ""
         print("verify %s: %s%s" % (clean(account), outcome, model))
         failed = failed or outcome != "passed"
     return not failed
@@ -212,8 +221,8 @@ def claude_token(cfg, account, new):
         status, body = api(cfg, "POST", "/v0/providers", {"type": "claude"})
         if status != 201:
             sys.exit("happy-agent-ctl: adding a Claude account failed: HTTP %d %s" % (status, clean(body.get("code"))))
-        account = clean(body.get("providerId"))
-        if account == "?":
+        account = body.get("providerId")
+        if not isinstance(account, str) or not WORD.fullmatch(account):
             sys.exit("happy-agent-ctl: the daemon returned no usable account id")
         print("new account: %s" % account)
     status, body = api(cfg, "PUT", "/v0/providers/%s/token" % account, {"token": secret})

@@ -13,6 +13,7 @@ import json
 import os
 import platform
 import plistlib
+import re
 import stat
 import subprocess
 import sys
@@ -162,6 +163,24 @@ def ensure_user(cfg):
 
 # --- home -----------------------------------------------------------------
 
+ACL_WRITE = re.compile(r"\ballow\b.*\b(write|append|add_file|add_subdirectory|delete_child|writeattr|writeextattr|writesecurity|chown)\b")
+
+
+def root_parent(path):
+    """Refuse unless every directory above ``path`` is a real root-owned directory
+    without group/other write bits or a write ACL: nobody else can swap ``path``."""
+    current = os.path.dirname(os.path.normpath(path))
+    while True:
+        info = os.lstat(current)
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise RuntimeError("%s must be a real root-owned directory not writable by others" % current)
+        listing = run(["/bin/ls", "-lde", current]).stdout.splitlines()[1:]
+        if any(ACL_WRITE.search(line) for line in listing):
+            raise RuntimeError("%s has an ACL that lets others change it" % current)
+        if current == "/":
+            return
+        current = os.path.dirname(current)
+
 
 def _real_dir(path, uid, gid):
     try:
@@ -192,6 +211,7 @@ def archive_home(cfg):
         return
     if not archive:
         raise RuntimeError("%s belongs to UID %d; set legacy_home_archive to move it aside" % (home, info.st_uid))
+    root_parent(archive)
     if os.path.lexists(archive):
         raise RuntimeError("legacy_home_archive %s already exists" % archive)
     # Root-only first, then move: no window in which the old tree is open.
@@ -250,6 +270,7 @@ def as_account(cfg, code, data):
 
 def ensure_home(cfg):
     uid, gid, home = cfg["uid"], cfg["gid"], cfg["home"]
+    root_parent(home)  # root creates and fixes the home itself: its parents must be root's
     if os.path.lexists(home):
         archive_home(cfg)
     # The home's parent (/Users) is root-owned: root may create and fix the home itself.
@@ -314,11 +335,9 @@ def check_current(cfg):
 def install_check(cfg):
     wheel = grp.getgrnam("wheel").gr_gid
     directory = cfg["check_dir"]
+    root_parent(directory)
     os.makedirs(directory, mode=0o755, exist_ok=True)
-    for parent in [directory, *[str(p) for p in Path(directory).parents if str(p) != "/"]]:
-        info = os.lstat(parent)
-        if stat.S_ISLNK(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
-            raise RuntimeError("%s must be a root-owned directory not writable by others" % parent)
+    root_parent(os.path.join(directory, "isolation-check"))
     os.chown(directory, 0, wheel)
     os.chmod(directory, 0o755)
     descriptor, temporary = tempfile.mkstemp(prefix=".isolation-check-", dir=directory)

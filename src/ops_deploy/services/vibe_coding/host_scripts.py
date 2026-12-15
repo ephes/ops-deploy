@@ -389,14 +389,59 @@ def npm_tools_command(mode: str, cfg: VibeCodingConfig, source: str) -> str:
 # -- sshd -------------------------------------------------------------------------
 
 
+def _as_user(user: str, script: str) -> str:
+    """``script`` run by ``/bin/sh`` as ``user``: the kernel checks the user's own paths as that user."""
+
+    return f"runuser -u {q(user)} -- /bin/sh -c {q(script)}"
+
+
+def git_https_state_command(user: str, path: str, content: str, marker: str) -> str:
+    """As ``user``: ``link``, ``absent``, ``current`` (exactly ``content``), ``ours`` (``marker`` header)
+    or ``foreign``. Only this word leaves the host, never the file."""
+
+    digest = hashlib.sha256(content.encode()).hexdigest()
+    script = (
+        f"f={q(path)}; "
+        'if [ -L "$f" ]; then echo link; elif [ ! -e "$f" ]; then echo absent; '
+        f'elif [ "$(sha256sum < "$f" | cut -d " " -f 1)" = {digest} ]; then echo current; '
+        f'elif [ "$(head -n 1 "$f")" = {q(marker.rstrip(chr(10)))} ]; then echo ours; '
+        "else echo foreign; fi"
+    )
+    return _as_user(user, script)
+
+
+def git_https_write_command(user: str, path: str, content: str, marker: str) -> str:
+    """As ``user``, at apply time: refuse a symlink or a file without ``marker`` (it may have appeared
+    after planning), else replace the file atomically with ``content``."""
+
+    encoded = base64.b64encode(content.encode()).decode()
+    script = (
+        f'f={q(path)}; d=$(dirname "$f"); '
+        'if [ -L "$f" ]; then echo "$f is a symlink; not touching it" >&2; exit 1; fi; '
+        f'if [ -e "$f" ] && [ "$(head -n 1 "$f")" != {q(marker.rstrip(chr(10)))} ]; then '
+        'echo "$f is not managed by this deploy; merge its GitHub HTTPS entries by hand" >&2; exit 1; fi; '
+        'mkdir -p "$d" && t=$(mktemp "$d/.config.XXXXXX") && '
+        f'printf %s {q(encoded)} | base64 -d > "$t" && chmod 0644 "$t" && mv -f "$t" "$f"'
+    )
+    return _as_user(user, script)
+
+
+OTHER_FORWARDING = "^[[:space:]]*allowagentforwarding[[:space:]]+yes"
+
+
 def user_match(user: str) -> str:
     return f"user={user},host=localhost,addr=127.0.0.1"
 
 
 def no_forwarding_check(user: str, config: str) -> str:
-    """Shell test: sshd's effective setting for a new login of ``user`` refuses agent forwarding."""
+    """Shell test: sshd's effective setting for a new login of ``user`` refuses agent forwarding, and
+    no line of ``config`` or ``/etc/ssh/sshd_config.d`` turns it on anywhere (an earlier ``Match``
+    for an address or port would win for those logins, which a test from localhost cannot see)."""
 
-    return f"sshd -T -C {user_match(user)} -f {config} | grep -qx 'allowagentforwarding no'"
+    return (
+        f"sshd -T -C {user_match(user)} -f {config} | grep -qx 'allowagentforwarding no' && "
+        f"! grep -rhiqE '{OTHER_FORWARDING}' {config} /etc/ssh/sshd_config.d"
+    )
 
 
 def sshd_install_command(staged: str, planned: str, reload: str, no_forwarding_for: str | None = None) -> str:

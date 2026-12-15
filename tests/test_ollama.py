@@ -392,7 +392,10 @@ def test_adoption_reowns_only_old_uid_entries_without_following_symlinks(tmp_pat
     ):
         assert module.adopt_pending(cfg)
         module.adopt(cfg)
-    changed = {Path(call.args[0]) for call in lchown.call_args_list}
+    calls = [Path(call.args[0]) for call in lchown.call_args_list]
+    # models_dir lies inside site_path (the default layout): every entry is changed exactly once.
+    assert len(calls) == len(set(calls))
+    changed = set(calls)
     assert changed == {
         site,
         site / "models",
@@ -428,6 +431,7 @@ def test_adoption_runs_after_unload_and_before_the_new_plist(converged_host: Any
     module.plist_current.return_value = False
     with (
         patch.object(module, "adopt_pending", return_value=True),
+        patch.object(module, "adoption_target", return_value=(443, 443)),
         patch.object(module, "unload", side_effect=lambda c: order.append("unload")),
         patch.object(module, "adopt", side_effect=lambda c: order.append("adopt")),
         patch.object(module, "publish_plist", side_effect=lambda c: order.append("publish")),
@@ -446,6 +450,7 @@ def test_pending_adoption_unloads_even_with_an_unchanged_plist(converged_host: A
     module.plist_current.return_value = True
     with (
         patch.object(module, "adopt_pending", return_value=True),
+        patch.object(module, "adoption_target", return_value=(443, 443)),
         patch.object(module, "unload", side_effect=lambda c: order.append("unload")),
         patch.object(module, "adopt", side_effect=lambda c: order.append("adopt")),
         patch.object(module, "publish_plist", side_effect=lambda c: order.append("publish")),
@@ -476,3 +481,29 @@ def test_adoption_refuses_while_a_process_of_the_old_uid_runs(tmp_path: Path) ->
 def test_adoption_needs_a_managed_new_uid(changes: dict[str, Any]) -> None:
     with pytest.raises(ConfigValidationError):
         OllamaConfig(adopt_from_uid=442, **changes)
+
+
+def test_adoption_refuses_a_root_that_runs_through_a_symlink(tmp_path: Path) -> None:
+    module = host_script()
+    real = tmp_path / "real"
+    (real / "models").mkdir(parents=True)
+    (tmp_path / "alias").symlink_to(real)
+    site = tmp_path / "alias"
+    cfg = OllamaConfig(
+        site_path=site, models_dir=site / "models", log_dir=site / "logs", adopt_from_uid=4242
+    ).model_dump(mode="json")
+    with pytest.raises(RuntimeError, match="runs through a symlink"):
+        module.adopt_pending(cfg)
+
+
+def test_apply_refuses_the_old_uid_even_without_entries_to_adopt(converged_host: Any) -> None:
+    module, _brew, _run = converged_host
+    cfg = OllamaConfig(brew_user="owner", user="ollama", adopt_from_uid=442).model_dump(mode="json")
+    cfg["resolved_binary"] = "/installed/ollama"
+    records = {"Users": {"UniqueID": "442"}, "Groups": {"PrimaryGroupID": "443"}}
+    with (
+        patch.object(module, "record", side_effect=lambda kind, name: records[kind]),
+        patch.object(module, "adopt_pending", return_value=False),
+        pytest.raises(RuntimeError, match="still has the UID"),
+    ):
+        module.apply(cfg)
