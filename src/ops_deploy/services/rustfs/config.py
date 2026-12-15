@@ -21,12 +21,13 @@ ObjectKey = Annotated[str, Field(min_length=1, max_length=512, pattern=r"^[^\x00
 HostPort = Annotated[str, Field(pattern=r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?:[0-9]{1,5}$")]
 Hours = Annotated[float, Field(gt=0, le=8760)]
 
-# Official GitHub release 1.0.6 (2026-11-15, tag commit de9009d88264, the
-# provenance's source sha), no open advisory at pin time. The archive digests
+# Official GitHub release 1.0.7 (2026-11-26, tag commit 03c8a1733d57, the
+# provenance's source sha), no open advisory at pin time. 1.0.7 refuses to
+# start with a root access key under 3 or a root secret under 8 bytes. The archive digests
 # are the release's SHA256SUMS, provenance subjects and GitHub asset digests;
 # the binary digest is the single archive member.
-RUSTFS_VERSION = "1.0.6"
-RUSTFS_COMMIT = "de9009d882644effc2628e777650025c3d8e7c65"
+RUSTFS_VERSION = "1.0.7"
+RUSTFS_COMMIT = "03c8a1733d57a6ffc3095f63f765d396f5d04a3a"
 # MinIO keeps 9001/9002 on loopback until its retirement.
 MINIO_PORTS = frozenset({9001, 9002})
 
@@ -44,14 +45,14 @@ class RustfsArtifact:
 
 RUSTFS_ARTIFACTS = {
     "x86_64": RustfsArtifact(
-        "rustfs-linux-x86_64-musl-v1.0.6.zip",
-        "a4d109a09857c04bf5d11b2cec0fbbf0887819b9392e5d46d7d153dae6a1398f",
-        "9bb7de3922807c4e8b7c6d1b666d641ea0591b7150b966a94d68215e3d56f0f1",
+        "rustfs-linux-x86_64-musl-v1.0.7.zip",
+        "c90a40ba8cdc1468c71029a4d65fdd13449720183d3a8e00bc61ab09fcd448a5",
+        "8943cca5bea1735dc924b52b3cdb5f4f62499dba092f0b74f43e80f5c395fba3",
     ),
     "aarch64": RustfsArtifact(
-        "rustfs-linux-aarch64-musl-v1.0.6.zip",
-        "dcbe86dbb0c521cb6738f72bb36a2d056866667d3d137c2118ee7e2cc9475855",
-        "21e3f324690b04b1632bfa908f0c84e192c0de91a8c847c165e355a3e35e13fb",
+        "rustfs-linux-aarch64-musl-v1.0.7.zip",
+        "e2c6d45105dd05df2f35547fbebfacf40dfba6ec4f8c31b86e30934faea79e76",
+        "554839c3d963eb44a7c20390d859dabcdae3659a3aa6bf3881a833dfdc96e7a7",
     ),
 }
 BINARY_SHA256 = frozenset(artifact.binary_sha256 for artifact in RUSTFS_ARTIFACTS.values())

@@ -9,17 +9,20 @@ noncurrent-version expiry and a replication monitor are optional declarations
 
 ## Pinned release
 
-RustFS **1.0.6** (GitHub release of 2026-11-15, tag commit `de9009d88264`),
+RustFS **1.0.7** (GitHub release of 2026-11-26, tag commit `03c8a1733d57`),
 the latest stable release when pinned, with no published advisory affecting
-it. 1.0.6 replaced 1.0.4 (pinned 2026-11-03); the 1.0.5/1.0.6 scanner fixes
-(usage convergence, partial-cycle progress, skipped empty tier recovery
-scans) address the replica's idle load measured on 1.0.4.
+it. 1.0.7 replaced 1.0.6 (pinned 2026-11-15, after 1.0.4 of 2026-11-03,
+whose replica idle load the 1.0.5/1.0.6 scanner fixes address). 1.0.7 is
+a bug-fix release (scanner checkpoints and progress, heal, batch delete,
+STS) without configuration or disk migration; it refuses to start when
+the root access key is shorter than 3 bytes or the root secret shorter
+than 8 bytes.
 The deploy picks the artifact for the host's `uname -m`:
 
 | Arch | Release archive | Archive sha256 | `rustfs` sha256 |
 |---|---|---|---|
-| x86_64 | `rustfs-linux-x86_64-musl-v1.0.6.zip` | `a4d109a0…398f` | `9bb7de39…f0f1` |
-| aarch64 | `rustfs-linux-aarch64-musl-v1.0.6.zip` | `dcbe86db…5855` | `21e3f324…13fb` |
+| x86_64 | `rustfs-linux-x86_64-musl-v1.0.7.zip` | `c90a40ba…48a5` | `8943cca5…fba3` |
+| aarch64 | `rustfs-linux-aarch64-musl-v1.0.7.zip` | `e2c6d451…9e76` | `554839c3…e7a7` |
 
 Full digests live in `config.py` (`RUSTFS_ARTIFACTS`); the archive digests are
 the release's `SHA256SUMS` and provenance subjects. A matching installed
@@ -58,7 +61,7 @@ so a running server never has its executable overwritten.
   scanner never rested. A longer pause delays only scanner work:
   noncurrent-version expiry, usage counts and the scanner's heal checks.
   An explicit value is the normal inter-cycle cadence; dirty-usage
-  notifications do not bypass it, but after a deferred cycle RustFS 1.0.6 may
+  notifications do not bypass it, but after a deferred cycle RustFS 1.0.6 and 1.0.7 may
   schedule a short retry (seconds) and reports that as the effective
   interval. RustFS skips the pause while it still
   rebuilds a usage snapshot it did not find at startup (admin `GET
@@ -77,7 +80,7 @@ so a running server never has its executable overwritten.
   `RUSTFS_TIER_FREE_VERSION_RECOVERY_ENABLED="false"`. RustFS 1.0.4 walked every
   bucket up to every 10 minutes for tier free versions even when no remote tier
   exists (upstream issue #8758, fixed in 1.0.5 by skipping empty tier recovery
-  scans; 1.0.6 still reads the opt-out). This role configures no tiers, but it does not inspect tiers
+  scans; 1.0.6 and 1.0.7 still read the opt-out). This role configures no tiers, but it does not inspect tiers
   configured outside it: disable the sweep only on a server whose data root has
   no tier configuration (no `.rustfs.sys/config/tier-config.bin` or
   `tier-config.json`; `mc ilm tier ls <alias>` answers successfully with no

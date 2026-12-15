@@ -52,12 +52,12 @@ class ShellBasicsConfig(RoleConfig):
     manage_fish_config: bool = True
     fish_extra_config: tuple[FishLine, ...] = ()
     manage_chezmoi: bool = True
-    chezmoi_version: Version = "2.74.2"
+    chezmoi_version: Version = "2.75.0"
     chezmoi_install_dir: AbsolutePath = "/usr/local/bin"
     chezmoi_checksums: dict[str, Sha256] = Field(
         default_factory=lambda: {
-            "amd64": "5f2024119a1860f18f2243b892dd43a79f0fefe2ebef9786ee143f4d5fd69ccb",
-            "arm64": "bb1521dd02aff3967d61937213110e79ddd6e181e0856cf51e80dba01fda245f",
+            "amd64": "b98d9f3b398399417924a8f999b36a3bad6f970d0758897f7299abf437e18f84",
+            "arm64": "e591b245c90a553ca7c5cdf124db4f91fecce93a7e1d8ebdb7bc9cca07143133",
         }
     )
     apt_cache_valid_time: int = Field(default=3600, ge=0)

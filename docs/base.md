@@ -444,7 +444,7 @@ last owns the file.
 | `packages` | the role's list | `extra_packages` adds more |
 | `switch_shell` | `True` | `usermod -s`, after checking the shell exists on the host |
 | `manage_fish_config` | `True` | `fish_extra_config` lines go into the block |
-| `manage_chezmoi` | `True` | `chezmoi_version` `2.74.2`, `chezmoi_install_dir` `/usr/local/bin`, `chezmoi_checksums` |
+| `manage_chezmoi` | `True` | `chezmoi_version` `2.75.0`, `chezmoi_install_dir` `/usr/local/bin`, `chezmoi_checksums` |
 | `apt_cache_valid_time` | `3600` | |
 | `fix_resolv_conf` | `True` | `resolv_fallback_nameservers` (IP addresses) |
 | `set_default_editor` | `True` | `default_editor_path` `/usr/bin/vim.basic` |

@@ -89,7 +89,7 @@ def converged(config: VibeCodingConfig, **extra: Any) -> dict[str, Any]:
             f"vibe:x:1001:1001::{home}:/usr/bin/fish|vibe|vibe||!",
         ],
         "awk '/^nameserver/": ["192.168.178.1"],
-        "/usr/local/bin/chezmoi --version": ["chezmoi version v2.74.2, commit abc, built at 2026-01-01T00:00:00Z"],
+        "/usr/local/bin/chezmoi --version": ["chezmoi version v2.75.0, commit abc, built at 2026-01-01T00:00:00Z"],
         "update-alternatives --query editor": ["Name: editor", "Status: manual", "Value: /usr/bin/vim.basic"],
         **fakehost.apt_cache_fresh(),
         **fakehost.deb_installed(*config.effective_shell_basics().all_packages, "nodejs"),

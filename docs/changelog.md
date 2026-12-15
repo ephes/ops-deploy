@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- rustfs (2026-12-15): RustFS 1.0.7 (was 1.0.6), a bug-fix release (scanner
+  checkpoints and progress, heal, batch delete, STS) without configuration or
+  disk migration. 1.0.7 refuses to start with a root access key under 3 or a
+  root secret under 8 bytes. Archive digests from the release's SHA256SUMS,
+  equal to the provenance subjects and GitHub asset digests; the binary
+  digest is the archive's single member. The Docker test runs the 1.0.7
+  image by digest. Takes effect with the rustfs and rustfs_replica deploys.
+
+- shell_basics (2026-12-15): chezmoi 2.75.0 (was 2.74.2), checksums from the
+  release's `chezmoi_2.75.0_checksums.txt`, equal to the GitHub asset
+  digests. 2.75.0 encrypts new files with post-quantum age by default;
+  decrypting existing files is unchanged.
+
 - Toolchain pins (2026-12-15): uv 0.13.15 for the deployment selections
   (`UvInstallConfig` default, `HomeAssistantUvConfig`, `PaperlessUvConfig`,
   MeTube's explicit selection; was 0.13.10). No advisory; 0.13.15 lists
