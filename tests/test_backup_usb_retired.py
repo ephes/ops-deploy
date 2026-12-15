@@ -308,6 +308,8 @@ def run_script(
         [str(BASH), str(script)],
         env={
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            # See tests/conftest.py: without a locale, macOS bash's $(LC_ALL=C ...) may crash.
+            "LANG": "C",
             "FAKE_LOG": str(log),
             "FAKE_DEVICE": str(device),
             "FAKE_EXISTING": f"tank {existing}",

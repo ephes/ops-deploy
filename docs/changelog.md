@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- tests (2026-12-15): `just check` is green again when started without a
+  locale (agent sessions, launchd). The USB replication and Syncoid prune
+  tests failed at random there: Homebrew's bash on macOS, with no `LANG`,
+  asks CoreFoundation for the default locale around a temporary `LC_ALL=C`
+  in a forked subshell (`$(LC_ALL=C zfs ...)`), and that subshell now and
+  then died with SIGSEGV (status 139). `tests/conftest.py` now sets
+  `LANG=C` when neither `LC_ALL` nor `LANG` is set (what an unset locale
+  means anyway), and the USB test and the lifecycle script helper, which
+  build a child environment from scratch, pass it along. Also: the
+  fish-safety sweep knows that `happy_agent_ctl.py` travels on protected
+  stdin, and a mypy error in `tests/test_unifi_ops_admin.py` is fixed. Host
+  scripts are unchanged.
+
 - homeassistant (2026-12-15): GPS Timeline 0.1.2 (was 0.1.0-beta.3; tag
   commit 19787de, same SQLite schema version 2, needs Home Assistant
   2026.11) and Location Timeline Card 2.0.6 (was 2.0.5; a docs-only release,

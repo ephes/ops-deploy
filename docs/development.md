@@ -96,6 +96,10 @@ poll interval, passed to the proof in its spec) along with `SETTLE` and
 - keep parametrize ids stable across processes (no `time.time()` or other
   run-dependent values in an id; pass `ids=`), or xdist refuses to run
   because the workers collected different tests;
+- give a child whose environment you build from scratch a locale
+  (`"LANG": "C"`): without one, Homebrew's bash on macOS may crash in a
+  `$(LC_ALL=C ...)` subshell (status 139). `tests/conftest.py` sets
+  `LANG=C` for the suite itself when neither `LC_ALL` nor `LANG` is set;
 - do not rely on process state left behind by an earlier test, nor on the
   order of tests within a file (with `worksteal` another worker may run the
   next one).

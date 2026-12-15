@@ -14,6 +14,15 @@ tests, whose ``mkdir()`` then creates ``0700`` directories.
 
 Stub executables written with :func:`tests.stubs.install` share one cache
 directory per run (see that module).
+
+The suite runs with a locale in the environment (``LANG=C`` when none is
+set, which is what an unset locale means anyway). Without one, Homebrew's
+bash on macOS asks CoreFoundation for the default locale around a temporary
+``LC_ALL=C`` in a forked subshell (``$(LC_ALL=C zfs ...)``), and that subshell
+now and then dies with SIGSEGV (status 139), so host scripts failed at random
+when the suite was started from an environment without ``LANG`` (agent
+sessions, launchd). Tests that build a child's environment from scratch and
+run such a script pass ``LANG`` along themselves.
 """
 
 from __future__ import annotations
@@ -27,6 +36,9 @@ from pyinfra.context import ctx_config, ctx_host, ctx_inventory, ctx_state
 from tests import stubs
 
 _CONTEXTS = (ctx_state, ctx_inventory, ctx_config, ctx_host)
+
+if not any(os.environ.get(name) for name in ("LC_ALL", "LANG")):
+    os.environ["LANG"] = "C"
 
 
 @pytest.fixture(autouse=True, scope="session")

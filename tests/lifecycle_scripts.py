@@ -118,7 +118,14 @@ def run_script(
         errors="surrogateescape",
         input=stdin,
         # COPYFILE_DISABLE: macOS tar would add AppleDouble ``._`` entries.
-        env={"PATH": os.environ["PATH"], "LOG": str(tmp_path / "calls.log"), "COPYFILE_DISABLE": "1", **env},
+        # LANG: without a locale, macOS bash's ``LC_ALL=C sort`` may crash (tests/conftest.py).
+        env={
+            "PATH": os.environ["PATH"],
+            "LANG": "C",
+            "LOG": str(tmp_path / "calls.log"),
+            "COPYFILE_DISABLE": "1",
+            **env,
+        },
     )
 
 
