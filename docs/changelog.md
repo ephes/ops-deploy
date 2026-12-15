@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- happy_agent: further Claude subscription accounts for Happy Agent
+  2026.12.3. That release has no `POST /v0/providers` (it answers `404
+  not_found`, and its health reports no `providerAccounts`), so
+  `happy-agent-ctl claude-token --new` could not add an account.
+  `claude_accounts` (IDs such as `claude_2`, default none) now declares each
+  further account in `happy.toml` as `type = "claude"` with
+  `credential_isolation = true` and no credential; `claude-token --new`
+  saves the setup token for the first declared account the daemon still has
+  switched off (`PUT /v0/providers/<id>/token`, which writes it into the
+  daemon-owned `runtime.toml`; the account turns on), and stops before
+  reading a token when none is free. The built-in `claude` account is never
+  touched by `--new`. A daemon that does report `providerAccounts` still gets
+  `POST /v0/providers`. A changed `claude_accounts` restarts the daemon like
+  any config change.
+
 - voxhelm_remote_worker: optional Cohere Transcribe 2 for batch jobs
   (`voxhelm_remote_worker_cohere_enabled`, off by default; needs voxhelm
   0.1.17). It adds the `cohere` extra to the worker install and

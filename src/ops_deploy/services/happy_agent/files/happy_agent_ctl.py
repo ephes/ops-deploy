@@ -8,7 +8,9 @@ never prints a token, except into the private file `connection` writes, and
 prints only validated short values from the daemon.
 
   health [--wait SECONDS]        launchd state, API readiness, Tailcat, accounts
-  claude-token [ACCOUNT|--new]   save a `claude setup-token` token (read from stdin)
+  claude-token [ACCOUNT|--new]   save a `claude setup-token` token (read from stdin);
+                                 --new: a further account (a free declared one, or
+                                 POST /v0/providers where the daemon offers it)
   codex-login                    Codex device login as the agent account
   verify [ACCOUNT ...]           one inference check per account
   connection --output FILE       [connections.<id>] entry for the owner's Happy
@@ -215,7 +217,41 @@ def verify_accounts(cfg, accounts):
     return not failed
 
 
+def capabilities(cfg):
+    status, body = api(cfg, "GET", "/v0/health", timeout=10)
+    if status != 200:
+        sys.exit("happy-agent-ctl: reading the daemon health failed: HTTP %d" % status)
+    found = body.get("capabilities")
+    return found if isinstance(found, dict) else {}
+
+
+def free_claude_account(cfg):
+    """The first declared further Claude account the daemon still has switched off.
+
+    Daemons without `POST /v0/providers` (Happy Agent 2026.12.3) cannot add an
+    account; the deploy declares them in happy.toml (`claude_accounts`), and an
+    account turns on once it has a token.
+    """
+    status, config = api(cfg, "GET", "/v0/config")
+    if status != 200:
+        sys.exit("happy-agent-ctl: reading the daemon config failed: HTTP %d" % status)
+    rows = {row["id"]: row for row in providers(config)}
+    for account in cfg.get("claude_accounts", []):
+        row = rows.get(account)
+        if row is not None and row["type"] == "claude" and row["enabled"] is False:
+            return account
+    sys.exit(
+        "happy-agent-ctl: this daemon cannot add accounts and has no free Claude account; "
+        "add an ID to claude_accounts in the deploy config and deploy (declared: %s)"
+        % (", ".join(clean(a) for a in cfg.get("claude_accounts", [])) or "none"))
+
+
 def claude_token(cfg, account, new):
+    if new and not capabilities(cfg).get("providerAccounts"):
+        # Before reading the token, so a missing account is reported at once.
+        account = free_claude_account(cfg)
+        new = False
+        print("new account: %s" % account)
     secret = read_secret("Token from `claude setup-token`: ")
     if new:
         status, body = api(cfg, "POST", "/v0/providers", {"type": "claude"})
@@ -384,7 +420,7 @@ def main():
     sub.add_parser("health").add_argument("--wait", type=int, default=0)
     token_parser = sub.add_parser("claude-token")
     token_parser.add_argument("account", nargs="?", default="claude")
-    token_parser.add_argument("--new", action="store_true", help="add a further Claude account")
+    token_parser.add_argument("--new", action="store_true", help="use a further Claude account, never `claude`")
     sub.add_parser("codex-login")
     sub.add_parser("verify").add_argument("accounts", nargs="*")
     sub.add_parser("connection").add_argument("--output", required=True)

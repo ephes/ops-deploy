@@ -13,6 +13,8 @@ from ops_deploy.core.config import UnixUser
 
 Line = Annotated[str, Field(min_length=1, pattern=r"^[^\r\n\x00]*$")]
 ProviderId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
+# Accounts every Happy Agent has; a claude_accounts entry must not redefine one.
+BUILT_IN_ACCOUNTS = frozenset({"antigravity", "bedrock", "claude", "codex", "grok"})
 
 
 class HappyAgentConfig(RoleConfig):
@@ -40,6 +42,10 @@ class HappyAgentConfig(RoleConfig):
     # Providers Happy's own agent loop may use. Claude subscriptions run only
     # through the unmodified Claude Code (the claude_code harness).
     happy_harness_providers: tuple[ProviderId, ...] = ("codex",)
+    # Further Claude subscription accounts (IDs such as "claude_2"), declared in
+    # happy.toml without a credential; `happy-agent-ctl claude-token --new` saves
+    # a setup token for the first one still switched off.
+    claude_accounts: tuple[ProviderId, ...] = ()
     # Paths of another account the selftest session must fail to read.
     selftest_probe_paths: tuple[PurePosixPath, ...] = ()
     connection_id: ProviderId | None = None
@@ -75,6 +81,10 @@ class HappyAgentConfig(RoleConfig):
                 self, "path", f"{self.home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
             )
         assert self.home is not None
+        if len(set(self.claude_accounts)) != len(self.claude_accounts):
+            raise ValueError("claude_accounts must not repeat an ID")
+        if set(self.claude_accounts) & BUILT_IN_ACCOUNTS:
+            raise ValueError("claude_accounts must not name a built-in account")
         if self.user == "root" or self.group in ("wheel", "root"):
             raise ValueError("the Happy Agent account must not be root")
         if self.install_dir == self.home or self.home in self.install_dir.parents:

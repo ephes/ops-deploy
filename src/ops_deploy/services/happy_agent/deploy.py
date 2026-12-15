@@ -37,8 +37,8 @@ def _toml(value: object) -> str:
 def render_config(cfg: HappyAgentConfig, api_token: str) -> str:
     lines = [
         "# Managed by ops-deploy happy_agent and replaced on every deploy that changes it.",
-        "# Accounts live in the daemon-owned ~/.happy/agent/providers.toml (added through",
-        "# the API with happy-agent-ctl), never in this file.",
+        "# Account tables here never hold a credential: happy-agent-ctl saves setup tokens",
+        "# through the API into the daemon-owned ~/.happy/agent/runtime.toml.",
         "",
         "[profile]",
         f"name = {_toml(cfg.profile_name)}",
@@ -67,6 +67,10 @@ def render_config(cfg: HappyAgentConfig, api_token: str) -> str:
         "enabled = true",
         "",
     ]
+    for account in cfg.claude_accounts:
+        # Isolated: without its own setup token the account must not fall back
+        # to the account user's Claude login, which belongs to `claude`.
+        lines += [f"[providers.{account}]", 'type = "claude"', "credential_isolation = true", ""]
     return "\n".join(lines)
 
 
@@ -109,6 +113,7 @@ def ctl_config(cfg: HappyAgentConfig) -> dict[str, Any]:
         "connection_name": cfg.connection_name,
         "tailcat_enabled": cfg.tailcat_enabled,
         "tailcat_port": cfg.tailcat_port,
+        "claude_accounts": list(cfg.claude_accounts),
     }
 
 

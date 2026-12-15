@@ -22,7 +22,7 @@ import pydantic
 import pytest
 
 from ops_deploy.services.happy_agent import HappyAgentConfig, deploy_happy_agent
-from ops_deploy.services.happy_agent.deploy import host_command, payload, render_config, render_plist
+from ops_deploy.services.happy_agent.deploy import ctl_config, host_command, payload, render_config, render_plist
 from ops_deploy.testing import run_deploy_fake
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,8 +61,20 @@ def test_config_is_valid_toml_without_accounts() -> None:
     assert parsed["defaults"]["permission_mode"] == "auto"
     # Claude subscriptions only through the unmodified Claude Code harness.
     assert parsed["harnesses"]["happy"]["providers"] == ["codex"]
-    # Account tables would be moved by the daemon into providers.toml.
+    # No further Claude accounts configured: no account tables at all.
     assert "providers" not in parsed
+
+
+def test_further_claude_accounts_are_declared_isolated_without_a_credential() -> None:
+    cfg = config(claude_accounts=("claude_2", "claude_3"))
+    parsed = tomllib.loads(render_config(cfg, TOKEN))
+    assert parsed["providers"] == {
+        "claude_2": {"type": "claude", "credential_isolation": True},
+        "claude_3": {"type": "claude", "credential_isolation": True},
+    }
+    # The built-in account keeps its table in the daemon-owned runtime.toml only.
+    assert "claude" not in parsed["providers"]
+    assert ctl_config(cfg)["claude_accounts"] == ["claude_2", "claude_3"]
 
 
 def test_plist_runs_the_root_owned_binary_as_the_account() -> None:
@@ -92,6 +104,11 @@ def test_invalid_token_is_refused(token: str) -> None:
         {"log_dir": "/var/log/other"},
         {"log_dir": "/var/log/sub/happy-agent-vibe"},
         {"install_dir": "/var/log/happy-agent-bin"},
+        {"claude_accounts": ("claude",)},
+        {"claude_accounts": ("codex",)},
+        {"claude_accounts": ("claude_2", "claude_2")},
+        {"claude_accounts": ("Claude_2",)},
+        {"claude_accounts": ("claude.2",)},
     ],
 )
 def test_invalid_config_rejected(changes: dict[str, Any]) -> None:
@@ -368,3 +385,77 @@ def test_agent_write_never_replaces_an_unmanaged_happy_config(tmp_path: Path) ->
     replaced = subprocess.run([sys.executable, "-I", "-c", module.AGENT_WRITE], input=new, env=env)
     assert replaced.returncode == 0
     assert (config / "happy.toml").read_bytes() == new
+
+
+class FakeDaemon:
+    """Answers happy-agent-ctl's API calls like a daemon and records them."""
+
+    def __init__(self, capabilities: dict[str, Any], accounts: list[dict[str, Any]]) -> None:
+        self.capabilities = capabilities
+        self.accounts = accounts
+        self.calls: list[tuple[str, str, Any]] = []
+
+    def __call__(self, cfg: Any, method: str, path: str, body: Any = None, timeout: int = 60) -> tuple[int, Any]:
+        self.calls.append((method, path, body))
+        if path == "/v0/health":
+            return 200, {"status": "ready", "capabilities": self.capabilities}
+        if path == "/v0/config":
+            return 200, {"config": {"providers": {row["id"]: row for row in self.accounts}}}
+        if (method, path) == ("POST", "/v0/providers"):
+            return (201, {"providerId": "claude_4"}) if self.capabilities.get("providerAccounts") else (404, {})
+        if method == "PUT" and path.endswith("/token"):
+            return 200, {}
+        if path.endswith("/verify"):
+            return 200, {"status": "passed", "modelId": "claude-model"}
+        return 404, {"code": "not_found"}
+
+    def writes(self) -> list[tuple[str, str]]:
+        return [(m, p) for m, p, _ in self.calls if m in ("POST", "PUT") and not p.endswith("/verify")]
+
+
+def claude(account: str, enabled: bool) -> dict[str, Any]:
+    return {"id": account, "type": "claude", "enabled": enabled, "credential": {"source": "configured"}}
+
+
+CTL_CFG = {"home": "/Users/vibe", "claude_accounts": ["claude_2", "claude_3"]}
+
+
+def test_new_claude_token_uses_the_first_declared_account_still_switched_off() -> None:
+    # Happy Agent 2026.12.3: no POST /v0/providers (no providerAccounts capability).
+    ctl = load("happy_agent_ctl")
+    daemon = FakeDaemon({}, [claude("claude", True), claude("claude_2", True), claude("claude_3", False)])
+    with patch.object(ctl, "api", daemon), patch.object(ctl, "read_secret", return_value="sk-ant-oat01-x"):
+        assert ctl.claude_token(CTL_CFG, "claude", True)
+    assert daemon.writes() == [("PUT", "/v0/providers/claude_3/token")]
+    assert ("PUT", "/v0/providers/claude_3/token", {"token": "sk-ant-oat01-x"}) in daemon.calls
+
+
+def test_new_claude_token_stops_before_reading_a_token_without_a_free_account() -> None:
+    ctl = load("happy_agent_ctl")
+    # claude_3 is declared but the daemon does not list it yet (not deployed); a
+    # switched-off undeclared or built-in account is never taken.
+    daemon = FakeDaemon({}, [claude("claude", False), claude("claude_2", True), claude("claude_9", False)])
+    with (
+        patch.object(ctl, "api", daemon),
+        patch.object(ctl, "read_secret") as secret,
+        pytest.raises(SystemExit, match="no free Claude account"),
+    ):
+        ctl.claude_token(CTL_CFG, "claude", True)
+    secret.assert_not_called()
+    assert daemon.writes() == []
+
+
+def test_new_claude_token_adds_an_account_where_the_daemon_offers_it() -> None:
+    ctl = load("happy_agent_ctl")
+    daemon = FakeDaemon({"providerAccounts": True}, [claude("claude", True)])
+    with patch.object(ctl, "api", daemon), patch.object(ctl, "read_secret", return_value="sk-ant-oat01-x"):
+        assert ctl.claude_token(CTL_CFG, "claude", True)
+    assert daemon.writes() == [("POST", "/v0/providers"), ("PUT", "/v0/providers/claude_4/token")]
+
+
+def test_claude_token_without_new_saves_for_the_named_account() -> None:
+    ctl = load("happy_agent_ctl")
+    daemon = FakeDaemon({}, [claude("claude", True)])
+    with patch.object(ctl, "api", daemon), patch.object(ctl, "read_secret", return_value="sk-ant-oat01-x"):
+        assert ctl.claude_token(CTL_CFG, "claude", False)
+    assert daemon.writes() == [("PUT", "/v0/providers/claude/token")]
