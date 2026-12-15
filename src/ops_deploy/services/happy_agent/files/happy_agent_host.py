@@ -217,12 +217,14 @@ def refuse_protected(cfg, log_dir):
     directory is neither the install dir, the plist dir nor one of their ancestors."""
     protected = set()
     for path in (cfg["install_dir"], os.path.dirname(cfg["plist_path"])):
+        path = os.path.normpath(path)
         while True:
             info = os.stat(path)
             protected.add((info.st_dev, info.st_ino))
-            if path == "/":
+            parent = os.path.dirname(path)
+            if parent == path:
                 break
-            path = os.path.dirname(path)
+            path = parent
     if os.path.lexists(log_dir) and not os.path.islink(log_dir):
         info = os.lstat(log_dir)
         if (info.st_dev, info.st_ino) in protected:

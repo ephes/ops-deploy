@@ -428,12 +428,14 @@ def git_https_write_command(user: str, path: str, content: str, marker: str) -> 
     return _as_user(user, script)
 
 
-# sshd keywords are case-insensitive and take "keyword value" or "keyword=value".
+# sshd keywords are case-insensitive, may be quoted and take "keyword value" or "keyword=value";
+# a trailing comment is allowed.
 _SEP = "([[:space:]]*=[[:space:]]*|[[:space:]]+)"
-FORWARDING_LINE = "^[[:space:]]*allowagentforwarding([[:space:]]|=)"
-FORWARDING_OFF = f'[[:space:]]*allowagentforwarding{_SEP}"?no"?[[:space:]]*'
-INCLUDE_LINE = "^[[:space:]]*include([[:space:]]|=)"
-ALLOWED_INCLUDE = f"[[:space:]]*include{_SEP}/etc/ssh/sshd_config\\.d/\\*\\.conf[[:space:]]*"
+_END = "[[:space:]]*(#.*)?"
+FORWARDING_LINE = "^[[:space:]]*\"?allowagentforwarding\"?([[:space:]]|=)"
+FORWARDING_OFF = f"[[:space:]]*\"?allowagentforwarding\"?{_SEP}\"?no\"?{_END}"
+INCLUDE_LINE = "^[[:space:]]*\"?include\"?([[:space:]]|=)"
+ALLOWED_INCLUDE = f"[[:space:]]*\"?include\"?{_SEP}/etc/ssh/sshd_config\\.d/\\*\\.conf{_END}"
 
 
 def user_match(user: str) -> str:
@@ -447,12 +449,16 @@ def no_forwarding_check(user: str, config: str) -> str:
 
     # Fail closed: every AllowAgentForwarding line in any file sshd reads says "no", and the
     # only Include is Debian's sshd_config.d/*.conf from the main file (grep -R follows the
-    # symlinked drop-ins sshd's glob would read). Any other form or spelling fails the check.
+    # symlinked drop-ins sshd's glob would read). Any other form or spelling fails the check,
+    # and so does a read error (grep exit status above 1).
+    drop_ins = "/etc/ssh/sshd_config.d"
     return (
         f"sshd -T -C {user_match(user)} -f {config} | grep -qx 'allowagentforwarding no' && "
-        f"! grep -RhiE '{FORWARDING_LINE}' {config} /etc/ssh/sshd_config.d | grep -viqxE '{FORWARDING_OFF}' && "
-        f"! grep -hiE '{INCLUDE_LINE}' {config} | grep -viqxE '{ALLOWED_INCLUDE}' && "
-        f"! grep -RhiqE '{INCLUDE_LINE}' /etc/ssh/sshd_config.d"
+        f"{{ fw=$(grep -RhiE '{FORWARDING_LINE}' {config} {drop_ins}); [ $? -le 1 ]; }} && "
+        f"{{ [ -z \"$fw\" ] || ! printf '%s\\n' \"$fw\" | grep -viqxE '{FORWARDING_OFF}'; }} && "
+        f"{{ inc=$(grep -hiE '{INCLUDE_LINE}' {config}); [ $? -le 1 ]; }} && "
+        f"{{ [ -z \"$inc\" ] || ! printf '%s\\n' \"$inc\" | grep -viqxE '{ALLOWED_INCLUDE}'; }} && "
+        f"{{ grep -RhiqE '{INCLUDE_LINE}' {drop_ins}; [ $? -eq 1 ]; }}"
     )
 
 

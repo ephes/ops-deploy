@@ -723,6 +723,10 @@ def test_git_https_scripts_behave_as_planned(tmp_path: Path) -> None:
         ('Include "/etc/ssh/other.conf"\n', "", False),
         ("Match User vibe\n  AllowAgentForwarding=no\n", 'Match User x\n  AllowAgentForwarding "no"\n', True),
         ("", "SYMLINK", False),
+        ('Match Address 10.0.0.0/8\n  "AllowAgentForwarding" yes\n', "", False),
+        ('"Include" /etc/ssh/other.conf\n', "", False),
+        ("Include /etc/ssh/sshd_config.d/*.conf # Debian\n", "AllowAgentForwarding no # scanner\n", True),
+        ("MISSING", "", False),
     ],
 )
 def test_forwarding_check_fails_closed_on_includes_and_other_grants(
@@ -732,7 +736,8 @@ def test_forwarding_check_fails_closed_on_includes_and_other_grants(
 
     config, dropins = tmp_path / "sshd_config", tmp_path / "d"
     dropins.mkdir()
-    config.write_text(main)
+    if main != "MISSING":
+        config.write_text(main)  # a missing file is a read error: the check fails
     if (
         dropin == "SYMLINK"
         and "GNU grep" not in subprocess.run(["grep", "--version"], capture_output=True, text=True).stdout
@@ -743,10 +748,7 @@ def test_forwarding_check_fails_closed_on_includes_and_other_grants(
         (dropins / "x.conf").symlink_to(tmp_path / "elsewhere.conf")
     else:
         (dropins / "x.conf").write_text(dropin)
-    command = no_forwarding_check("vibe", str(config)).replace("/etc/ssh/sshd_config.d ", f"{dropins} ")
-    command = command.replace("/etc/ssh/sshd_config.d\n", f"{dropins}\n")
-    if command.endswith("/etc/ssh/sshd_config.d"):
-        command = command[: -len("/etc/ssh/sshd_config.d")] + str(dropins)
+    command = no_forwarding_check("vibe", str(config)).replace("/etc/ssh/sshd_config.d", str(dropins))
     # sshd itself is out of scope here: the effective-setting clause is replaced by "true".
     command = "true" + command[command.index(" && ") :]
     assert "/etc/ssh/sshd_config.d " not in command
