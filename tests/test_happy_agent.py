@@ -198,6 +198,7 @@ def test_kickstart_only_when_binary_or_config_changed() -> None:
     state = {k: True for k in ("binary", "config_dir", "config", "log_dir", "plist", "ctl", "ctl_config")}
     state["config"] = False
     state["no_restart_pending"] = True
+    state["no_stale_connection"] = True
     pending = "/usr/local/libexec/happy-agent/.restart-pending-de.wersdoerfer.happy-agent.vibe"
     with (
         patch.object(module, "ids", return_value=(600, 600)),
@@ -231,6 +232,7 @@ def test_a_pending_restart_is_retried_after_a_failed_kickstart() -> None:
     public = json.loads(base64.b64decode(host_command(data, "status").split()[-1].strip("'")))
     state = dict.fromkeys(("binary", "config_dir", "config", "log_dir", "plist", "ctl", "ctl_config"), True)
     state["no_restart_pending"] = False
+    state["no_stale_connection"] = False
     with (
         patch.object(module, "ids", return_value=(600, 600)),
         patch.object(module, "wheel", return_value=0),
@@ -243,11 +245,13 @@ def test_a_pending_restart_is_retried_after_a_failed_kickstart() -> None:
         patch.object(module, "launchd", return_value=(True, True)),
         patch.object(module, "run") as run,
         patch.object(module.os.path, "lexists", return_value=True),
-        patch.object(module.os, "unlink"),
+        patch.object(module.os, "unlink") as unlink,
     ):
         module.apply(public, data["contents"])
     as_agent.assert_not_called()
     assert run.call_args_list[-1].args[0][:3] == ["/bin/launchctl", "kickstart", "-k"]
+    # An entry published for a reader that is no longer configured goes too.
+    assert unlink.call_args_list[-1].args[0] == data["connection_path"]
 
 
 def test_trusted_dir_resolves_root_symlinks_and_refuses_user_directories(tmp_path: Path) -> None:
@@ -639,3 +643,66 @@ def test_node_status_is_changed_until_the_control_tool_answers_current() -> None
         done = subprocess.CompletedProcess([], code, stdout=out, stderr="")
         with patch.object(host, "trusted_ctl", return_value="/ctl"), patch.object(host, "run_ctl", return_value=done):
             assert host.node_status(cfg) == expected
+
+
+def test_connection_reader_is_validated_and_gets_its_own_file() -> None:
+    cfg = config(connection_reader="jochen")
+    assert str(cfg.connection_path) == "/usr/local/libexec/happy-agent/de.wersdoerfer.happy-agent.vibe.connection.json"
+    assert payload(cfg, SECRETS)["connection_path"] == str(cfg.connection_path)
+    assert config().connection_reader is None
+    for changes in ({"connection_reader": "root"}, {"connection_reader": "vibe"}):
+        with pytest.raises(pydantic.ValidationError, match="another account"):
+            config(**changes)
+    with pytest.raises(pydantic.ValidationError, match="needs Tailcat"):
+        config(connection_reader="jochen", tailcat_enabled=False)
+
+
+def test_connection_entry_is_published_after_the_check_for_its_reader() -> None:
+    fresh = {" status ": ["changed"], " node-status ": ["changed"], " connection-status ": ["changed"]}
+    run = run_deploy_fake(deploy_happy_agent, config(connection_reader="jochen"), SECRETS, responses=fresh)
+    assert run.succeeded
+    assert [c.split()[-2] for c in run.executed_commands] == ["apply", "node-name", "verify", "connection-publish"]
+    steady = {" status ": ["current"], " node-status ": ["current"], " connection-status ": ["current"]}
+    run = run_deploy_fake(deploy_happy_agent, config(connection_reader="jochen"), SECRETS, responses=steady)
+    assert run.succeeded
+    assert [c.split()[-2] for c in run.executed_commands] == ["verify"]
+    # Without a reader the status probe never runs (the converge removes a stale entry).
+    run = run_deploy_fake(
+        deploy_happy_agent, config(), SECRETS, responses={" status ": ["current"], " node-status ": ["current"]}
+    )
+    assert not any(" connection-status " in c for c in run.fact_commands)
+
+
+def test_connection_status_and_publish_on_the_host(tmp_path: Path) -> None:
+    host = load("happy_agent_host")
+    path = tmp_path / "vibe.connection.json"
+    cfg = {"connection_reader": "jochen", "connection_path": str(path), "install_dir": str(tmp_path)}
+    entry = {"id": "vibe-atlas", "name": "Laptop vibe@atlas", "address": "tcX", "port": 24779}
+    owner = (os.getuid(), os.getgid())
+    done = subprocess.CompletedProcess([], 0, stdout="note\n" + json.dumps(entry) + "\n", stderr="")
+    with (
+        patch.object(host, "trusted_ctl", return_value="/ctl"),
+        patch.object(host, "trusted_dir", return_value=str(tmp_path)),
+        patch.object(host, "run_ctl", return_value=done) as run_ctl,
+        patch.object(host, "reader_ids", return_value=owner),
+        patch.object(host, "write_acl", return_value=False),
+    ):
+        assert host.connection_status(cfg) == "changed"
+        host.publish_connection(cfg)
+        assert json.loads(path.read_text()) == entry
+        assert stat.S_IMODE(path.stat().st_mode) == 0o400
+        assert host.connection_status(cfg) == "current"
+        assert run_ctl.call_args.args[2:] == ("connection", "--json")
+        moved = dict(entry, address="tcY")
+        run_ctl.return_value = subprocess.CompletedProcess([], 0, stdout=json.dumps(moved) + "\n", stderr="")
+        assert host.connection_status(cfg) == "changed"
+        run_ctl.return_value = subprocess.CompletedProcess([], 0, stdout=json.dumps(dict(entry, token="t")), stderr="")
+        assert host.connection_status(cfg) == "changed"
+        with pytest.raises(RuntimeError, match="no connection entry"):
+            host.publish_connection(cfg)
+    # Without a reader nothing is published, and an old entry counts as a change and goes.
+    unread = dict(cfg, connection_reader=None)
+    assert host.connection_status(unread) == "changed"
+    host.publish_connection(unread)
+    assert not path.exists()
+    assert host.connection_status(unread) == "current"

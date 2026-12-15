@@ -57,6 +57,11 @@ class HappyAgentConfig(RoleConfig):
     # node avatar, shows its first letter in the connection rail. Default:
     # connection_name.
     node_name: NodeName | None = None
+    # The login account of a host without root SSH (atlas: the owner, whose sudo
+    # asks for a password) that may read the daemon's connection entry (id, name,
+    # Tailcat address and port; never the token) without sudo. The deploy keeps
+    # it current in ``connection_path``, owned by that account, mode 0400.
+    connection_reader: UnixUser | None = None
 
     @field_validator("home", "install_dir", "log_dir", "selftest_probe_paths")
     @classmethod
@@ -97,6 +102,11 @@ class HappyAgentConfig(RoleConfig):
             raise ValueError("claude_accounts must not repeat an ID")
         if set(self.claude_accounts) & BUILT_IN_ACCOUNTS:
             raise ValueError("claude_accounts must not name a built-in account")
+        if self.connection_reader is not None:
+            if self.connection_reader in ("root", self.user):
+                raise ValueError("connection_reader must be another account than root or the agent account")
+            if not self.tailcat_enabled:
+                raise ValueError("connection_reader needs Tailcat: the entry carries its address")
         if self.user == "root" or self.group in ("wheel", "root"):
             raise ValueError("the Happy Agent account must not be root")
         if self.install_dir == self.home or self.home in self.install_dir.parents:
@@ -118,6 +128,11 @@ class HappyAgentConfig(RoleConfig):
     @property
     def ctl(self) -> PurePosixPath:
         return self.install_dir / "happy-agent-ctl"
+
+    @property
+    def connection_path(self) -> PurePosixPath:
+        assert self.launchd_label is not None
+        return self.install_dir / f"{self.launchd_label}.connection.json"
 
     @property
     def plist_path(self) -> PurePosixPath:

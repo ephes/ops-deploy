@@ -124,6 +124,7 @@ def payload(cfg: HappyAgentConfig, secrets: Mapping[str, str]) -> dict[str, Any]
         binary=str(cfg.binary),
         ctl=str(cfg.ctl),
         plist_path=str(cfg.plist_path),
+        connection_path=str(cfg.connection_path),
         archive_url=f"{cfg.release_base_url}/v{cfg.version}/happy-agent-{cfg.version}-{cfg.target}.tar.gz",
         archive_member=f"happy-agent-{cfg.target}",
     )
@@ -174,3 +175,13 @@ def deploy_happy_agent(cfg: HappyAgentConfig, secrets: Mapping[str, str]) -> Non
     if host.get_fact(Command, command=host_command(data, "node-status")) != "current":
         server.shell(name="Set the Happy Agent display name", commands=[host_command(data, "node-name")])
     mark_read_only(server.shell(name="Verify Happy Agent health and Tailcat", commands=[host_command(data, "verify")]))
+    # After the check, which waits for the Tailcat address. Checked before the
+    # converge like the name: a fresh install reads as changed.
+    if (
+        cfg.connection_reader is not None
+        and host.get_fact(Command, command=host_command(data, "connection-status")) != "current"
+    ):
+        server.shell(
+            name=f"Publish the connection entry for {cfg.connection_reader}",
+            commands=[host_command(data, "connection-publish")],
+        )

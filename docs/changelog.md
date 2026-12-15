@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- happy_agent (2026-12-15): `connection_reader` (default none) publishes the
+  daemon's connection entry (id, name, Tailcat address and port, never the
+  token) as `<install_dir>/<launchd_label>.connection.json`, owned by that
+  account, `0400`, rewritten after the health check when the daemon's entry
+  differs. A deploy controller that logs in as that account without
+  passwordless sudo (atlas: the owner) reads it instead of
+  `sudo -n happy-agent-ctl connection --json`. Without a reader nothing
+  changes; a stale entry is removed by the converge, and `enabled = false`
+  removes it too.
 - happy_agent (2026-12-15): `happy-agent-ctl health` prints the daemon version
   again: Happy Agent reports `version` in `GET /v0/health` as an object
   (`{"protocol": 36, "daemon": "2026.12.3"}`), which the tool showed as

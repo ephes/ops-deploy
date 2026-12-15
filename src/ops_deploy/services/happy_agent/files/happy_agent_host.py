@@ -385,6 +385,8 @@ def parts(cfg):
         "ctl": installed and file_state(cfg["ctl"], hashes["ctl"], root, 0o755),
         "ctl_config": installed and file_state(ctl_config_path(cfg), hashes["ctl_config"], root, 0o644),
         "no_restart_pending": not os.path.lexists(pending_path(cfg)),
+        # Without a reader no entry is published; one left from before goes.
+        "no_stale_connection": bool(cfg.get("connection_reader")) or not os.path.lexists(cfg["connection_path"]),
     }
 
 
@@ -436,6 +438,8 @@ def apply(cfg, contents):
         run(["/bin/launchctl", "kickstart", "-k", "system/" + cfg["launchd_label"]])
     if os.path.lexists(pending_path(cfg)):
         os.unlink(pending_path(cfg))
+    if not state["no_stale_connection"]:
+        os.unlink(cfg["connection_path"])
 
 
 def trusted_ctl(cfg):
@@ -485,8 +489,56 @@ def set_node_name(cfg):
         raise RuntimeError("setting the node name failed: %s" % result.stderr.strip()[-400:])
 
 
+CONNECTION_KEYS = {"id", "name", "address", "port"}
+
+
+def reader_ids(cfg):
+    uid = pwd.getpwnam(cfg["connection_reader"]).pw_uid
+    if uid == 0 or uid == ids(cfg)[0]:
+        raise RuntimeError("connection_reader must be another account than root or the agent account")
+    return uid, wheel()
+
+
+def connection_entry(cfg):
+    """The daemon's entry as the control tool prints it (`connection --json`, no token)."""
+    result = run_ctl(cfg, trusted_ctl(cfg), "connection", "--json")
+    if result.returncode:
+        raise RuntimeError("reading the connection entry failed: %s" % result.stderr.strip()[-300:])
+    lines = result.stdout.strip().splitlines()
+    entry = json.loads(lines[-1]) if lines else None
+    if not isinstance(entry, dict) or set(entry) != CONNECTION_KEYS:
+        raise RuntimeError("the control tool printed no connection entry")
+    return (json.dumps(entry, sort_keys=True) + "\n").encode()
+
+
+def connection_status(cfg):
+    """`current` when the published entry matches the daemon's (or, without a reader,
+    none is published). Anything unreadable (no tool or daemon yet) is `changed`."""
+    if not cfg.get("connection_reader"):
+        return "changed" if os.path.lexists(cfg["connection_path"]) else "current"
+    try:
+        content = connection_entry(cfg)
+        owner = reader_ids(cfg)
+    except (OSError, KeyError, RuntimeError, ValueError):
+        return "changed"
+    return "current" if file_state(cfg["connection_path"], sha(content), owner, 0o400) else "changed"
+
+
+def publish_connection(cfg):
+    if not cfg.get("connection_reader"):
+        if os.path.lexists(cfg["connection_path"]):
+            os.unlink(cfg["connection_path"])
+        return
+    trusted_dir(cfg["install_dir"])
+    write_file(cfg["connection_path"], connection_entry(cfg), reader_ids(cfg), 0o400)
+
+
 def disabled_current(cfg):
-    return not os.path.lexists(cfg["plist_path"]) and not launchd(cfg)[0]
+    return (
+        not os.path.lexists(cfg["plist_path"])
+        and not os.path.lexists(cfg["connection_path"])
+        and not launchd(cfg)[0]
+    )
 
 
 def disable(cfg):
@@ -494,6 +546,8 @@ def disable(cfg):
         bootout(cfg)
     if os.path.lexists(cfg["plist_path"]):
         os.unlink(cfg["plist_path"])
+    if os.path.lexists(cfg["connection_path"]):
+        os.unlink(cfg["connection_path"])
 
 
 def main():
@@ -501,7 +555,7 @@ def main():
     cfg = json.loads(base64.b64decode(sys.argv[2]))
     if platform.system() != "Darwin" or os.geteuid() != 0:
         raise RuntimeError("happy_agent requires Darwin and a privileged connection")
-    if action in ("status", "apply", "verify", "node-status", "node-name"):
+    if action in ("status", "apply", "verify", "node-status", "node-name", "connection-status", "connection-publish"):
         cfg = resolved(cfg)
     if action == "status":
         print("current" if current(cfg) else "changed")
@@ -513,6 +567,10 @@ def main():
         print(node_status(cfg))
     elif action == "node-name":
         set_node_name(cfg)
+    elif action == "connection-status":
+        print(connection_status(cfg))
+    elif action == "connection-publish":
+        publish_connection(cfg)
     elif action == "disabled-status":
         print("current" if disabled_current(cfg) else "changed")
     elif action == "disable":
