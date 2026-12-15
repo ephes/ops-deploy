@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- django_site (2026-12-15): `route.cert_domains`, the certificate's names as
+  `tls.domains` on every HTTPS router (first `main`, rest `sans`; each must be
+  in the HTTPS rule). Empty by default, so existing routes render unchanged.
+  Setting it changes the router, which makes Traefik order a certificate that
+  failed while DNS still pointed elsewhere (docs/services/django_site.md,
+  "Retrying a certificate order").
+
 - homeassistant (2026-12-15): ApexCharts card 3.0.0 (was 2.2.3), a major
   release: cards without `layout` get the `modern` layout, a header with the
   series states and a new tooltip; `range_selector.navigation.step`/`max`

@@ -460,6 +460,12 @@ class Route(Part):
     # The HTTPS router's rule; None: ``host_rule``.
     tls_host_rule: TraefikRule | None = None
     cert_resolver: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]*$")] = "letsencrypt"
+    # The certificate's names, rendered as the HTTPS router's ``tls.domains`` (the first is
+    # ``main``, the rest ``sans``); empty: Traefik takes them from the rule. Each must occur
+    # in the HTTPS rule. Setting it changes the router, so Traefik orders a missing
+    # certificate again; that is how a deploy retries an order that failed while DNS
+    # still pointed elsewhere (Traefik does not retry an unchanged configuration).
+    cert_domains: tuple[Hostname, ...] = ()
     # Both set: a permanent redirect to the canonical host on the HTTPS router
     # (regex and replacement land in single quotes).
     canonical_redirect_regex: RedirectPart = ""
@@ -479,6 +485,15 @@ class Route(Part):
             raise ValueError("optional TLS, noindex and extra middlewares require a Wagtail route")
         if bool(self.canonical_redirect_regex) != bool(self.canonical_redirect_replacement):
             raise ValueError("canonical_redirect_regex and canonical_redirect_replacement go together")
+        if self.cert_domains:
+            if not self.cert_resolver:
+                raise ValueError("cert_domains requires a cert_resolver")
+            if len(set(self.cert_domains)) != len(self.cert_domains):
+                raise ValueError("cert_domains must not repeat a name")
+            rule = self.tls_host_rule or self.host_rule
+            missing = [d for d in self.cert_domains if f"`{d}`" not in rule]
+            if missing:
+                raise ValueError(f"cert_domains not in the HTTPS rule: {', '.join(missing)}")
         if (self.auth is None) == (self.public_reason is None):
             raise ValueError("a route needs exactly one of public_reason (public website) and auth (Basic Auth)")
         if self.auth is not None and not self.wagtail:

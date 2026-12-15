@@ -275,7 +275,7 @@ reach the host only through `secret_file` (`.env`, the stamp) or stdin.
 | `workers` | `()` | `DbWorker` unit/backend/id/queue/interval/args, sharing app env and gated rollout |
 | `repair_cache_ownership` | `false` | Repair cache entry owner/group recursively, preserving modes |
 | `frontend` | `None` | `NextStandalone`, below |
-| `route` | required | `Route`: `fqdn`, `name` (the route file; default the unit), `host_rule`, `tls_host_rule` (default `host_rule`), `cert_resolver` (`letsencrypt`), `backend` (`localhost`), `canonical_redirect_regex` and `canonical_redirect_replacement` (both or neither: a permanent `redirect-canonical-host` middleware on the HTTPS router, heis's), exactly one of `public_reason` (a public website) and `auth` (`RouteAuth`, Wagtail routes only: Basic Auth outside `internal_ip_ranges`) |
+| `route` | required | `Route`: `fqdn`, `name` (the route file; default the unit), `host_rule`, `tls_host_rule` (default `host_rule`), `cert_resolver` (`letsencrypt`), `cert_domains` (empty; see "Retrying a certificate order"), `backend` (`localhost`), `canonical_redirect_regex` and `canonical_redirect_replacement` (both or neither: a permanent `redirect-canonical-host` middleware on the HTTPS router, heis's), exactly one of `public_reason` (a public website) and `auth` (`RouteAuth`, Wagtail routes only: Basic Auth outside `internal_ip_ranges`) |
 | `checks` | `Checks()` | `port_retries` (30), `path` (`/`), `statuses` (200, 301, 302), `public` (`UrlCheck`s), `csrf_path` |
 | `restore_scrub` | `None` | `RestoreScrub(sql)`, PostgreSQL only: the oneshot `<unit>-restore-scrub.service` a restore job starts (below) |
 | `hardening` | `false` | `true` or `"strict"`: the systemd sandbox above |
@@ -491,6 +491,19 @@ routes instead of silently ignored. Noindex middleware is installed before the
 route that references it. Disabling noindex leaves an inert companion file;
 removing that file belongs to a separately reviewed routing cleanup.
 An empty `cert_resolver` renders `tls: {}` for an existing certificate setup.
+
+### Retrying a certificate order
+
+Traefik orders a certificate when a router with a `certResolver` appears or
+changes, and does not try again for an unchanged configuration. A site
+deployed before its DNS points at the host (the order fails while the names
+still resolve elsewhere) keeps Traefik's default certificate after DNS moves.
+`route.cert_domains` (for example `("example.org", "www.example.org")`)
+renders `tls.domains` on every HTTPS router, the first name as `main`, the
+rest as `sans`; every name must occur in the HTTPS rule. The deploy that sets
+it changes the router, so Traefik orders again. Set it only once DNS answers
+with the host's address everywhere, as Let's Encrypt allows 5 failed
+validations per name and hour.
 There is one environment/launcher/unit format for all sites.
 
 | Origin file or behavior | Canonical change | Reason |

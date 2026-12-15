@@ -33,6 +33,16 @@ http:
       priority: 200
       tls:
         certResolver: {{ cfg.route.cert_resolver }}
+{% if cfg.route.cert_domains %}
+        domains:
+          - main: "{{ cfg.route.cert_domains[0] }}"
+{% if cfg.route.cert_domains | length > 1 %}
+            sans:
+{% for name in cfg.route.cert_domains[1:] %}
+              - "{{ name }}"
+{% endfor %}
+{% endif %}
+{% endif %}
 
 {% endif %}
     {{ cfg.route.fqdn }}-router:
@@ -68,6 +78,16 @@ http:
 {% endif %}
       tls:
         certResolver: {{ cfg.route.cert_resolver }}
+{% if cfg.route.cert_domains %}
+        domains:
+          - main: "{{ cfg.route.cert_domains[0] }}"
+{% if cfg.route.cert_domains | length > 1 %}
+            sans:
+{% for name in cfg.route.cert_domains[1:] %}
+              - "{{ name }}"
+{% endfor %}
+{% endif %}
+{% endif %}
 
   middlewares:
     redirect:
