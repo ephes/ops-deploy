@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- vibe_coding (2026-12-15): Neovim 0.13.0 (was 0.12.6) for
+  GHSA-gx93-x2vq-27vj (medium: stack buffer overflow in the TUI client via an
+  oversized `grid_line` cell sent by the server, 0.10.0 to 0.12.7), and
+  lazygit 0.68.0 (was 0.66.3). Neovim checksums are the GitHub asset digests
+  (the release has no checksum file), checked against the downloaded
+  tarballs; lazygit's are from the release's `checksums.txt`. Takes effect
+  with the vibe_coding deploy.
+
 - happy_agent: further Claude subscription accounts for Happy Agent
   2026.12.3. That release has no `POST /v0/providers` (it answers `404
   not_found`, and its health reports no `providerAccounts`), so

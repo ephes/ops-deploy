@@ -111,10 +111,10 @@ def converged(config: VibeCodingConfig, **extra: Any) -> dict[str, Any]:
         "! -user vibe -print -quit": [],
         "bash -c 'set -o pipefail; C=/usr/local/bin/chezmoi": ["current"],
         "env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin nvim --version": [
-            "NVIM v0.12.6",
+            "NVIM v0.13.0",
             "Build type: Release",
         ],
-        "lazygit --version": ["commit=abc, build date=x, version=0.66.3, os=linux, arch=amd64"],
+        "lazygit --version": ["commit=abc, build date=x, version=0.68.0, os=linux, arch=amd64"],
         "/.cargo/bin/rustup || test -L": ["yes"],
         "component list --installed": ["rust-analyzer-x86_64-unknown-linux-gnu", "rustc-x86_64-unknown-linux-gnu"],
         "npm config get prefix": [f"{home}/.npm-global"],
@@ -174,7 +174,7 @@ def test_defaults_are_the_roles() -> None:
         "opencode-ai",
         "@mariozechner/pi-coding-agent",
     )
-    assert (config.node_major_version, config.neovim_version, config.lazygit_version) == ("22", "0.12.6", "0.66.3")
+    assert (config.node_major_version, config.neovim_version, config.lazygit_version) == ("22", "0.13.0", "0.68.0")
     assert (config.rustup_version, config.zellij_version) == ("1.29.3", "0.46.1")
     assert config.dotfiles is None
 
@@ -411,8 +411,8 @@ def test_fresh_host_plan(tmp_path: Path) -> None:
         "Vibe coding | Initialize chezmoi and apply the dotfiles",
         f"Vibe coding | Write {HOME}/.config/gh/hosts.yml",
         "Vibe coding | Install Node.js",
-        "Vibe coding | Install Neovim 0.12.6 into /opt",
-        "Vibe coding | Install lazygit 0.66.3",
+        "Vibe coding | Install Neovim 0.13.0 into /opt",
+        "Vibe coding | Install lazygit 0.68.0",
         "Vibe coding | Install rustup 1.29.3 for vibe",
         "Vibe coding | Ensure rust-analyzer is installed",
         "Vibe coding | Install or update npm tools (system-wide copies removed)",
@@ -423,7 +423,7 @@ def test_fresh_host_plan(tmp_path: Path) -> None:
     # arm64 assets, as the role's arch maps pick them.
     commands = "\n".join(run.executed_commands)
     assert "nvim-linux-arm64.tar.gz" in commands
-    assert "lazygit_0.66.3_linux_arm64.tar.gz" in commands
+    assert "lazygit_0.68.0_linux_arm64.tar.gz" in commands
     assert "zellij-aarch64-unknown-linux-musl.tar.gz" in commands
     assert "aarch64-unknown-linux-gnu/rustup-init" in commands
     assert TOKEN not in run.all_text()

@@ -243,8 +243,8 @@ def test_fresh_host_converges_and_repeats_without_changes(box: Box, dotfiles: Do
         "Vibe coding | Initialize chezmoi and apply the dotfiles",
         f"Vibe coding | Write {HOME}/.config/gh/hosts.yml",
         "Vibe coding | Install Node.js",
-        "Vibe coding | Install Neovim 0.12.6 into /opt",
-        "Vibe coding | Install lazygit 0.66.3",
+        "Vibe coding | Install Neovim 0.13.0 into /opt",
+        "Vibe coding | Install lazygit 0.68.0",
         "Vibe coding | Install rustup 1.29.3 for vibe",
         "Vibe coding | Install or update npm tools (system-wide copies removed)",
         "Vibe coding | Install zellij 0.46.1",
@@ -293,8 +293,8 @@ def test_fresh_host_converges_and_repeats_without_changes(box: Box, dotfiles: Do
         assert box.out(f"grep -c '^github.com ssh-ed25519 ' {known}") == "1"
     assert box.stat(f"{HOME}/.ssh/known_hosts") == "vibe:vibe 644"
     # Tools.
-    assert box.out("nvim --version | head -n 1").startswith("NVIM v0.12.6")
-    assert "0.66.3" in box.out("lazygit --version")
+    assert box.out("nvim --version | head -n 1").startswith("NVIM v0.13.0")
+    assert "0.68.0" in box.out("lazygit --version")
     assert box.out("zellij --version") == "zellij 0.46.1"
     assert box.stat("/usr/local/bin/zellij") == "root:root 755"
     assert box.out("readlink /usr/local/bin/nvim").startswith("/opt/nvim-linux-")

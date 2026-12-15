@@ -23,12 +23,12 @@ BranchName = Annotated[str, Field(pattern=r"^[A-Za-z0-9._/-]+$", max_length=255)
 # vibe_coding_deploy/defaults/main.yml (ops-library 8c5060e2, 2.75.x).
 NPM_TOOLS = ("@anthropic-ai/claude-code", "@openai/codex", "opencode-ai", "@mariozechner/pi-coding-agent")
 NEOVIM_CHECKSUMS = {
-    "x86_64": "474430d53e6264f6d6dd18db42d6dc9df3a1b56ca9e88a325bbf860e1a811d87",
-    "arm64": "8f1f64a0bdb97247034038c3823c6cbad5bdf9ecd5751b85494b71c3ee04c815",
+    "x86_64": "c5729f72f4e1928b5a986237f6b9e0751471724734389c3d6110dab857a805a0",
+    "arm64": "2b7008f7f7dbf794b5d9e9a21422d629b4e46df98954b67eca1e0700c21f98b8",
 }
 LAZYGIT_CHECKSUMS = {
-    "x86_64": "0a23f429a95f0d09db298b3c291536d818de066aa5a85c255806f0490ff6656b",
-    "arm64": "ac0b48237f3d0283813e7154ec063237e519532feb0470c0881a1793ee78fd42",
+    "x86_64": "a6d8b2b1e193f5a51cd69d7f33009d38842e57740a38099deb0a2865cd7c58a4",
+    "arm64": "13b33efd07da18bb72728c794aafbcd5a5f6dd21ad427a235e4edf161660ccce",
 }
 ZELLIJ_CHECKSUMS = {
     "x86_64": "1633211357c236053b51d1ae6415c23f7ff71aaae8e087315e499ceca1b17fa4",
@@ -93,8 +93,8 @@ class VibeCodingConfig(BaseServiceConfig):
     shell_basics: ShellBasicsConfig = Field(default_factory=ShellBasicsConfig)
     install_node: bool = True
     node_major_version: Version = "22"
-    neovim_version: Version = "0.12.6"
-    lazygit_version: Version = "0.66.3"
+    neovim_version: Version = "0.13.0"
+    lazygit_version: Version = "0.68.0"
     install_rust: bool = True
     rustup_version: Version = "1.29.3"
     # None: ``<home>/.npm-global``.
