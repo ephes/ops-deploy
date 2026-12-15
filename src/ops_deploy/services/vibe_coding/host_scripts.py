@@ -404,7 +404,7 @@ def git_https_state_command(user: str, path: str, content: str, marker: str) -> 
         f"f={q(path)}; "
         'if [ -L "$f" ]; then echo link; elif [ ! -e "$f" ]; then echo absent; '
         'elif [ ! -f "$f" ]; then echo foreign; '
-        f'elif [ "$(timeout 10 sha256sum < "$f" | cut -d " " -f 1)" = {digest} ]; then echo current; '
+        f'elif [ "$(timeout 10 sha256sum -- "$f" | cut -d " " -f 1)" = {digest} ]; then echo current; '
         f'elif [ "$(timeout 10 head -n 1 "$f")" = {q(marker.rstrip(chr(10)))} ]; then echo ours; '
         "else echo foreign; fi"
     )
@@ -428,9 +428,12 @@ def git_https_write_command(user: str, path: str, content: str, marker: str) -> 
     return _as_user(user, script)
 
 
-OTHER_FORWARDING = "^[[:space:]]*allowagentforwarding[[:space:]]+yes"
-INCLUDE = "^[[:space:]]*include[[:space:]]"
-ALLOWED_INCLUDE = "[[:space:]]*include[[:space:]]+/etc/ssh/sshd_config\\.d/\\*\\.conf[[:space:]]*"
+# sshd keywords are case-insensitive and take "keyword value" or "keyword=value".
+_SEP = "([[:space:]]*=[[:space:]]*|[[:space:]]+)"
+FORWARDING_LINE = "^[[:space:]]*allowagentforwarding([[:space:]]|=)"
+FORWARDING_OFF = f'[[:space:]]*allowagentforwarding{_SEP}"?no"?[[:space:]]*'
+INCLUDE_LINE = "^[[:space:]]*include([[:space:]]|=)"
+ALLOWED_INCLUDE = f"[[:space:]]*include{_SEP}/etc/ssh/sshd_config\\.d/\\*\\.conf[[:space:]]*"
 
 
 def user_match(user: str) -> str:
@@ -442,13 +445,14 @@ def no_forwarding_check(user: str, config: str) -> str:
     no line of ``config`` or ``/etc/ssh/sshd_config.d`` turns it on anywhere (an earlier ``Match``
     for an address or port would win for those logins, which a test from localhost cannot see)."""
 
-    # Fail closed on the include graph: the only Include allowed is Debian's
-    # sshd_config.d/*.conf from the main file, so the scan covers every file sshd reads.
+    # Fail closed: every AllowAgentForwarding line in any file sshd reads says "no", and the
+    # only Include is Debian's sshd_config.d/*.conf from the main file (grep -R follows the
+    # symlinked drop-ins sshd's glob would read). Any other form or spelling fails the check.
     return (
         f"sshd -T -C {user_match(user)} -f {config} | grep -qx 'allowagentforwarding no' && "
-        f"! grep -rhiqE '{OTHER_FORWARDING}' {config} /etc/ssh/sshd_config.d && "
-        f"! grep -hiE '{INCLUDE}' {config} | grep -viqxE '{ALLOWED_INCLUDE}' && "
-        f"! grep -rhiqE '{INCLUDE}' /etc/ssh/sshd_config.d"
+        f"! grep -RhiE '{FORWARDING_LINE}' {config} /etc/ssh/sshd_config.d | grep -viqxE '{FORWARDING_OFF}' && "
+        f"! grep -hiE '{INCLUDE_LINE}' {config} | grep -viqxE '{ALLOWED_INCLUDE}' && "
+        f"! grep -RhiqE '{INCLUDE_LINE}' /etc/ssh/sshd_config.d"
     )
 
 

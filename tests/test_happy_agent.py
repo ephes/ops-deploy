@@ -154,6 +154,7 @@ def test_kickstart_only_when_binary_or_config_changed() -> None:
         patch.object(module, "wheel", return_value=0),
         patch.object(module, "parts", return_value=state),
         patch.object(module, "trusted_dir", side_effect=lambda path: path),
+        patch.object(module, "refuse_protected"),
         patch.object(module, "ensure_dir"),
         patch.object(module, "as_agent") as as_agent,
         patch.object(module, "write_file") as write,
@@ -185,6 +186,7 @@ def test_a_pending_restart_is_retried_after_a_failed_kickstart() -> None:
         patch.object(module, "wheel", return_value=0),
         patch.object(module, "parts", return_value=state),
         patch.object(module, "trusted_dir", side_effect=lambda path: path),
+        patch.object(module, "refuse_protected"),
         patch.object(module, "ensure_dir"),
         patch.object(module, "as_agent") as as_agent,
         patch.object(module, "write_file"),
@@ -318,3 +320,26 @@ def test_a_file_with_a_write_acl_is_not_current(tmp_path: Path) -> None:
         assert host.file_state(str(target), digest, owner, 0o644)
     with patch.object(host, "write_acl", return_value=True):
         assert not host.file_state(str(target), digest, owner, 0o644)
+
+
+def test_log_dir_must_not_be_a_protected_directory_by_identity(tmp_path: Path) -> None:
+    module = load("happy_agent_host")
+    data = payload(config(), SECRETS)
+    public = json.loads(base64.b64decode(host_command(data, "status").split()[-1].strip("'")))
+    install, plists = tmp_path / "inst", tmp_path / "plists"
+    install.mkdir()
+    plists.mkdir()
+    (tmp_path / "logs").symlink_to(tmp_path)  # another name for the same directory
+    public.update(install_dir=str(install), plist_path=str(plists / "x.plist"), log_dir=str(tmp_path / "logs" / "inst"))
+    state = dict.fromkeys(("binary", "config_dir", "config", "log_dir", "plist", "ctl", "ctl_config"), True)
+    state["no_restart_pending"] = True
+    with (
+        patch.object(module, "ids", return_value=(600, 600)),
+        patch.object(module, "wheel", return_value=0),
+        patch.object(module, "parts", return_value=state),
+        patch.object(module, "trusted_dir", side_effect=lambda path: path),
+        patch.object(module, "ensure_dir") as ensure_dir,
+        pytest.raises(RuntimeError, match="root-owned directory of this deploy"),
+    ):
+        module.apply(public, data["contents"])
+    assert [call.args[0] for call in ensure_dir.call_args_list] == [str(install)]

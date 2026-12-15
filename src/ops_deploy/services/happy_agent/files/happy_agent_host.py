@@ -85,7 +85,7 @@ def ensure_dir(path, owner, mode):
         os.chmod(path, mode)
 
 
-ACL_WRITE = re.compile(r"\ballow\b.*\b(write|append|add_file|add_subdirectory|delete_child|writeattr|writeextattr|writesecurity|chown)\b")
+ACL_WRITE = re.compile(r"\ballow\b.*\b(write|append|add_file|add_subdirectory|delete|delete_child|writeattr|writeextattr|writesecurity|chown)\b")
 
 
 def write_acl(path):
@@ -210,6 +210,23 @@ def write_file(path, content, owner, mode):
 
 
 # --- paths ------------------------------------------------------------------
+
+
+def refuse_protected(cfg, log_dir):
+    """By identity, not by name (case, firmlinks, root symlinks): the account's log
+    directory is neither the install dir, the plist dir nor one of their ancestors."""
+    protected = set()
+    for path in (cfg["install_dir"], os.path.dirname(cfg["plist_path"])):
+        while True:
+            info = os.stat(path)
+            protected.add((info.st_dev, info.st_ino))
+            if path == "/":
+                break
+            path = os.path.dirname(path)
+    if os.path.lexists(log_dir) and not os.path.islink(log_dir):
+        info = os.lstat(log_dir)
+        if (info.st_dev, info.st_ino) in protected:
+            raise RuntimeError("log_dir %s is a root-owned directory of this deploy" % log_dir)
 
 
 def resolved(cfg):
@@ -373,7 +390,9 @@ def apply(cfg, contents):
     log_parent = trusted_dir(os.path.dirname(cfg["log_dir"]))
     # The config keeps log_dir a happy-agent-* entry directly in /var/log: no overlap with
     # install_dir or /Library/LaunchDaemons is possible, and ensure_dir refuses a symlink.
-    ensure_dir(os.path.join(log_parent, os.path.basename(cfg["log_dir"])), user, 0o700)
+    log_dir = os.path.join(log_parent, os.path.basename(cfg["log_dir"]))
+    refuse_protected(cfg, log_dir)
+    ensure_dir(log_dir, user, 0o700)
     if not state["ctl"]:
         write_file(cfg["ctl"], contents["ctl"].encode(), root, 0o755)
     if not state["ctl_config"]:

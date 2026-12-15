@@ -401,16 +401,11 @@ def test_adoption_reowns_only_old_uid_entries_without_following_symlinks(tmp_pat
         site / "models",
         site / "models" / "blobs",
         site / "models" / "blobs" / "sha256-x",
-        site / "link",
     }
-    # Directories by descriptor, the rest relative to the parent's descriptor, never followed.
-    assert fchown.call_count == 3
+    # Everything through its open descriptor; symlinks are skipped, their targets never touched.
+    assert fchown.call_count == 4
     assert {call.args[1:] for call in fchown.call_args_list} == {(4242, 4243)}
-    assert sorted(call.args[0] for call in chown.call_args_list) == ["link", "sha256-x"]
-    assert all(
-        call.args[1:] == (4242, 4243) and call.kwargs["follow_symlinks"] is False and "dir_fd" in call.kwargs
-        for call in chown.call_args_list
-    )
+    chown.assert_not_called()
 
 
 def test_adoption_refuses_while_the_service_user_keeps_the_old_uid(tmp_path: Path) -> None:
@@ -501,7 +496,7 @@ def test_adoption_refuses_a_root_that_runs_through_a_symlink(tmp_path: Path) -> 
     cfg = OllamaConfig(
         site_path=site, models_dir=site / "models", log_dir=site / "logs", adopt_from_uid=4242
     ).model_dump(mode="json")
-    with pytest.raises(RuntimeError, match="runs through a symlink"):
+    with pytest.raises(RuntimeError, match="symlink root does not control"):
         module.adopt_pending(cfg)
 
 
@@ -529,5 +524,37 @@ def test_adoption_preflights_every_root_before_reporting_pending(tmp_path: Path)
         site_path=site, models_dir=site, log_dir=tmp_path / "logs", adopt_from_uid=os.getuid()
     ).model_dump(mode="json")
     # The first root alone has old-UID entries; the symlinked last root still stops it up front.
-    with pytest.raises(RuntimeError, match="runs through a symlink"):
+    with pytest.raises(RuntimeError, match="symlink root does not control"):
         module.adopt_pending(cfg)
+
+
+def test_adoption_keeps_descriptors_bounded_by_depth(tmp_path: Path) -> None:
+    module = host_script()
+    site = tmp_path / "site"
+    for index in range(300):
+        (site / f"d{index}").mkdir(parents=True)
+    cfg = OllamaConfig(site_path=site, models_dir=site, log_dir=site, adopt_from_uid=os.getuid()).model_dump(
+        mode="json"
+    )
+    opened: list[int] = []
+    real_open = os.open
+
+    def counting_open(*args: Any, **kwargs: Any) -> int:
+        fd = real_open(*args, **kwargs)
+        opened.append(fd)
+        return fd
+
+    with patch.object(module.os, "open", side_effect=counting_open):
+        assert len(list(module._adopt_entries(cfg))) == 301
+    # Siblings are opened one after the other: descriptor numbers are reused.
+    assert len(set(opened)) < 20
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS /var symlink")
+def test_adoption_roots_may_pass_root_owned_system_symlinks() -> None:
+    module = host_script()
+    fd = module._open_root("/var/log")
+    try:
+        assert os.path.samestat(os.fstat(fd), os.stat("/private/var/log"))
+    finally:
+        os.close(fd)

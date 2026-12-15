@@ -163,7 +163,7 @@ def ensure_user(cfg):
 
 # --- home -----------------------------------------------------------------
 
-ACL_WRITE = re.compile(r"\ballow\b.*\b(write|append|add_file|add_subdirectory|delete_child|writeattr|writeextattr|writesecurity|chown)\b")
+ACL_WRITE = re.compile(r"\ballow\b.*\b(write|append|add_file|add_subdirectory|delete|delete_child|writeattr|writeextattr|writesecurity|chown)\b")
 
 
 def root_parent(path):

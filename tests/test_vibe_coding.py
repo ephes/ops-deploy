@@ -633,7 +633,8 @@ def test_agent_forwarding_off_closes_sshd_and_uses_gh_for_git(tmp_path: Path) ->
     commands = run.executed_commands
     install = next(c for c in commands if "sshd -t -f" in c)
     assert "sshd -T -C user=vibe,host=localhost,addr=127.0.0.1" in install
-    assert "allowagentforwarding[[:space:]]+yes" in install
+    assert "grep -viqxE" in install
+    assert "include" in install
     # The git config is written by the account itself, and only if it is still ours or absent.
     write = next(c for c in commands if "base64 -d" in c and ".config/git/config" in c)
     assert "runuser -u vibe --" in write
@@ -716,6 +717,12 @@ def test_git_https_scripts_behave_as_planned(tmp_path: Path) -> None:
         ("Include /etc/ssh/sshd_config.d/*.conf\n", "Include /tmp/x.conf\n", False),
         ("Match Address 10.0.0.0/8\n  AllowAgentForwarding yes\n", "", False),
         ("", "Match LocalPort 2222\n  allowagentforwarding YES\n", False),
+        ("Match Address 10.0.0.0/8\n  AllowAgentForwarding=yes\n", "", False),
+        ('Match Address 10.0.0.0/8\n  AllowAgentForwarding "yes"\n', "", False),
+        ("Include=/etc/ssh/other.conf\n", "", False),
+        ('Include "/etc/ssh/other.conf"\n', "", False),
+        ("Match User vibe\n  AllowAgentForwarding=no\n", 'Match User x\n  AllowAgentForwarding "no"\n', True),
+        ("", "SYMLINK", False),
     ],
 )
 def test_forwarding_check_fails_closed_on_includes_and_other_grants(
@@ -726,7 +733,16 @@ def test_forwarding_check_fails_closed_on_includes_and_other_grants(
     config, dropins = tmp_path / "sshd_config", tmp_path / "d"
     dropins.mkdir()
     config.write_text(main)
-    (dropins / "x.conf").write_text(dropin)
+    if (
+        dropin == "SYMLINK"
+        and "GNU grep" not in subprocess.run(["grep", "--version"], capture_output=True, text=True).stdout
+    ):
+        pytest.skip("following symlinked drop-ins with grep -R is GNU grep behaviour (the Debian target)")
+    if dropin == "SYMLINK":
+        (tmp_path / "elsewhere.conf").write_text("AllowAgentForwarding yes\n")
+        (dropins / "x.conf").symlink_to(tmp_path / "elsewhere.conf")
+    else:
+        (dropins / "x.conf").write_text(dropin)
     command = no_forwarding_check("vibe", str(config)).replace("/etc/ssh/sshd_config.d ", f"{dropins} ")
     command = command.replace("/etc/ssh/sshd_config.d\n", f"{dropins}\n")
     if command.endswith("/etc/ssh/sshd_config.d"):
