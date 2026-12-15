@@ -3,7 +3,8 @@
 Status, verify and launchd-status are read-only. Apply converges the installation
 and unload stops its system job. The removal actions (launchd-status and unload)
 use only launchd_label and skip installation preparation. No action enumerates
-or changes model-store contents.
+or changes model-store contents, except the opt-in adopt_from_uid move to a new
+service account (adopt_pending/adopt): it re-owns only entries the old UID owns.
 """
 
 import base64
@@ -203,6 +204,42 @@ def directories(cfg, apply=False):
     return current
 
 
+def _adopt_entries(cfg):
+    """Entries below the managed directories still owned by adopt_from_uid.
+
+    Directories are descended without following symlinks; nothing else is read.
+    """
+    old = cfg.get("adopt_from_uid")
+    if old is None:
+        return
+    for top in dict.fromkeys((cfg["site_path"], cfg["models_dir"], cfg["log_dir"])):
+        stack = [top]
+        while stack:
+            path = stack.pop()
+            try:
+                info = os.lstat(path)
+            except FileNotFoundError:
+                continue
+            if info.st_uid == old:
+                yield path
+            if stat.S_ISDIR(info.st_mode):
+                with os.scandir(path) as entries:
+                    stack.extend(entry.path for entry in entries)
+
+
+def adopt_pending(cfg):
+    return next(_adopt_entries(cfg), None) is not None
+
+
+def adopt(cfg):
+    user, group = record("Users", cfg["user"]), record("Groups", cfg["group"])
+    uid, gid = int(user["UniqueID"]), int(group["PrimaryGroupID"])
+    if uid == cfg["adopt_from_uid"]:
+        raise RuntimeError("Ollama service user still has the UID to adopt from")
+    for path in list(_adopt_entries(cfg)):
+        os.lchown(path, uid, gid)
+
+
 def plist_current(cfg):
     target = Path(cfg["launchd_plist_path"])
     if not target.exists():
@@ -248,7 +285,11 @@ def current(cfg):
     loaded, running = launchd(cfg)
     foreign = foreign_processes(cfg)
     brew_running = package and cfg["disable_brew_service"] and brew_job(cfg)
-    return package and not cfg["brew_update"] and identities and dirs and plist and loaded and running and not foreign and not brew_running
+    pending = adopt_pending(cfg)
+    return (
+        package and not cfg["brew_update"] and identities and dirs and plist and loaded and running
+        and not foreign and not brew_running and not pending
+    )
 
 
 def publish_plist(cfg):
@@ -286,13 +327,17 @@ def apply(cfg):
         if again.returncode == 0 and again.stdout == observed:
             os.kill(pid, signal.SIGTERM)
     ensure_identity(cfg)
-    directories(cfg, apply=True)
     changed = not plist_current(cfg)
     loaded, running = launchd(cfg)
     if changed:
         # Keep the old plist until unload completes. An unload failure must
         # remain detectable as content/metadata drift on the next deploy.
         unload(cfg)
+    if cfg.get("adopt_from_uid") is not None:
+        # After the unload: the old account's job can no longer create files.
+        adopt(cfg)
+    directories(cfg, apply=True)
+    if changed:
         publish_plist(cfg)
     if changed or not loaded:
         run(["/bin/launchctl", "bootstrap", "system", cfg["launchd_plist_path"]])

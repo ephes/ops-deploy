@@ -370,3 +370,71 @@ def test_no_activity_heuristics_or_model_store_enumeration() -> None:
     source = Path(module.__file__).read_text()
     for forbidden in ("/api/ps", "/api/pull", "/api/generate", "rglob", "walk(", "chown -R", "brew upgrade"):
         assert forbidden not in source
+
+
+def test_adoption_reowns_only_old_uid_entries_without_following_symlinks(tmp_path: Path) -> None:
+    module = host_script()
+    site, outside = tmp_path / "site", tmp_path / "outside"
+    (site / "models" / "blobs").mkdir(parents=True)
+    (site / "models" / "blobs" / "sha256-x").write_bytes(b"model")
+    outside.mkdir()
+    (outside / "foreign.bin").write_bytes(b"not ours")
+    (site / "link").symlink_to(outside)
+    cfg = OllamaConfig(
+        site_path=site, models_dir=site / "models", log_dir=site / "logs", adopt_from_uid=os.getuid()
+    ).model_dump(mode="json")
+    records = {"Users": {"UniqueID": "4242"}, "Groups": {"PrimaryGroupID": "4243"}}
+    with (
+        patch.object(module, "record", side_effect=lambda kind, name: records[kind]),
+        patch.object(module.os, "lchown") as lchown,
+    ):
+        assert module.adopt_pending(cfg)
+        module.adopt(cfg)
+    changed = {Path(call.args[0]) for call in lchown.call_args_list}
+    assert changed == {
+        site,
+        site / "models",
+        site / "models" / "blobs",
+        site / "models" / "blobs" / "sha256-x",
+        site / "link",
+    }
+    assert {call.args[1:] for call in lchown.call_args_list} == {(4242, 4243)}
+
+
+def test_adoption_refuses_while_the_service_user_keeps_the_old_uid(tmp_path: Path) -> None:
+    module = host_script()
+    cfg = OllamaConfig(site_path=tmp_path, models_dir=tmp_path, log_dir=tmp_path, adopt_from_uid=442).model_dump(
+        mode="json"
+    )
+    records = {"Users": {"UniqueID": "442"}, "Groups": {"PrimaryGroupID": "443"}}
+    with patch.object(module, "record", side_effect=lambda kind, name: records[kind]), pytest.raises(RuntimeError):
+        module.adopt(cfg)
+
+
+def test_without_adoption_the_model_store_is_never_listed(tmp_path: Path) -> None:
+    module = host_script()
+    cfg = OllamaConfig(site_path=tmp_path, models_dir=tmp_path, log_dir=tmp_path).model_dump(mode="json")
+    with patch.object(module.os, "scandir", side_effect=AssertionError("listed")):
+        assert not module.adopt_pending(cfg)
+
+
+def test_adoption_runs_after_unload_and_before_the_new_plist(converged_host: Any) -> None:
+    module, _brew, _run = converged_host
+    cfg = OllamaConfig(brew_user="owner", user="ollama", adopt_from_uid=442).model_dump(mode="json")
+    cfg["resolved_binary"] = "/installed/ollama"
+    order: list[str] = []
+    module.plist_current.return_value = False
+    with (
+        patch.object(module, "unload", side_effect=lambda c: order.append("unload")),
+        patch.object(module, "adopt", side_effect=lambda c: order.append("adopt")),
+        patch.object(module, "publish_plist", side_effect=lambda c: order.append("publish")),
+    ):
+        module.directories.side_effect = lambda c, apply=False: order.append("directories")
+        module.apply(cfg)
+    assert order == ["unload", "adopt", "directories", "publish"]
+
+
+@pytest.mark.parametrize("changes", [{"manage_user": False}, {"uid": 442}])
+def test_adoption_needs_a_managed_new_uid(changes: dict[str, Any]) -> None:
+    with pytest.raises(ConfigValidationError):
+        OllamaConfig(adopt_from_uid=442, **changes)

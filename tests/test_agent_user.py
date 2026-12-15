@@ -1,0 +1,288 @@
+"""The macOS agent account: config rules, plan shape and host-script safety."""
+
+from __future__ import annotations
+
+import base64
+import importlib.util
+import json
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+from unittest.mock import patch
+
+import pydantic
+import pytest
+
+from ops_deploy.services.agent_user import AgentUserConfig, deploy_agent_user
+from ops_deploy.services.agent_user.deploy import payload, seed_files
+from ops_deploy.testing import run_deploy_fake
+
+ROOT = Path(__file__).resolve().parents[1]
+FILES = ROOT / "src/ops_deploy/services/agent_user/files"
+
+
+def load(name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(f"agent_user_{name}_test", FILES / f"{name}.py")
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def config(**changes: Any) -> AgentUserConfig:
+    values: dict[str, Any] = {
+        "uid": 600,
+        "gid": 600,
+        "owner": "owner",
+        "owner_home": "/Users/owner",
+        "owner_private_paths": ("/Users/owner", "/Users/owner/.happy"),
+        "probe_paths": ("/Users/owner/.ssh/config",),
+        "git_name": "Agent Owner",
+        "git_email": "owner@example.org",
+        "replace_uid": 442,
+    }
+    values.update(changes)
+    return AgentUserConfig(**values)
+
+
+def host_cfg(**changes: Any) -> dict[str, Any]:
+    return payload(config(**changes))
+
+
+def test_defaults_derive_home_and_path() -> None:
+    cfg = config()
+    assert str(cfg.home) == "/Users/vibe"
+    assert cfg.path is not None
+    assert cfg.path.startswith("/Users/vibe/.local/bin:")
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"uid": 442},
+        {"user": "owner"},
+        {"owner_private_paths": ("/Users/owner/.happy",)},
+        {"owner_private_paths": ("/Users/owner", "/etc")},
+        {"probe_paths": ("/etc/passwd",)},
+        {"home": "/Users/owner/vibe"},
+        {"legacy_home_archive": "/Users/vibe/old"},
+        {"replace_uid": 600},
+    ],
+)
+def test_invalid_config_rejected(changes: dict[str, Any]) -> None:
+    with pytest.raises(pydantic.ValidationError):
+        config(**changes)
+
+
+def test_seeds_quote_identity_and_keep_codex_login_in_a_file() -> None:
+    seeds = seed_files(config(git_name='A "quoted" name'))
+    assert 'name = "A \\"quoted\\" name"' in seeds[".gitconfig"]
+    assert 'cli_auth_credentials_store = "file"' in seeds[".codex/config.toml"]
+    assert "umask 077" in seeds[".zshrc"]
+
+
+def test_converged_host_only_verifies() -> None:
+    run = run_deploy_fake(deploy_agent_user, config(), responses={" status ": ["current"]})
+    assert run.succeeded
+    assert run.mutating_changed_ops == []
+    assert len(run.executed_commands) == 1
+    assert " verify " in run.executed_commands[0]
+
+
+def test_drift_applies_then_verifies_and_a_failed_apply_stops() -> None:
+    run = run_deploy_fake(deploy_agent_user, config(), responses={" status ": ["changed"]})
+    assert run.succeeded
+    assert [" apply " in c for c in run.executed_commands] == [True, False]
+    failed = run_deploy_fake(
+        deploy_agent_user,
+        config(),
+        responses={" status ": ["changed"], " apply ": {"success": False, "stderr": "fixture"}},
+    )
+    assert not failed.succeeded
+    assert not any(" verify " in c for c in failed.executed_commands)
+
+
+def test_disabled_has_no_operations() -> None:
+    run = run_deploy_fake(deploy_agent_user, config(enabled=False))
+    assert run.succeeded
+    assert run.ops == []
+
+
+def records(user: dict[str, list[str]] | None, groups: dict[str, dict[str, list[str]]] | None = None) -> Any:
+    def read(kind: str, name: str) -> Any:
+        if kind == "Users":
+            return user
+        return (groups or {}).get(name, {"PrimaryGroupID": ["600"]})
+
+    return read
+
+
+@pytest.mark.parametrize("replace", [None, 443])
+def test_unexpected_uid_is_never_renumbered(replace: int | None) -> None:
+    module = load("agent_user_host")
+    cfg = host_cfg(replace_uid=replace)
+    with (
+        patch.object(module, "record", side_effect=records({"UniqueID": ["442"]})),
+        patch.object(module, "ids_in_use", return_value={}),
+        patch.object(module, "run") as run,
+        pytest.raises(RuntimeError, match="unexpected UID"),
+    ):
+        module.ensure_user(cfg)
+    run.assert_not_called()
+
+
+def test_renumbering_waits_for_processes_of_the_old_uid() -> None:
+    module = load("agent_user_host")
+    with (
+        patch.object(module, "record", side_effect=records({"UniqueID": ["442"]})),
+        patch.object(module, "ids_in_use", return_value={}),
+        patch.object(module, "processes_of", return_value=["442"]),
+        patch.object(module, "run") as run,
+        pytest.raises(RuntimeError, match="processes still run"),
+    ):
+        module.ensure_user(host_cfg())
+    run.assert_not_called()
+
+
+def test_renumbered_predecessor_loses_password_and_forbidden_groups() -> None:
+    module = load("agent_user_host")
+    user = {"UniqueID": ["442"], "AuthenticationAuthority": [";ShadowHash;"], "IsHidden": ["1"]}
+    groups = {"com.apple.access_ssh": {"GroupMembership": ["vibe"]}, "admin": {"GroupMembership": ["root"]}}
+    with (
+        patch.object(module, "record", side_effect=records(user, groups)),
+        patch.object(module, "ids_in_use", return_value={442: ["vibe"]}),
+        patch.object(module, "processes_of", return_value=[]),
+        patch.object(module, "hidden_users", return_value=["vibe"]),
+        patch.object(module, "run") as run,
+    ):
+        module.ensure_user(host_cfg())
+    calls = [call.args[0] for call in run.call_args_list]
+    assert ["/usr/bin/dscl", ".", "-create", "/Users/vibe", "UniqueID", "600"] in calls
+    assert ["/usr/bin/dscl", ".", "-create", "/Users/vibe", "Password", "*"] in calls
+    assert ["/usr/bin/dscl", ".", "-delete", "/Users/vibe", "AuthenticationAuthority"] in calls
+    assert ["/usr/sbin/dseditgroup", "-o", "edit", "-d", "vibe", "-t", "user", "com.apple.access_ssh"] in calls
+    assert not any("admin" in call for call in calls)
+
+
+def test_uid_of_another_account_is_refused() -> None:
+    module = load("agent_user_host")
+    with (
+        patch.object(module, "ids_in_use", return_value={600: ["someone"]}),
+        pytest.raises(RuntimeError, match="another user"),
+    ):
+        module.ensure_user(host_cfg())
+
+
+def test_foreign_home_is_moved_aside_root_only(tmp_path: Path) -> None:
+    module = load("agent_user_host")
+    home, archive = tmp_path / "vibe", tmp_path / "vibe-legacy"
+    (home / ".codex").mkdir(parents=True)
+    cfg = host_cfg(home=str(home), legacy_home_archive=str(archive), uid=os.getuid() + 1 if os.getuid() >= 501 else 601)
+    with patch.object(module, "run"), patch.object(module.os, "chown") as chown:
+        module.archive_home(cfg)
+    chown.assert_called_once_with(str(home), 0, 0)
+    assert not home.exists()
+    assert (archive / ".codex").is_dir()
+    assert stat.S_IMODE(archive.stat().st_mode) == 0o700
+
+
+def test_foreign_home_without_archive_is_refused(tmp_path: Path) -> None:
+    module = load("agent_user_host")
+    (tmp_path / "vibe").mkdir()
+    cfg = host_cfg(home=str(tmp_path / "vibe"), uid=os.getuid() + 1 if os.getuid() >= 501 else 601)
+    with pytest.raises(RuntimeError, match="legacy_home_archive"):
+        module.archive_home(cfg)
+
+
+def test_seed_files_never_replace_or_follow_existing_entries(tmp_path: Path) -> None:
+    module = load("agent_user_host")
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    (home / ".zshrc").write_text("mine\n")
+    target = tmp_path / "elsewhere"
+    (home / ".gitconfig").symlink_to(target)
+    cfg = host_cfg(home=str(home))
+    cfg["uid"], cfg["gid"] = os.getuid(), os.getgid()
+    module.ensure_home(cfg)
+    assert (home / ".zshrc").read_text() == "mine\n"
+    assert not target.exists()
+    assert (home / ".codex/config.toml").read_text() == cfg["seeds"][".codex/config.toml"]
+    assert stat.S_IMODE((home / ".codex/config.toml").stat().st_mode) == 0o600
+    assert all(stat.S_IMODE((home / d).stat().st_mode) == 0o700 for d in ("projects", "workspaces", ".local/bin"))
+    assert module.home_current(cfg)
+
+
+def test_owner_paths_only_lose_group_and_other_bits(tmp_path: Path) -> None:
+    module = load("agent_user_host")
+    folder, secret, missing, link = tmp_path / "home", tmp_path / "key", tmp_path / "none", tmp_path / "link"
+    folder.mkdir(mode=0o750)
+    folder.chmod(0o750)
+    secret.write_text("x")
+    secret.chmod(0o644)
+    outside = tmp_path / "outside"
+    outside.write_text("y")
+    outside.chmod(0o644)
+    link.symlink_to(outside)
+    cfg = {"owner_private_paths": [str(folder), str(secret), str(missing), str(link)]}
+    assert {path for path, _ in module.private_changes(cfg)} == {str(folder), str(secret)}
+    module.tighten_private(cfg)
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+    assert stat.S_IMODE(secret.stat().st_mode) == 0o600
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o644
+    assert module.private_changes(cfg) == []
+
+
+def test_verify_runs_the_check_as_the_agent_in_its_launchd_context() -> None:
+    module = load("agent_user_host")
+    cfg = host_cfg()
+    with patch.object(module, "run", return_value=subprocess.CompletedProcess([], 0, "RESULT PASS\n", "")) as run:
+        module.verify(cfg)
+    args = run.call_args.args[0]
+    assert args[:3] == ["/bin/launchctl", "asuser", "600"]
+    assert args[3:7] == ["/usr/bin/sudo", "-n", "-u", "vibe"]
+    assert "-i" in args
+    assert "/usr/local/libexec/agent-user/isolation-check" in args
+    with (
+        patch.object(module, "run", return_value=subprocess.CompletedProcess([], 1, "FAIL x\n", "")),
+        pytest.raises(RuntimeError, match="isolation check failed"),
+    ):
+        module.verify(cfg)
+
+
+def test_isolation_check_reports_readable_owner_files(tmp_path: Path) -> None:
+    owner_home = tmp_path / "owner"
+    owner_home.mkdir()
+    (owner_home / "secret").write_text("never printed")
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    (locked / "inner").write_text("x")
+    locked.chmod(0)
+    try:
+        check = {
+            "user": "nobody-here",
+            "owner": "nobody-here",
+            "owner_home": str(owner_home),
+            "probe_paths": [str(owner_home / "secret"), str(locked / "inner")],
+            "keychain_services": [],
+            "write_probe_dir": str(tmp_path),
+            "forbidden_groups": [],
+        }
+        encoded = base64.b64encode(json.dumps(check).encode()).decode()
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", str(FILES / "isolation_check.py"), encoded],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    finally:
+        locked.chmod(0o700)
+    assert result.returncode == 1
+    assert f"FAIL cannot read {owner_home / 'secret'}: allowed" in result.stdout
+    assert f"PASS cannot read {locked / 'inner'}: permission denied" in result.stdout
+    assert "never printed" not in result.stdout
+    assert not any(name.startswith(".agent-user-write-probe") for name in os.listdir(owner_home))

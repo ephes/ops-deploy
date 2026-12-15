@@ -1,0 +1,56 @@
+# happy_agent (macOS)
+
+`HappyAgentConfig` and `deploy_happy_agent` run a standalone
+[Happy Agent](https://github.com/slopus/happy-agent) daemon as a system
+LaunchDaemon under an unprivileged account (normally the `agent_user`
+account `vibe`). The owner's own Happy installation stays untouched and
+connects to it as a remote over Tailcat.
+
+```python
+from ops_deploy.services.happy_agent import HappyAgentConfig, deploy_happy_agent
+
+deploy_happy_agent(
+    HappyAgentConfig(
+        version="2026.12.3",
+        archive_sha256="<sha256 of happy-agent-2026.12.3-darwin-arm64.tar.gz>",
+        profile_name="Owner",
+        profile_email="owner@example.org",
+    ),
+    secrets={"api_token": "<43 base64url characters>"},
+)
+```
+
+Connect as root. Deploy `agent_user` first: the account and its home must exist.
+
+## What a deploy converges
+
+| Part | Behaviour |
+| --- | --- |
+| Binary | The pinned release `happy-agent-<version>-<target>.tar.gz` is downloaded with the system `curl`, checked against `archive_sha256`, its single member extracted (no other tar entry is written), checked with `codesign --verify --strict` and installed root-owned `0755` as `<install_dir>/<version>/happy-agent` (default `/usr/local/libexec/happy-agent`). The account cannot replace it, and the daemon does not update itself |
+| Config | `~/Happy/Config/happy.toml` of the account, `0600`, replaced whenever it differs: `[profile]`, `[feature.team] enabled = false`, `[api] token` (the secret `api_token`), `[feature.tailcat]`, `[defaults] permission_mode` (default `auto`, never Full access), `[harnesses.happy] providers` (default `["codex"]`: Claude subscriptions run only through the unmodified Claude Code, the `claude_code` harness) and the `claude_code` and `codex_cli` harnesses. It holds no account tables: accounts live in the daemon-owned `providers.toml` and are added through the API (`happy-agent-ctl` below) |
+| LaunchDaemon | `/Library/LaunchDaemons/<launchd_label>.plist` (default label `de.wersdoerfer.happy-agent.<user>`): `UserName`/`GroupName` the account, `HOME`, `PATH`, `CODEX_HOME`, `Umask` `077`, `RunAtLoad`, `KeepAlive`, logs in `log_dir` (default `/var/log/happy-agent-<user>`, `0700`, owned by the account) |
+| Control tool | `<install_dir>/happy-agent-ctl` (root-owned) and `<install_dir>/<launchd_label>.json` (paths only, no secrets) |
+| Restart | A changed plist reloads the job (bootout, bootstrap); a changed binary or config restarts it with `launchctl kickstart -k` (SIGTERM, a graceful shutdown); an unchanged deploy leaves the running daemon alone |
+| `enabled = false` | Unloads the job and removes the plist; binary, config and the account's data stay |
+
+The verify step waits up to 120 s for the authenticated `/v0/health` to report
+`ready` and, with Tailcat on, for its address.
+
+## happy-agent-ctl
+
+Run as root (`sudo`). It talks to the daemon over its Unix socket with the
+daemon's own token and prints no token or credential.
+
+| Command | What it does |
+| --- | --- |
+| `health [--wait N]` | launchd state, API readiness, Tailcat, the accounts and their credential source |
+| `claude-token [ACCOUNT]` | reads a token from `claude setup-token` (hidden prompt or stdin) and saves it for the account (default `claude`) with `PUT /v0/providers/<account>/token`, then runs one inference check |
+| `claude-token --new` | the same for a further Claude account (`POST /v0/providers`, IDs `claude_2`, ...) |
+| `codex-login` | `codex login --device-auth` as the account (its own `CODEX_HOME`, a file login), then a provider scan and one inference check |
+| `verify [ACCOUNT ...]` | one inference check per account (default: every enabled account with a credential) |
+| `connection --output FILE` | writes the `[connections.<id>]` entry (Tailcat address, port, daemon token) for the owner's Happy, `0600`, as the invoking user |
+| `selftest` | registers a scratch project, opens a terminal in the daemon that checks who it runs as and that each `selftest_probe_paths` entry is unreadable, prints `PASS`/`FAIL` and archives the project |
+
+Never copy the owner's own Claude or Codex login (keychain item,
+`.credentials.json`, `auth.json`) to the account: each account gets its own
+setup token or device login.

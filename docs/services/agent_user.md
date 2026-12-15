@@ -1,0 +1,70 @@
+# agent_user (macOS)
+
+`AgentUserConfig` and `deploy_agent_user` give coding agents a separate,
+unprivileged macOS account (normally `vibe`), so that a prompt injection or a
+malicious package in an agent run cannot read the owner's SSH keys, SOPS key,
+keychain, tokens or session logs. It is the first layer only: network filters,
+narrow credentials for the account and a controlled way back (merge, deploy)
+are separate steps.
+
+```python
+from pathlib import PurePosixPath
+from ops_deploy.services.agent_user import AgentUserConfig, deploy_agent_user
+
+deploy_agent_user(
+    AgentUserConfig(
+        uid=600,
+        gid=600,
+        owner="owner",
+        owner_home=PurePosixPath("/Users/owner"),
+        owner_private_paths=(PurePosixPath("/Users/owner"), PurePosixPath("/Users/owner/.claude")),
+        probe_paths=(PurePosixPath("/Users/owner/.ssh/config"),),
+    )
+)
+```
+
+Connect as root (the deploy fails otherwise). The host needs `/usr/bin/python3`
+(3.9+), `dscl`, `dseditgroup`, `defaults`, `launchctl` and `sudo`.
+
+## What a deploy converges
+
+| Part | Behaviour |
+| --- | --- |
+| Group | `group` with `gid` (created, or its GID changed); a GID of another group is refused |
+| Account | `user` with `uid` (at least 501, so tools like Little Snitch treat it as a person), primary group `group`, `home`, `shell`, `real_name`, hidden (`IsHidden` and the login window list), `Password` `*` and no `AuthenticationAuthority`: no password, no interactive login. A UID of another account is refused |
+| Older record | An existing record with the same name and another UID is renumbered only when that UID is `replace_uid` and no process runs under it; otherwise the deploy stops |
+| Groups | Explicit membership in `forbidden_groups` (default `staff`, `admin`, `com.apple.access_ssh`) is removed |
+| Home | `home` (default `/Users/<user>`) mode `0700`; `home_dirs` (default `projects`, `workspaces`, `.config`, `.local/bin`) mode `0700`. A home owned by another UID is moved to `legacy_home_archive` (root-owned, `0700`, ACL dropped first); without that setting the deploy stops. Symlinks in the home are refused, never followed |
+| Seed files | `.zshrc` and `.zprofile` (`umask 077`, `PATH`), `.codex/config.toml` (`cli_auth_credentials_store = "file"`: the account has no usable keychain) and, with `git_name` and `git_email`, `.gitconfig`. Created once with `O_EXCL`/`O_NOFOLLOW`, never replaced: they belong to the account afterwards |
+| Owner paths | Each `owner_private_paths` entry loses its group and other permission bits; nothing is ever added, missing paths and symlinks are skipped. `owner_home` must be in the list |
+| Isolation check | `<check_dir>/isolation-check` (default `/usr/local/libexec/agent-user`), root-owned `0755`, below root-owned parents |
+
+## The isolation check
+
+Every deploy ends with the check, run as the account in its own launchd
+context (`launchctl asuser <uid> sudo -n -u <user> env -i ...`, the
+"Background" session a daemon of that account gets). It prints one `PASS` or
+`FAIL` line per check and fails the deploy on any `FAIL`:
+
+- the process runs as `user` and is in none of `forbidden_groups`;
+- `owner_home` cannot be listed or written, each `probe_paths` entry cannot be
+  opened (permission denied; a missing file does not count);
+- `security find-generic-password -s <service>` finds nothing, for each of
+  `keychain_services`, also with `-a <owner>`;
+- `ssh-add -l` reaches no agent, neither without `SSH_AUTH_SOCK` nor through
+  any of launchd's per-session sockets (`/var/run/com.apple.launchd.*/Listeners`);
+- `sudo -n true` is refused and `write_probe_dir` (default `/opt/homebrew/bin`)
+  is not writable;
+- `pbpaste` returns nothing;
+- `ps -E` shows no environment of another account's processes.
+
+It never prints file contents, keychain items, clipboard text or other
+processes' arguments. A dry run (`status`) does not run it; a deploy always
+does, also when nothing changed, so a repeated deploy is the regression test
+(for example after a macOS update).
+
+## What it does not cover
+
+The account still shares the machine's network position (LAN, tailnet,
+loopback services of the owner), `/tmp` and `/Users/Shared`, and whatever
+credentials it is given itself. Keep those narrow and add a packet filter.

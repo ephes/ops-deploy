@@ -35,6 +35,10 @@ class OllamaConfig(BaseServiceConfig):
     manage_user: bool = True
     uid: int | None = Field(default=None, ge=1)
     gid: int | None = Field(default=None, ge=1)
+    # Opt-in move to a new service account: entries below site_path, models_dir
+    # and log_dir still owned by this numeric UID are re-owned (lchown, no
+    # symlink is followed) to user/group once the old job is stopped.
+    adopt_from_uid: int | None = Field(default=None, ge=1)
     models_dir: PurePosixPath = PurePosixPath("/usr/local/var/ollama/models")
     log_dir: PurePosixPath = PurePosixPath("/usr/local/var/ollama/logs")
     env: dict[str, Line] | None = None
@@ -60,6 +64,8 @@ class OllamaConfig(BaseServiceConfig):
             )
         if self.env is None:
             object.__setattr__(self, "env", {"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_MODELS": str(self.models_dir)})
+        if self.adopt_from_uid is not None and (not self.manage_user or self.adopt_from_uid == self.uid):
+            raise ValueError("adopt_from_uid needs manage_user and must differ from uid")
         if any(not key or any(c in key for c in "\r\n\x00") for key in self.env or {}):
             raise ValueError("environment variable names must be nonempty single lines")
         return self

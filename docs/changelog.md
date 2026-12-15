@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- agent_user (new, macOS): a separate, unprivileged account for coding agents
+  (UID from 501, own group, no password, hidden, not in `staff`, `admin` or
+  `com.apple.access_ssh`), its `0700` home with seed files created once, the
+  removal of group and other permission bits on named paths of the owner, and
+  an isolation check that every deploy runs as the account in its own launchd
+  context (owner home, probe files, keychain, ssh-agent sockets, sudo,
+  Homebrew, clipboard, other processes' environment). An older record of the
+  same name is renumbered only from an explicit `replace_uid`, a home of
+  another UID moved aside only to an explicit `legacy_home_archive`.
+
+- happy_agent (new, macOS): a standalone Happy Agent daemon as a LaunchDaemon
+  under such an account, from a pinned, checksum- and signature-checked
+  release installed root-owned, with a managed `happy.toml` (API token from
+  the secrets, Tailcat, Auto mode, Claude only through the Claude Code
+  harness) and the root-owned `happy-agent-ctl` for health, Claude setup
+  tokens, the Codex device login, the owner's connection entry and a selftest.
+
+- ollama: `adopt_from_uid` moves the service to a new account. After the old
+  job is unloaded, entries in the model store and logs still owned by that UID
+  are re-owned to the new user (no symlink is followed). Without it the model
+  store is still never listed.
+
 - mail_backend: the spam learning pipe logs `skipped` instead of
   `failed (exit 0)` when Rspamd's learn condition declines a message because
   Bayes already puts it in that class.

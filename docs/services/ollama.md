@@ -38,6 +38,7 @@ authentication settings. The host needs `/usr/bin/python3` (3.9+), `dscl`,
 | `launchd_label`, `launchd_plist_path` | `com.ollama.ollama`, `/Library/LaunchDaemons/<label>.plist` |
 | `launchd_command`, `launchd_command_args` | `serve`, empty tuple |
 | `manage_user`, `user`, `group`, `uid`, `gid` | `True`, `ollama`, `ollama`, optional numeric overrides. Create/update native records and hide the system user as the former role did. Existing IDs are retained unless explicitly selected. |
+| `adopt_from_uid` | Optional, for a move to a new service account: after the old job is unloaded, every entry below `site_path`, `models_dir` and `log_dir` still owned by this numeric UID is re-owned to `user`/`group` (`lchown`, no symlink is followed, nothing else is changed). A pending adoption makes `status` report a change. Needs `manage_user` and must differ from `uid`; the deploy stops while `user` still has this UID. Without it the model store is never listed |
 | `site_path`, `models_dir`, `log_dir` | Fixed defaults `/usr/local/var/ollama`, `/usr/local/var/ollama/models`, `/usr/local/var/ollama/logs`; mode `0750`. Override all desired paths explicitly. Manage ownership only when `manage_user=True`. Changes are nonrecursive. |
 | `env` | `OLLAMA_HOST=127.0.0.1:11434`, `OLLAMA_MODELS=<models_dir>`; an explicit dictionary replaces the default dictionary, matching the former role |
 | `health_url` | Optional HTTP 200 readiness endpoint; otherwise verify launchd running state. No inference request is sent. |

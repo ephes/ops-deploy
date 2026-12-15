@@ -1,0 +1,92 @@
+"""A standalone Happy Agent daemon for one unprivileged macOS account."""
+
+from __future__ import annotations
+
+from pathlib import PurePosixPath
+from typing import Annotated, Literal
+
+from pydantic import Field, field_validator, model_validator
+
+from ops_deploy.base import RoleConfig
+from ops_deploy.base._common import Sha256
+from ops_deploy.core.config import UnixUser
+
+Line = Annotated[str, Field(min_length=1, pattern=r"^[^\r\n\x00]*$")]
+ProviderId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
+
+
+class HappyAgentConfig(RoleConfig):
+    """See ``docs/services/happy_agent.md``."""
+
+    enabled: bool = True
+    user: UnixUser = "vibe"
+    group: UnixUser = "vibe"
+    home: PurePosixPath | None = None
+    version: Annotated[str, Field(pattern=r"^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,3}$")]
+    archive_sha256: Sha256
+    target: Literal["darwin-arm64", "darwin-x64"] = "darwin-arm64"
+    release_base_url: Annotated[str, Field(pattern=r"^https://[^\s]+[^/]$")] = (
+        "https://github.com/slopus/happy-agent/releases/download"
+    )
+    install_dir: PurePosixPath = PurePosixPath("/usr/local/libexec/happy-agent")
+    launchd_label: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]+$")] | None = None
+    log_dir: PurePosixPath | None = None
+    path: Line | None = None
+    profile_name: Line
+    profile_email: Annotated[str, Field(pattern=r"^[^\s@]+@[^\s@]+$")]
+    permission_mode: Literal["auto", "ask"] = "auto"
+    tailcat_enabled: bool = True
+    tailcat_port: int = Field(default=24779, ge=1, le=65535)
+    # Providers Happy's own agent loop may use. Claude subscriptions run only
+    # through the unmodified Claude Code (the claude_code harness).
+    happy_harness_providers: tuple[ProviderId, ...] = ("codex",)
+    # Paths of another account the selftest session must fail to read.
+    selftest_probe_paths: tuple[PurePosixPath, ...] = ()
+    connection_id: ProviderId | None = None
+    connection_name: Line | None = None
+
+    @field_validator("home", "install_dir", "log_dir", "selftest_probe_paths")
+    @classmethod
+    def _absolute(cls, value: object) -> object:
+        for item in value if isinstance(value, tuple) else (value,):
+            if item is None:
+                continue
+            assert isinstance(item, PurePosixPath)
+            if not item.is_absolute() or item == PurePosixPath("/") or ".." in item.parts:
+                raise ValueError("paths must be absolute non-root paths without traversal")
+            if any(c in str(item) for c in "\r\n\x00"):
+                raise ValueError("paths must not contain control characters")
+        return value
+
+    @model_validator(mode="after")
+    def _defaults(self) -> HappyAgentConfig:
+        defaults = {
+            "home": PurePosixPath("/Users") / self.user,
+            "launchd_label": f"de.wersdoerfer.happy-agent.{self.user}",
+            "log_dir": PurePosixPath(f"/var/log/happy-agent-{self.user}"),
+            "connection_id": f"{self.user}-agent",
+            "connection_name": f"{self.user} (Happy Agent)",
+        }
+        for key, value in defaults.items():
+            if getattr(self, key) is None:
+                object.__setattr__(self, key, value)
+        if self.path is None:
+            object.__setattr__(
+                self, "path", f"{self.home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+            )
+        assert self.home is not None
+        if self.install_dir == self.home or self.home in self.install_dir.parents:
+            raise ValueError("install_dir must be outside the account's home (root-owned)")
+        return self
+
+    @property
+    def binary(self) -> PurePosixPath:
+        return self.install_dir / self.version / "happy-agent"
+
+    @property
+    def ctl(self) -> PurePosixPath:
+        return self.install_dir / "happy-agent-ctl"
+
+    @property
+    def plist_path(self) -> PurePosixPath:
+        return PurePosixPath("/Library/LaunchDaemons") / f"{self.launchd_label}.plist"

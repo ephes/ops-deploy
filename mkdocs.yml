@@ -88,6 +88,8 @@ nav:
       - metube (native): services/metube.md
       - Media removal: services/media-removal.md
       - Media backup and restore: services/media-backup-restore.md
+      - agent_user (macOS native): services/agent_user.md
+      - happy_agent (macOS native): services/happy_agent.md
       - ollama (macOS native): services/ollama.md
       - macos_ssh_tunnel (macOS owner session): services/macos_ssh_tunnel.md
       - opsgate (macOS native): services/opsgate.md
