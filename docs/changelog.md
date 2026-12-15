@@ -18,10 +18,12 @@
   the secrets, Tailcat, Auto mode, Claude only through the Claude Code
   harness) and the root-owned `happy-agent-ctl` for health, Claude setup
   tokens, the Codex device login, the owner's connection entry and a selftest.
+  It never replaces a `happy.toml` it did not write.
 
 - vibe_coding: `agent_forwarding` (default `True`). `False` closes agent
-  forwarding in the sshd Match block, and git then reaches GitHub over HTTPS
-  with the managed GitHub CLI login instead of the operator's agent.
+  forwarding in the sshd Match block (and needs `sshd_hardening`), and git
+  then reaches GitHub over HTTPS with the managed GitHub CLI login instead of
+  the operator's agent.
 
 - mail_backend: the spam learning pipe logs `skipped` instead of
   `failed (exit 0)` when Rspamd's learn condition declines a message because

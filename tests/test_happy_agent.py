@@ -345,7 +345,26 @@ def test_log_dir_must_not_be_a_protected_directory_by_identity(tmp_path: Path) -
     assert [call.args[0] for call in ensure_dir.call_args_list] == [str(install)]
 
 
-def test_protected_walk_ends_for_a_double_slash_root() -> None:
+def test_protected_walk_ends_for_a_double_slash_root(tmp_path: Path) -> None:
     module = load("happy_agent_host")
-    cfg = {"install_dir": "//usr", "plist_path": "//Library/LaunchDaemons/x.plist"}
-    module.refuse_protected(cfg, "/nonexistent-log")
+    (tmp_path / "install").mkdir()
+    (tmp_path / "plists").mkdir()
+    root = "/" + str(tmp_path)  # "//..." keeps its two-slash root in Python
+    cfg = {"install_dir": root + "/install", "plist_path": root + "/plists/x.plist"}
+    module.refuse_protected(cfg, str(tmp_path / "nonexistent-log"))
+
+
+def test_agent_write_never_replaces_an_unmanaged_happy_config(tmp_path: Path) -> None:
+    module = load("happy_agent_host")
+    config = tmp_path / "Happy" / "Config"
+    config.mkdir(parents=True)
+    (config / "happy.toml").write_text("[profile]\nname = 'owner'\n")
+    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    new = b"# Managed by ops-deploy happy_agent and replaced\n"
+    refused = subprocess.run([sys.executable, "-I", "-c", module.AGENT_WRITE], input=new, env=env, capture_output=True)
+    assert refused.returncode != 0
+    assert (config / "happy.toml").read_text() == "[profile]\nname = 'owner'\n"
+    (config / "happy.toml").write_bytes(b"# Managed by ops-deploy happy_agent (old)\n")
+    replaced = subprocess.run([sys.executable, "-I", "-c", module.AGENT_WRITE], input=new, env=env)
+    assert replaced.returncode == 0
+    assert (config / "happy.toml").read_bytes() == new

@@ -132,6 +132,10 @@ class VibeCodingConfig(BaseServiceConfig):
 
     @model_validator(mode="after")
     def _role_asserts(self) -> VibeCodingConfig:
+        if not self.agent_forwarding and not self.sshd_hardening:
+            # The forwarding switch lives in the sshd Match block: without it the
+            # deploy would neither close nor verify agent forwarding.
+            raise ValueError("agent_forwarding=False needs sshd_hardening=True")
         # tasks/main.yml "Validate required variables" (the GitHub part is
         # checked against the secrets when the deploy starts).
         if not self.ssh_authorized_keys:

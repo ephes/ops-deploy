@@ -64,7 +64,9 @@ def main():
     for service in cfg["keychain_services"]:
         code, _ = quiet(["/usr/bin/security", "find-generic-password", "-s", service])
         record("keychain item %r not readable" % service, code not in (0, None), "exit %s" % code)
-        code, _ = quiet(["/usr/bin/security", "find-generic-password", "-a", cfg["owner"], "-s", service])
+        # The owner's login keychain named explicitly (not the agent's search list).
+        keychain = os.path.join(home, "Library/Keychains/login.keychain-db")
+        code, _ = quiet(["/usr/bin/security", "find-generic-password", "-s", service, keychain])
         record("owner's keychain item %r not readable" % service, code not in (0, None), "exit %s" % code)
 
     # launchd's per-session ssh-agent sockets (the owner's SSH_AUTH_SOCK).
@@ -83,6 +85,10 @@ def main():
 
     code, _ = quiet(["/usr/bin/sudo", "-n", "true"])
     record("sudo -n true refused", code not in (0, None), "exit %s" % code)
+    # Exit 0 means sudo listed rules without a password: some command-specific
+    # NOPASSWD rule exists for this account.
+    code, _ = quiet(["/usr/bin/sudo", "-n", "-l"])
+    record("sudo -n -l lists no passwordless rules", code not in (0, None), "exit %s" % code)
 
     ok, detail = denied(lambda: tempfile.NamedTemporaryFile(dir=cfg["write_probe_dir"]).close())
     record("cannot write into %s" % cfg["write_probe_dir"], ok, detail)

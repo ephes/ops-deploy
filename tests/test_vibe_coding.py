@@ -753,3 +753,8 @@ def test_forwarding_check_fails_closed_on_includes_and_other_grants(
     command = "true" + command[command.index(" && ") :]
     assert "/etc/ssh/sshd_config.d " not in command
     assert (subprocess.run(["/bin/sh", "-c", command]).returncode == 0) is ok
+
+
+def test_no_forwarding_needs_the_sshd_block() -> None:
+    with pytest.raises(ValueError, match="agent_forwarding=False needs sshd_hardening"):
+        VibeCodingConfig(ssh_authorized_keys=(KEY,), agent_forwarding=False, sshd_hardening=False)

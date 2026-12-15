@@ -12,6 +12,7 @@ import grp
 import json
 import os
 import platform
+import pwd
 import plistlib
 import re
 import stat
@@ -177,9 +178,10 @@ def root_parent(path):
         listing = run(["/bin/ls", "-lde", current]).stdout.splitlines()[1:]
         if any(ACL_WRITE.search(line) for line in listing):
             raise RuntimeError("%s has an ACL that lets others change it" % current)
-        if current == "/":
+        parent = os.path.dirname(current)
+        if parent == current:  # "/" and "//" alike
             return
-        current = os.path.dirname(current)
+        current = parent
 
 
 def _real_dir(path, uid, gid):
@@ -282,19 +284,25 @@ def ensure_home(cfg):
 # --- the owner's side -------------------------------------------------------
 
 
-def _no_link_between(path):
-    """Refuse a path whose directories (below /) include a symlink: chmod must hit the named object."""
-    current = os.path.dirname(path)
+def _no_link_between(path, owner_uid):
+    """Refuse a path whose directories (below /) include a symlink or belong to
+    anyone but root or the owner: chmod must hit the named object, and no third
+    account can swap a directory between the check and the chmod."""
+    current = os.path.dirname(os.path.normpath(path))
     while current not in ("", "/"):
-        if os.path.islink(current):
+        info = os.lstat(current)
+        if stat.S_ISLNK(info.st_mode):
             raise RuntimeError("owner path %s runs through the symlink %s" % (path, current))
+        if info.st_uid not in (0, owner_uid):
+            raise RuntimeError("owner path %s runs through %s of UID %d" % (path, current, info.st_uid))
         current = os.path.dirname(current)
 
 
 def private_changes(cfg):
     changes = []
+    owner_uid = pwd.getpwnam(cfg["owner"]).pw_uid
     for path in cfg["owner_private_paths"]:
-        _no_link_between(path)
+        _no_link_between(path, owner_uid)
         try:
             info = os.lstat(path)
         except FileNotFoundError:
@@ -321,6 +329,10 @@ def check_path(cfg):
 
 def check_current(cfg):
     target = check_path(cfg)
+    try:
+        root_parent(target)
+    except (OSError, RuntimeError):
+        return False
     try:
         info = os.lstat(target)
     except FileNotFoundError:
@@ -365,6 +377,10 @@ def check_config(cfg):
 
 def verify(cfg):
     """Run the check as the agent user in its own launchd (Background) context."""
+    # Only a root-owned script below root-owned, unwritable directories counts.
+    root_parent(check_path(cfg))
+    if not check_current(cfg):
+        raise RuntimeError("the isolation check at %s is not the deployed root-owned script" % check_path(cfg))
     result = run(
         [
             "/bin/launchctl", "asuser", str(cfg["uid"]),

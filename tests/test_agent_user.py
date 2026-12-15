@@ -6,6 +6,7 @@ import base64
 import importlib.util
 import json
 import os
+import pwd
 import stat
 import subprocess
 import sys
@@ -21,6 +22,7 @@ from ops_deploy.services.agent_user import AgentUserConfig, deploy_agent_user
 from ops_deploy.services.agent_user.deploy import payload, seed_files
 from ops_deploy.testing import run_deploy_fake
 
+ME = pwd.getpwuid(os.getuid()).pw_name
 ROOT = Path(__file__).resolve().parents[1]
 FILES = ROOT / "src/ops_deploy/services/agent_user/files"
 
@@ -245,7 +247,7 @@ def test_owner_path_through_a_symlinked_directory_is_refused(tmp_path: Path) -> 
     (real / "key").write_text("x")
     (tmp_path / "alias").symlink_to(real)
     with pytest.raises(RuntimeError, match="runs through the symlink"):
-        module.private_changes({"owner_private_paths": [str(tmp_path / "alias" / "key")]})
+        module.private_changes({"owner": ME, "owner_private_paths": [str(tmp_path / "alias" / "key")]})
 
 
 def test_membership_by_generated_uid_counts_and_ps_failure_refuses() -> None:
@@ -272,7 +274,7 @@ def test_owner_paths_only_lose_group_and_other_bits(tmp_path: Path) -> None:
     outside.write_text("y")
     outside.chmod(0o644)
     link.symlink_to(outside)
-    cfg = {"owner_private_paths": [str(folder), str(secret), str(missing), str(link)]}
+    cfg = {"owner": ME, "owner_private_paths": [str(folder), str(secret), str(missing), str(link)]}
     assert {path for path, _ in module.private_changes(cfg)} == {str(folder), str(secret)}
     module.tighten_private(cfg)
     assert stat.S_IMODE(folder.stat().st_mode) == 0o700
@@ -284,7 +286,12 @@ def test_owner_paths_only_lose_group_and_other_bits(tmp_path: Path) -> None:
 def test_verify_runs_the_check_as_the_agent_in_its_launchd_context() -> None:
     module = load("agent_user_host")
     cfg = host_cfg()
-    with patch.object(module, "run", return_value=subprocess.CompletedProcess([], 0, "RESULT PASS\n", "")) as run:
+    trusted = patch.object(module, "root_parent"), patch.object(module, "check_current", return_value=True)
+    with (
+        trusted[0],
+        trusted[1],
+        patch.object(module, "run", return_value=subprocess.CompletedProcess([], 0, "RESULT PASS\n", "")) as run,
+    ):
         module.verify(cfg)
     args = run.call_args.args[0]
     assert args[:3] == ["/bin/launchctl", "asuser", "600"]
@@ -292,10 +299,40 @@ def test_verify_runs_the_check_as_the_agent_in_its_launchd_context() -> None:
     assert "-i" in args
     assert "/usr/local/libexec/agent-user/isolation-check" in args
     with (
+        patch.object(module, "root_parent"),
+        patch.object(module, "check_current", return_value=True),
         patch.object(module, "run", return_value=subprocess.CompletedProcess([], 1, "FAIL x\n", "")),
         pytest.raises(RuntimeError, match="isolation check failed"),
     ):
         module.verify(cfg)
+    with (
+        patch.object(module, "root_parent"),
+        patch.object(module, "check_current", return_value=False),
+        patch.object(module, "run") as never,
+        pytest.raises(RuntimeError, match="not the deployed root-owned script"),
+    ):
+        module.verify(cfg)
+    never.assert_not_called()
+
+
+def test_owner_path_through_a_third_accounts_directory_is_refused(tmp_path: Path) -> None:
+    module = load("agent_user_host")
+    (tmp_path / "key").write_text("x")
+    real_lstat = os.lstat
+
+    def lstat(path: str) -> os.stat_result:
+        info = real_lstat(path)
+        if path == str(tmp_path):
+            return os.stat_result((info.st_mode, 0, 0, 0, 4242, 0, 0, 0, 0, 0))
+        return info
+
+    with patch.object(module.os, "lstat", side_effect=lstat), pytest.raises(RuntimeError, match="of UID 4242"):
+        module.private_changes({"owner": ME, "owner_private_paths": [str(tmp_path / "key")]})
+
+
+def test_root_parent_ends_at_a_double_slash_root() -> None:
+    module = load("agent_user_host")
+    module.root_parent("//usr/bin/anything")
 
 
 def test_isolation_check_reports_readable_owner_files(tmp_path: Path) -> None:

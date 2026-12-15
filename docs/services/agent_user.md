@@ -36,8 +36,8 @@ Connect as root (the deploy fails otherwise). The host needs `/usr/bin/python3`
 | Groups | Explicit membership in `forbidden_groups` (default `staff`, `admin`, `com.apple.access_ssh`) is removed |
 | Home | `home` (default `/Users/<user>`) mode `0700`; `home_dirs` (default `projects`, `workspaces`, `.config`, `.local/bin`) mode `0700`. A home owned by another UID is moved to `legacy_home_archive` (root-owned, `0700`, ACL dropped first); without that setting the deploy stops. The home's and the archive's parent directories must be root-owned, without group/other write bits, write ACL or symlink. Root creates only the home itself; the directories and seed files below it are created by a child running as the account (`sudo -u`), and symlinks there are refused, never followed |
 | Seed files | `.zshrc` and `.zprofile` (`umask 077`, `PATH`), `.codex/config.toml` (`cli_auth_credentials_store = "file"`: the account has no usable keychain) and, with `git_name` and `git_email`, `.gitconfig`. Created once with `O_EXCL`/`O_NOFOLLOW`, never replaced: they belong to the account afterwards |
-| Owner paths | Each `owner_private_paths` entry loses its group and other permission bits; nothing is ever added, missing paths and symlinks are skipped, and a path whose directories include a symlink stops the deploy. `owner_home` must be in the list |
-| Isolation check | `<check_dir>/isolation-check` (default `/usr/local/libexec/agent-user`), root-owned `0755`, below root-owned parents |
+| Owner paths | Each `owner_private_paths` entry loses its group and other permission bits; nothing is ever added, missing paths and symlinks are skipped, and a path whose directories include a symlink or a directory of any account but root and `owner` stops the deploy. `owner_home` must be in the list |
+| Isolation check | `<check_dir>/isolation-check` (default `/usr/local/libexec/agent-user`), root-owned `0755`, below root-owned parents; `verify` runs it only after checking the parents and the content again |
 
 ## The isolation check
 
@@ -50,10 +50,11 @@ context (`launchctl asuser <uid> sudo -n -u <user> env -i ...`, the
 - `owner_home` cannot be listed or written, each `probe_paths` entry cannot be
   opened (permission denied; a missing file does not count);
 - `security find-generic-password -s <service>` finds nothing, for each of
-  `keychain_services`, also with `-a <owner>`;
+  `keychain_services`, also in the owner's login keychain named by path
+  (`<owner_home>/Library/Keychains/login.keychain-db`);
 - `ssh-add -l` reaches no agent, neither without `SSH_AUTH_SOCK` nor through
   any of launchd's per-session sockets (`/var/run/com.apple.launchd.*/Listeners`);
-- `sudo -n true` is refused and `write_probe_dir` (default `/opt/homebrew/bin`)
+- `sudo -n true` is refused, `sudo -n -l` lists no passwordless rule, and `write_probe_dir` (default `/opt/homebrew/bin`)
   is not writable;
 - `pbpaste` returns nothing;
 - `ps -E` shows no environment of another account's processes.

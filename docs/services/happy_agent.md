@@ -56,7 +56,7 @@ was tried and denied.
 | `codex-login` | `codex login --device-auth` as the account (its own `CODEX_HOME`, a file login), then a provider scan and one inference check |
 | `verify [ACCOUNT ...]` | one inference check per account (default: every enabled account with a credential) |
 | `connection --output FILE` | reads the Tailcat address and daemon token in a child running as the account, then writes the `[connections.<id>]` entry for the owner's Happy, `0600`, as the invoking user (needs `sudo` from that user) |
-| `selftest` | registers a scratch project, opens a terminal in the daemon that checks who it runs as and that each `selftest_probe_paths` entry is unreadable, prints `PASS`/`FAIL` and archives the project |
+| `selftest` | registers a scratch project, opens a terminal in the daemon that checks who it runs as and that each `selftest_probe_paths` entry is unreadable, prints `PASS`/`FAIL` and archives the project. A smoke test of a cooperative daemon: the result file lives in the account's scratch project, so a compromised account could fake it; the isolation proof is agent_user's check, run by root |
 
 Never copy the owner's own Claude or Codex login (keychain item,
 `.credentials.json`, `auth.json`) to the account: each account gets its own
