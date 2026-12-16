@@ -90,6 +90,8 @@ def test_defaults() -> None:
         {"blocked_name_tokens": ("ws-mail",)},
         {"codex_models": ("GPT 6",)},
         {"max_runtime_s": 10},
+        {"forbidden_groups": ()},
+        {"forbidden_groups": ("staff;admin",)},
     ],
 )
 def test_invalid_config_rejected(changes: dict[str, Any]) -> None:
@@ -125,6 +127,7 @@ def test_payload_carries_program_config_and_rule_and_no_secret() -> None:
     contents = data["contents"]
     assert contents["program"].startswith("#!/usr/bin/python3 -I\n")
     assert json.loads(contents["config"])["profiles"] == ["codex-scout"]
+    assert json.loads(contents["config"])["forbidden_groups"] == ["staff", "admin", "com.apple.access_ssh"]
     assert contents["sudoers"] == render_sudoers(config())
     command = host_command(config(), "status")
     encoded = command.rsplit(" ", 1)[-1]
@@ -458,6 +461,8 @@ def start_env(prog: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(prog, "start_time", lambda pid: "t")
     monkeypatch.setattr(prog, "audit", lambda cfg, **fields: None)
     monkeypatch.setattr(prog, "read_stdin", lambda limit: spec())
+    monkeypatch.setattr(prog.os, "getgrouplist", lambda user, gid: [600, 12])
+    monkeypatch.setattr(prog, "forbidden_gids", lambda cfg: {20, 80})
     yield {"cfg": starter_cfg(), "tmp": tmp_path}
     for sig, handler in saved.items():
         signal.signal(sig, handler)
@@ -570,3 +575,50 @@ def test_end_worker_remembers_descendants_before_the_kill(prog: ModuleType, monk
     child = SimpleNamespace(returncode=-9, pid=4000, wait=lambda: None)
     prog.end_worker(starter_cfg(), record, child, 0.05)
     assert (4100, 15) in signals
+
+
+def test_start_refuses_while_the_account_is_in_staff(
+    prog: ModuleType, start_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A macOS update reset the account's primary group to staff: sudo would hand it to the worker.
+    def never(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("nothing may run")
+
+    monkeypatch.setattr(prog.os, "getgrouplist", lambda user, gid: [20, 12])
+    monkeypatch.setattr(prog.subprocess, "run", never)
+    monkeypatch.setattr(prog.subprocess, "Popen", never)
+    with pytest.raises(prog.Refused, match=r"in forbidden group\(s\) 20; run `just deploy-one agent_user`") as refused:
+        prog.cmd_start(start_env["cfg"], "owner")
+    assert refused.value.code == prog.EX_UNAVAILABLE
+    assert not (start_env["tmp"] / ATTEMPT).exists()  # no attempt record, no workspace
+    # An older config.json without the key still refuses the defaults.
+    cfg = {k: v for k, v in start_env["cfg"].items() if k != "forbidden_groups"}
+    with pytest.raises(prog.Refused, match="forbidden group"):
+        prog.check_groups(cfg)
+
+
+def test_forbidden_groups_compare_by_gid(prog: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    import grp
+
+    seen: list[tuple[str, int]] = []
+
+    def grouplist(user: str, gid: int) -> list[int]:
+        seen.append((user, gid))
+        return [20, 12]
+
+    # An alias name resolves to the same GID: the check compares numbers, not names.
+    gids = {"staff": 20, "admin": 80, "staff-alias": 20}
+
+    def getgrnam(name: str) -> Any:
+        if name not in gids:
+            raise KeyError(name)
+        return grp.struct_group((name, "*", gids[name], []))
+
+    monkeypatch.setattr(prog.os, "getgrouplist", grouplist)
+    monkeypatch.setattr(prog.grp, "getgrnam", getgrnam)
+    assert prog.forbidden_gids({"forbidden_groups": ["staff-alias", "missing"]}) == {20}
+    assert prog.forbidden_gids({}) == {20, 80}  # an older config.json: the defaults
+    with pytest.raises(prog.Refused, match="forbidden group"):
+        prog.check_groups(starter_cfg(gid=20, forbidden_groups=["staff-alias"]))
+    assert seen == [("vibe", 20)]
+    prog.check_groups(starter_cfg(forbidden_groups=["admin"]))  # 80 not held: passes

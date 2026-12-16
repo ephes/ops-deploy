@@ -24,6 +24,7 @@ Python 3.9+, standard library only.
 
 from __future__ import annotations
 
+import grp
 import json
 import os
 import pwd
@@ -49,6 +50,8 @@ EX_USAGE, EX_DATAERR, EX_UNAVAILABLE, EX_SOFTWARE, EX_TEMPFAIL = 64, 65, 69, 70,
 CLAUDE_STEP_2 = "claude-scout is prepared but not enabled: the token store comes with step 2"
 # The only environment variables a worker gets (besides what its profile adds).
 BASE_ENV = ("HOME", "USER", "LOGNAME", "SHELL", "LANG", "PATH", "TMPDIR")
+# Groups the account must not be in (as agent_user's forbidden_groups).
+FORBIDDEN_GROUPS = ("staff", "admin", "com.apple.access_ssh")
 
 # Root-only probes for the deploy's verify step: fixed scripts, no model.
 SELFCHECK = r"""
@@ -106,6 +109,27 @@ def load_config():
     if os.path.dirname(cfg["workspaces"]) != cfg["home"]:
         raise Refused("config: workspaces must lie directly in the account's home", EX_SOFTWARE)
     return cfg
+
+
+def forbidden_gids(cfg):
+    """The GIDs of the forbidden groups as the directory resolves them (aliases included)."""
+    found = set()
+    for name in cfg.get("forbidden_groups") or FORBIDDEN_GROUPS:
+        try:
+            found.add(grp.getgrnam(name).gr_gid)
+        except KeyError:
+            pass
+    return found
+
+
+def check_groups(cfg):
+    """Refuse while the account is in a forbidden group: a macOS update can reset its primary
+    group to staff, and sudo would hand that group to the worker. ``just deploy-one agent_user``
+    restores the account's own group. Compared by GID (getgrouplist with the primary group)."""
+    bad = sorted(set(os.getgrouplist(cfg["user"], cfg["gid"])) & forbidden_gids(cfg))
+    if bad:
+        raise Refused("the account %s is in forbidden group(s) %s; run `just deploy-one agent_user` first"
+                      % (cfg["user"], ", ".join(map(str, bad))), EX_UNAVAILABLE)
 
 
 # --- input -----------------------------------------------------------------------------------
@@ -423,6 +447,7 @@ def worker_command(cfg, spec, ws):
 
 def cmd_start(cfg, caller):
     spec = parse_spec(cfg, read_stdin(int(cfg.get("max_input_bytes", 1 << 20))), caller)
+    check_groups(cfg)
     attempt, run, profile = spec["attempt"], spec["run"], spec["profile"]
     # Before anything exists: a stop during the start is seen, and the worker is not launched.
     stop = {"signal": None}

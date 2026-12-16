@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- agent_user, agent_run_vibe (2026-12-16): a macOS update (studio, 27.3)
+  recreated the `vibe` record with `PrimaryGroupID` 20 (`staff`), so the
+  account and every process it started held `staff`. agent_user now treats a
+  running process of the account whose credentials hold one of
+  `forbidden_groups` as drift: `apply` restores the record, flushes the
+  directory caches and ends such processes (`SIGTERM`, then `SIGKILL`; launchd
+  restarts its jobs with the corrected groups), and `verify` fails on a
+  primary group other than `gid` or on such a process. Forbidden groups are
+  compared by GID everywhere (the isolation check too, so an alias name
+  counts); a `gid` or managed group that is one of them is refused.
+  `agent-run-vibe start` refuses (exit 69) while the account's groups include
+  one of the new `forbidden_groups` setting (default as in agent_user). Docs:
+  `services/agent_user.md` ("After a macOS update"),
+  `services/agent_run_vibe.md`.
+
 - gotosocial (2026-12-16): `traefik_unsigned_actor_peers` (default none)
   adds the router `gotosocial-unsigned-actor-get`. A signed `GET /users/<name>`
   whose `keyId` is on one of these peers reaches GoToSocial without

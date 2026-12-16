@@ -38,6 +38,7 @@ def program_config(cfg: AgentRunVibeConfig) -> dict[str, Any]:
         "codex_models": list(cfg.codex_models),
         "codex_efforts": list(cfg.codex_efforts),
         "blocked_name_tokens": list(cfg.blocked_name_tokens),
+        "forbidden_groups": list(cfg.forbidden_groups),
         "max_input_bytes": cfg.max_input_bytes,
         "max_report_bytes": cfg.max_report_bytes,
         "max_collect_bytes": cfg.max_collect_bytes,

@@ -130,6 +130,8 @@ class AgentUserConfig(RoleConfig):
                 raise ValueError("orphaned_paths must not repeat or contain each other")
             if any(folded == p or folded in p.parents or p in folded.parents for p in kept):
                 raise ValueError("orphaned_paths must not overlap the homes, the archive or check_dir")
+        if self.group in self.forbidden_groups:
+            raise ValueError("group must not be one of forbidden_groups")
         if self.owner_home not in self.owner_private_paths:
             raise ValueError("owner_private_paths must include owner_home")
         for private in self.owner_private_paths:

@@ -60,6 +60,11 @@ echo <attempt> | sudo -n .../agent-run-vibe cleanup
   `paperless`, `remarkable`: lane work needs the owner's own access), a model
   or effort outside the lists, a profile not enabled. A call through sudo by
   any account but `caller` (`SUDO_USER`/`SUDO_UID`) is refused as well.
+  `start` also refuses (exit 69) while the account's groups as sudo would
+  give them (`getgrouplist` with its primary group, compared by GID) include
+  one of `forbidden_groups` (default `staff`, `admin`, `com.apple.access_ssh`, as in
+  [agent_user](agent_user.md)): a macOS update can reset the account's primary
+  group to `staff`; `just deploy-one agent_user` restores it.
   `blocked_name_tokens` must not contain `agent`, `run`, `vibe` or `verify`:
   the verify step runs as `agent-run-vibe-verify`.
 - **The worker** runs as the account in its own launchd context:

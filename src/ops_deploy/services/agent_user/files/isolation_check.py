@@ -48,8 +48,15 @@ def main():
     os.umask(0o077)
     me = pwd.getpwuid(os.getuid()).pw_name
     record("runs as %s" % cfg["user"], me == cfg["user"], "running as %s" % me)
-    names = {grp.getgrgid(gid).gr_name for gid in os.getgroups() if _known_gid(gid)}
-    bad = sorted(names & set(cfg["forbidden_groups"]))
+    # By GID: a forbidden name may be an alias of the name getgrgid returns.
+    forbidden = {}
+    for name in cfg["forbidden_groups"]:
+        try:
+            forbidden[grp.getgrnam(name).gr_gid] = name
+        except KeyError:
+            pass
+    held = set(os.getgroups()) | {os.getgid(), os.getegid()}
+    bad = sorted("%s (%d)" % (forbidden[gid], gid) for gid in held & set(forbidden))
     record("not in %s" % ", ".join(cfg["forbidden_groups"]), not bad, ", ".join(bad))
 
     home = cfg["owner_home"]
@@ -106,14 +113,6 @@ def main():
 def _create_and_remove(path):
     os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
     os.unlink(path)  # only reached when the check fails
-
-
-def _known_gid(gid):
-    try:
-        grp.getgrgid(gid)
-    except KeyError:
-        return False
-    return True
 
 
 def foreign_environment():

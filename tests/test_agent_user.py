@@ -298,7 +298,15 @@ def test_verify_runs_the_check_as_the_agent_in_its_launchd_context() -> None:
     no_sudo = subprocess.CompletedProcess([], 1, "User vibe is not allowed to run sudo on studio.\n", "")
     passed = subprocess.CompletedProcess([], 0, "RESULT PASS\n", "")
     trusted = patch.object(module, "root_parent"), patch.object(module, "check_current", return_value=True)
-    with trusted[0], trusted[1], patch.object(module, "run", side_effect=[no_sudo, passed]) as run:
+    own_group = patch.object(module, "record", return_value={"PrimaryGroupID": ["600"]})
+    no_stale = patch.object(module, "stale_processes", return_value=[])
+    with (
+        trusted[0],
+        trusted[1],
+        own_group,
+        no_stale,
+        patch.object(module, "run", side_effect=[no_sudo, passed]) as run,
+    ):
         module.verify(cfg)
     assert run.call_args_list[0].args[0] == ["/usr/bin/sudo", "-n", "-l", "-U", "vibe"]
     args = run.call_args.args[0]
@@ -309,6 +317,8 @@ def test_verify_runs_the_check_as_the_agent_in_its_launchd_context() -> None:
     with (
         patch.object(module, "root_parent"),
         patch.object(module, "check_current", return_value=True),
+        patch.object(module, "record", return_value={"PrimaryGroupID": ["600"]}),
+        patch.object(module, "stale_processes", return_value=[]),
         patch.object(module, "run", side_effect=[no_sudo, subprocess.CompletedProcess([], 1, "FAIL x\n", "")]),
         pytest.raises(RuntimeError, match="isolation check failed"),
     ):
@@ -354,6 +364,9 @@ def test_root_parent_ends_at_a_double_slash_root() -> None:
 
 
 def test_isolation_check_reports_readable_owner_files(tmp_path: Path) -> None:
+    import grp
+
+    own_group = grp.getgrgid(os.getgid()).gr_name
     owner_home = tmp_path / "owner"
     owner_home.mkdir()
     (owner_home / "secret").write_text("never printed")
@@ -369,7 +382,8 @@ def test_isolation_check_reports_readable_owner_files(tmp_path: Path) -> None:
             "probe_paths": [str(owner_home / "secret"), str(locked / "inner")],
             "keychain_services": [],
             "write_probe_dir": str(tmp_path),
-            "forbidden_groups": [],
+            # The test's own primary group stands in for staff (compared by GID).
+            "forbidden_groups": [own_group, "no-such-group"],
         }
         encoded = base64.b64encode(json.dumps(check).encode()).decode()
         result = subprocess.run(
@@ -383,6 +397,7 @@ def test_isolation_check_reports_readable_owner_files(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert f"FAIL cannot read {owner_home / 'secret'}: allowed" in result.stdout
     assert f"PASS cannot read {locked / 'inner'}: permission denied" in result.stdout
+    assert f"FAIL not in {own_group}, no-such-group: {own_group} ({os.getgid()})" in result.stdout
     assert "never printed" not in result.stdout
     assert not any(name.startswith(".agent-user-write-probe") for name in os.listdir(owner_home))
 
@@ -552,3 +567,199 @@ def test_top_that_gained_an_account_after_the_check_is_kept(tmp_path: Path) -> N
     ):
         module.remove_orphans({"orphaned_paths": [str(orphan)]})
     assert orphan.is_dir()
+
+
+def test_verify_fails_on_the_staff_primary_group_or_processes_that_still_hold_it() -> None:
+    module = load("agent_user_host")
+    no_sudo = subprocess.CompletedProcess([], 1, "User vibe is not allowed to run sudo on studio.\n", "")
+    cases: tuple[tuple[str, list[Any], str], ...] = (
+        ("20", [], "primary group of vibe is 20"),
+        ("600", [(954, (1, 0))], r"still hold.*: 954"),
+    )
+    for primary, stale, message in cases:
+        with (
+            patch.object(module, "root_parent"),
+            patch.object(module, "check_current", return_value=True),
+            patch.object(module, "record", return_value={"PrimaryGroupID": [primary]}),
+            patch.object(module, "stale_processes", return_value=stale),
+            patch.object(module, "run", side_effect=[no_sudo]) as run,
+            pytest.raises(RuntimeError, match=message),
+        ):
+            module.verify(host_cfg())
+        assert run.call_count == 1  # the isolation check never ran
+
+
+def test_staff_primary_group_is_drift_and_apply_restores_the_own_group() -> None:
+    module = load("agent_user_host")
+    user = {
+        "UniqueID": ["600"],
+        "PrimaryGroupID": ["20"],  # what a macOS update's migration left
+        "NFSHomeDirectory": ["/Users/vibe"],
+        "UserShell": ["/bin/zsh"],
+        "RealName": ["Coding agents"],
+        "IsHidden": ["1"],
+        "Password": ["*"],
+    }
+    with (
+        patch.object(module, "record", side_effect=records(user)),
+        patch.object(module, "hidden_users", return_value=["vibe"]),
+    ):
+        assert module.user_current(host_cfg()) is False
+    with (
+        patch.object(module, "record", side_effect=records(user)),
+        patch.object(module, "ids_in_use", return_value={600: ["vibe"]}),
+        patch.object(module, "hidden_users", return_value=["vibe"]),
+        patch.object(module, "run") as run,
+    ):
+        module.ensure_user(host_cfg())
+    calls = [call.args[0] for call in run.call_args_list]
+    assert calls == [["/usr/bin/dscl", ".", "-create", "/Users/vibe", "PrimaryGroupID", "600"]]
+
+
+def test_processes_holding_a_forbidden_group_are_stale() -> None:
+    module = load("agent_user_host")
+    creds = {
+        10: ({600}, {600, 12, 20}, (7, 1)),
+        11: ({600}, {600, 12}, (7, 2)),
+        12: None,
+        13: ({501}, {20}, (7, 3)),
+        14: ({0, 600}, {600, 20}, (7, 4)),  # a setuid program vibe started keeps its real UID
+    }
+    with (
+        patch.object(module, "pids_of", return_value=[10, 11, 12, 13, 14]),
+        patch.object(module, "credentials", side_effect=creds.get),
+        patch.object(module, "forbidden_gids", return_value={20, 80}),
+    ):
+        assert module.stale_processes(host_cfg()) == [(10, (7, 1)), (14, (7, 4))]
+    listing = subprocess.CompletedProcess([], 0, "  954   600   600\n  955   501   501\n 1069     0   600\n", "")
+    with patch.object(module, "run", return_value=listing):
+        assert module.pids_of(600) == [954, 1069]
+    with (
+        patch.object(module, "run", return_value=subprocess.CompletedProcess([], 1, "", "")),
+        pytest.raises(RuntimeError, match="cannot list processes"),
+    ):
+        module.pids_of(600)
+
+
+def test_forbidden_groups_resolve_to_gids_and_a_forbidden_gid_is_refused() -> None:
+    module = load("agent_user_host")
+    gids = {"staff": 20, "admin": 80}
+
+    def getgrnam(name: str) -> Any:
+        if name not in gids:
+            raise KeyError(name)
+        return type("Group", (), {"gr_gid": gids[name]})()
+
+    with patch.object(module.grp, "getgrnam", side_effect=getgrnam):
+        assert module.forbidden_gids(host_cfg()) == {20, 80}
+    with (
+        patch.object(module, "forbidden_gids", return_value={20, 600}),
+        patch.object(module, "ensure_user") as ensure_user,
+        pytest.raises(RuntimeError, match="gid 600 is one of the forbidden groups"),
+    ):
+        module.apply(host_cfg())
+    ensure_user.assert_not_called()
+    with pytest.raises(pydantic.ValidationError, match="forbidden_groups"):
+        config(group="staff")
+    # A forbidden name that is an alias of the managed group: its current GID counts.
+    with (
+        patch.object(module, "forbidden_gids", return_value={20}),
+        patch.object(module, "record", return_value={"PrimaryGroupID": ["20"]}),
+        patch.object(module, "ensure_group") as ensure_group,
+        pytest.raises(RuntimeError, match="group vibe is one of the forbidden groups"),
+    ):
+        module.apply(host_cfg())
+    ensure_group.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="kinfo_proc is macOS's")
+def test_credentials_of_a_process_match_its_groups() -> None:
+    module = load("agent_user_host")
+    uids, gids, started = module.credentials(os.getpid())
+    assert uids == {os.geteuid(), os.getuid()}
+    assert started == module.credentials(os.getpid())[2]  # stable identity
+    assert module.credentials(os.getppid())[2] <= started
+    assert {os.getegid(), os.getgid()} <= gids
+    # The kernel keeps at most 16 of them; macOS resolves the rest through opendirectoryd.
+    assert gids <= set(os.getgroups()) | {os.getegid(), os.getgid()}
+
+
+def test_stale_processes_get_term_then_kill_and_apply_ends_them_after_the_record() -> None:
+    import signal
+
+    module = load("agent_user_host")
+    sent: list[tuple[int, int]] = []
+    old, respawn = (954, (1, 0)), (960, (2, 0))
+    # 954 is replaced by 960 after SIGTERM (no grace left), which then gets SIGKILL.
+    rounds = iter([[old], [old], [respawn], [respawn], [], []])
+    current = {954: old, 960: respawn}
+    with (
+        patch.object(module, "run") as run,
+        patch.object(module, "forbidden_gids", return_value={20}),
+        patch.object(module, "stale_processes", side_effect=lambda cfg: next(rounds)),
+        patch.object(module, "_stale", side_effect=lambda _cfg, _gids, pid: current.get(pid)),
+        patch.object(module.os, "kill", side_effect=lambda pid, sig: sent.append((pid, sig))),
+        patch.object(module.time, "sleep"),
+    ):
+        module.end_stale_processes(host_cfg(), grace=0)
+    assert sent == [(954, signal.SIGTERM), (960, signal.SIGKILL)]
+    assert [call.args[0] for call in run.call_args_list] == [
+        ["/usr/bin/dscacheutil", "-flushcache"],
+        ["/usr/bin/dsmemberutil", "flushcache"],
+    ]  # checked: a failed flush stops the deploy before any signal
+    # A PID reused by another process (another start time) is never signalled.
+    with (
+        patch.object(module, "run"),
+        patch.object(module, "forbidden_gids", return_value={20}),
+        patch.object(module, "stale_processes", return_value=[old]),
+        patch.object(module, "_stale", return_value=(954, (9, 9))),
+        patch.object(module.os, "kill") as kill,
+        patch.object(module.time, "sleep"),
+        pytest.raises(RuntimeError, match=r"still hold.*954"),
+    ):
+        module.end_stale_processes(host_cfg(), grace=0)
+    kill.assert_not_called()
+    # A job launchd restarts after an empty scan is caught by the settle scan.
+    rounds = iter([[old], [old], [], [respawn], [respawn], [], []])
+    sent.clear()
+    with (
+        patch.object(module, "run"),
+        patch.object(module, "forbidden_gids", return_value={20}),
+        patch.object(module, "stale_processes", side_effect=lambda cfg: next(rounds)),
+        patch.object(module, "_stale", side_effect=lambda _cfg, _gids, pid: current.get(pid)),
+        patch.object(module.os, "kill", side_effect=lambda pid, sig: sent.append((pid, sig))),
+        patch.object(module.time, "sleep"),
+    ):
+        module.end_stale_processes(host_cfg(), grace=60)
+    assert sent == [(954, signal.SIGTERM), (960, signal.SIGTERM)]
+    # The same past the phase's deadline: a job restarted during the settle wait still gets the signal.
+    rounds = iter([[old], [old], [], [respawn], [respawn], [], []])
+    sent.clear()
+    with (
+        patch.object(module, "run"),
+        patch.object(module, "forbidden_gids", return_value={20}),
+        patch.object(module, "stale_processes", side_effect=lambda cfg: next(rounds)),
+        patch.object(module, "_stale", side_effect=lambda _cfg, _gids, pid: current.get(pid)),
+        patch.object(module.os, "kill", side_effect=lambda pid, sig: sent.append((pid, sig))),
+        patch.object(module.time, "sleep"),
+    ):
+        module.end_stale_processes(host_cfg(), grace=0)
+    assert sent == [(954, signal.SIGTERM), (960, signal.SIGTERM)]
+    order: list[str] = []
+    steps = [
+        *("renumber_precheck", "ensure_group", "ensure_user", "end_stale_processes", "ensure_home"),
+        *("tighten_private", "remove_orphans", "install_check"),
+    ]
+    patches = [patch.object(module, name, side_effect=lambda cfg, n=name: order.append(n)) for name in steps]
+    for active in patches:
+        active.start()
+    try:
+        with (
+            patch.object(module, "forbidden_gids", return_value={20}),
+            patch.object(module, "record", return_value={"PrimaryGroupID": ["600"]}),
+        ):
+            module.apply(host_cfg())
+    finally:
+        for active in patches:
+            active.stop()
+    assert order == steps

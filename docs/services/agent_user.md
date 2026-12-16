@@ -24,7 +24,8 @@ deploy_agent_user(
 ```
 
 Connect as root (the deploy fails otherwise). The host needs `/usr/bin/python3`
-(3.9+), `dscl`, `dseditgroup`, `defaults`, `launchctl` and `sudo`.
+(3.9+), `dscl`, `dseditgroup`, `defaults`, `dscacheutil`, `dsmemberutil`,
+`launchctl` and `sudo`.
 
 ## What a deploy converges
 
@@ -34,6 +35,7 @@ Connect as root (the deploy fails otherwise). The host needs `/usr/bin/python3`
 | Account | `user` with `uid` (at least 501, so tools like Little Snitch treat it as a person), primary group `group`, `home`, `shell`, `real_name`, hidden (`IsHidden` and the login window list), `Password` `*` and no `AuthenticationAuthority`: no password, no interactive login. A UID of another account is refused |
 | Older record | An existing record with the same name and another UID is renumbered only when that UID is `replace_uid` and no process runs under it; otherwise the deploy stops |
 | Groups | Explicit membership in `forbidden_groups` (default `staff`, `admin`, `com.apple.access_ssh`) is removed |
+| Stale processes | A process of the account (effective or real UID, so a setuid program it started counts) whose kernel credentials still hold one of `forbidden_groups` (effective, real, saved or supplementary GID, read with `sysctl` `KERN_PROC_PID`) is drift. Forbidden groups are compared by GID as the directory resolves their names. After the record is converged, `apply` flushes the directory and membership caches (a failed flush stops the deploy before any signal) and sends `SIGTERM`, after 30 s `SIGKILL`, to each such process; right before each signal the process's start time, UID and groups are read again, which narrows (but cannot close) the window in which a PID is reused for another process. launchd restarts its jobs (the account's Happy Agent daemon, the per-user system agents) with the corrected groups; once something was signalled, a second scan 12 s after an empty one (launchd's default restart throttle is 10 s) catches a job restarted with the old groups and signals it even past the phase's deadline. This is a bounded check: a job with a longer `ThrottleInterval` can restart after `apply` and `verify` have finished; the next deploy (and its dry run) would show it. Processes that keep holding a forbidden group after both rounds stop the deploy. A `gid` that is itself one of `forbidden_groups`, or a `group` whose current GID is one (an alias), is refused before anything changes, and `group` must not be named in `forbidden_groups`. This ends any agent run of the account that started before the fix: it ran with that group |
 | Home | `home` (default `/Users/<user>`) mode `0700`; `home_dirs` (default `projects`, `workspaces`, `.config`, `.local/bin`) mode `0700`. A home owned by another UID is moved to `legacy_home_archive` (root-owned, `0700`, ACL dropped first); without that setting the deploy stops. The home's and the archive's parent directories must be root-owned, without group/other write bits, write ACL or symlink. Root creates only the home itself; the directories and seed files below it are created by a child running as the account (`sudo -u`), and symlinks there are refused, never followed |
 | Seed files | `.zshrc` and `.zprofile` (`umask 077`, `PATH`), `.codex/config.toml` (`cli_auth_credentials_store = "file"`: the account has no usable keychain) and, with `git_name` and `git_email`, `.gitconfig`. Created once with `O_EXCL`/`O_NOFOLLOW`, never replaced: they belong to the account afterwards |
 | Owner paths | Each `owner_private_paths` entry loses its group and other permission bits; nothing is ever added, missing paths and symlinks are skipped, and a path whose directories include a symlink, a directory of any account but root and `owner`, or one others may write (group/other write bits, except on a root-owned sticky directory such as `/Users/Shared`; an allow-write ACL) stops the deploy; a path with a missing directory is skipped. `owner_home` must be in the list |
@@ -47,7 +49,8 @@ context (`launchctl asuser <uid> sudo -n -u <user> env -i ...`, the
 "Background" session a daemon of that account gets). It prints one `PASS` or
 `FAIL` line per check and fails the deploy on any `FAIL`:
 
-- the process runs as `user` and is in none of `forbidden_groups`;
+- the process runs as `user` and holds none of `forbidden_groups` (compared
+  by GID, so an alias name counts);
 - `owner_home` cannot be listed or written, each `probe_paths` entry cannot be
   opened (permission denied; a missing file does not count);
 - `security find-generic-password -s <service>` finds nothing, for each of
@@ -61,7 +64,23 @@ context (`launchctl asuser <uid> sudo -n -u <user> env -i ...`, the
 - `ps -E` shows no environment of another account's processes.
 
 Before it starts the check, `verify` asks sudo as root for the account's policy
-(`sudo -n -l -U <user>`) and fails unless the account may run nothing.
+(`sudo -n -l -U <user>`) and fails unless the account may run nothing, fails
+when the record's `PrimaryGroupID` is not `gid`, and fails when a running
+process of the account still holds one of `forbidden_groups` (see "Stale
+processes" above).
+
+## After a macOS update
+
+A macOS update can recreate local account records from its migration
+template. On studio the update to 27.3 (2026-12-16) recreated `vibe` with
+`PrimaryGroupID` 20 (`staff`) instead of its own group: every process the
+account started afterwards (its Happy Agent daemon, launchd's per-user agents,
+agent runs) held `staff` and could read the owner's group-readable files
+outside the tightened `owner_private_paths`. Run `just deploy-one agent_user`
+for the host after every macOS update, minor ones too: the dry run reports the
+record and the processes as drift, the deploy restores the group and restarts
+the processes, and the check proves it. Until then `agent-run-vibe start`
+refuses (see [agent_run_vibe](agent_run_vibe.md)).
 
 It never prints file contents, keychain items, clipboard text or other
 processes' arguments. A dry run (`status`) does not run it; a deploy always

@@ -2,12 +2,15 @@
 
 status and verify are read-only. apply converges the group, the user record,
 the home directory, the owner's private paths, the orphaned paths of deleted
-accounts and the root-owned isolation check. Root creates only the home directory itself (in a root-owned parent);
+accounts and the root-owned isolation check, and ends the account's processes
+that still hold a forbidden group (a macOS update can reset the primary group
+to staff). Root creates only the home directory itself (in a root-owned parent);
 everything below it is created by a child that runs as the account, so the
 kernel checks those paths as the account.
 """
 
 import base64
+import ctypes
 import grp
 import json
 import os
@@ -15,10 +18,13 @@ import platform
 import pwd
 import plistlib
 import re
+import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 def run(args, check=True, cwd="/"):
@@ -67,6 +73,134 @@ def processes_of(uid):
     if result.returncode or not result.stdout.strip():
         raise RuntimeError("cannot list processes to check UID %s" % uid)
     return [line for line in result.stdout.split() if line.strip() == str(uid)]
+
+
+# struct kinfo_proc (sys/sysctl.h, LP64 macOS on arm64 and x86_64): 648 bytes;
+# kp_proc.p_starttime (timeval) at 0, kp_proc.p_pid at 40,
+# kp_eproc.e_pcred.p_ruid at 392, p_rgid/p_svgid at 400/404,
+# kp_eproc.e_ucred.cr_uid/cr_ngroups/cr_groups at 420/424/428 (cr_groups[0]
+# is the effective GID).
+KINFO_PROC = {"size": 648, "pid": 40, "ruid": 392, "rgid": 400, "svgid": 404, "uid": 420, "ngroups": 424, "groups": 428}
+
+
+def credentials(pid):
+    """(set of UIDs, set of GIDs, start time) of a running process: its
+    effective and real UID (a setuid program the account started keeps its real
+    UID), its effective, real and saved GID and the supplementary list the
+    kernel keeps; the start time tells a reused PID apart. None when the process
+    is gone."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    mib = (ctypes.c_int * 4)(1, 14, 1, pid)  # CTL_KERN, KERN_PROC, KERN_PROC_PID
+    buf = ctypes.create_string_buffer(KINFO_PROC["size"] * 2)
+    size = ctypes.c_size_t(len(buf))
+    if libc.sysctl(mib, 4, buf, ctypes.byref(size), None, 0):
+        raise RuntimeError("cannot read the credentials of process %d" % pid)
+    if size.value == 0:
+        return None
+    raw = buf.raw[: size.value]
+    layout = KINFO_PROC
+    ngroups = struct.unpack_from("h", raw, layout["ngroups"])[0]
+    if size.value != layout["size"] or struct.unpack_from("i", raw, layout["pid"])[0] != pid or not 0 < ngroups <= 16:
+        raise RuntimeError("unexpected kinfo_proc layout; cannot check process credentials")
+    gids = set(struct.unpack_from("%dI" % ngroups, raw, layout["groups"]))
+    gids.update(struct.unpack_from("2I", raw, layout["rgid"]))
+    uids = {struct.unpack_from("I", raw, layout["uid"])[0], struct.unpack_from("I", raw, layout["ruid"])[0]}
+    return uids, gids, struct.unpack_from("qi", raw, 0)
+
+
+def pids_of(uid):
+    """PIDs whose effective or real UID is ``uid``."""
+    result = run(["/bin/ps", "-axo", "pid=,uid=,ruid="], check=False)
+    if result.returncode or not result.stdout.strip():
+        raise RuntimeError("cannot list processes to check UID %s" % uid)
+    pids = []
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and str(uid) in parts[1:] and parts[0].isdigit():
+            pids.append(int(parts[0]))
+    return pids
+
+
+def forbidden_gids(cfg):
+    """The GIDs of forbidden_groups as the directory resolves them (aliases included)."""
+    found = set()
+    for name in cfg["forbidden_groups"]:
+        try:
+            found.add(grp.getgrnam(name).gr_gid)
+        except KeyError:
+            pass
+    return found
+
+
+def _stale(cfg, forbidden, pid):
+    """The process's identity (pid, start time) while it runs as the account
+    (effective or real UID) and holds a forbidden GID, else None."""
+    creds = credentials(pid)
+    if creds is not None and cfg["uid"] in creds[0] and creds[1] & forbidden:
+        return pid, creds[2]
+    return None
+
+
+def stale_processes(cfg):
+    """Processes of the account that still hold a forbidden group (granted while
+    the record said so, e.g. after a macOS update reset the primary group to
+    staff): a fixed record does not change a running process's credentials.
+    A list of (pid, start time)."""
+    forbidden = forbidden_gids(cfg)
+    found = []
+    for pid in pids_of(cfg["uid"]):
+        ident = _stale(cfg, forbidden, pid)
+        if ident is not None:
+            found.append(ident)
+    return found
+
+
+def _pids(idents):
+    return " ".join(str(pid) for pid, _ in idents)
+
+
+def end_stale_processes(cfg, grace=30.0, poll=0.5, settle=12.0):
+    """SIGTERM, then SIGKILL, every process of the account with a forbidden group;
+    each target's identity (start time), UID and groups are read again right
+    before its signal (this narrows, but cannot close, the window in which a
+    PID is reused). launchd restarts its jobs with the corrected groups; a job
+    it restarts after an empty scan is caught by a second scan ``settle``
+    seconds later (launchd's default restart throttle is 10 s; a bounded
+    check, not a guarantee), and gets the phase's signal even past its
+    deadline. Refuses when such processes keep appearing."""
+    # The membership cache must forget the old primary group before launchd respawns.
+    run(["/usr/bin/dscacheutil", "-flushcache"])
+    run(["/usr/bin/dsmemberutil", "flushcache"])
+    forbidden = forbidden_gids(cfg)
+    if not stale_processes(cfg):
+        return
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        deadline = time.monotonic() + grace
+        signalled = set()
+        overtime = False
+        while True:
+            for ident in stale_processes(cfg):
+                if ident in signalled or _stale(cfg, forbidden, ident[0]) != ident:
+                    continue
+                try:
+                    os.kill(ident[0], sig)
+                except ProcessLookupError:
+                    pass
+                signalled.add(ident)
+            time.sleep(poll)
+            if not stale_processes(cfg):
+                time.sleep(settle)
+                if not stale_processes(cfg):
+                    return
+                if not overtime:  # a job restarted during the settle wait: signal it once more
+                    overtime = True
+                    continue
+            if time.monotonic() >= deadline:
+                break
+    raise RuntimeError(
+        "processes of %s still hold one of %s: %s"
+        % (cfg["user"], ", ".join(cfg["forbidden_groups"]), _pids(stale_processes(cfg)))
+    )
 
 
 def desired_user(cfg):
@@ -410,6 +544,17 @@ def verify(cfg):
     if "is not allowed to run sudo" not in policy.stdout + policy.stderr:
         raise RuntimeError("sudoers grants %s commands; the agent account must have none" % cfg["user"])
     print("PASS sudoers grants %s nothing (sudo -l -U as root)" % cfg["user"])
+    primary = first(record("Users", cfg["user"]), "PrimaryGroupID")
+    if primary != str(cfg["gid"]):
+        raise RuntimeError("the primary group of %s is %s, not %d" % (cfg["user"], primary, cfg["gid"]))
+    print("PASS primary group of %s is %s (%d)" % (cfg["user"], cfg["group"], cfg["gid"]))
+    stale = stale_processes(cfg)
+    if stale:
+        raise RuntimeError(
+            "processes of %s still hold one of %s: %s"
+            % (cfg["user"], ", ".join(cfg["forbidden_groups"]), _pids(stale))
+        )
+    print("PASS no running process of %s holds %s" % (cfg["user"], ", ".join(cfg["forbidden_groups"])))
     result = run(
         [
             "/bin/launchctl", "asuser", str(cfg["uid"]),
@@ -540,13 +685,28 @@ def current(cfg):
         and not private_changes(cfg)
         and orphans_current(cfg)
         and check_current(cfg)
+        and not stale_processes(cfg)
     )
 
 
+def refuse_forbidden_group(cfg):
+    """Before any change or signal: neither the configured gid nor the managed
+    group as it exists now (a forbidden name may be an alias of it) may be a
+    forbidden group."""
+    forbidden = forbidden_gids(cfg)
+    if cfg["gid"] in forbidden:
+        raise RuntimeError("gid %d is one of the forbidden groups" % cfg["gid"])
+    current = first(record("Groups", cfg["group"]), "PrimaryGroupID")
+    if current is not None and current.lstrip("-").isdigit() and int(current) in forbidden:
+        raise RuntimeError("group %s is one of the forbidden groups (GID %s)" % (cfg["group"], current))
+
+
 def apply(cfg):
+    refuse_forbidden_group(cfg)
     renumber_precheck(cfg)
     ensure_group(cfg)
     ensure_user(cfg)
+    end_stale_processes(cfg)
     ensure_home(cfg)
     tighten_private(cfg)
     remove_orphans(cfg)

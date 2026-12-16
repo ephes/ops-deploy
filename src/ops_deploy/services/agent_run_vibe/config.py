@@ -15,6 +15,7 @@ Line = Annotated[str, Field(min_length=1, pattern=r"^[^\r\n\x00]*$")]
 Model = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9.-]{0,63}$")]
 Effort = Annotated[str, Field(pattern=r"^[a-z]{1,16}$")]
 # One token of a run name (agent-run splits names at ".", "_" and "-").
+GroupName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")]
 NameToken = Annotated[str, Field(pattern=r"^[a-z0-9]{1,64}$")]
 # The profiles a step may switch on. claude-scout is prepared in the program but
 # refused until the token store exists (step 2), so it cannot be listed here.
@@ -44,6 +45,9 @@ class AgentRunVibeConfig(RoleConfig):
     # Run names with one of these tokens are refused: lane work needs the
     # owner's own access and never runs as the agent account.
     blocked_name_tokens: tuple[NameToken, ...] = ("bookkeeping", "mail", "paperless", "remarkable")
+    # Groups the account must not be in (agent_user's forbidden_groups): start
+    # refuses while sudo would give the worker one of them.
+    forbidden_groups: tuple[GroupName, ...] = Field(default=("staff", "admin", "com.apple.access_ssh"), min_length=1)
     max_input_bytes: int = Field(default=1 << 20, ge=4096, le=64 << 20)
     max_report_bytes: int = Field(default=256 << 10, ge=4096, le=16 << 20)
     max_runtime_s: int = Field(default=12 * 3600, ge=300, le=48 * 3600)
