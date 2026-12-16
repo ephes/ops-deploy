@@ -362,6 +362,9 @@ def test_remember_keeps_the_accounts_processes_but_not_the_leader(prog: ModuleTy
     assert known == {"4001": "b"}
     assert not prog.remember(known, rows, 4000)
     assert not prog.remember(known, [], 4000)
+    # pid 4001 handed out again to a new worker process: its new start time counts
+    assert prog.remember(known, [(4001, 4000, 4000, 600, 0.0, "c")], 4000)
+    assert known == {"4001": "c"}
 
 
 def test_stop_keeps_signalling_a_process_whose_parent_exited(prog: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -526,3 +529,44 @@ def test_a_stop_while_the_brief_is_prepared_launches_no_worker(
     monkeypatch.setattr(prog.tempfile, "TemporaryFile", brief_file)
     monkeypatch.setattr(prog.subprocess, "Popen", popen)
     assert prog.cmd_start(start_env["cfg"], "owner") == 128 + signal.SIGTERM
+
+
+def test_a_finished_attempt_has_no_processes(prog: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = "t"
+    rows = [(4000, 1, 4000, 600, 0.0, "a reused group id"), (4001, 1, 4000, 600, 0.0, t)]
+    monkeypatch.setattr(prog, "processes", lambda: rows)
+    record: dict[str, Any] = {"pgid": 4000, "leader_start": t, "state": "exited", "known": {"4001": t}}
+    assert prog.members(starter_cfg(), record) == []
+    record["left"] = True  # the starter could not end everything: still looked for
+    assert [row[0] for row in prog.members(starter_cfg(), record)] == [4001]
+
+
+def test_stop_sends_term_once_per_process(prog: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = "t"
+    record: dict[str, Any] = {"pgid": 4000, "leader_start": t}
+    first = [(4000, 1, 4000, 0, 0.0, t), (4001, 4000, 4000, 600, 0.0, t)]
+    later = [*first, (4002, 4001, 4002, 600, 0.0, t)]
+    scans = [first, later, later, later]
+    monkeypatch.setattr(prog, "processes", lambda: scans.pop(0) if len(scans) > 1 else scans[0])
+    monkeypatch.setattr(prog.time, "sleep", lambda s: None)
+    signals: list[tuple[int, int]] = []
+    monkeypatch.setattr(prog.os, "kill", lambda pid, sig: signals.append((pid, sig)))
+    prog.stop_group(starter_cfg(), record, 0.05)
+    terms = [pid for pid, sig in signals if sig == 15]
+    assert sorted(terms) == [4000, 4001, 4002]  # the new child got TERM, nobody got it twice
+
+
+def test_end_worker_remembers_descendants_before_the_kill(prog: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = "t"
+    record: dict[str, Any] = {"pgid": 4000, "leader_start": t}
+    before = [(4000, 1, 4000, 0, 0.0, t), (4001, 4000, 4000, 600, 0.0, t), (4100, 4001, 4100, 600, 0.0, t)]
+    after = [(4100, 1, 4100, 600, 0.0, t)]  # the group is dead, its command was reparented
+    scans = [before, after]
+    monkeypatch.setattr(prog, "processes", lambda: scans.pop(0) if len(scans) > 1 else scans[0])
+    monkeypatch.setattr(prog.time, "sleep", lambda s: None)
+    monkeypatch.setattr(prog.os, "killpg", lambda pgid, sig: None)
+    signals: list[tuple[int, int]] = []
+    monkeypatch.setattr(prog.os, "kill", lambda pid, sig: signals.append((pid, sig)))
+    child = SimpleNamespace(returncode=-9, pid=4000, wait=lambda: None)
+    prog.end_worker(starter_cfg(), record, child, 0.05)
+    assert (4100, 15) in signals

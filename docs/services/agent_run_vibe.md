@@ -117,7 +117,13 @@ by `stop` with nothing left; an oversized input is refused, and, when
   handed out again within that moment could be hit; macOS hands out pids in
   ascending order up to 99999. A process that leaves the worker's group and
   loses its parent within a second of its start (a double-forked daemon) is
-  not found. Finding the worker's processes by an environment tag would
+  not found, and neither is a background child of a command whose shell
+  exits within that second. For `codex-scout` such a process still runs in
+  Codex's read-only sandbox (no writes, no network), so it can only use CPU;
+  for profiles with write access (step 3) this must be closed first. Once
+  `start` saw the worker's last process end, the attempt has no processes
+  for `status`, `stop` or `cleanup` (no reused group id can be mistaken for
+  it). Finding the worker's processes by an environment tag would
   close that gap, but needs root to read the environment of the account's
   processes, its Happy Agent daemon's included; not done.
 - The helpers run as the account: a symlink the account placed in its own

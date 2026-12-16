@@ -286,8 +286,8 @@ def members(cfg, record, rows=None, seen=None):
     child of the worker (another account) and every other process of the account (its Happy
     Agent daemon) are never included."""
     pgid = record.get("pgid")
-    if not pgid:
-        return []
+    if not pgid or (record.get("state") in ("exited", "failed") and not record.get("left")):
+        return []  # the starter saw the worker's last process end: nothing of it can be found
     rows = processes() if rows is None else rows
     by_pid = {row[0]: row for row in rows}
     chosen = set()
@@ -315,11 +315,11 @@ def members(cfg, record, rows=None, seen=None):
 def remember(known, found, leader=None):
     """Add the account's processes in ``found`` (pid -> start time) to ``known``; True when it
     grew. A child whose parent ended stays the worker's this way."""
-    size = len(known)
+    before = dict(known)
     for row in found or ():
         if row[0] != leader:
-            known.setdefault(str(row[0]), row[5])
-    return len(known) != size
+            known[str(row[0])] = row[5]  # a pid with a new start time is a new process
+    return known != before
 
 
 def signal_members(found, sig):
@@ -330,30 +330,40 @@ def signal_members(found, sig):
             pass  # gone meanwhile
 
 
-def stop_group(cfg, record, grace, reap=None):
+def stop_group(cfg, record, grace, reap=None, seen=None):
     """TERM the worker's processes, KILL what is left after ``grace``. True when none is left.
     Every process found on the way is remembered for the later scans, so one whose parent
-    exits meanwhile is still signalled. ``reap`` (the starter's Popen.poll) collects the
-    exited leader."""
-    seen = {}
-    found = members(cfg, record, seen=seen)
+    exits meanwhile is still signalled; TERM goes once to each process. ``reap`` (the starter's
+    Popen.poll) collects the exited leader."""
+    seen = {} if seen is None else seen
+    termed = set()
+
+    def scan():
+        found = members(cfg, record, seen=seen)
+        remember(seen, found, record.get("pgid"))
+        return found
+
+    def term(found):
+        fresh = [row for row in found if (row[0], row[5]) not in termed]
+        termed.update((row[0], row[5]) for row in fresh)
+        signal_members(fresh, signal.SIGTERM)
+
+    found = scan()
     if not found:
         return True
-    remember(seen, found, record.get("pgid"))
-    signal_members(found, signal.SIGTERM)
+    term(found)
     end = time.monotonic() + grace
     while time.monotonic() < end:
         if reap:
             reap()
-        found = members(cfg, record, seen=seen)
+        found = scan()
         if not found:
             return True
-        if remember(seen, found, record.get("pgid")):
-            signal_members(found, signal.SIGTERM)
+        term(found)
         time.sleep(0.2)
-    signal_members(members(cfg, record, seen=seen), signal.SIGKILL)
+    signal_members(scan(), signal.SIGKILL)
     time.sleep(0.5)
-    return members(cfg, record, seen=seen) == []
+    return scan() == []
 
 
 # --- running as the account -------------------------------------------------------------
@@ -502,7 +512,8 @@ def supervise(cfg, record, rdir, child, stop, limit, grace):
             reason = "worker exited, processes it left still ran after %.0f s" % leftover
         if reason is not None:
             say(reason + ": stopping the worker's processes")
-            stop_group(cfg, record, grace, reap=child.poll)
+            if not stop_group(cfg, record, grace, reap=child.poll):
+                record["left"] = True  # status, stop and cleanup still look for them
             if rc is None:
                 rc = child.wait()
             return rc, reason
@@ -523,6 +534,11 @@ def end_worker(cfg, record, child, grace):
     """After a failure past the launch: KILL the worker's group while its leader is our
     unreaped child (its pid and group id cannot belong to anyone else then), reap it, then stop
     what is left (descendants in other groups) by identity."""
+    seen = {}
+    try:
+        remember(seen, members(cfg, record), record.get("pgid"))  # before their parents die
+    except Exception as exc:
+        say("could not list the worker's processes: %s" % exc)
     if child.returncode is None:
         try:
             os.killpg(child.pid, signal.SIGKILL)
@@ -530,7 +546,7 @@ def end_worker(cfg, record, child, grace):
             pass
         child.wait()
     try:
-        stop_group(cfg, record, grace)
+        stop_group(cfg, record, grace, seen=seen)
     except Exception as exc:  # the original error is the one to report
         say("could not stop what the worker left: %s" % exc)
 
