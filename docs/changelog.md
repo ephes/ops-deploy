@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- agent_run_vibe (2026-12-16): new macOS module. Installs `agent-run-vibe`,
+  a root-owned starter that runs one agent-run worker as the agent account
+  (`vibe`) in its own launchd context: verbs `start`, `stop`, `status`,
+  `collect` and `cleanup`, all input on stdin, fixed profiles (`codex-scout`:
+  `codex exec --ephemeral --json -s read-only`; `claude-scout` prepared and
+  refused until its token store exists), lane run names refused, a run record
+  and an audit line per call. Root never opens a path in the account's home:
+  workspace, result files and cleanup go through a child running as the
+  account. One sudoers rule (checked with `visudo` before and after it is
+  installed) lets the configured caller run exactly these five verbs with no
+  further argument. Every deploy verifies the rule and runs a self-check
+  worker and a stop test without a model. Docs: `services/agent_run_vibe.md`.
+
 - happy_agent (2026-12-15): `connection_reader` (default none) publishes the
   daemon's connection entry (id, name, Tailcat address and port, never the
   token) as `<install_dir>/<launchd_label>.connection`, owned by that

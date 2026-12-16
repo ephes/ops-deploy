@@ -89,6 +89,7 @@ nav:
       - Media removal: services/media-removal.md
       - Media backup and restore: services/media-backup-restore.md
       - agent_user (macOS native): services/agent_user.md
+      - agent_run_vibe (macOS native): services/agent_run_vibe.md
       - happy_agent (macOS native): services/happy_agent.md
       - happy_connections (macOS, owner side): services/happy_connections.md
       - ollama (macOS native): services/ollama.md

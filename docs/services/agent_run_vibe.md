@@ -1,0 +1,109 @@
+# agent_run_vibe (macOS)
+
+`AgentRunVibeConfig` and `deploy_agent_run_vibe` install `agent-run-vibe`, a
+root-owned starter that runs one agent-run worker as the unprivileged agent
+account (normally the [agent_user](agent_user.md) account `vibe`). The
+owner's runner stays the owner; only the worker process and its workspace
+belong to the agent account. One sudoers rule lets the owner's account (the
+`caller`) call the program, with fixed verbs and no other argument.
+
+```python
+from ops_deploy.services.agent_run_vibe import AgentRunVibeConfig, deploy_agent_run_vibe
+
+deploy_agent_run_vibe(AgentRunVibeConfig(caller="owner", caller_home="/Users/owner"))
+```
+
+Connect as root. Deploy `agent_user` first: the account, its home and
+`~/workspaces` must exist. The worker profiles need the account's own logins
+(Codex: `happy-agent-ctl codex-login`, a file login in `~/.codex`); never copy
+the owner's.
+
+## What a deploy converges
+
+| Part | Behaviour |
+| --- | --- |
+| Program | `<install_dir>/agent-run-vibe` (default `/usr/local/libexec/agent-run-vibe`), root-owned `0755`, Python 3.9+ stdlib, started as `/usr/bin/python3 -I` |
+| Config | `<install_dir>/config.json`, root-owned `0644`, no secrets: account, home, worker `PATH`, `codex` path, enabled profiles, allowed models and efforts, blocked run-name tokens, limits |
+| Run records | `state_dir` (default `/var/db/agent-run-vibe`) and its `runs/`, root-owned `0700`: one directory per attempt with `record.json` (pids, start times, state, exit) |
+| Audit log | `audit_log` (default `/var/log/agent-run-vibe.log`), root-owned `0644`: one JSON line per call (time, verb, attempt, run, profile, model, caller, exit, duration), never a brief or report |
+| sudoers | `/etc/sudoers.d/agent-run-vibe`, root-owned `0440`: `<caller> ALL = (root) NOPASSWD:` the program with exactly one of `start`, `stop`, `status`, `collect`, `cleanup` and no further argument (no wildcard), `Defaults!` `env_reset, !setenv, !use_pty, !log_output`. Written last, first as a dot file (sudo skips those) that `visudo -c -f` must accept, then renamed; when `visudo -c` refuses the whole policy afterwards the previous file (or none) is put back and the deploy stops |
+| Trusted paths | The parents of `install_dir`, `state_dir`, `audit_log` and `/etc/sudoers.d` must be root-owned, without group/other write bits or a write ACL along their whole path, symlinks root's; root works on the resolved paths |
+| `enabled = false` | Removes the sudoers rule first, then the program and its config; run records and the audit log stay |
+
+## The program
+
+```
+sudo -n /usr/local/libexec/agent-run-vibe/agent-run-vibe start   < job.json   # worker output on stdout/stderr
+echo <attempt> | sudo -n .../agent-run-vibe status                            # one JSON line
+echo <attempt> | sudo -n .../agent-run-vibe stop
+echo <attempt> | sudo -n .../agent-run-vibe collect                           # {"files": {"report.out": ...}}
+echo <attempt> | sudo -n .../agent-run-vibe cleanup
+```
+
+- **Input only on stdin.** `start` reads one JSON object with exactly the
+  keys `attempt` (a UUID), `run` (an agent-run run name), `profile`, `model`,
+  `effort` and `brief` (at most `max_input_bytes`, default 1 MiB); the other
+  verbs read one attempt id. The program takes no path from the caller.
+- **Fixed profiles.** `codex-scout` (the only one `profiles` may enable):
+  `codex exec --ephemeral --json --skip-git-repo-check -s read-only
+  -c approval_policy=never -m <model> -c model_reasoning_effort=<effort>
+  -C <ws> -o <ws>/.agent-run/report.out -`, model and effort from
+  `codex_models` and `codex_efforts`. `claude-scout` is known to the program
+  and refused until its token store exists (step 2 of the plan). Never
+  `--dangerously-bypass-approvals-and-sandbox`, never `bypassPermissions`.
+  `selfcheck` and `selfcheck-sleep` run fixed shell scripts and only for root
+  (the verify step); through sudo they are refused.
+- **Refusals before anything starts** (exit 64/65/69/75, no worker): input
+  too large, unknown keys, an attempt already started, a run name with one of
+  `blocked_name_tokens` as a whole token (default `bookkeeping`, `mail`,
+  `paperless`, `remarkable`: lane work needs the owner's own access), a model
+  or effort outside the lists, a profile not enabled. A call through sudo by
+  any account but `caller` (`SUDO_USER`/`SUDO_UID`) is refused as well.
+- **The worker** runs as the account in its own launchd context:
+  `launchctl asuser <uid> sudo -n -u <user> env -i HOME USER LOGNAME SHELL
+  LANG PATH TMPDIR [CODEX_HOME] /bin/sh -c 'umask 077; cd <ws>; exec ...'`,
+  in a new process group, the brief on stdin (a root-only unlinked temporary
+  file), its stdout and stderr straight to the caller: root never reads the
+  worker's output. The workspace is
+  `<home>/workspaces/ws-<run>-<attempt[:8]>`.
+- **Root never touches the account's files.** A child running as the account
+  (`sudo -u <user> /usr/bin/python3 -I <program> _mkws|_collect|_cleanup`)
+  creates the workspace (`mkdir`, fails when the name exists), reads the
+  result files (`O_NOFOLLOW`, regular files only, at most `max_report_bytes`
+  each) and removes the workspace; root passes the collect output on, capped
+  at about six times `max_report_bytes`, without parsing it. Those helper
+  verbs refuse to run as anyone but the account.
+- **Process control.** `start` stays the worker's parent and records its
+  process group. `stop` (or a TERM/INT/HUP to `start`) sends TERM to that
+  group and KILL after `stop_grace_s` (default 30 s); the group is signalled
+  only while every member is the account's or its root `sudo` leader with the
+  recorded start time, so a reused group id is never hit and no other process
+  of the account (its Happy Agent daemon) is touched. `start` ends the group
+  itself after `max_runtime_s` (default 12 h) and when processes the worker
+  left behind still run `leftover_grace_s` (default 300 s) after it exited.
+  `status` reports `running`, `exited` (with the exit code), `lost` (the
+  starter died) or `unknown`, plus the group's process count and CPU seconds.
+  `collect` and `cleanup` refuse while the attempt runs.
+
+## Verify
+
+Every deploy (also an unchanged one) ends with a check that starts no model:
+`visudo -c` accepts the policy; `sudo -l -U <caller>` lists each verb;
+`<caller>` runs `status` through `sudo -n` and is refused for the program with
+another argument; a `selfcheck` worker reports that it runs as the account in
+the `Background` launchd context, cannot list `caller_home`, has only the
+fixed environment variables and no ssh agent, and plants a symlink
+`report.out -> /etc/master.passwd` that `collect` does not follow; `cleanup`
+removes workspace and record; a `selfcheck-sleep` worker with a child is ended
+by `stop` with nothing left; an oversized input and a lane run name are
+refused.
+
+## Security notes
+
+- The rule is a bridge from the caller down to the agent account: any process
+  of the caller can start workers and spend the account's quota, nothing more.
+  The program runs nothing of the caller's as root; `codex` (owned by whoever
+  installed Homebrew) runs only after the switch to the account.
+- The account shares its UID with its Happy Agent daemon: such a process can
+  read a worker's environment and files. Keep tokens out of the worker
+  environment where possible; a separate UID would be the next step.

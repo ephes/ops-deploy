@@ -1,0 +1,383 @@
+"""The agent-run starter: config rules, sudoers rule, plan shape and the program's own checks."""
+
+from __future__ import annotations
+
+import base64
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from typing import Any
+
+import pydantic
+import pytest
+
+from ops_deploy.services.agent_run_vibe import AgentRunVibeConfig, deploy_agent_run_vibe
+from ops_deploy.services.agent_run_vibe.deploy import host_command, payload, program_config, render_sudoers
+from ops_deploy.testing import run_deploy_fake
+
+ROOT = Path(__file__).resolve().parents[1]
+FILES = ROOT / "src/ops_deploy/services/agent_run_vibe/files"
+ATTEMPT = "0b6c3f4e-8f52-4a43-9a51-0f7d2c1e9a11"
+
+
+def load(name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(f"agent_run_vibe_{name}_test", FILES / f"{name}.py")
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def config(**changes: Any) -> AgentRunVibeConfig:
+    values: dict[str, Any] = {"caller": "owner", "caller_home": "/Users/owner"}
+    values.update(changes)
+    return AgentRunVibeConfig(**values)
+
+
+def starter_cfg(**changes: Any) -> dict[str, Any]:
+    cfg = program_config(config())
+    cfg.update(uid=600, gid=600)
+    cfg.update(changes)
+    return cfg
+
+
+def spec(**changes: Any) -> bytes:
+    values: dict[str, Any] = {
+        "attempt": ATTEMPT,
+        "run": "scout-ops-1216",
+        "profile": "codex-scout",
+        "model": "gpt-6.2-sol",
+        "effort": "medium",
+        "brief": "Read the README.",
+    }
+    values.update(changes)
+    return json.dumps({k: v for k, v in values.items() if v is not None}).encode()
+
+
+# --- config ----------------------------------------------------------------------------------
+
+
+def test_defaults() -> None:
+    cfg = config()
+    assert str(cfg.home) == "/Users/vibe"
+    assert str(cfg.workspaces) == "/Users/vibe/workspaces"
+    assert str(cfg.program) == "/usr/local/libexec/agent-run-vibe/agent-run-vibe"
+    assert cfg.profiles == ("codex-scout",)
+    assert cfg.path is not None
+    assert cfg.path.startswith("/Users/vibe/.local/bin:")
+    assert cfg.max_collect_bytes > 6 * cfg.max_report_bytes
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"user": "owner"},
+        {"user": "root"},
+        {"caller": "root"},
+        {"profiles": ("claude-scout",)},
+        {"profiles": ("codex-scout", "codex-scout")},
+        {"install_dir": "/Users/vibe/bin"},
+        {"state_dir": "/Users/owner/state"},
+        {"audit_log": "/tmp/agent-run-vibe.log"},
+        {"install_dir": "relative/dir"},
+        {"blocked_name_tokens": ("ws-mail",)},
+        {"codex_models": ("GPT 6",)},
+        {"max_runtime_s": 10},
+    ],
+)
+def test_invalid_config_rejected(changes: dict[str, Any]) -> None:
+    with pytest.raises(pydantic.ValidationError):
+        config(**changes)
+
+
+# --- sudoers and plan --------------------------------------------------------------------
+
+
+def test_sudoers_names_each_verb_without_further_arguments() -> None:
+    text = render_sudoers(config())
+    program = "/usr/local/libexec/agent-run-vibe/agent-run-vibe"
+    for verb in ("start", "stop", "status", "collect", "cleanup"):
+        assert f"{program} {verb}" in text
+    assert "*" not in text  # no wildcard: the attempt id and the job come on stdin
+    assert "owner ALL = (root) NOPASSWD: AGENT_RUN_VIBE" in text
+    assert "env_reset, !setenv" in text
+    rules = [line for line in text.splitlines() if "NOPASSWD" in line]
+    assert rules == ["owner ALL = (root) NOPASSWD: AGENT_RUN_VIBE"]  # one rule, the agent account gets none
+
+
+@pytest.mark.skipif(not Path("/usr/sbin/visudo").exists(), reason="needs visudo")
+def test_sudoers_rule_passes_visudo(tmp_path: Path) -> None:
+    rule = tmp_path / "agent-run-vibe"
+    rule.write_text(render_sudoers(config()))
+    rule.chmod(0o440)
+    assert subprocess.run(["/usr/sbin/visudo", "-c", "-q", "-f", str(rule)], check=False).returncode == 0
+
+
+def test_payload_carries_program_config_and_rule_and_no_secret() -> None:
+    data = payload(config())
+    contents = data["contents"]
+    assert contents["program"].startswith("#!/usr/bin/python3 -I\n")
+    assert json.loads(contents["config"])["profiles"] == ["codex-scout"]
+    assert contents["sudoers"] == render_sudoers(config())
+    command = host_command(config(), "status")
+    encoded = command.rsplit(" ", 1)[-1]
+    assert json.loads(base64.b64decode(encoded))["sudoers_path"] == "/private/etc/sudoers.d/agent-run-vibe"
+    assert "contents" not in payload(config(enabled=False))
+
+
+def test_converged_host_only_verifies() -> None:
+    run = run_deploy_fake(deploy_agent_run_vibe, config(), responses={" status ": ["current"]})
+    assert run.succeeded
+    assert run.mutating_changed_ops == []
+    assert len(run.executed_commands) == 1
+    assert " verify " in run.executed_commands[0]
+
+
+def test_drift_applies_then_verifies_and_a_failed_apply_stops() -> None:
+    run = run_deploy_fake(deploy_agent_run_vibe, config(), responses={" status ": ["changed"]})
+    assert run.succeeded
+    assert [" apply " in c for c in run.executed_commands] == [True, False]
+    failed = run_deploy_fake(
+        deploy_agent_run_vibe,
+        config(),
+        responses={" status ": ["changed"], " apply ": {"success": False, "stderr": "fixture"}},
+    )
+    assert not failed.succeeded
+    assert not any(" verify " in c for c in failed.executed_commands)
+
+
+def test_disabled_removes_rule_and_program_only_when_present() -> None:
+    run = run_deploy_fake(deploy_agent_run_vibe, config(enabled=False), responses={" disabled-status ": ["changed"]})
+    assert run.succeeded
+    assert [" disable " in c for c in run.executed_commands] == [True]
+    gone = run_deploy_fake(deploy_agent_run_vibe, config(enabled=False), responses={" disabled-status ": ["current"]})
+    assert gone.executed_commands == []
+
+
+def test_disable_removes_the_rule_before_the_program(tmp_path: Path) -> None:
+    host = load("agent_run_vibe_host")
+    paths = {key: tmp_path / key for key in ("sudoers_path", "program", "config_path")}
+    for path in paths.values():
+        path.write_text("x")
+    removed: list[str] = []
+    real_unlink = os.unlink
+
+    def unlink(path: Any) -> None:
+        removed.append(Path(path).name)
+        real_unlink(path)
+
+    cfg = {key: str(path) for key, path in paths.items()}
+    original = host.os.unlink
+    host.os.unlink = unlink
+    try:
+        assert not host.disabled_current(cfg)
+        host.disable(cfg)
+    finally:
+        host.os.unlink = original
+    assert removed == ["sudoers_path", "program", "config_path"]
+    assert host.disabled_current(cfg)
+
+
+# --- the program -------------------------------------------------------------------------
+
+
+@pytest.fixture
+def prog() -> ModuleType:
+    return load("agent_run_vibe")
+
+
+def parse(prog: ModuleType, data: bytes, caller: str = "owner", **cfg: Any) -> dict[str, Any]:
+    result: dict[str, Any] = prog.parse_spec(starter_cfg(**cfg), data, caller)
+    return result
+
+
+def test_spec_accepts_a_codex_scout(prog: ModuleType) -> None:
+    assert parse(prog, spec())["profile"] == "codex-scout"
+
+
+@pytest.mark.parametrize(
+    ("data", "code"),
+    [
+        (b"not json", 65),
+        (json.dumps([1]).encode(), 65),
+        (spec(extra="x"), 65),
+        (spec(attempt="../../etc"), 64),
+        (spec(run="../x"), 64),
+        (spec(run="a..b"), 64),
+        (spec(run="Upper"), 64),
+        (spec(run="ws-mail-x"), 65),
+        (spec(run="bookkeeping"), 65),
+        (spec(brief=""), 65),
+        (spec(brief="a\x00b"), 65),
+        (spec(model="gpt-5"), 65),
+        (spec(effort="low"), 65),
+        (spec(profile="codex-impl"), 69),
+        (spec(profile="claude-scout"), 69),
+        (spec(profile="selfcheck"), 64),
+        (spec(profile="selfcheck-sleep"), 64),
+    ],
+)
+def test_spec_refusals(prog: ModuleType, data: bytes, code: int) -> None:
+    with pytest.raises(prog.Refused) as refused:
+        parse(prog, data)
+    assert refused.value.code == code
+
+
+def test_lane_tokens_are_whole_tokens(prog: ModuleType) -> None:
+    assert parse(prog, spec(run="mailgun-relay-scout"))["run"] == "mailgun-relay-scout"
+    with pytest.raises(prog.Refused):
+        parse(prog, spec(run="scout.mail_x"))
+
+
+def test_selfcheck_profiles_only_for_root(prog: ModuleType) -> None:
+    assert parse(prog, spec(profile="selfcheck"), caller="root")["profile"] == "selfcheck"
+
+
+def test_caller_check(prog: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    owner = SimpleNamespace(pw_uid=501)
+    monkeypatch.setattr(prog.pwd, "getpwnam", lambda name: owner)
+    monkeypatch.setattr(prog.os, "geteuid", lambda: 0)
+    cfg = starter_cfg()
+    monkeypatch.delenv("SUDO_USER", raising=False)
+    assert prog.check_caller(cfg) == "root"
+    monkeypatch.setenv("SUDO_USER", "owner")
+    monkeypatch.setenv("SUDO_UID", "501")
+    assert prog.check_caller(cfg) == "owner"
+    monkeypatch.setenv("SUDO_UID", "502")
+    with pytest.raises(prog.Refused):
+        prog.check_caller(cfg)
+    monkeypatch.setenv("SUDO_USER", "other")
+    monkeypatch.setenv("SUDO_UID", "501")
+    with pytest.raises(prog.Refused):
+        prog.check_caller(cfg)
+    monkeypatch.setattr(prog.os, "geteuid", lambda: 501)
+    with pytest.raises(prog.Refused):
+        prog.check_caller(cfg)
+
+
+def test_codex_scout_is_read_only_ephemeral_and_starts_as_the_account(prog: ModuleType) -> None:
+    cfg = starter_cfg()
+    ws = prog.workspace(cfg, "scout-x", ATTEMPT)
+    assert ws == "/Users/vibe/workspaces/ws-scout-x-0b6c3f4e"
+    command = prog.worker_command(cfg, json.loads(spec()), ws)
+    assert command[:3] == ["/bin/launchctl", "asuser", "600"]
+    assert command[3:9] == ["/usr/bin/sudo", "-n", "-u", "vibe", "/usr/bin/env", "-i"]
+    env = [item for item in command if "=" in item.split("/")[0] and not item.startswith("-")]
+    names = {item.split("=", 1)[0] for item in env if item[0].isupper()}
+    assert names == {"HOME", "USER", "LOGNAME", "SHELL", "LANG", "PATH", "TMPDIR", "CODEX_HOME"}
+    codex = command[command.index("/opt/homebrew/bin/codex") :]
+    assert codex[1:3] == ["exec", "--ephemeral"]
+    assert codex[codex.index("-s") + 1] == "read-only"
+    assert "approval_policy=never" in codex
+    assert codex[codex.index("-o") + 1] == ws + "/.agent-run/report.out"
+    assert codex[-1] == "-"
+    assert not any("bypass" in item or "danger" in item for item in command)
+
+
+def test_helpers_run_only_as_the_account_and_only_in_its_workspaces(
+    prog: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = starter_cfg()
+    monkeypatch.setattr(prog.os, "getuid", lambda: 0)
+    monkeypatch.setattr(prog.os, "geteuid", lambda: 0)
+    with pytest.raises(prog.Refused):
+        prog.run_helper(cfg, "_cleanup", "/Users/vibe/workspaces/ws-x")
+    monkeypatch.setattr(prog.os, "getuid", lambda: 600)
+    monkeypatch.setattr(prog.os, "geteuid", lambda: 600)
+    for path in (
+        "/Users/vibe/workspaces",
+        "/Users/vibe/workspaces/other",
+        "/Users/owner/workspaces/ws-x",
+        "/Users/vibe/workspaces/ws-x/../../.ssh",
+    ):
+        with pytest.raises(prog.Refused):
+            prog.run_helper(cfg, "_cleanup", path)
+
+
+def test_collect_reads_regular_files_only_and_caps_them(prog: ModuleType, tmp_path: Path) -> None:
+    secret = tmp_path / "secret"
+    secret.write_text("never")
+    (tmp_path / "link").symlink_to(secret)
+    assert "skipped" in prog.read_result_file(str(tmp_path / "link"), 100)
+    assert prog.read_result_file(str(tmp_path / "missing"), 100) == {"skipped": "missing"}
+    os.mkfifo(tmp_path / "fifo")
+    assert prog.read_result_file(str(tmp_path / "fifo"), 100) == {"skipped": "not a regular file"}
+    (tmp_path / "big").write_text("x" * 150)
+    assert prog.read_result_file(str(tmp_path / "big"), 100) == {"text": "x" * 100, "truncated": True}
+    (tmp_path / "ok").write_text("report")
+    assert prog.read_result_file(str(tmp_path / "ok"), 100) == {"text": "report", "truncated": False}
+
+
+def test_collect_writes_one_json_object(prog: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws = tmp_path / "ws-x"
+    (ws / ".agent-run").mkdir(parents=True)
+    (ws / ".agent-run" / "report.out").write_text("done")
+    out = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", out)
+    assert prog.helper_collect(starter_cfg(), str(ws)) == 0
+    assert json.loads(out.getvalue()) == {"files": {"report.out": {"text": "done", "truncated": False}}}
+
+
+def test_members_are_group_descendants_and_known_processes_of_the_account(
+    prog: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = starter_cfg()
+    t = "Wed Dec 16 08:00:00 2026"
+    record: dict[str, Any] = {"pgid": 4000, "leader_start": t}
+    rows = [
+        (4000, 3999, 4000, 0, 0.1, t),  # the sudo leader (root)
+        (4001, 4000, 4000, 600, 2.0, t),  # codex
+        (4002, 4001, 4100, 600, 1.0, t),  # a command in its own group
+        (4003, 4002, 4100, 600, 1.0, t),  # its child
+        (4004, 4002, 4100, 0, 0.0, t),  # a setuid child of the worker: never signalled
+        (4005, 1, 4000, 600, 0.5, t),  # left behind, still in the group
+        (9, 1, 9, 501, 5.0, t),  # someone else
+        (4200, 1, 4200, 600, 1.0, t),  # another process of the account (its Happy daemon)
+        (4300, 1, 4300, 600, 1.0, t),  # an orphan seen before as the worker's
+    ]
+    monkeypatch.setattr(prog, "processes", lambda: rows)
+    assert [row[0] for row in prog.members(cfg, record)] == [4000, 4001, 4002, 4003, 4005]
+    record["known"] = {"4300": t, "4200": "another start"}
+    assert [row[0] for row in prog.members(cfg, record)] == [4000, 4001, 4002, 4003, 4005, 4300]
+    signalled: list[int] = []
+    monkeypatch.setattr(prog.os, "kill", lambda pid, sig: signalled.append(pid))
+    prog.signal_members(cfg, record, 15)
+    assert signalled == [4000, 4001, 4002, 4003, 4005, 4300]
+    reused = [(4000, 1, 4000, 0, 0.0, "another process"), *rows[1:]]
+    monkeypatch.setattr(prog, "processes", lambda: reused)
+    assert prog.members(cfg, record) is None  # a reused leader pid: nothing is signalled
+    signalled.clear()
+    prog.signal_members(cfg, record, 15)
+    assert signalled == []
+    monkeypatch.setattr(prog, "processes", lambda: rows[1:])
+    assert [row[0] for row in prog.members(cfg, record)] == [4001, 4002, 4003, 4005, 4300]
+
+
+def test_remember_keeps_the_accounts_processes_but_not_the_leader(prog: ModuleType) -> None:
+    record: dict[str, Any] = {"pgid": 4000}
+    rows = [(4000, 1, 4000, 0, 0.0, "a"), (4001, 4000, 4000, 600, 0.0, "b")]
+    assert prog.remember(record, rows)
+    assert record["known"] == {"4001": "b"}
+    assert not prog.remember(record, rows)
+    assert not prog.remember(record, None)
+
+
+def test_main_refuses_extra_arguments_and_unknown_verbs(prog: ModuleType) -> None:
+    assert prog.main(["start", "extra"]) == 64
+    assert prog.main(["exec"]) == 64
+    assert prog.main([]) == 64
+    assert prog.main(["_mkws"]) == 64
+
+
+def test_program_is_valid_python_39() -> None:
+    source = (FILES / "agent_run_vibe.py").read_text()
+    compile(source, "agent_run_vibe.py", "exec")
+    assert source.startswith("#!/usr/bin/python3 -I\n")
+    # No syntax newer than the macOS system Python 3.9 (no match, no X | Y at runtime).
+    assert "\nmatch " not in source

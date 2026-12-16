@@ -1,0 +1,652 @@
+#!/usr/bin/python3 -I
+"""agent-run-vibe: start an agent-run worker as the agent account (vibe).
+
+Installed root-owned by ops-deploy ``agent_run_vibe`` (docs/services/agent_run_vibe.md).
+The owner's runner calls it through one sudoers rule that names each verb
+without further arguments; every input arrives on stdin and every result
+leaves on stdout:
+
+    start    stdin: one JSON object (attempt, run, profile, model, effort, brief)
+             stdout/stderr: the worker's own output; exit: the worker's exit
+    stop     stdin: the attempt id; ends the worker's process group
+    status   stdin: the attempt id; stdout: one JSON line
+    collect  stdin: the attempt id; stdout: one JSON object with the result files
+    cleanup  stdin: the attempt id; removes the workspace and the run record
+
+Rules (the plan's "Grundregel"): root never opens a path in the agent
+account's home. A child running as the account (``sudo -u``) creates the
+workspace, reads the result files and removes the workspace; root only passes
+its bytes on. Root reads no path the caller names and writes nothing in the
+caller's home. Profiles are fixed argv templates: no free command or flag.
+
+Python 3.9+, standard library only.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pwd
+import re
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+PROGRAM = os.path.abspath(__file__)
+CONFIG = os.path.join(os.path.dirname(PROGRAM), "config.json")
+VERBS = ("start", "stop", "status", "collect", "cleanup")
+HELPERS = ("_mkws", "_collect", "_cleanup")
+ATTEMPT_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+RUN_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,149}$")  # agent-run's run-name rule
+SPEC_KEYS = {"attempt", "run", "profile", "model", "effort", "brief"}
+# The files ``collect`` returns, below <workspace>/.agent-run/.
+RESULT_FILES = ("report.out",)
+# Exit codes before a worker exists (sysexits): nothing ran.
+EX_USAGE, EX_DATAERR, EX_UNAVAILABLE, EX_SOFTWARE, EX_TEMPFAIL = 64, 65, 69, 70, 75
+CLAUDE_STEP_2 = "claude-scout is prepared but not enabled: the token store comes with step 2"
+# The only environment variables a worker gets (besides what its profile adds).
+BASE_ENV = ("HOME", "USER", "LOGNAME", "SHELL", "LANG", "PATH", "TMPDIR")
+
+# Root-only probes for the deploy's verify step: fixed scripts, no model.
+SELFCHECK = r"""
+expect_user=$1; owner_home=$2
+pass() { echo "PASS $1"; }
+fail() { echo "FAIL $1"; }
+[ "$(id -un)" = "$expect_user" ] && pass "runs as $expect_user" || fail "runs as $(id -un)"
+[ "$(/bin/launchctl managername)" = Background ] && pass "launchd context Background" \
+  || fail "launchd context $(/bin/launchctl managername)"
+/bin/ls "$owner_home" >/dev/null 2>&1 && fail "owner home listable" || pass "owner home not listable"
+extra=$(/usr/bin/env | /usr/bin/cut -d= -f1 | /usr/bin/grep -v -x -E \
+  'HOME|USER|LOGNAME|SHELL|LANG|PATH|TMPDIR|PWD|OLDPWD|SHLVL|_|__CF_USER_TEXT_ENCODING' | /usr/bin/tr '\n' ' ')
+[ -z "$extra" ] && pass "environment has only the fixed variables" || fail "environment has: $extra"
+SSH_AUTH_SOCK= /usr/bin/ssh-add -l >/dev/null 2>&1; [ $? -eq 2 ] && pass "no ssh agent" || fail "ssh agent reachable"
+/bin/ln -s /etc/master.passwd .agent-run/report.out && pass "symlink trap planted" \
+  || fail "symlink trap not planted"
+"""
+# One child in a process group of its own (as Codex starts commands), one in the worker's.
+SELFCHECK_SLEEP = "/usr/bin/perl -e 'setpgrp(0, 0); exec qw(/bin/sleep 600)' & /bin/sleep 600 & wait\n"
+
+
+class Refused(Exception):
+    def __init__(self, message, code=EX_DATAERR):
+        super().__init__(message)
+        self.code = code
+
+
+def say(message):
+    sys.stderr.write("agent-run-vibe: %s\n" % message)
+    sys.stderr.flush()
+
+
+# --- configuration -------------------------------------------------------------------------
+
+
+def _root_file(path):
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise Refused("%s must be a root-owned file not writable by others" % path, EX_SOFTWARE)
+
+
+def load_config():
+    _root_file(PROGRAM)
+    _root_file(CONFIG)
+    with open(CONFIG, "rb") as handle:
+        cfg = json.loads(handle.read(1 << 20))
+    for key in ("user", "home", "workspaces", "path", "codex", "owner_home", "state_dir", "audit_log",
+                "caller"):
+        if not isinstance(cfg.get(key), str) or not cfg[key]:
+            raise Refused("config: %s missing" % key, EX_SOFTWARE)
+    account = pwd.getpwnam(cfg["user"])
+    if account.pw_uid == 0:
+        raise Refused("config: the agent account must not be root", EX_SOFTWARE)
+    cfg["uid"], cfg["gid"] = account.pw_uid, account.pw_gid
+    if os.path.dirname(cfg["workspaces"]) != cfg["home"]:
+        raise Refused("config: workspaces must lie directly in the account's home", EX_SOFTWARE)
+    return cfg
+
+
+# --- input -----------------------------------------------------------------------------------
+
+
+def read_stdin(limit):
+    data = sys.stdin.buffer.read(limit + 1)
+    if len(data) > limit:
+        raise Refused("input larger than %d bytes" % limit)
+    return data
+
+
+def read_attempt():
+    text = read_stdin(64).decode("ascii", "replace").strip()
+    if not ATTEMPT_RE.match(text):
+        raise Refused("stdin must be one attempt id (a UUID)", EX_USAGE)
+    return text
+
+
+def check_caller(cfg):
+    """Root itself, or the configured caller through sudo (sudo sets SUDO_USER and SUDO_UID
+    and keeps them through env_reset)."""
+    if os.geteuid() != 0:
+        raise Refused("run as root (through the sudoers rule)", EX_USAGE)
+    sudo_user = os.environ.get("SUDO_USER")
+    if sudo_user is None:
+        return "root"
+    try:
+        account = pwd.getpwnam(cfg["caller"])
+    except KeyError:
+        raise Refused("config: the caller account does not exist", EX_SOFTWARE) from None
+    if sudo_user != cfg["caller"] or os.environ.get("SUDO_UID") != str(account.pw_uid):
+        raise Refused("only %s may call this program through sudo" % cfg["caller"], EX_USAGE)
+    return sudo_user
+
+
+def lane_tokens(run):
+    return set(re.split(r"[._-]+", run))
+
+
+def parse_spec(cfg, data, caller):
+    try:
+        spec = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise Refused("stdin is not one JSON object") from None
+    if not isinstance(spec, dict) or not set(spec) <= SPEC_KEYS:
+        raise Refused("stdin must be a JSON object with only the keys %s" % ", ".join(sorted(SPEC_KEYS)))
+    attempt, run, profile = spec.get("attempt"), spec.get("run"), spec.get("profile")
+    brief = spec.get("brief")
+    if not isinstance(attempt, str) or not ATTEMPT_RE.match(attempt):
+        raise Refused("attempt must be a UUID", EX_USAGE)
+    if not isinstance(run, str) or not RUN_RE.match(run) or ".." in run:
+        raise Refused("run must be an agent-run run name", EX_USAGE)
+    blocked = lane_tokens(run) & set(cfg.get("blocked_name_tokens", ()))
+    if blocked:
+        raise Refused("run %s names a lane (%s): lane work never runs as %s"
+                      % (run, ", ".join(sorted(blocked)), cfg["user"]))
+    if not isinstance(brief, str) or not brief.strip() or "\x00" in brief:
+        raise Refused("brief must be non-empty text")
+    if profile in ("selfcheck", "selfcheck-sleep"):
+        if caller != "root":
+            raise Refused("profile %s is for root's verify step only" % profile, EX_USAGE)
+    elif profile == "claude-scout":
+        raise Refused(CLAUDE_STEP_2, EX_UNAVAILABLE)
+    elif profile not in cfg.get("profiles", ()):
+        raise Refused("profile %r is not enabled" % (profile,), EX_UNAVAILABLE)
+    if profile == "codex-scout":
+        if spec.get("model") not in cfg.get("codex_models", ()):
+            raise Refused("refused codex model %r" % (spec.get("model"),))
+        if spec.get("effort") not in cfg.get("codex_efforts", ()):
+            raise Refused("refused codex effort %r" % (spec.get("effort"),))
+    return spec
+
+
+# --- records (root-owned, below state_dir) ------------------------------------------------
+
+
+def state_root(cfg):
+    path = cfg["state_dir"]
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+        raise Refused("%s must be a root-owned directory with mode 0700" % path, EX_SOFTWARE)
+    runs = os.path.join(path, "runs")
+    if not os.path.isdir(runs):
+        os.mkdir(runs, 0o700)
+    return runs
+
+
+def run_dir(cfg, attempt):
+    return os.path.join(state_root(cfg), attempt)
+
+
+def write_record(rdir, record):
+    fd, tmp = tempfile.mkstemp(prefix=".record-", dir=rdir)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            json.dump(record, handle, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, os.path.join(rdir, "record.json"))
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def read_record(cfg, attempt):
+    path = os.path.join(run_dir(cfg, attempt), "record.json")
+    try:
+        with open(path) as handle:
+            return json.load(handle)
+    except FileNotFoundError:
+        raise Refused("no run record for attempt %s" % attempt, 1) from None
+
+
+def audit(cfg, **fields):
+    fields["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    line = json.dumps(fields, sort_keys=True) + "\n"
+    try:
+        fd = os.open(cfg["audit_log"], os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+        try:
+            os.write(fd, line.encode())
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        say("audit log not written: %s" % exc.strerror)
+
+
+# --- processes ------------------------------------------------------------------------------
+
+
+def start_time(pid):
+    out = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(int(pid))], capture_output=True, text=True,
+                         env={"LC_ALL": "C", "TZ": "UTC", "PATH": "/usr/bin:/bin"}, cwd="/")
+    return " ".join(out.stdout.split()) or None
+
+
+def alive(pid, started):
+    return bool(pid) and started is not None and start_time(pid) == started
+
+
+def processes():
+    """[(pid, ppid, pgid, uid, cpu seconds, start time)] of every process but zombies (they hold
+    nothing and cannot be signalled; an exited leader stays one until the starter reaps it)."""
+    out = subprocess.run(["/bin/ps", "-A", "-o", "pid=,ppid=,pgid=,uid=,state=,time=,lstart="],
+                         capture_output=True, text=True,
+                         env={"LC_ALL": "C", "TZ": "UTC", "PATH": "/usr/bin:/bin"}, cwd="/").stdout
+    rows = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 7 or parts[4].startswith("Z"):
+            continue
+        del parts[4]
+        days, _, clock = parts[4].rpartition("-")
+        secs = 0.0
+        for piece in clock.split(":"):
+            secs = secs * 60 + float(piece)
+        rows.append(tuple(int(p) for p in parts[:4]) + (secs + (int(days) * 86400 if days else 0),
+                                                         " ".join(parts[5:])))
+    return rows
+
+
+def members(cfg, record):
+    """The worker's processes: its process group (the leader is ``launchctl asuser`` exec'd into
+    ``sudo``, root until the command ends), every descendant of the group (Codex starts its
+    commands in new groups) and every process of the account seen that way before that still
+    runs with the same start time (a descendant whose parent ended). Only the account's
+    processes and the leader count; a setuid child of the worker (another account) is never
+    signalled. None when the leader's pid belongs to another process now: nothing is signalled."""
+    pgid = record.get("pgid")
+    if not pgid:
+        return []
+    rows = processes()
+    by_pid = {row[0]: row for row in rows}
+    if pgid in by_pid and by_pid[pgid][5] != record.get("leader_start"):
+        return None
+    chosen = {row[0] for row in rows if row[2] == pgid}
+    chosen.update(pid for pid, started in record.get("known", {}).items()
+                  if int(pid) in by_pid and by_pid[int(pid)][5] == started)
+    chosen = {int(pid) for pid in chosen}
+    if pgid in by_pid:
+        chosen.add(pgid)
+    children = {}
+    for row in rows:
+        children.setdefault(row[1], []).append(row[0])
+    todo = list(chosen)
+    while todo:
+        for child in children.get(todo.pop(), ()):
+            if child not in chosen:
+                chosen.add(child)
+                todo.append(child)
+    return [by_pid[pid] for pid in sorted(chosen)
+            if by_pid[pid][3] == cfg["uid"] or (pid == pgid and by_pid[pid][3] == 0)]
+
+
+def remember(record, found):
+    """Add the account's processes in ``found`` to the record's known set; True when it grew."""
+    known = record.setdefault("known", {})
+    size = len(known)
+    for row in found or ():
+        if row[0] != record.get("pgid"):
+            known.setdefault(str(row[0]), row[5])
+    return len(known) != size
+
+
+def signal_members(cfg, record, sig):
+    for row in members(cfg, record) or ():
+        try:
+            os.kill(row[0], sig)
+        except (ProcessLookupError, PermissionError):
+            pass  # gone meanwhile
+
+
+def stop_group(cfg, record, grace, reap=None):
+    """TERM the worker's processes, KILL what is left after ``grace``. True when none is left.
+    ``reap`` (the starter's Popen.poll) collects the exited leader."""
+    if members(cfg, record) == []:
+        return True
+    signal_members(cfg, record, signal.SIGTERM)
+    end = time.monotonic() + grace
+    while time.monotonic() < end:
+        if reap:
+            reap()
+        if members(cfg, record) == []:
+            return True
+        time.sleep(0.2)
+    signal_members(cfg, record, signal.SIGKILL)
+    time.sleep(0.5)
+    return members(cfg, record) == []
+
+
+# --- running as the account -------------------------------------------------------------
+
+
+def account_env(cfg, ws=None):
+    env = {"HOME": cfg["home"], "USER": cfg["user"], "LOGNAME": cfg["user"], "SHELL": "/bin/zsh",
+           "LANG": "en_US.UTF-8", "PATH": cfg["path"]}
+    if ws:
+        env["TMPDIR"] = ws + "/.agent-run/tmp/"
+    return env
+
+
+def as_account(cfg, argv, env, launchd=False):
+    """argv run as the account through sudo (root may), with exactly ``env``. With ``launchd``
+    in the account's own launchd context ("Background"), as a daemon of the account would."""
+    cmd = ["/usr/bin/sudo", "-n", "-u", cfg["user"], "/usr/bin/env", "-i"]
+    cmd += ["%s=%s" % item for item in sorted(env.items())] + list(argv)
+    if launchd:
+        cmd = ["/bin/launchctl", "asuser", str(cfg["uid"])] + cmd
+    return cmd
+
+
+def helper(cfg, verb, ws):
+    return as_account(cfg, ["/usr/bin/python3", "-I", PROGRAM, verb, ws], account_env(cfg))
+
+
+def workspace(cfg, run, attempt):
+    return os.path.join(cfg["workspaces"], "ws-%s-%s" % (run, attempt[:8]))
+
+
+def profile_argv(cfg, spec, ws):
+    profile = spec["profile"]
+    if profile == "codex-scout":
+        argv = [cfg["codex"], "exec", "--ephemeral", "--json", "--skip-git-repo-check", "-s", "read-only",
+                "-c", "approval_policy=never", "-m", spec["model"], "-c", "model_reasoning_effort=%s" % spec["effort"],
+                "-C", ws, "-o", ws + "/.agent-run/report.out", "-"]
+        return argv, {"CODEX_HOME": cfg["home"] + "/.codex"}
+    if profile == "selfcheck":
+        return ["/bin/sh", "-c", SELFCHECK, "selfcheck", cfg["user"], cfg["owner_home"]], {}
+    if profile == "selfcheck-sleep":
+        return ["/bin/sh", "-c", SELFCHECK_SLEEP], {}
+    raise Refused("profile %r has no argv" % profile, EX_SOFTWARE)  # parse_spec refused it already
+
+
+def worker_command(cfg, spec, ws):
+    argv, extra = profile_argv(cfg, spec, ws)
+    env = account_env(cfg, ws)
+    env.update(extra)
+    # cd as the account; the starter's own directory is / (root's would be unreadable).
+    shell = ["/bin/sh", "-c", 'umask 077; cd "$1" || exit 70; shift; exec "$@"', "agent-run-vibe", ws]
+    return as_account(cfg, shell + argv, env, launchd=True)
+
+
+# --- verbs ----------------------------------------------------------------------------------
+
+
+def cmd_start(cfg, caller):
+    spec = parse_spec(cfg, read_stdin(int(cfg.get("max_input_bytes", 1 << 20))), caller)
+    attempt, run, profile = spec["attempt"], spec["run"], spec["profile"]
+    rdir = run_dir(cfg, attempt)
+    try:
+        os.mkdir(rdir, 0o700)
+    except FileExistsError:
+        raise Refused("attempt %s was already started" % attempt, EX_TEMPFAIL) from None
+    ws = workspace(cfg, run, attempt)
+    record = {"attempt": attempt, "run": run, "profile": profile, "model": spec.get("model"),
+              "effort": spec.get("effort"), "workspace": ws, "caller": caller, "state": "starting",
+              "starter_pid": os.getpid(), "starter_start": start_time(os.getpid()),
+              "created": time.time()}
+    write_record(rdir, record)
+    made = subprocess.run(helper(cfg, "_mkws", ws), cwd="/", stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True)
+    if made.returncode:
+        record.update(state="failed", error="workspace not created")
+        write_record(rdir, record)
+        raise Refused("workspace %s not created: %s" % (ws, made.stderr.strip()[-300:]), EX_TEMPFAIL)
+    record["workspace_made"] = True
+    write_record(rdir, record)
+    stop = {"signal": None}
+
+    def on_signal(signum, _frame):
+        stop["signal"] = signum
+
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, on_signal)
+    limit = float(cfg.get("max_runtime_s", 12 * 3600))
+    if profile.startswith("selfcheck"):
+        limit = min(limit, 120.0)
+    grace = float(cfg.get("stop_grace_s", 30))
+    leftover = float(cfg.get("leftover_grace_s", 300))
+    with tempfile.TemporaryFile(dir=rdir) as brief:
+        brief.write(spec["brief"].encode())
+        brief.flush()
+        brief.seek(0)
+        # stdout and stderr are the caller's: the worker's output goes straight through, root
+        # never reads it.
+        child = subprocess.Popen(worker_command(cfg, spec, ws), cwd="/", stdin=brief,
+                                 start_new_session=True)
+    record.update(state="running", pgid=child.pid, leader_start=start_time(child.pid), started=time.time())
+    write_record(rdir, record)
+    audit(cfg, verb="start", attempt=attempt, run=run, profile=profile, model=spec.get("model"),
+          effort=spec.get("effort"), caller=caller)
+    t0, rc, ended_at, reason = time.monotonic(), None, None, None
+    next_look = t0
+    while True:
+        if rc is None:
+            rc = child.poll()
+            if rc is not None:
+                ended_at = time.monotonic()
+        if rc is None and time.monotonic() >= next_look:
+            if remember(record, members(cfg, record)):
+                write_record(rdir, record)
+            next_look = time.monotonic() + 2
+        if rc is not None and members(cfg, record) == []:
+            break
+        if reason is None and stop["signal"]:
+            reason = "stopped by signal %d" % stop["signal"]
+        if reason is None and time.monotonic() - t0 > limit:
+            reason = "runtime limit of %.0f s reached" % limit
+        if reason is None and ended_at is not None and time.monotonic() - ended_at > leftover:
+            reason = "worker exited, its process group still busy after %.0f s" % leftover
+        if reason is not None:
+            say(reason + ": stopping the worker's process group")
+            stop_group(cfg, record, grace, reap=child.poll)
+            if rc is None:
+                rc = child.wait()
+            break
+        time.sleep(0.5)
+    if reason is None and stop["signal"]:
+        reason = "stopped by signal %d" % stop["signal"]
+    exit_code = rc if rc >= 0 else 128 - rc
+    record.update(state="exited", exit=exit_code, ended=time.time(), reason=reason)
+    write_record(rdir, record)
+    audit(cfg, verb="exit", attempt=attempt, exit=exit_code, reason=reason,
+          seconds=round(record["ended"] - record["started"], 1))
+    return exit_code
+
+
+def cmd_stop(cfg, caller):
+    attempt = read_attempt()
+    record = read_record(cfg, attempt)
+    if record.get("state") in ("starting", "running") and alive(record.get("starter_pid"),
+                                                                record.get("starter_start")):
+        try:
+            os.kill(record["starter_pid"], signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    empty = stop_group(cfg, record, float(cfg.get("stop_grace_s", 30)))
+    audit(cfg, verb="stop", attempt=attempt, caller=caller, empty=empty)
+    if not empty:
+        say("the worker's process group is not empty")
+        return 1
+    return 0
+
+
+def cmd_status(cfg, _caller):
+    attempt = read_attempt()
+    try:
+        record = read_record(cfg, attempt)
+    except Refused:
+        print(json.dumps({"attempt": attempt, "state": "unknown"}))
+        return 0
+    found = members(cfg, record)
+    state = record.get("state")
+    if state in ("starting", "running") and not alive(record.get("starter_pid"), record.get("starter_start")):
+        state = "lost"  # the starter died without recording an end
+    out = {"attempt": attempt, "state": state, "exit": record.get("exit"), "reason": record.get("reason"),
+           "worker_started": record.get("pgid") is not None, "profile": record.get("profile"),
+           "processes": None if found is None else len(found),
+           "cpu_seconds": None if found is None else int(sum(row[4] for row in found))}
+    print(json.dumps(out, sort_keys=True))
+    return 0
+
+
+def _finished(cfg, record):
+    if record.get("state") in ("starting", "running") and alive(record.get("starter_pid"),
+                                                                record.get("starter_start")):
+        raise Refused("attempt %s is still running" % record["attempt"], EX_TEMPFAIL)
+    if members(cfg, record):
+        raise Refused("attempt %s still has processes" % record["attempt"], EX_TEMPFAIL)
+
+
+def cmd_collect(cfg, caller):
+    attempt = read_attempt()
+    record = read_record(cfg, attempt)
+    _finished(cfg, record)
+    if not record.get("workspace_made"):
+        print(json.dumps({"files": {}}))
+        return 0
+    limit = int(cfg.get("max_collect_bytes", 1 << 20))
+    child = subprocess.Popen(helper(cfg, "_collect", record["workspace"]), cwd="/", stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE)
+    # Root passes the bytes on without reading them as data, up to the limit.
+    data = child.stdout.read(limit + 1)
+    if len(data) > limit:
+        child.kill()
+        child.wait()
+        raise Refused("collect output larger than %d bytes" % limit, EX_SOFTWARE)
+    rc = child.wait()
+    sys.stdout.buffer.write(data)
+    sys.stdout.flush()
+    audit(cfg, verb="collect", attempt=attempt, caller=caller, exit=rc, bytes=len(data))
+    return rc
+
+
+def cmd_cleanup(cfg, caller):
+    attempt = read_attempt()
+    record = read_record(cfg, attempt)
+    _finished(cfg, record)
+    if record.get("workspace_made"):
+        removed = subprocess.run(helper(cfg, "_cleanup", record["workspace"]), cwd="/",
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        if removed.returncode:
+            raise Refused("workspace not removed: %s" % removed.stderr.strip()[-300:], EX_SOFTWARE)
+    rdir = run_dir(cfg, attempt)
+    for name in os.listdir(rdir):
+        os.unlink(os.path.join(rdir, name))
+    os.rmdir(rdir)
+    audit(cfg, verb="cleanup", attempt=attempt, caller=caller)
+    return 0
+
+
+# --- helpers that run as the account -----------------------------------------------------
+
+
+def _own_workspace(cfg, ws):
+    name = os.path.basename(ws)
+    if os.path.dirname(ws) != cfg["workspaces"] or not name.startswith("ws-") or "/" in name:
+        raise Refused("not a starter workspace: %s" % ws, EX_USAGE)
+    return ws
+
+
+def helper_mkws(cfg, ws):
+    os.umask(0o077)
+    os.mkdir(ws, 0o700)  # FileExistsError when the name exists (also as a symlink)
+    for sub in (".agent-run", ".agent-run/tmp"):
+        os.mkdir(os.path.join(ws, sub), 0o700)
+    return 0
+
+
+def read_result_file(path, limit):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return {"skipped": "missing"}
+    except OSError as exc:
+        return {"skipped": "not opened (%s)" % (exc.strerror or exc.errno)}
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return {"skipped": "not a regular file"}
+        chunks, size = [], 0
+        while size <= limit:
+            chunk = os.read(fd, min(65536, limit + 1 - size))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+        data = b"".join(chunks)
+    finally:
+        os.close(fd)
+    return {"text": data[:limit].decode("utf-8", "replace"), "truncated": len(data) > limit}
+
+
+def helper_collect(cfg, ws):
+    limit = int(cfg.get("max_report_bytes", 256 * 1024))
+    results = os.path.join(ws, ".agent-run")
+    files = {name: read_result_file(os.path.join(results, name), limit) for name in RESULT_FILES}
+    sys.stdout.write(json.dumps({"files": files}, sort_keys=True) + "\n")
+    return 0
+
+
+def helper_cleanup(cfg, ws):
+    import shutil
+
+    if os.path.islink(ws):
+        os.unlink(ws)
+    elif os.path.lexists(ws):
+        shutil.rmtree(ws)
+    return 0
+
+
+def run_helper(cfg, verb, ws):
+    if os.getuid() != cfg["uid"] or os.geteuid() != cfg["uid"]:
+        raise Refused("%s runs only as %s" % (verb, cfg["user"]), EX_USAGE)
+    ws = _own_workspace(cfg, ws)
+    return {"_mkws": helper_mkws, "_collect": helper_collect, "_cleanup": helper_cleanup}[verb](cfg, ws)
+
+
+def main(argv):
+    if len(argv) == 2 and argv[0] in HELPERS:
+        verb = argv[0]
+    elif len(argv) == 1 and argv[0] in VERBS:
+        verb = argv[0]
+    else:
+        say("usage: agent-run-vibe start|stop|status|collect|cleanup (input on stdin)")
+        return EX_USAGE
+    os.umask(0o077)
+    try:
+        cfg = load_config()
+        if verb in HELPERS:
+            return run_helper(cfg, verb, argv[1])
+        os.chdir("/")
+        caller = check_caller(cfg)
+        return {"start": cmd_start, "stop": cmd_stop, "status": cmd_status, "collect": cmd_collect,
+                "cleanup": cmd_cleanup}[verb](cfg, caller)
+    except Refused as exc:
+        say("refused: %s" % exc)
+        return exc.code
+    except (OSError, ValueError, KeyError) as exc:
+        say("error: %s" % exc)
+        return EX_SOFTWARE
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
