@@ -341,32 +341,44 @@ def test_members_are_group_descendants_and_known_processes_of_the_account(
         (9, 1, 9, 501, 5.0, t),  # someone else
         (4200, 1, 4200, 600, 1.0, t),  # another process of the account (its Happy daemon)
         (4300, 1, 4300, 600, 1.0, t),  # an orphan seen before as the worker's
+        (4301, 4300, 4300, 600, 1.0, t),  # and its child
     ]
     monkeypatch.setattr(prog, "processes", lambda: rows)
     assert [row[0] for row in prog.members(cfg, record)] == [4000, 4001, 4002, 4003, 4005]
     record["known"] = {"4300": t, "4200": "another start"}
-    assert [row[0] for row in prog.members(cfg, record)] == [4000, 4001, 4002, 4003, 4005, 4300]
-    signalled: list[int] = []
-    monkeypatch.setattr(prog.os, "kill", lambda pid, sig: signalled.append(pid))
-    prog.signal_members(cfg, record, 15)
-    assert signalled == [4000, 4001, 4002, 4003, 4005, 4300]
+    assert [row[0] for row in prog.members(cfg, record)] == [4000, 4001, 4002, 4003, 4005, 4300, 4301]
+    # The leader's pid now belongs to another process: its group is no longer the worker's,
+    # but remembered processes (and their descendants) still are.
     reused = [(4000, 1, 4000, 0, 0.0, "another process"), *rows[1:]]
-    monkeypatch.setattr(prog, "processes", lambda: reused)
-    assert prog.members(cfg, record) is None  # a reused leader pid: nothing is signalled
-    signalled.clear()
-    prog.signal_members(cfg, record, 15)
-    assert signalled == []
-    monkeypatch.setattr(prog, "processes", lambda: rows[1:])
-    assert [row[0] for row in prog.members(cfg, record)] == [4001, 4002, 4003, 4005, 4300]
+    assert [row[0] for row in prog.members(cfg, record, reused)] == [4300, 4301]
+    record["known"]["4001"] = t
+    assert [row[0] for row in prog.members(cfg, record, reused)] == [4001, 4002, 4003, 4300, 4301]
 
 
 def test_remember_keeps_the_accounts_processes_but_not_the_leader(prog: ModuleType) -> None:
-    record: dict[str, Any] = {"pgid": 4000}
+    known: dict[str, str] = {}
     rows = [(4000, 1, 4000, 0, 0.0, "a"), (4001, 4000, 4000, 600, 0.0, "b")]
-    assert prog.remember(record, rows)
-    assert record["known"] == {"4001": "b"}
-    assert not prog.remember(record, rows)
-    assert not prog.remember(record, None)
+    assert prog.remember(known, rows, 4000)
+    assert known == {"4001": "b"}
+    assert not prog.remember(known, rows, 4000)
+    assert not prog.remember(known, [], 4000)
+
+
+def test_stop_keeps_signalling_a_process_whose_parent_exited(prog: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = starter_cfg()
+    t = "t"
+    record: dict[str, Any] = {"pgid": 4000, "leader_start": t}
+    scans = [
+        [(4000, 1, 4000, 0, 0.0, t), (4001, 4000, 4000, 600, 0.0, t), (4100, 4001, 4100, 600, 0.0, t)],
+        # codex ended on TERM; its command (own group, ignores TERM) now hangs below launchd
+        [(4100, 1, 4100, 600, 0.0, t)],
+    ]
+    monkeypatch.setattr(prog, "processes", lambda: scans[0] if len(scans) == 1 else scans.pop(0))
+    monkeypatch.setattr(prog.time, "sleep", lambda s: None)
+    signals: list[tuple[int, int]] = []
+    monkeypatch.setattr(prog.os, "kill", lambda pid, sig: signals.append((pid, sig)))
+    assert not prog.stop_group(cfg, record, 0.01)
+    assert (4100, 9) in signals  # still found after its parent was gone: KILL
 
 
 def test_main_refuses_extra_arguments_and_unknown_verbs(prog: ModuleType) -> None:
@@ -412,6 +424,7 @@ def test_names_with_a_trailing_newline_are_refused(prog: ModuleType) -> None:
             parse(prog, data)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="the fixture must belong to another account than root")
 def test_state_dirs_of_another_owner_are_refused(tmp_path: Path) -> None:
     host = load("agent_run_vibe_host")
     foreign = tmp_path / "state"
@@ -420,6 +433,7 @@ def test_state_dirs_of_another_owner_are_refused(tmp_path: Path) -> None:
         host.ensure_dir(str(foreign), 0o700)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="the fixture must belong to another account than root")
 def test_records_outside_a_root_directory_are_not_read(
     prog: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -430,21 +444,6 @@ def test_records_outside_a_root_directory_are_not_read(
     with pytest.raises(prog.Refused) as refused:
         prog.read_record(starter_cfg(), ATTEMPT)
     assert refused.value.code == 70
-
-
-def test_remembered_groups_keep_children_whose_parent_ended(prog: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
-    cfg = starter_cfg()
-    t = "Wed Dec 16 08:00:00 2026"
-    record: dict[str, Any] = {"pgid": 4000, "leader_start": t}
-    seen = [(4000, 1, 4000, 0, 0.0, t), (4001, 4000, 4000, 600, 0.0, t), (4100, 4001, 4100, 600, 0.0, t)]
-    assert prog.remember(record, prog.members(cfg, record, seen), seen)
-    assert record["known_groups"] == {"4100": t}
-    # The shell (4100) ended; its background child (4101, never seen) kept the group.
-    later = [(4000, 1, 4000, 0, 0.0, t), (4001, 4000, 4000, 600, 0.0, t), (4101, 1, 4100, 600, 0.0, "later")]
-    assert [row[0] for row in prog.members(cfg, record, later)] == [4000, 4001, 4101]
-    # A new process that got pid 4100 later started a new group: not the worker's.
-    reused = [*later, (4100, 1, 4100, 600, 0.0, "much later")]
-    assert 4100 not in [row[0] for row in prog.members(cfg, record, reused)]
 
 
 @pytest.fixture
@@ -505,4 +504,25 @@ def test_the_worker_does_not_outlive_a_starter_error(
     monkeypatch.setattr(prog, "write_record", write_record)
     with pytest.raises(OSError, match="disk full"):
         prog.cmd_start(dict(start_env["cfg"], stop_grace_s=2), "owner")
-    assert started[0].returncode is not None  # stopped and reaped
+    assert started[0].returncode == -9  # killed and reaped
+
+
+def test_a_stop_while_the_brief_is_prepared_launches_no_worker(
+    prog: ModuleType, start_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import signal
+    import tempfile
+
+    real = tempfile.TemporaryFile
+
+    def brief_file(*args: Any, **kwargs: Any) -> Any:
+        os.kill(os.getpid(), signal.SIGTERM)  # `stop` arrives after the workspace exists
+        return real(*args, **kwargs)
+
+    def popen(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the worker must not start")
+
+    monkeypatch.setattr(prog.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(prog.tempfile, "TemporaryFile", brief_file)
+    monkeypatch.setattr(prog.subprocess, "Popen", popen)
+    assert prog.cmd_start(start_env["cfg"], "owner") == 128 + signal.SIGTERM

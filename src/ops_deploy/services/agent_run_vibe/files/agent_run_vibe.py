@@ -277,33 +277,28 @@ def processes():
     return rows
 
 
-def members(cfg, record, rows=None):
-    """The worker's processes: its process group (the leader is ``launchctl asuser`` exec'd into
-    ``sudo``, root until the command ends), every descendant of the group (Codex starts its
-    commands in new groups) and every process of the account seen that way before that still
-    runs with the same start time (a descendant whose parent ended). Only the account's
-    processes and the leader count; a setuid child of the worker (another account) is never
-    signalled. None when the leader's pid belongs to another process now: nothing is signalled."""
+def members(cfg, record, rows=None, seen=None):
+    """The worker's processes: its process group while the leader is the recorded one (the
+    leader is ``launchctl asuser`` exec'd into ``sudo``, root until the command ends), every
+    process of the account remembered as the worker's (``record["known"]`` and ``seen``: pid and
+    start time, which a reused pid does not have), and every descendant of these (Codex starts
+    its commands in new groups). Only the account's processes and the leader count; a setuid
+    child of the worker (another account) and every other process of the account (its Happy
+    Agent daemon) are never included."""
     pgid = record.get("pgid")
     if not pgid:
         return []
     rows = processes() if rows is None else rows
     by_pid = {row[0]: row for row in rows}
-    if pgid in by_pid and by_pid[pgid][5] != record.get("leader_start"):
-        return None
-    groups = {pgid}
-    for group, leader in record.get("known_groups", {}).items():
-        group = int(group)
-        # A group id is not reused while the group has members; a process that now owns that
-        # pid with another start time began a new group, which is not the worker's.
-        if group in by_pid and by_pid[group][5] != leader:
-            continue
-        groups.add(group)
-    chosen = {row[0] for row in rows if row[2] in groups}
-    chosen.update(int(pid) for pid, started in record.get("known", {}).items()
-                  if int(pid) in by_pid and by_pid[int(pid)][5] == started)
-    if pgid in by_pid:
-        chosen.add(pgid)
+    chosen = set()
+    leader = by_pid.get(pgid)
+    if leader is None or leader[5] == record.get("leader_start"):
+        # The group id cannot be reused while its leader lives or the group has members; with
+        # the leader gone, a reused id would need a new process with that pid (seen above).
+        chosen = {row[0] for row in rows if row[2] == pgid}
+    for known in (record.get("known", {}), seen or {}):
+        chosen.update(int(pid) for pid, started in known.items()
+                      if int(pid) in by_pid and by_pid[int(pid)][5] == started)
     children = {}
     for row in rows:
         children.setdefault(row[1], []).append(row[0])
@@ -317,24 +312,18 @@ def members(cfg, record, rows=None):
             if by_pid[pid][3] == cfg["uid"] or (pid == pgid and by_pid[pid][3] == 0)]
 
 
-def remember(record, found, rows=None):
-    """Add the account's processes in ``found`` and their process groups (with the start time
-    of the group's leader then, None when it was gone) to the record; True when it grew. A
-    child that leaves its parent stays the worker's: by pid and start time, or by its group."""
-    known = record.setdefault("known", {})
-    groups = record.setdefault("known_groups", {})
-    size = len(known) + len(groups)
-    by_pid = {row[0]: row for row in rows or found or ()}
+def remember(known, found, leader=None):
+    """Add the account's processes in ``found`` (pid -> start time) to ``known``; True when it
+    grew. A child whose parent ended stays the worker's this way."""
+    size = len(known)
     for row in found or ():
-        if row[0] != record.get("pgid"):
+        if row[0] != leader:
             known.setdefault(str(row[0]), row[5])
-        if row[2] != record.get("pgid") and row[2] > 1:
-            groups.setdefault(str(row[2]), by_pid[row[2]][5] if row[2] in by_pid else None)
-    return len(known) + len(groups) != size
+    return len(known) != size
 
 
-def signal_members(cfg, record, sig):
-    for row in members(cfg, record) or ():
+def signal_members(found, sig):
+    for row in found:
         try:
             os.kill(row[0], sig)
         except (ProcessLookupError, PermissionError):
@@ -343,20 +332,28 @@ def signal_members(cfg, record, sig):
 
 def stop_group(cfg, record, grace, reap=None):
     """TERM the worker's processes, KILL what is left after ``grace``. True when none is left.
-    ``reap`` (the starter's Popen.poll) collects the exited leader."""
-    if members(cfg, record) == []:
+    Every process found on the way is remembered for the later scans, so one whose parent
+    exits meanwhile is still signalled. ``reap`` (the starter's Popen.poll) collects the
+    exited leader."""
+    seen = {}
+    found = members(cfg, record, seen=seen)
+    if not found:
         return True
-    signal_members(cfg, record, signal.SIGTERM)
+    remember(seen, found, record.get("pgid"))
+    signal_members(found, signal.SIGTERM)
     end = time.monotonic() + grace
     while time.monotonic() < end:
         if reap:
             reap()
-        if members(cfg, record) == []:
+        found = members(cfg, record, seen=seen)
+        if not found:
             return True
+        if remember(seen, found, record.get("pgid")):
+            signal_members(found, signal.SIGTERM)
         time.sleep(0.2)
-    signal_members(cfg, record, signal.SIGKILL)
+    signal_members(members(cfg, record, seen=seen), signal.SIGKILL)
     time.sleep(0.5)
-    return members(cfg, record) == []
+    return members(cfg, record, seen=seen) == []
 
 
 # --- running as the account -------------------------------------------------------------
@@ -444,12 +441,7 @@ def cmd_start(cfg, caller):
         raise Refused("workspace %s not created: %s" % (ws, made.stderr.strip()[-300:]), EX_TEMPFAIL)
     record["workspace_made"] = True
     if stop["signal"]:
-        record.update(state="exited", exit=128 + stop["signal"], ended=time.time(),
-                      reason="stopped by signal %d before the worker started" % stop["signal"])
-        write_record(rdir, record)
-        audit(cfg, verb="start", attempt=attempt, run=run, profile=profile, caller=caller,
-              exit=record["exit"], reason=record["reason"])
-        return record["exit"]
+        return stopped_before_launch(cfg, record, rdir, stop["signal"])
     write_record(rdir, record)
     limit = float(cfg.get("max_runtime_s", 12 * 3600))
     if profile.startswith("selfcheck"):
@@ -459,8 +451,10 @@ def cmd_start(cfg, caller):
         brief.write(spec["brief"].encode())
         brief.flush()
         brief.seek(0)
+        if stop["signal"]:  # a stop during the preparation: still nothing launched
+            return stopped_before_launch(cfg, record, rdir, stop["signal"])
         # stdout and stderr are the caller's: the worker's output goes straight through, root
-        # never reads it.
+        # never reads it. A stop from here on is handled by supervise() right after the launch.
         child = subprocess.Popen(worker_command(cfg, spec, ws), cwd="/", stdin=brief,
                                  start_new_session=True)
     try:
@@ -471,9 +465,8 @@ def cmd_start(cfg, caller):
               effort=spec.get("effort"), caller=caller)
         rc, reason = supervise(cfg, record, rdir, child, stop, limit, grace)
     except BaseException:
-        # The worker must not outlive a starter that fails after the launch. Its leader is our
-        # unreaped child, so its pid (and group id) cannot belong to anyone else yet.
-        end_group(child, grace)
+        # The worker must not outlive a starter that fails after the launch.
+        end_worker(cfg, record, child, grace)
         raise
     exit_code = rc if rc >= 0 else 128 - rc
     record.update(state="exited", exit=exit_code, ended=time.time(), reason=reason)
@@ -495,9 +488,8 @@ def supervise(cfg, record, rdir, child, stop, limit, grace):
             if rc is not None:
                 ended_at = time.monotonic()
         if time.monotonic() >= next_look:
-            rows = processes()
-            found = members(cfg, record, rows)
-            if remember(record, found, rows):
+            found = members(cfg, record)
+            if remember(record.setdefault("known", {}), found, record.get("pgid")):
                 write_record(rdir, record)
             if rc is not None and found == []:
                 break
@@ -518,17 +510,29 @@ def supervise(cfg, record, rdir, child, stop, limit, grace):
     return rc, reason
 
 
-def end_group(child, grace):
-    for sig in (signal.SIGTERM, signal.SIGKILL):
+def stopped_before_launch(cfg, record, rdir, signum):
+    record.update(state="exited", exit=128 + signum, ended=time.time(),
+                  reason="stopped by signal %d before the worker started" % signum)
+    write_record(rdir, record)
+    audit(cfg, verb="start", attempt=record["attempt"], run=record["run"], profile=record["profile"],
+          caller=record["caller"], exit=record["exit"], reason=record["reason"])
+    return record["exit"]
+
+
+def end_worker(cfg, record, child, grace):
+    """After a failure past the launch: KILL the worker's group while its leader is our
+    unreaped child (its pid and group id cannot belong to anyone else then), reap it, then stop
+    what is left (descendants in other groups) by identity."""
+    if child.returncode is None:
         try:
-            os.killpg(child.pid, sig)
+            os.killpg(child.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
-        try:
-            child.wait(timeout=grace)
-            return
-        except subprocess.TimeoutExpired:
-            continue
+        child.wait()
+    try:
+        stop_group(cfg, record, grace)
+    except Exception as exc:  # the original error is the one to report
+        say("could not stop what the worker left: %s" % exc)
 
 
 def cmd_stop(cfg, caller):
@@ -592,6 +596,7 @@ def cmd_collect(cfg, caller):
     _finished(cfg, record)
     if not record.get("workspace_made"):
         print(json.dumps({"files": {}}))
+        audit(cfg, verb="collect", attempt=attempt, caller=caller, exit=0, bytes=0)
         return 0
     limit = int(cfg.get("max_collect_bytes", 1 << 20))
     child = subprocess.Popen(helper(cfg, "_collect", record["workspace"]), cwd="/", stdin=subprocess.DEVNULL,
@@ -712,7 +717,7 @@ def main(argv):
                 "cleanup": cmd_cleanup}[verb](cfg, caller)
     except Refused as exc:
         say("refused: %s" % exc)
-        if cfg is not None and verb in VERBS:
+        if cfg is not None and verb in VERBS and verb != "status":
             audit(cfg, verb=verb, refused=str(exc)[:300], exit=exc.code)
         return exc.code
     except (OSError, ValueError, KeyError) as exc:

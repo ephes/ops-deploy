@@ -60,6 +60,8 @@ echo <attempt> | sudo -n .../agent-run-vibe cleanup
   `paperless`, `remarkable`: lane work needs the owner's own access), a model
   or effort outside the lists, a profile not enabled. A call through sudo by
   any account but `caller` (`SUDO_USER`/`SUDO_UID`) is refused as well.
+  `blocked_name_tokens` must not contain `agent`, `run`, `vibe` or `verify`:
+  the verify step runs as `agent-run-vibe-verify`.
 - **The worker** runs as the account in its own launchd context:
   `launchctl asuser <uid> sudo -n -u <user> env -i HOME USER LOGNAME SHELL
   LANG PATH TMPDIR [CODEX_HOME] /bin/sh -c 'umask 077; cd <ws>; exec ...'`,
@@ -77,16 +79,18 @@ echo <attempt> | sudo -n .../agent-run-vibe cleanup
 - **Process control.** `start` stays the worker's parent and records its
   process group; every second it also records the account's processes it
   finds in that group or below it (Codex starts each command in a process
-  group of its own) by pid and start time, and their process groups. The
-  worker's processes are: its group, the remembered groups (unless a process
-  with another start time now owns that group id), the remembered processes
-  with the same start time, and every descendant of these, only processes of
-  the account or the root `sudo` leader with its recorded start time; no
-  other process of the account (its Happy Agent daemon) is touched. `stop`
-  (or a TERM/INT/HUP to `start`) sends TERM to each of them and KILL after
-  `stop_grace_s` (default 30 s). A `stop` while `start` is still preparing is
-  seen before the launch: the worker is not started. When `start` fails after
-  the launch, it ends the worker's group before it exits. `start` ends the group
+  group of its own) by pid and start time. The worker's processes are: its
+  group while the leader is the recorded one, the remembered processes that
+  still have the same start time, and every descendant of these; only
+  processes of the account or the root `sudo` leader count, and no other
+  process of the account (its Happy Agent daemon) is touched. `stop` (or a
+  TERM/INT/HUP to `start`) sends TERM to each of them, again to every new one
+  it finds while it waits (it keeps what it found, so a process whose parent
+  exits meanwhile is still signalled), and KILL after `stop_grace_s`
+  (default 30 s). A `stop` while `start` is still preparing is
+  seen right before the launch: the worker is not started. When `start` fails
+  after the launch, it sends KILL to the worker's group while the leader is
+  still its unreaped child, then stops what is left. `start` ends the group
   itself after `max_runtime_s` (default 12 h) and when processes the worker
   left behind still run `leftover_grace_s` (default 300 s) after it exited.
   `status` reports `running`, `exited` (with the exit code), `lost` (the
@@ -103,8 +107,8 @@ the `Background` launchd context, cannot list `caller_home`, has only the
 fixed environment variables and no ssh agent, and plants a symlink
 `report.out -> /etc/master.passwd` that `collect` does not follow; `cleanup`
 removes workspace and record; a `selfcheck-sleep` worker with a child is ended
-by `stop` with nothing left; an oversized input and a lane run name are
-refused.
+by `stop` with nothing left; an oversized input is refused, and, when
+`blocked_name_tokens` is not empty, a run name with its first token.
 
 ## Security notes
 
@@ -113,7 +117,9 @@ refused.
   handed out again within that moment could be hit; macOS hands out pids in
   ascending order up to 99999. A process that leaves the worker's group and
   loses its parent within a second of its start (a double-forked daemon) is
-  not found.
+  not found. Finding the worker's processes by an environment tag would
+  close that gap, but needs root to read the environment of the account's
+  processes, its Happy Agent daemon's included; not done.
 - The helpers run as the account: a symlink the account placed in its own
   workspace can only make them read or delete what the account may read or
   delete anyway.
