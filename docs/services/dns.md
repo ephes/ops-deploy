@@ -16,6 +16,17 @@ owned by their existing services. The allowlist deliberately follows the actual
 role's `dns_whitelist_domains` template behavior, including its static entries;
 it does not reinterpret the historically unused `dns_allowlist` default.
 
+A forward zone with `insecure: True` (default `False`) also renders
+`domain-insecure: "<name>"` in a `server:` block at the top of
+`05-forward-zones.conf`: Unbound then neither validates answers below that name
+nor builds a chain of trust to it. Use it for a private zone that sits under a
+DNSSEC-signed TLD, such as a router's `fritz.box` under `.box`: there Unbound
+needs the TLD's signed proof that the name has no DS record, and when the path to
+the public resolvers drops queries for that name (a FRITZ!Box drops outgoing UDP
+queries for `fritz.box`), every answer from the router fails as bogus. The root
+zone `.` is refused as insecure, since that would switch off validation entirely.
+Without insecure zones the file is unchanged.
+
 Configuration comparison runs in memory with request data on stdin. A converged
 call stages nothing. A changed candidate copies the complete existing Unbound
 configuration tree and generated blocklist tree, rewrites include paths into that

@@ -26,6 +26,21 @@ def test_root_forwarder_and_record_validation() -> None:
         DnsConfig(blocklists=("https://example.com/$(touch /tmp/x)",))
 
 
+def test_insecure_forward_zone_renders_domain_insecure_and_never_for_root() -> None:
+    cfg = DnsConfig(
+        forward_zones=(
+            {"name": ".", "forward_addrs": ["1.1.1.1"]},
+            {"name": "fritz.box", "forward_addrs": ["192.168.178.1"], "insecure": True},
+        )
+    )
+    files = configuration(cfg, role_vars(cfg, "192.0.2.1", "100.64.0.1", 4))
+    text = str(files["/etc/unbound/unbound.conf.d/05-forward-zones.conf"])
+    assert 'server:\n    domain-insecure: "fritz.box"\n' in text
+    assert text.count("domain-insecure") == 1
+    with pytest.raises(ConfigValidationError):
+        DnsConfig(forward_zones=({"name": ".", "forward_addrs": ["1.1.1.1"], "insecure": True},))
+
+
 def test_role_render_preserves_actual_allowlist_contract() -> None:
     cfg = DnsConfig()
     variables = role_vars(cfg, "192.0.2.1", "100.64.0.1", 4)
@@ -250,7 +265,10 @@ GOLDEN_CONFIGS = {
         local_domain="home.example",
         split_lan_network="192.0.2.0/24",
         blocklists=("https://blocklist.example/hosts",),
-        forward_zones=({"name": "corp.example", "forward_addrs": ["192.0.2.53"]},),
+        forward_zones=(
+            {"name": "corp.example", "forward_addrs": ["192.0.2.53"]},
+            {"name": "router.example", "forward_addrs": ["192.0.2.1"], "insecure": True},
+        ),
         local_records=({"name": "nas.home.example", "type": "A", "value": "192.0.2.20"},),
     ),
 }

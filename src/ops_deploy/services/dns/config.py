@@ -30,6 +30,10 @@ class ForwardZone(Input):
     name: Domain
     forward_addrs: tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, ...]
     forward_first: StrictBool = False
+    # Renders `domain-insecure`: Unbound skips DNSSEC validation below this name.
+    # For a private zone under a signed TLD (a router's `fritz.box` under `.box`)
+    # whose insecure delegation proof the forwarder path cannot fetch.
+    insecure: StrictBool = False
 
     @field_validator("forward_addrs")
     @classmethod
@@ -39,6 +43,12 @@ class ForwardZone(Input):
         if not value:
             raise ValueError("forward zone requires addresses")
         return value
+
+    @model_validator(mode="after")
+    def root_stays_validated(self) -> ForwardZone:
+        if self.insecure and self.name == ".":
+            raise ValueError("the root forward zone cannot be insecure (it would switch off DNSSEC)")
+        return self
 
 
 class LocalRecord(Input):

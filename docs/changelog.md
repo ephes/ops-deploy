@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- dns (2026-12-16): `ForwardZone.insecure` (default `False`) renders
+  `domain-insecure` for that zone in `05-forward-zones.conf`, so Unbound does
+  not validate a private router zone under a signed TLD (`fritz.box` under
+  `.box`) whose insecure-delegation proof cannot be fetched. Refused for the
+  root zone. Without it the rendered file is unchanged (no restart). Docs:
+  `services/dns.md`.
+
 - agent_run_vibe (2026-12-16): new macOS module. Installs `agent-run-vibe`,
   a root-owned starter that runs one agent-run worker as the agent account
   (`vibe`) in its own launchd context: verbs `start`, `stop`, `status`,

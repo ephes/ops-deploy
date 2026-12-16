@@ -2,6 +2,14 @@
 # Forward specific domains to designated upstream DNS servers
 # Managed by Ansible (dns_deploy role)
 
+{% set insecure_zones = dns_forward_zones | selectattr('insecure') | list %}
+{% if insecure_zones %}
+server:
+{% for zone in insecure_zones %}
+    domain-insecure: "{{ zone.name }}"
+{% endfor %}
+
+{% endif %}
 {% for zone in dns_forward_zones %}
 forward-zone:
     name: "{{ zone.name }}"
