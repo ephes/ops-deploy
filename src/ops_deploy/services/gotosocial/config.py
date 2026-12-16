@@ -126,6 +126,10 @@ class GotosocialConfig(RoleConfig):
     traefik_http_entrypoint: Word = "web"
     traefik_cert_resolver: Annotated[str, Field(pattern=r"^([A-Za-z0-9][A-Za-z0-9_.-]{0,63})?$")] = ""
     traefik_middlewares: tuple[Word, ...] = ()
+    # Peers (keyId hosts) whose signed GET of a local actor reaches GoToSocial
+    # unsigned, so it answers 401 at once instead of first dereferencing the
+    # peer (docs/services/gotosocial.md, "Signature loops").
+    traefik_unsigned_actor_peers: tuple[Annotated[str, Field(pattern=DOMAIN_PATTERN, max_length=253)], ...] = ()
 
     healthcheck_enabled: bool = True
     healthcheck_retries: int = Field(default=30, ge=1, le=1000)
@@ -189,6 +193,10 @@ class GotosocialConfig(RoleConfig):
             raise ValueError("host must equal account_domain or be a subdomain of it")
         if self.smtp_host and not self.smtp_from:
             raise ValueError("smtp_from is required when smtp_host is set")
+        if len(set(self.traefik_unsigned_actor_peers)) != len(self.traefik_unsigned_actor_peers):
+            raise ValueError("traefik_unsigned_actor_peers must not repeat a domain")
+        if self.route_host in self.traefik_unsigned_actor_peers or self.host in self.traefik_unsigned_actor_peers:
+            raise ValueError("traefik_unsigned_actor_peers must not name this instance")
         return self
 
     # -- the role's derived paths (defaults/main.yml) ---------------------------------
@@ -228,6 +236,19 @@ class GotosocialConfig(RoleConfig):
     @property
     def route_host(self) -> str:
         return self.traefik_host or self.host
+
+    @property
+    def unsigned_actor_key_pattern(self) -> str:
+        """Go regexp on the signature's ``keyId`` for ``traefik_unsigned_actor_peers`` ("" when none).
+
+        ``[.]`` and ``.`` (for the quote) keep it free of backslashes, which a
+        double-quoted YAML string would read as escapes.
+        """
+
+        if not self.traefik_unsigned_actor_peers:
+            return ""
+        hosts = "|".join(peer.replace(".", "[.]") for peer in self.traefik_unsigned_actor_peers)
+        return f"keyId=.https://({hosts})[:/]"
 
     @property
     def domain_layout(self) -> str:

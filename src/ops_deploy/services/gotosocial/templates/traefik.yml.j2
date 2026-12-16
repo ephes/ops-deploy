@@ -23,6 +23,33 @@ http:
 {% else %}
       tls: {}
 {% endif %}
+{% if gotosocial_traefik_unsigned_actor_key_pattern %}
+
+    # Signed actor fetches from these peers reach GoToSocial unsigned: it
+    # answers 401 at once instead of dereferencing the peer first, whose own
+    # check of that signed request would fetch this actor again (a loop that
+    # only ends in the peer's timeout).
+    gotosocial-unsigned-actor-get:
+      rule: "Host(`{{ gotosocial_traefik_host }}`) && Method(`GET`) && PathRegexp(`^/users/[^/]+$`) && (HeaderRegexp(`Signature`, `{{ gotosocial_traefik_unsigned_actor_key_pattern }}`) || HeaderRegexp(`Authorization`, `{{ gotosocial_traefik_unsigned_actor_key_pattern }}`))"
+      priority: 1000
+      entryPoints:
+{% for ep in gotosocial_traefik_entrypoints %}
+        - {{ ep }}
+{% endfor %}
+      middlewares:
+        - gotosocial-headers
+        - gotosocial-unsigned-actor-get
+{% for middleware in gotosocial_traefik_middlewares %}
+        - {{ middleware }}
+{% endfor %}
+      service: gotosocial
+{% if gotosocial_traefik_cert_resolver | length > 0 %}
+      tls:
+        certResolver: {{ gotosocial_traefik_cert_resolver }}
+{% else %}
+      tls: {}
+{% endif %}
+{% endif %}
 
     gotosocial-http:
       rule: "Host(`{{ gotosocial_traefik_host }}`)"
@@ -44,6 +71,15 @@ http:
         customRequestHeaders:
           X-Forwarded-Proto: https
 {{- edge.request_headers(10) }}
+{% if gotosocial_traefik_unsigned_actor_key_pattern %}
+
+    gotosocial-unsigned-actor-get:
+      headers:
+        customRequestHeaders:
+          # Empty values delete the headers.
+          Signature: ""
+          Authorization: ""
+{% endif %}
 
     gotosocial-redirect:
       redirectScheme:

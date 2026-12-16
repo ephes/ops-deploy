@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import re
 import subprocess
 import sys
 import tarfile
@@ -15,6 +16,7 @@ from typing import Any
 from urllib.response import addinfourl
 
 import pytest
+import yaml
 from pydantic import SecretStr, ValidationError
 
 from ops_deploy.helpers.probes import FAILED
@@ -455,6 +457,50 @@ def test_disabled_routing_without_a_route_changes_nothing(cfg: GotosocialConfig)
     run = deploy(unrouted, responses)
 
     assert run.mutating_changed_ops == []
+
+
+def test_unsigned_actor_peers_get_their_own_router(cfg: GotosocialConfig) -> None:
+    peers = cfg.model_copy(update={"traefik_unsigned_actor_peers": ("friendica.example.net", "b-c.example")})
+    route = yaml.safe_load(render_route(peers))["http"]
+    pattern = "keyId=.https://(friendica[.]example[.]net|b-c[.]example)[:/]"
+
+    assert route["routers"]["gotosocial-unsigned-actor-get"] == {
+        "rule": (
+            "Host(`fedi.example.org`) && Method(`GET`) && PathRegexp(`^/users/[^/]+$`) && "
+            f"(HeaderRegexp(`Signature`, `{pattern}`) || HeaderRegexp(`Authorization`, `{pattern}`))"
+        ),
+        "priority": 1000,
+        "entryPoints": ["web-secure"],
+        "middlewares": ["gotosocial-headers", "gotosocial-unsigned-actor-get"],
+        "service": "gotosocial",
+        "tls": {"certResolver": "letsencrypt"},
+    }
+    assert route["middlewares"]["gotosocial-unsigned-actor-get"] == {
+        "headers": {"customRequestHeaders": {"Signature": "", "Authorization": ""}}
+    }
+    for key_id in (
+        'keyId="https://friendica.example.net/friendica#main-key"',
+        'keyId="https://b-c.example:8443/users/x#main-key"',
+    ):
+        assert re.search(pattern, key_id)
+    for other in ('keyId="https://friendicaXexample.net/"', 'keyId="https://friendica.example.net.evil.example/"'):
+        assert not re.search(pattern, other)
+
+
+def test_unsigned_actor_peers_default_leaves_the_route_alone(cfg: GotosocialConfig) -> None:
+    route = yaml.safe_load(render_route(cfg))["http"]
+
+    assert "gotosocial-unsigned-actor-get" not in route["routers"]
+    assert "gotosocial-unsigned-actor-get" not in route["middlewares"]
+
+
+@pytest.mark.parametrize(
+    "peers",
+    [("Friendica.example.net",), ("a.example", "a.example"), ("fedi.example.org",), ("x.example/",), ("x\\.example",)],
+)
+def test_unsigned_actor_peers_are_validated(peers: tuple[str, ...]) -> None:
+    with pytest.raises(ValidationError):
+        GotosocialConfig(host="fedi.example.org", account_domain="example.org", traefik_unsigned_actor_peers=peers)
 
 
 # -- secrets ---------------------------------------------------------------------------------

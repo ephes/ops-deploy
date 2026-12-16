@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- gotosocial (2026-12-16): `traefik_unsigned_actor_peers` (default none)
+  adds the router `gotosocial-unsigned-actor-get`. A signed `GET /users/<name>`
+  whose `keyId` is on one of these peers reaches GoToSocial without
+  `Signature`/`Authorization` and gets 401 at once. Before, GoToSocial first
+  dereferenced the peer with signed requests, which the peer verified by
+  fetching the actor again: a loop that ended only in 60 s timeouts. Without
+  peers the route is unchanged. Docs: `services/gotosocial.md`, "Signature
+  loops".
+
 - dns (2026-12-16): `ForwardZone.insecure` (default `False`) renders
   `domain-insecure` for that zone in `05-forward-zones.conf`, so Unbound does
   not validate a private router zone under a signed TLD (`fritz.box` under

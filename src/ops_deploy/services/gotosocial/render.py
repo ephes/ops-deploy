@@ -127,6 +127,8 @@ def role_vars(cfg: GotosocialConfig, smtp_password: str = "") -> dict[str, Any]:
         "gotosocial_traefik_http_entrypoint": cfg.traefik_http_entrypoint,
         "gotosocial_traefik_cert_resolver": cfg.traefik_cert_resolver,
         "gotosocial_traefik_middlewares": list(cfg.traefik_middlewares),
+        # Not a role variable: the role had no such router.
+        "gotosocial_traefik_unsigned_actor_key_pattern": cfg.unsigned_actor_key_pattern,
     }
 
 
