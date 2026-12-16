@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
@@ -48,6 +49,22 @@ class AgentRunVibeConfig(RoleConfig):
     max_runtime_s: int = Field(default=12 * 3600, ge=300, le=48 * 3600)
     stop_grace_s: int = Field(default=30, ge=1, le=600)
     leftover_grace_s: int = Field(default=300, ge=1, le=3600)
+
+    @field_validator("install_dir")
+    @classmethod
+    def _sudoers_literal(cls, value: PurePosixPath) -> PurePosixPath:
+        # The program path goes into a sudoers command: no wildcard, escape or separator.
+        if not re.fullmatch(r"/[A-Za-z0-9._/-]+", str(value)):
+            raise ValueError("install_dir may only contain letters, digits, '.', '_', '-' and '/'")
+        return value
+
+    @field_validator("blocked_name_tokens")
+    @classmethod
+    def _verify_names(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        # The deploy's self-check runs as `agent-run-vibe-verify`.
+        if set(value) & {"agent", "run", "vibe", "verify"}:
+            raise ValueError("blocked_name_tokens must not block the verify run name agent-run-vibe-verify")
+        return value
 
     @field_validator("home", "caller_home", "install_dir", "state_dir", "audit_log", "codex")
     @classmethod

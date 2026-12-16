@@ -94,7 +94,9 @@ def host_command(cfg: AgentRunVibeConfig, action: str) -> str:
         + "'),'<agent-run-vibe-host>','exec'))"
     )
     encoded = base64.b64encode(json.dumps(payload(cfg)).encode()).decode()
-    return shlex.join(["/usr/bin/python3", "-B", "-c", launcher, action, encoded])
+    # -I: no PYTHONPATH and no current directory on sys.path (a deploy through sudo may start
+    # in a directory its login account can write).
+    return shlex.join(["/usr/bin/python3", "-I", "-B", "-c", launcher, action, encoded])
 
 
 @operation()

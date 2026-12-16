@@ -25,8 +25,9 @@ the owner's.
 | Program | `<install_dir>/agent-run-vibe` (default `/usr/local/libexec/agent-run-vibe`), root-owned `0755`, Python 3.9+ stdlib, started as `/usr/bin/python3 -I` |
 | Config | `<install_dir>/config.json`, root-owned `0644`, no secrets: account, home, worker `PATH`, `codex` path, enabled profiles, allowed models and efforts, blocked run-name tokens, limits |
 | Run records | `state_dir` (default `/var/db/agent-run-vibe`) and its `runs/`, root-owned `0700`: one directory per attempt with `record.json` (pids, start times, state, exit) |
-| Audit log | `audit_log` (default `/var/log/agent-run-vibe.log`), root-owned `0644`: one JSON line per call (time, verb, attempt, run, profile, model, caller, exit, duration), never a brief or report |
+| Audit log | `audit_log` (default `/var/log/agent-run-vibe.log`), root-owned `0644`: JSON lines for `start` (and the worker's `exit` with its duration), `stop`, `collect`, `cleanup` and every refusal of these verbs (time, verb, attempt, run, profile, model, caller, exit or reason), never a brief or report. `status` (the runner asks once a minute) is not logged |
 | sudoers | `/etc/sudoers.d/agent-run-vibe`, root-owned `0440`: `<caller> ALL = (root) NOPASSWD:` the program with exactly one of `start`, `stop`, `status`, `collect`, `cleanup` and no further argument (no wildcard), `Defaults!` `env_reset, !setenv, !use_pty, !log_output`. Written last, first as a dot file (sudo skips those) that `visudo -c -f` must accept, then renamed; when `visudo -c` refuses the whole policy afterwards the previous file (or none) is put back and the deploy stops |
+| Existing directories | `install_dir`, `state_dir` and its `runs/` are created root-owned; one that exists under another owner stops the deploy (its run records could not be trusted), root's own gets its mode fixed. `install_dir` may only contain letters, digits, `.`, `_`, `-` and `/` (it is a sudoers command path) |
 | Trusted paths | The parents of `install_dir`, `state_dir`, `audit_log` and `/etc/sudoers.d` must be root-owned, without group/other write bits or a write ACL along their whole path, symlinks root's; root works on the resolved paths |
 | `enabled = false` | Removes the sudoers rule first, then the program and its config; run records and the audit log stay |
 
@@ -74,11 +75,18 @@ echo <attempt> | sudo -n .../agent-run-vibe cleanup
   at about six times `max_report_bytes`, without parsing it. Those helper
   verbs refuse to run as anyone but the account.
 - **Process control.** `start` stays the worker's parent and records its
-  process group. `stop` (or a TERM/INT/HUP to `start`) sends TERM to that
-  group and KILL after `stop_grace_s` (default 30 s); the group is signalled
-  only while every member is the account's or its root `sudo` leader with the
-  recorded start time, so a reused group id is never hit and no other process
-  of the account (its Happy Agent daemon) is touched. `start` ends the group
+  process group; every second it also records the account's processes it
+  finds in that group or below it (Codex starts each command in a process
+  group of its own) by pid and start time, and their process groups. The
+  worker's processes are: its group, the remembered groups (unless a process
+  with another start time now owns that group id), the remembered processes
+  with the same start time, and every descendant of these, only processes of
+  the account or the root `sudo` leader with its recorded start time; no
+  other process of the account (its Happy Agent daemon) is touched. `stop`
+  (or a TERM/INT/HUP to `start`) sends TERM to each of them and KILL after
+  `stop_grace_s` (default 30 s). A `stop` while `start` is still preparing is
+  seen before the launch: the worker is not started. When `start` fails after
+  the launch, it ends the worker's group before it exits. `start` ends the group
   itself after `max_runtime_s` (default 12 h) and when processes the worker
   left behind still run `leftover_grace_s` (default 300 s) after it exited.
   `status` reports `running`, `exited` (with the exit code), `lost` (the
@@ -99,6 +107,16 @@ by `stop` with nothing left; an oversized input and a lane run name are
 refused.
 
 ## Security notes
+
+- Residuals of process control: a pid is signalled a moment after `ps`
+  listed it (macOS has no pidfd), so a process that exits and whose pid is
+  handed out again within that moment could be hit; macOS hands out pids in
+  ascending order up to 99999. A process that leaves the worker's group and
+  loses its parent within a second of its start (a double-forked daemon) is
+  not found.
+- The helpers run as the account: a symlink the account placed in its own
+  workspace can only make them read or delete what the account may read or
+  delete anyway.
 
 - The rule is a bridge from the caller down to the agent account: any process
   of the caller can start workers and spend the account's quota, nothing more.

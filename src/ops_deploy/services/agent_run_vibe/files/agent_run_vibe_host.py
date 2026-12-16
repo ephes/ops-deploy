@@ -126,10 +126,14 @@ def dir_state(path, mode):
 
 
 def ensure_dir(path, mode):
+    """Create a root-owned directory, or fix the mode of root's own one. One that exists under
+    another owner is refused: its contents (run records) cannot be trusted."""
     if os.path.islink(path):
         raise RuntimeError("%s is a symlink" % path)
     if not os.path.lexists(path):
         os.mkdir(path, mode)
+    if os.lstat(path).st_uid != 0:
+        raise RuntimeError("%s exists and is not root's: refusing to take it over" % path)
     if not dir_state(path, mode):
         os.lchown(path, 0, wheel())
         os.chmod(path, mode)
@@ -210,12 +214,16 @@ def apply(cfg, contents):
     finally:
         if os.path.exists(candidate):
             os.unlink(candidate)
-    if not visudo("/private/etc/sudoers"):
+    try:
+        accepted = visudo("/private/etc/sudoers")
+    except BaseException:
+        accepted = False
+    if not accepted:
         if previous is None:
             os.unlink(cfg["sudoers_path"])
         else:
             write_file(cfg["sudoers_path"], previous, 0o440)
-        raise RuntimeError("visudo refused the whole policy with the new rule; the rule was taken back")
+        raise RuntimeError("visudo did not accept the whole policy with the new rule; the rule was taken back")
 
 
 def disabled_current(cfg):
@@ -316,9 +324,10 @@ def verify(cfg):
     # Refusals before anything starts.
     big = b"x" * (cfg["max_input_bytes"] + 1)
     results.append(check(starter(cfg, "start", big).returncode == 65, "oversized input refused"))
-    token = (cfg["blocked_name_tokens"] or ["mail"])[0]
-    lane = starter(cfg, "start", spec(str(uuid.uuid4()), "x-%s-y" % token, "selfcheck"))
-    results.append(check(lane.returncode == 65 and b"lane" in lane.stderr, "lane run name refused"))
+    if cfg["blocked_name_tokens"]:
+        token = cfg["blocked_name_tokens"][0]
+        lane = starter(cfg, "start", spec(str(uuid.uuid4()), "x-%s-y" % token, "selfcheck"))
+        results.append(check(lane.returncode == 65 and b"lane" in lane.stderr, "lane run name refused"))
     if not all(results):
         raise SystemExit("agent-run-vibe verify failed")
 

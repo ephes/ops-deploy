@@ -8,7 +8,7 @@
   `collect` and `cleanup`, all input on stdin, fixed profiles (`codex-scout`:
   `codex exec --ephemeral --json -s read-only`; `claude-scout` prepared and
   refused until its token store exists), lane run names refused, a run record
-  and an audit line per call. Root never opens a path in the account's home:
+  and audit lines for every call but `status`. Root never opens a path in the account's home:
   workspace, result files and cleanup go through a child running as the
   account. One sudoers rule (checked with `visudo` before and after it is
   installed) lets the configured caller run exactly these five verbs with no

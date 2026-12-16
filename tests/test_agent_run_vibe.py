@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -381,3 +382,127 @@ def test_program_is_valid_python_39() -> None:
     assert source.startswith("#!/usr/bin/python3 -I\n")
     # No syntax newer than the macOS system Python 3.9 (no match, no X | Y at runtime).
     assert "\nmatch " not in source
+
+
+# --- review round 1 regressions ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"install_dir": "/usr/local/libexec/agent run"},
+        {"install_dir": "/usr/local/libexec/agent*"},
+        {"install_dir": "/usr/local/libexec/a,b"},
+        {"blocked_name_tokens": ("verify",)},
+        {"blocked_name_tokens": ("vibe", "mail")},
+    ],
+)
+def test_sudoers_unsafe_paths_and_verify_blocking_tokens_are_refused(changes: dict[str, Any]) -> None:
+    with pytest.raises(pydantic.ValidationError):
+        config(**changes)
+
+
+def test_host_launcher_runs_python_isolated() -> None:
+    assert host_command(config(), "status").startswith("/usr/bin/python3 -I -B -c ")
+
+
+def test_names_with_a_trailing_newline_are_refused(prog: ModuleType) -> None:
+    for data in (spec(run="scout\n"), spec(attempt=ATTEMPT + "\n")):
+        with pytest.raises(prog.Refused):
+            parse(prog, data)
+
+
+def test_state_dirs_of_another_owner_are_refused(tmp_path: Path) -> None:
+    host = load("agent_run_vibe_host")
+    foreign = tmp_path / "state"
+    foreign.mkdir(mode=0o700)  # owned by the test user, not root
+    with pytest.raises(RuntimeError, match="not root's"):
+        host.ensure_dir(str(foreign), 0o700)
+
+
+def test_records_outside_a_root_directory_are_not_read(
+    prog: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rdir = tmp_path / ATTEMPT
+    rdir.mkdir(mode=0o700)
+    (rdir / "record.json").write_text('{"pgid": 1}')
+    monkeypatch.setattr(prog, "run_dir", lambda cfg, attempt: str(rdir))
+    with pytest.raises(prog.Refused) as refused:
+        prog.read_record(starter_cfg(), ATTEMPT)
+    assert refused.value.code == 70
+
+
+def test_remembered_groups_keep_children_whose_parent_ended(prog: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = starter_cfg()
+    t = "Wed Dec 16 08:00:00 2026"
+    record: dict[str, Any] = {"pgid": 4000, "leader_start": t}
+    seen = [(4000, 1, 4000, 0, 0.0, t), (4001, 4000, 4000, 600, 0.0, t), (4100, 4001, 4100, 600, 0.0, t)]
+    assert prog.remember(record, prog.members(cfg, record, seen), seen)
+    assert record["known_groups"] == {"4100": t}
+    # The shell (4100) ended; its background child (4101, never seen) kept the group.
+    later = [(4000, 1, 4000, 0, 0.0, t), (4001, 4000, 4000, 600, 0.0, t), (4101, 1, 4100, 600, 0.0, "later")]
+    assert [row[0] for row in prog.members(cfg, record, later)] == [4000, 4001, 4101]
+    # A new process that got pid 4100 later started a new group: not the worker's.
+    reused = [*later, (4100, 1, 4100, 600, 0.0, "much later")]
+    assert 4100 not in [row[0] for row in prog.members(cfg, record, reused)]
+
+
+@pytest.fixture
+def start_env(prog: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+    import signal
+
+    saved = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    monkeypatch.setattr(prog, "state_root", lambda cfg: str(tmp_path))
+    monkeypatch.setattr(prog, "start_time", lambda pid: "t")
+    monkeypatch.setattr(prog, "audit", lambda cfg, **fields: None)
+    monkeypatch.setattr(prog, "read_stdin", lambda limit: spec())
+    yield {"cfg": starter_cfg(), "tmp": tmp_path}
+    for sig, handler in saved.items():
+        signal.signal(sig, handler)
+
+
+def test_a_stop_during_the_start_launches_no_worker(
+    prog: ModuleType, start_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import signal
+
+    def make_workspace(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        os.kill(os.getpid(), signal.SIGTERM)  # `stop` arrives while the workspace is made
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    def popen(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the worker must not start")
+
+    monkeypatch.setattr(prog.subprocess, "run", make_workspace)
+    monkeypatch.setattr(prog.subprocess, "Popen", popen)
+    assert prog.cmd_start(start_env["cfg"], "owner") == 128 + signal.SIGTERM
+    record = json.loads((start_env["tmp"] / ATTEMPT / "record.json").read_text())
+    assert record["state"] == "exited"
+    assert record["workspace_made"] is True  # cleanup can still remove it
+
+
+def test_the_worker_does_not_outlive_a_starter_error(
+    prog: ModuleType, start_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(prog.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(prog, "worker_command", lambda cfg, spec, ws: ["/bin/sleep", "30"])
+    started: list[Any] = []
+    real_popen = subprocess.Popen
+
+    def popen(*args: Any, **kwargs: Any) -> Any:
+        child = real_popen(*args, **kwargs)
+        started.append(child)
+        return child
+
+    real_write = prog.write_record
+
+    def write_record(rdir: str, record: dict[str, Any]) -> None:
+        if record.get("state") == "running":
+            raise OSError("disk full")
+        real_write(rdir, record)
+
+    monkeypatch.setattr(prog.subprocess, "Popen", popen)
+    monkeypatch.setattr(prog, "write_record", write_record)
+    with pytest.raises(OSError, match="disk full"):
+        prog.cmd_start(dict(start_env["cfg"], stop_grace_s=2), "owner")
+    assert started[0].returncode is not None  # stopped and reaped

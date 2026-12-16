@@ -120,7 +120,7 @@ def read_stdin(limit):
 
 def read_attempt():
     text = read_stdin(64).decode("ascii", "replace").strip()
-    if not ATTEMPT_RE.match(text):
+    if not ATTEMPT_RE.fullmatch(text):
         raise Refused("stdin must be one attempt id (a UUID)", EX_USAGE)
     return text
 
@@ -155,9 +155,9 @@ def parse_spec(cfg, data, caller):
         raise Refused("stdin must be a JSON object with only the keys %s" % ", ".join(sorted(SPEC_KEYS)))
     attempt, run, profile = spec.get("attempt"), spec.get("run"), spec.get("profile")
     brief = spec.get("brief")
-    if not isinstance(attempt, str) or not ATTEMPT_RE.match(attempt):
+    if not isinstance(attempt, str) or not ATTEMPT_RE.fullmatch(attempt):
         raise Refused("attempt must be a UUID", EX_USAGE)
-    if not isinstance(run, str) or not RUN_RE.match(run) or ".." in run:
+    if not isinstance(run, str) or not RUN_RE.fullmatch(run) or ".." in run:
         raise Refused("run must be an agent-run run name", EX_USAGE)
     blocked = lane_tokens(run) & set(cfg.get("blocked_name_tokens", ()))
     if blocked:
@@ -212,12 +212,22 @@ def write_record(rdir, record):
 
 
 def read_record(cfg, attempt):
-    path = os.path.join(run_dir(cfg, attempt), "record.json")
+    """The attempt's record: only from a root-owned directory, never through a symlink."""
+    rdir = run_dir(cfg, attempt)
     try:
-        with open(path) as handle:
-            return json.load(handle)
+        info = os.lstat(rdir)
     except FileNotFoundError:
         raise Refused("no run record for attempt %s" % attempt, 1) from None
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+        raise Refused("run directory of %s is not root's" % attempt, EX_SOFTWARE)
+    try:
+        fd = os.open(os.path.join(rdir, "record.json"), os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        raise Refused("no run record for attempt %s" % attempt, 1) from None
+    with os.fdopen(fd) as handle:
+        if os.fstat(handle.fileno()).st_uid != 0:
+            raise Refused("run record of %s is not root's" % attempt, EX_SOFTWARE)
+        return json.load(handle)
 
 
 def audit(cfg, **fields):
@@ -267,7 +277,7 @@ def processes():
     return rows
 
 
-def members(cfg, record):
+def members(cfg, record, rows=None):
     """The worker's processes: its process group (the leader is ``launchctl asuser`` exec'd into
     ``sudo``, root until the command ends), every descendant of the group (Codex starts its
     commands in new groups) and every process of the account seen that way before that still
@@ -277,14 +287,21 @@ def members(cfg, record):
     pgid = record.get("pgid")
     if not pgid:
         return []
-    rows = processes()
+    rows = processes() if rows is None else rows
     by_pid = {row[0]: row for row in rows}
     if pgid in by_pid and by_pid[pgid][5] != record.get("leader_start"):
         return None
-    chosen = {row[0] for row in rows if row[2] == pgid}
-    chosen.update(pid for pid, started in record.get("known", {}).items()
+    groups = {pgid}
+    for group, leader in record.get("known_groups", {}).items():
+        group = int(group)
+        # A group id is not reused while the group has members; a process that now owns that
+        # pid with another start time began a new group, which is not the worker's.
+        if group in by_pid and by_pid[group][5] != leader:
+            continue
+        groups.add(group)
+    chosen = {row[0] for row in rows if row[2] in groups}
+    chosen.update(int(pid) for pid, started in record.get("known", {}).items()
                   if int(pid) in by_pid and by_pid[int(pid)][5] == started)
-    chosen = {int(pid) for pid in chosen}
     if pgid in by_pid:
         chosen.add(pgid)
     children = {}
@@ -300,14 +317,20 @@ def members(cfg, record):
             if by_pid[pid][3] == cfg["uid"] or (pid == pgid and by_pid[pid][3] == 0)]
 
 
-def remember(record, found):
-    """Add the account's processes in ``found`` to the record's known set; True when it grew."""
+def remember(record, found, rows=None):
+    """Add the account's processes in ``found`` and their process groups (with the start time
+    of the group's leader then, None when it was gone) to the record; True when it grew. A
+    child that leaves its parent stays the worker's: by pid and start time, or by its group."""
     known = record.setdefault("known", {})
-    size = len(known)
+    groups = record.setdefault("known_groups", {})
+    size = len(known) + len(groups)
+    by_pid = {row[0]: row for row in rows or found or ()}
     for row in found or ():
         if row[0] != record.get("pgid"):
             known.setdefault(str(row[0]), row[5])
-    return len(known) != size
+        if row[2] != record.get("pgid") and row[2] > 1:
+            groups.setdefault(str(row[2]), by_pid[row[2]][5] if row[2] in by_pid else None)
+    return len(known) + len(groups) != size
 
 
 def signal_members(cfg, record, sig):
@@ -394,6 +417,14 @@ def worker_command(cfg, spec, ws):
 def cmd_start(cfg, caller):
     spec = parse_spec(cfg, read_stdin(int(cfg.get("max_input_bytes", 1 << 20))), caller)
     attempt, run, profile = spec["attempt"], spec["run"], spec["profile"]
+    # Before anything exists: a stop during the start is seen, and the worker is not launched.
+    stop = {"signal": None}
+
+    def on_signal(signum, _frame):
+        stop["signal"] = signum
+
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, on_signal)
     rdir = run_dir(cfg, attempt)
     try:
         os.mkdir(rdir, 0o700)
@@ -412,19 +443,18 @@ def cmd_start(cfg, caller):
         write_record(rdir, record)
         raise Refused("workspace %s not created: %s" % (ws, made.stderr.strip()[-300:]), EX_TEMPFAIL)
     record["workspace_made"] = True
+    if stop["signal"]:
+        record.update(state="exited", exit=128 + stop["signal"], ended=time.time(),
+                      reason="stopped by signal %d before the worker started" % stop["signal"])
+        write_record(rdir, record)
+        audit(cfg, verb="start", attempt=attempt, run=run, profile=profile, caller=caller,
+              exit=record["exit"], reason=record["reason"])
+        return record["exit"]
     write_record(rdir, record)
-    stop = {"signal": None}
-
-    def on_signal(signum, _frame):
-        stop["signal"] = signum
-
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(sig, on_signal)
     limit = float(cfg.get("max_runtime_s", 12 * 3600))
     if profile.startswith("selfcheck"):
         limit = min(limit, 120.0)
     grace = float(cfg.get("stop_grace_s", 30))
-    leftover = float(cfg.get("leftover_grace_s", 300))
     with tempfile.TemporaryFile(dir=rdir) as brief:
         brief.write(spec["brief"].encode())
         brief.flush()
@@ -433,38 +463,18 @@ def cmd_start(cfg, caller):
         # never reads it.
         child = subprocess.Popen(worker_command(cfg, spec, ws), cwd="/", stdin=brief,
                                  start_new_session=True)
-    record.update(state="running", pgid=child.pid, leader_start=start_time(child.pid), started=time.time())
-    write_record(rdir, record)
-    audit(cfg, verb="start", attempt=attempt, run=run, profile=profile, model=spec.get("model"),
-          effort=spec.get("effort"), caller=caller)
-    t0, rc, ended_at, reason = time.monotonic(), None, None, None
-    next_look = t0
-    while True:
-        if rc is None:
-            rc = child.poll()
-            if rc is not None:
-                ended_at = time.monotonic()
-        if rc is None and time.monotonic() >= next_look:
-            if remember(record, members(cfg, record)):
-                write_record(rdir, record)
-            next_look = time.monotonic() + 2
-        if rc is not None and members(cfg, record) == []:
-            break
-        if reason is None and stop["signal"]:
-            reason = "stopped by signal %d" % stop["signal"]
-        if reason is None and time.monotonic() - t0 > limit:
-            reason = "runtime limit of %.0f s reached" % limit
-        if reason is None and ended_at is not None and time.monotonic() - ended_at > leftover:
-            reason = "worker exited, its process group still busy after %.0f s" % leftover
-        if reason is not None:
-            say(reason + ": stopping the worker's process group")
-            stop_group(cfg, record, grace, reap=child.poll)
-            if rc is None:
-                rc = child.wait()
-            break
-        time.sleep(0.5)
-    if reason is None and stop["signal"]:
-        reason = "stopped by signal %d" % stop["signal"]
+    try:
+        record.update(state="running", pgid=child.pid, started=time.time())
+        record["leader_start"] = start_time(child.pid)
+        write_record(rdir, record)
+        audit(cfg, verb="start", attempt=attempt, run=run, profile=profile, model=spec.get("model"),
+              effort=spec.get("effort"), caller=caller)
+        rc, reason = supervise(cfg, record, rdir, child, stop, limit, grace)
+    except BaseException:
+        # The worker must not outlive a starter that fails after the launch. Its leader is our
+        # unreaped child, so its pid (and group id) cannot belong to anyone else yet.
+        end_group(child, grace)
+        raise
     exit_code = rc if rc >= 0 else 128 - rc
     record.update(state="exited", exit=exit_code, ended=time.time(), reason=reason)
     write_record(rdir, record)
@@ -473,19 +483,76 @@ def cmd_start(cfg, caller):
     return exit_code
 
 
+def supervise(cfg, record, rdir, child, stop, limit, grace):
+    """Wait for the worker and every process it left; remember its processes and groups every
+    second. Returns (exit status, reason it was stopped or None)."""
+    leftover = float(cfg.get("leftover_grace_s", 300))
+    t0, rc, ended_at, reason = time.monotonic(), None, None, None
+    next_look = t0
+    while True:
+        if rc is None:
+            rc = child.poll()
+            if rc is not None:
+                ended_at = time.monotonic()
+        if time.monotonic() >= next_look:
+            rows = processes()
+            found = members(cfg, record, rows)
+            if remember(record, found, rows):
+                write_record(rdir, record)
+            if rc is not None and found == []:
+                break
+            next_look = time.monotonic() + 1
+        if reason is None and stop["signal"]:
+            reason = "stopped by signal %d" % stop["signal"]
+        if reason is None and time.monotonic() - t0 > limit:
+            reason = "runtime limit of %.0f s reached" % limit
+        if reason is None and ended_at is not None and time.monotonic() - ended_at > leftover:
+            reason = "worker exited, processes it left still ran after %.0f s" % leftover
+        if reason is not None:
+            say(reason + ": stopping the worker's processes")
+            stop_group(cfg, record, grace, reap=child.poll)
+            if rc is None:
+                rc = child.wait()
+            return rc, reason
+        time.sleep(0.25)
+    return rc, reason
+
+
+def end_group(child, grace):
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(child.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            child.wait(timeout=grace)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
 def cmd_stop(cfg, caller):
     attempt = read_attempt()
     record = read_record(cfg, attempt)
+    grace = float(cfg.get("stop_grace_s", 30))
     if record.get("state") in ("starting", "running") and alive(record.get("starter_pid"),
                                                                 record.get("starter_start")):
         try:
             os.kill(record["starter_pid"], signal.SIGTERM)
         except ProcessLookupError:
             pass
-    empty = stop_group(cfg, record, float(cfg.get("stop_grace_s", 30)))
+        # The starter stops its worker itself (or does not launch it); wait for its record.
+        end = time.monotonic() + grace + 10
+        while time.monotonic() < end and alive(record.get("starter_pid"), record.get("starter_start")):
+            record = read_record(cfg, attempt)
+            if record.get("state") not in ("starting", "running"):
+                break
+            time.sleep(0.2)
+        record = read_record(cfg, attempt)
+    empty = stop_group(cfg, record, grace)
     audit(cfg, verb="stop", attempt=attempt, caller=caller, empty=empty)
     if not empty:
-        say("the worker's process group is not empty")
+        say("the worker's processes are not all gone")
         return 1
     return 0
 
@@ -494,7 +561,9 @@ def cmd_status(cfg, _caller):
     attempt = read_attempt()
     try:
         record = read_record(cfg, attempt)
-    except Refused:
+    except Refused as exc:
+        if exc.code != 1:
+            raise
         print(json.dumps({"attempt": attempt, "state": "unknown"}))
         return 0
     found = members(cfg, record)
@@ -632,6 +701,7 @@ def main(argv):
         say("usage: agent-run-vibe start|stop|status|collect|cleanup (input on stdin)")
         return EX_USAGE
     os.umask(0o077)
+    cfg = None
     try:
         cfg = load_config()
         if verb in HELPERS:
@@ -642,6 +712,8 @@ def main(argv):
                 "cleanup": cmd_cleanup}[verb](cfg, caller)
     except Refused as exc:
         say("refused: %s" % exc)
+        if cfg is not None and verb in VERBS:
+            audit(cfg, verb=verb, refused=str(exc)[:300], exit=exc.code)
         return exc.code
     except (OSError, ValueError, KeyError) as exc:
         say("error: %s" % exc)
