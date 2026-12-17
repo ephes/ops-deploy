@@ -535,10 +535,12 @@ Traefik's access log (common log format) records every request path, and
 Vector ships `/var/log/traefik/access.log` to Logyard. A site whose links
 carry a secret in the path (mail login or invite tokens) lists the path
 prefixes above those secrets in `route.unlogged_path_prefixes`, plain paths
-like `PathPrefix` values (letters, digits, `_~%-.`, no trailing slash), for
+like `PathPrefix` values (letters, digits, `_~-.`; no percent escape, since
+Traefik matches the decoded path; no trailing slash), for
 example `("/anmelden", "/beitreten")`. Each prefix becomes
-``PathRegexp(`^<prefix>/.`)`` (the dot of a prefix written `[.]`): every path
-below it, but not `<prefix>/` itself. The module writes the expression
+``PathRegexp(`(?s)^<prefix>/.`)`` (the dot of a prefix written `[.]`): every
+path below it, a line feed after the slash included, but not `<prefix>/`
+itself. The module writes the expression
 itself, so it needs no backslash and reads alike in Go's RE2 (Traefik) and
 Python's `re`; free regular expressions are not accepted, since Traefik
 refuses some that Python takes and would then drop both routers while the

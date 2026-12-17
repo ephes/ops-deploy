@@ -486,6 +486,9 @@ class Route(Part):
     def _redirect_is_complete(self) -> Self:
         if self.unlogged_path_prefixes and self.wagtail:
             raise ValueError("unlogged_path_prefixes requires a classic (non-Wagtail) route")
+        # Traefik matches the decoded path, so an escape in the prefix would miss it.
+        if any("%" in prefix for prefix in self.unlogged_path_prefixes):
+            raise ValueError("unlogged_path_prefixes must not contain percent escapes")
         if self.wagtail and (
             self.tls_host_rule or self.canonical_redirect_regex or self.canonical_redirect_replacement
         ):

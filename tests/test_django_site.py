@@ -652,7 +652,7 @@ def test_unlogged_paths_get_their_own_routers_without_access_log(cfg: DjangoSite
     text = render("route.traefik.yml.j2", cfg.model_copy(update={"route": route}))
     routers = yaml.safe_load(text)["http"]["routers"]
     plain, secure = routers[f"{FQDN}-unlogged-router"], routers[f"{FQDN}-unlogged-secure-router"]
-    paths = "PathRegexp(`^/anmelden/.`) || PathRegexp(`^/beitreten/.`)"
+    paths = "PathRegexp(`(?s)^/anmelden/.`) || PathRegexp(`(?s)^/beitreten/.`)"
 
     assert plain["rule"] == f"({cfg.route.host_rule}) && ({paths})"
     assert secure["rule"] == f"(Host(`{FQDN}`)) && ({paths})"
@@ -672,7 +672,7 @@ def test_an_unlogged_prefix_matches_only_paths_below_it(cfg: DjangoSiteConfig) -
     rule = unlogged_rule(cfg.model_copy(update={"route": route}), "Host(`h`)")
     patterns = re.findall(r"PathRegexp\(`([^`]*)`\)", rule)
 
-    assert patterns == ["^/a[.]b/.", "^/x_y-z~1/."]
+    assert patterns == ["(?s)^/a[.]b/.", "(?s)^/x_y-z~1/."]
     assert "\\" not in rule
 
     def unlogged(path: str) -> bool:
@@ -681,6 +681,7 @@ def test_an_unlogged_prefix_matches_only_paths_below_it(cfg: DjangoSiteConfig) -
     assert unlogged("/a.b/token/")
     assert unlogged("/a.b/bestaetigen/x:y/")
     assert unlogged("/x_y-z~1/t")
+    assert unlogged("/a.b/\nx")
     for path in ("/a.b/", "/a.b", "/axb/t/", "/a.bc/t", "/", "/other/a.b/t"):
         assert not unlogged(path), path
 
@@ -692,10 +693,24 @@ def test_unlogged_routers_are_rendered_only_when_set(cfg: DjangoSiteConfig) -> N
 
 @pytest.mark.parametrize(
     "prefix",
-    ["anmelden", "/anmelden/", "/", "/a`b", '/a"b', "/a\\b", "/a\nb", "/a\x00b", "/a b", "/a/(x)", "/a/[^/]+", "/a//b"],
+    [
+        "anmelden",
+        "/anmelden/",
+        "/",
+        "/a`b",
+        '/a"b',
+        "/a\\b",
+        "/a\nb",
+        "/a\x00b",
+        "/a b",
+        "/a/(x)",
+        "/a/[^/]+",
+        "/a//b",
+        "/a%2Eb",
+    ],
 )
 def test_unlogged_path_prefixes_are_plain_prefixes(prefix: str) -> None:
-    with pytest.raises(ValueError, match="pattern"):
+    with pytest.raises(ValueError, match=r"pattern|percent"):
         Route.model_validate(
             {
                 "fqdn": FQDN,

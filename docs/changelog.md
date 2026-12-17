@@ -4,7 +4,7 @@
 
 - django_site (2026-12-17): `route.unlogged_path_prefixes` (default none)
   renders two more routers for the paths below those prefixes
-  (``PathRegexp(`^<prefix>/.`)``; `<fqdn>-unlogged-router`,
+  (``PathRegexp(`(?s)^<prefix>/.`)``, no percent escapes; `<fqdn>-unlogged-router`,
   `<fqdn>-unlogged-secure-router`) with the site's middlewares, service and
   TLS and `observability.accessLogs: false` (Traefik 3.3+), so login and
   invite links with a token in the path never reach Traefik's access log
