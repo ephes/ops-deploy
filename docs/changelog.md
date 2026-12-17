@@ -17,8 +17,8 @@
   0640, owner root, group `log_group` (new field, default `adm`) instead of
   world-readable 0644: logrotate's `create 0640 root adm` for each new access
   log, a missing `access.log`/`traefik.log` created so before Traefik starts,
-  existing ones and rotated files (`*.1`, `*.N.gz`) fixed by the deploy (no
-  operation when they match). A missing group is refused before any change.
+  existing ones and all archives (`*.1`, `*.N.gz`, `dateext`) fixed by one
+  `find` over `access.log*`/`traefik.log*` (no operation when they match). A missing group is refused before any change.
   No restart; on transaction-managed hosts outside the core transaction.
   Docs: `traefik.md`, "Files carried over from the former roles".
 

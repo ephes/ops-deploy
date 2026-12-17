@@ -102,18 +102,20 @@ def test_world_readable_log_files_are_restricted_without_a_restart() -> None:
     result = ok(
         converged(
             **fakehost.stat(ACCESS_LOG, mode="-rw-r--r--"),
-            **{LOG_FIND: ["/var/log/traefik/access.log.1", "/var/log/traefik/access.log.2.gz"]},
+            **{LOG_FIND: [ACCESS_LOG, "/var/log/traefik/access.log-20261216.gz"]},
         )
     )
 
     assert result.mutating_changed_ops == [
         "Traefik | Ensure Traefik log file access.log",
-        "Traefik | Restrict rotated Traefik log files to root and adm",
+        "Traefik | Restrict Traefik log files to root and adm",
     ]
     assert f"chown root:adm {ACCESS_LOG}" in result.executed_commands
     assert f"chmod 640 {ACCESS_LOG}" in result.executed_commands
     [command] = [c for c in result.executed_commands if c.startswith(LOG_FIND)]
-    assert "\\( -name 'access.log.*' -o -name 'traefik.log.*' \\)" in command
+    # Current files, numbered and dateext archives alike, matched when the
+    # find runs (a rotation after planning is covered).
+    assert "\\( -name 'access.log*' -o -name 'traefik.log*' \\)" in command
     assert "\\( ! -user root -o ! -group adm -o ! -perm 0640 \\)" in command
     assert command.endswith("-exec chown root:adm {} + -exec chmod 0640 {} +")
     assert not any("restart" in c for c in result.executed_commands)

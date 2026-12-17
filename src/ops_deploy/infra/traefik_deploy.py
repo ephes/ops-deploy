@@ -325,11 +325,13 @@ def refuse_transaction_managed(required: bool, what: str) -> None:
 LOG_FILES = ("access.log", "traefik.log")
 
 
-def rotated_log_files_find(cfg: TraefikDeployConfig, action: str) -> str:
-    """``find`` over Traefik's rotated log files whose owner, group or mode is
-    not root, ``log_group``, 0640, followed by ``action``."""
+def log_files_find(cfg: TraefikDeployConfig, action: str) -> str:
+    """``find`` over all of Traefik's log files (``access.log*``,
+    ``traefik.log*``: current, ``.1``, ``.N.gz`` and ``dateext`` archives)
+    whose owner, group or mode is not root, ``log_group``, 0640, followed by
+    ``action``."""
 
-    names = " -o ".join(f"-name '{name}.*'" for name in LOG_FILES)
+    names = " -o ".join(f"-name '{name}*'" for name in LOG_FILES)
     return (
         f"find {shlex.quote(cfg.log_dir)} -maxdepth 1 -type f \\( {names} \\) "
         f"\\( ! -user root -o ! -group {cfg.log_group} -o ! -perm {LOG_FILE_MODE} \\) {action}"
@@ -342,13 +344,16 @@ def restrict_log_files(cfg: TraefikDeployConfig) -> list[OperationMeta]:
     The current ``access.log`` and ``traefik.log`` are created so when missing:
     Traefik opens an existing file as it is, and only creates a missing one
     (then 0644 under systemd's umask). logrotate's ``create`` covers each new
-    access log; ``copytruncate`` keeps ``traefik.log`` in place. The rotated
-    files written before (``*.1``, ``*.N.gz``) are fixed by one ``find``,
-    planned only when one of them differs.
+    access log; ``copytruncate`` and renaming keep a file's mode, so archives
+    of a 0640 file stay 0640. When planning finds any log file that differs,
+    one ``find … -exec chown/chmod`` fixes every file that differs when it
+    runs, so a rotation between planning and the run (``access.log`` renamed
+    to ``access.log.1``) is covered too.
     """
 
     if not output(f"getent group {cfg.log_group}").strip():
         raise DeployError(f"traefik_deploy: log group {cfg.log_group} does not exist on the host")
+    stale = bool(output(log_files_find(cfg, "-print")).strip())
     changes = [
         files.file(
             name=f"Ensure Traefik log file {name}",
@@ -361,14 +366,12 @@ def restrict_log_files(cfg: TraefikDeployConfig) -> list[OperationMeta]:
         )
         for name in LOG_FILES
     ]
-    if output(rotated_log_files_find(cfg, "-print")).strip():
+    if stale:
         changes.append(
             server.shell(
-                name=f"Restrict rotated Traefik log files to root and {cfg.log_group}",
+                name=f"Restrict Traefik log files to root and {cfg.log_group}",
                 commands=[
-                    rotated_log_files_find(
-                        cfg, f"-exec chown root:{cfg.log_group} {{}} + -exec chmod {LOG_FILE_MODE} {{}} +"
-                    )
+                    log_files_find(cfg, f"-exec chown root:{cfg.log_group} {{}} + -exec chmod {LOG_FILE_MODE} {{}} +")
                 ],
             )
         )

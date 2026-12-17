@@ -276,7 +276,7 @@ def test_enrolled_host_restricts_world_readable_logs_outside_the_transaction(tmp
     assert result.succeeded, result.error
     assert result.mutating_changed_ops == [
         "Traefik ordinary routine | Ensure Traefik log file access.log",
-        "Traefik ordinary routine | Restrict rotated Traefik log files to root and adm",
+        "Traefik ordinary routine | Restrict Traefik log files to root and adm",
     ]
     assert not any("restart" in command for command in result.executed_commands)
     assert not cfg.controller_journal.exists()

@@ -813,10 +813,10 @@ all routes down at the next restart. So:
 
 ## Files carried over from the former roles
 
-`traefik.toml`, `traefik.service`, `dynamic/certificates.yml` and
-`/etc/logrotate.d/traefik` are byte-identical to the role's
-(`tests/test_infra_traefik.py` renders the vendored templates, the log
-rotation one included).
+`traefik.toml`, `traefik.service` and `dynamic/certificates.yml` are
+byte-identical to the role's (`tests/test_infra_traefik.py` renders the
+vendored templates); `/etc/logrotate.d/traefik` too, except its `create`
+line for the access log (see "Log file modes" below).
 
 The log rotation has two blocks, as in the role (2.39.2): `traefik.log` is
 rotated with `copytruncate` (Traefik never reopens its own log; lines written
@@ -833,8 +833,11 @@ user. logrotate creates each new `access.log` so (`create 0640 root adm`).
 The deploy creates a missing `access.log` and `traefik.log` with that mode
 before Traefik starts (Traefik only creates a missing file, then 0644 under
 systemd's umask, and opens an existing one as it is), sets it on existing
-ones, and fixes rotated files (`*.1`, `*.N.gz`) with one `find … -exec
-chown/chmod`, planned only when one differs. The log group must exist on the
+ones, and fixes every other log file (`*.1`, `*.N.gz`, `dateext` archives
+such as `access.log-20261216.gz`) with one `find … -exec chown/chmod` over
+`access.log*` and `traefik.log*`. It is planned only when one of them
+differs, and then matches the files when it runs, so a rotation between
+planning and the run is covered. The log group must exist on the
 host (refused before any change otherwise); a log reader such as Vector
 (Logyard ships the access log) needs to be in it. On transaction-managed
 hosts this runs outside the core transaction, like the log rotation, and
