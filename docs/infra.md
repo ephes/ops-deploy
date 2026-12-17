@@ -134,7 +134,10 @@ Differences from the role, on purpose:
 | Field | Default | |
 |---|---|---|
 | `package_name` | `redis-server` | `redis-tools` is always installed too |
-| `add_official_repo` | `False` | adds `redis-official.sources` with `apt_repo`, `apt_suite` (`None`: the host's codename), `apt_components`, `repo_key_url`, `repo_keyring_path` |
+| `add_official_repo` | `False` | adds `redis-official.sources` with `apt_repo`, `apt_suite` (`None`: the host's codename), `apt_components`, signed by the shipped key at `repo_keyring_path` (see "Signing key") |
+| `repo_keyring_path` | `/usr/share/keyrings/redis-archive-keyring.asc` | must end in `.asc` (the key is stored armored) |
+| `repo_legacy_deb822_files` | `()` | `.sources` files whose own packages.redis.io paragraph is removed, with a `<file>.pre-redis-<time>~` backup: parsed as deb822 (field order, case and whitespace free), it must have exactly `Types: deb`, `apt_repo`, the suite and `apt_components`, a Signed-By (path or inline key) and at most `Enabled: yes`. A paragraph that still names `apt_repo` in another form is refused before anything changes |
+| `install_server` | `True` | `False`: only the official repository (needs `add_official_repo`); no package, directory, `redis.conf` or service is touched |
 | `package_version` | `None` | a Debian version (`6:7.4.12-1rl1~noble1`): both packages installed at exactly that version, upgraded or downgraded, and pinned in `preferences_path` (see below). `None`: the role's behaviour, an installed version is never changed |
 | `preferences_path` | `/etc/apt/preferences.d/redis` | only written with `package_version` |
 | `bind_addresses` | `("127.0.0.1", "::1")` | at least one |
@@ -153,6 +156,39 @@ Differences from the role, on purpose:
 The password must not be a placeholder (`changeme`, `password`) and, since it
 is written unquoted into `redis.conf`, must not contain whitespace, quotes or
 control characters.
+
+### Signing key
+
+packages.redis.io changed its signing key on 2026-12-16: Redis declared the
+old key (`5431 8FA4 052D 1E61 A6B6 F7BB 5F43 49D6 BF53 AA0C`, served at
+`https://packages.redis.io/gpg`) compromised and revoked, and re-signed the
+repository with `7D18 B311 8601 AE8E 7164 060C 1DAF BC58 6C45 B649`
+(`https://packages.redis.io/keys/deb`; fingerprint as published on the Redis
+APT install page). Hosts with the old key failed `apt-get update` with
+`NO_PUBKEY 1DAFBC586C45B649` (sqv: `Missing key 7D18…`).
+
+The new key ships with ops-deploy (`infra/files/redis-packages.asc`,
+`REDIS_KEY_FINGERPRINT`; a test checks the fingerprint) and is written as is;
+the host downloads no key. After `redis-official.sources` points at it and
+legacy paragraphs are gone, every apt keyring (`/usr/share/keyrings/*`,
+`/etc/apt/keyrings/*`, `/etc/apt/trusted.gpg`, `/etc/apt/trusted.gpg.d/*`)
+that holds the revoked key is removed, as Redis instructs: a file holding only
+revoked keys is deleted; `/etc/apt/trusted.gpg` with other keys loses just the
+revoked one (`gpg --delete-keys` in a throwaway `GNUPGHOME`, checked
+afterwards; its `~` backup is deleted); any other file mixing it with other
+keys is refused, and so is a host without `gpg` (the keyrings cannot be
+checked). `repo_keyring_path` itself is simply overwritten when it holds
+only revoked keys (refused when it mixes them with others). The scan runs on
+the host and returns only paths. Then `apt-get -o APT::Update::Error-Mode=any
+update` (a source that fails to download fails it) runs until it succeeds
+once with this key and source: success writes a stamp
+(`/var/lib/ops-deploy/redis-apt-refresh`, a hash of the shipped key, keyring
+path and source; a failed refresh deletes it), and a run whose stamp
+differs, or that rewrites the key or `redis-official.sources`, removes a
+legacy stanza or a revoked keyring, refreshes again, so a failed refresh is
+not forgotten once the files have converged. `repo_keyring_path` is scanned
+too when it lies outside the usual keyring directories. With
+`install_server: false` no password is needed.
 
 Steps: optional official repository; packages; data directory (`0750`), log
 directory (`0755`) and config directory; when `redis.conf` differs, the old

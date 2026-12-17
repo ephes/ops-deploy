@@ -9,6 +9,23 @@
   and multiplied its log volume. The template's `mastodon_nginx_cache_enabled`
   branch (default off) is unchanged. Docs: `services/mastodon.md`, "Build, migration and rollout".
 
+- redis_install (2026-12-17): packages.redis.io signing key change. Redis
+  revoked its old repository key as compromised and signs with
+  `7D18B3118601AE8E7164060C1DAFBC586C45B649` since 2026-12-16; `apt-get update`
+  failed with `NO_PUBKEY 1DAFBC586C45B649`. The new key ships with ops-deploy
+  (`infra/files/redis-packages.asc`, fingerprint checked against the Redis
+  APT page and by a test) and goes to `repo_keyring_path` (new default
+  `/usr/share/keyrings/redis-archive-keyring.asc`, must end in `.asc`);
+  `repo_key_url` and the host-side `curl | gpg --dearmor` are gone. Keyrings
+  holding the revoked key are removed (`/etc/apt/trusted.gpg` only loses that
+  key when it holds others; a host without `gpg` is refused), and
+  `apt-get update` runs until it succeeded once with the new key (stamp in
+  `/var/lib/ops-deploy/redis-apt-refresh`). New fields: `install_server` (false: only the repository, for a
+  host whose Redis another deploy set up) and `repo_legacy_deb822_files`
+  (removes an own packages.redis.io paragraph, parsed as deb822, from
+  consolidated `.sources` files, with a `~` backup; another paragraph naming
+  the repository is refused). Docs: `infra.md`, "Signing key".
+
 - mail_relay (2026-12-17): SRS forward rewriting applies only to mail
   submitted on 587/465. `sender_canonical_maps` moved from main.cf to the
   `cleanup_submission` service in master.cf (which now exists whenever SRS or
