@@ -643,6 +643,14 @@ def _front(**changes: Any) -> dict[str, Any]:
         _front(router="secure"),
         {"hardening": "loose"},
         {"route": {"fqdn": FQDN, "host_rule": f"Host(`{FQDN}`)", "public_reason": "x", "backend": "0.0.0.0"}},
+        {
+            "route": {
+                "fqdn": FQDN,
+                "host_rule": f"Host(`{FQDN}`)",
+                "public_reason": "x",
+                "unlogged_path_regexps": ["^/anmelden/[^/]+"],
+            }
+        },
     ],
 )
 def test_config_validation(tmp_path: Path, changes: dict[str, Any]) -> None:

@@ -53,6 +53,8 @@ def render(template: str, cfg: DjangoSiteConfig, **context: object) -> str:
             writable=writable_paths(cfg),
             next_rule=next_rule(cfg, cfg.route.host_rule),
             next_tls_rule=next_rule(cfg, cfg.route.tls_host_rule or cfg.route.host_rule),
+            unlogged_rule=unlogged_rule(cfg, cfg.route.host_rule),
+            unlogged_tls_rule=unlogged_rule(cfg, cfg.route.tls_host_rule or cfg.route.host_rule),
             **context,
         )
     )
@@ -81,6 +83,15 @@ def next_rule(cfg: DjangoSiteConfig, host_rule: str) -> str:
     grouped = f"({host_rule})" if "||" in host_rule else host_rule
     paths = " || ".join(f"Path(`{p}`) || PathPrefix(`{p}/`)" for p in cfg.frontend.path_prefixes)
     return f"{grouped} && ({paths})"
+
+
+def unlogged_rule(cfg: DjangoSiteConfig, host_rule: str) -> str:
+    """An unlogged router's rule: the site router's host rule and the secret-bearing path regexps."""
+
+    if not cfg.route.unlogged_path_regexps:
+        return ""
+    paths = " || ".join(f"PathRegexp(`{p}`)" for p in cfg.route.unlogged_path_regexps)
+    return f"({host_rule}) && ({paths})"
 
 
 def check_secrets(cfg: DjangoSiteConfig, secrets: SecretValues) -> None:

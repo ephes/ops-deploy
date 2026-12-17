@@ -88,6 +88,53 @@ http:
 {% endfor %}
 {% endif %}
 {% endif %}
+{% if cfg.route.unlogged_path_regexps %}
+
+    # Paths that carry secrets (login or invite tokens): routed like the
+    # rest, but Traefik writes no access log line for them. The longer rule
+    # gives these routers precedence over the two above.
+    {{ cfg.route.fqdn }}-unlogged-router:
+      rule: "{{ unlogged_rule }}"
+
+      entryPoints:
+        - web
+      middlewares:
+        - redirect
+        - csrf
+      service: {{ cfg.route.fqdn }}
+      observability:
+        accessLogs: false
+
+    {{ cfg.route.fqdn }}-unlogged-secure-router:
+      rule: "{{ unlogged_tls_rule }}"
+
+      entryPoints:
+        - web-secure
+      middlewares:
+        - {{ cfg.route.fqdn }}-edge-headers
+        - csrf
+        - sslHeaders
+        - gzip-compress
+{% if cfg.route.canonical_redirect_regex %}
+        - redirect-canonical-host
+{% endif %}
+        - redirect-www
+      service: {{ cfg.route.fqdn }}
+      observability:
+        accessLogs: false
+      tls:
+        certResolver: {{ cfg.route.cert_resolver }}
+{% if cfg.route.cert_domains %}
+        domains:
+          - main: "{{ cfg.route.cert_domains[0] }}"
+{% if cfg.route.cert_domains | length > 1 %}
+            sans:
+{% for name in cfg.route.cert_domains[1:] %}
+              - "{{ name }}"
+{% endfor %}
+{% endif %}
+{% endif %}
+{% endif %}
 
   middlewares:
     redirect:

@@ -275,7 +275,7 @@ reach the host only through `secret_file` (`.env`, the stamp) or stdin.
 | `workers` | `()` | `DbWorker` unit/backend/id/queue/interval/args, sharing app env and gated rollout |
 | `repair_cache_ownership` | `false` | Repair cache entry owner/group recursively, preserving modes |
 | `frontend` | `None` | `NextStandalone`, below |
-| `route` | required | `Route`: `fqdn`, `name` (the route file; default the unit), `host_rule`, `tls_host_rule` (default `host_rule`), `cert_resolver` (`letsencrypt`), `cert_domains` (empty; see "Retrying a certificate order"), `backend` (`localhost`), `canonical_redirect_regex` and `canonical_redirect_replacement` (both or neither: a permanent `redirect-canonical-host` middleware on the HTTPS router, heis's), exactly one of `public_reason` (a public website) and `auth` (`RouteAuth`, Wagtail routes only: Basic Auth outside `internal_ip_ranges`) |
+| `route` | required | `Route`: `fqdn`, `name` (the route file; default the unit), `host_rule`, `tls_host_rule` (default `host_rule`), `cert_resolver` (`letsencrypt`), `cert_domains` (empty; see "Retrying a certificate order"), `backend` (`localhost`), `canonical_redirect_regex` and `canonical_redirect_replacement` (both or neither: a permanent `redirect-canonical-host` middleware on the HTTPS router, heis's), exactly one of `public_reason` (a public website) and `auth` (`RouteAuth`, Wagtail routes only: Basic Auth outside `internal_ip_ranges`), `unlogged_path_regexps` (empty; see "Paths kept out of the access log") |
 | `checks` | `Checks()` | `port_retries` (30), `path` (`/`), `statuses` (200, 301, 302), `public` (`UrlCheck`s), `csrf_path` |
 | `restore_scrub` | `None` | `RestoreScrub(sql)`, PostgreSQL only: the oneshot `<unit>-restore-scrub.service` a restore job starts (below) |
 | `hardening` | `false` | `true` or `"strict"`: the systemd sandbox above |
@@ -506,6 +506,25 @@ certificate must cover. The deploy that sets
 it changes the router, so Traefik orders again. Set it only once DNS answers
 with the host's address everywhere, as Let's Encrypt allows 5 failed
 validations per name and hour.
+
+### Paths kept out of the access log
+
+Traefik's access log (common log format) records every request path, and
+Vector ships `/var/log/traefik/access.log` to Logyard. A site whose links
+carry a secret in the path (mail login or invite tokens) lists those paths in
+`route.unlogged_path_regexps`, Traefik `PathRegexp` expressions anchored at
+the path's start (`^/...`; no backtick, quote or backslash), for example
+`("^/anmelden/[^/]+", "^/beitreten/[^/]+")`. The route file then has two more
+routers, `<fqdn>-unlogged-router` and `<fqdn>-unlogged-secure-router`: rule
+`(<host rule>) && (PathRegexp(...) || ...)`, the same entry points,
+middlewares, service and TLS as the site's routers, and
+`observability.accessLogs: false` (Traefik 3.1 or newer). Traefik prefers them
+by their longer rule, so a matching request leaves no access log line at all
+(not even its client address); every other path of the site is logged as
+before. Headers (referer, user agent) are not in the access log as long as
+the Traefik service keeps its default `accessLog.fields.headers` (dropped).
+Classic routes without a frontend only; the app keeps such paths out of its
+own logs itself.
 There is one environment/launcher/unit format for all sites.
 
 | Origin file or behavior | Canonical change | Reason |
