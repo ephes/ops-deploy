@@ -837,7 +837,9 @@ ones, and fixes every other log file (`*.1`, `*.N.gz`, `dateext` archives
 such as `access.log-20261216.gz`) with one `find … -exec chown/chmod` over
 `access.log*` and `traefik.log*`. It is planned only when one of them
 differs, and then matches the files when it runs, so a rotation between
-planning and the run is covered. The log group must exist on the
+planning and the run is covered. Not covered: a logrotate run (daily at
+midnight) that read the old rule before the deploy wrote the new one and
+creates the next `access.log` 0644 after the sweep; the next deploy fixes it. The log group must exist on the
 host (refused before any change otherwise); a log reader such as Vector
 (Logyard ships the access log) needs to be in it. On transaction-managed
 hosts this runs outside the core transaction, like the log rotation, and
