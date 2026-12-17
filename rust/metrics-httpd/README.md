@@ -5,8 +5,8 @@ One Rust binary for the small authenticated HTTP endpoint daemons that the
 (DDNS status), `openclaw_deploy`, `logyard_deploy` and `static_site_deploy`
 roles (and ops-control's `torrent_vpn_metrics_endpoint`) run as Python
 scripts today. The contract is [PLAN.md](PLAN.md), the test map
-[TESTMAP.md](TESTMAP.md). The current release is 0.1.2 (tag
-`metrics-httpd-v0.1.2`: the fixed 502 page without the script's stderr; see
+[TESTMAP.md](TESTMAP.md). The current release is 0.1.3 (tag
+`metrics-httpd-v0.1.3`: `apt-state` mode keeps the `kernel_check` fields; see
 "Release" below). The hosts run the Python scripts
 except the canary units that ops-control switches.
 
@@ -161,6 +161,7 @@ The pyinfra deploys use the version and sha256 pinned in ops-control (`metrics_h
 | 0.1.0 (S4, all five modes) | `metrics-httpd-v0.1.0` (`20d566c4`) | `7befbd0f4151d6eb11009d7a93a7e7defbd4559cb0c2086915fa598c6d85fc27` | 2,249,216 bytes (2.14 MiB), highest `GLIBC_2.34` |
 | 0.1.1 (0.1.0's code with tokio 1.54.1, RUSTSEC-2026-0384) | `metrics-httpd-v0.1.1` (`e317ef13`) | `d04ac44bb349ae667cca069f325525e630fa188bbbe4d9c7cd4341fa570dfb2e` | 2,250,264 bytes (2.15 MiB), highest `GLIBC_2.34` |
 | 0.1.2 (`script` mode's 502 page without the script's stderr; first release built by `rust/scripts/release.py`) | `metrics-httpd-v0.1.2` (`98473ac2`) | `873f600298eedfd9a3bc8b4cdec7860aedfe25f59767811dc32f4e3029feefd6` | 2,249,040 bytes (2.14 MiB), highest `GLIBC_2.34` |
+| 0.1.3 (`apt-state` mode keeps `kernel_check`/`kernel_check_error` of the APT maintenance state, `901ae608`) | `metrics-httpd-v0.1.3` (`87e42eaa`) | `190c89c48d2fd270f876aec8142ac96e97ea5f764e7af7d3afb8f5e549cc3d76` | 2,478,088 bytes (2.36 MiB), highest `GLIBC_2.34` |
 
 ## Build and test
 
