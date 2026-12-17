@@ -2,13 +2,14 @@
 
 ## Unreleased
 
-- django_site (2026-12-17): `route.unlogged_path_regexps` (default none)
-  renders two more routers for those paths (`<fqdn>-unlogged-router`,
+- django_site (2026-12-17): `route.unlogged_path_prefixes` (default none)
+  renders two more routers for the paths below those prefixes
+  (``PathRegexp(`^<prefix>/.`)``; `<fqdn>-unlogged-router`,
   `<fqdn>-unlogged-secure-router`) with the site's middlewares, service and
-  TLS and `observability.accessLogs: false`, so login and invite links with a
-  token in the path never reach Traefik's access log (nor Logyard, which
-  ships it). Classic routes without a frontend only. Docs:
-  `services/django_site.md`, "Paths kept out of the access log".
+  TLS and `observability.accessLogs: false` (Traefik 3.3+), so login and
+  invite links with a token in the path never reach Traefik's access log
+  (nor Logyard, which ships it). Classic routes without a frontend only.
+  Docs: `services/django_site.md`, "Paths kept out of the access log".
 
 - nyxmon_site_checks, _nyxmon_json_metrics (2026-12-17): a stored
   `notification_suppression` block marked `maintenance_window` (written by

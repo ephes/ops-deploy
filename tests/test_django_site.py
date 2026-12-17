@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import re
 import shutil
 import subprocess
 from pathlib import Path, PurePosixPath
@@ -26,7 +27,7 @@ from ops_deploy.services.django_site import (
     Steps,
     deploy_django_site,
 )
-from ops_deploy.services.django_site.render import MANAGED, render, render_env
+from ops_deploy.services.django_site.render import MANAGED, render, render_env, unlogged_rule
 from ops_deploy.testing import FakeRun, RecordingRsyncRunner, run_deploy_fake
 from tests import fakehost
 from tests.django_site_fixtures import (
@@ -643,15 +644,15 @@ def test_the_canonical_redirect_is_rendered_only_when_set(cfg: DjangoSiteConfig)
     assert "redirect-canonical-host" not in render("route.traefik.yml.j2", cfg)
 
 
-UNLOGGED = (r"^/anmelden/[^/]+", r"^/beitreten/[^/]+")
+UNLOGGED = ("/anmelden", "/beitreten")
 
 
 def test_unlogged_paths_get_their_own_routers_without_access_log(cfg: DjangoSiteConfig) -> None:
-    route = cfg.route.model_copy(update={"unlogged_path_regexps": UNLOGGED, "tls_host_rule": f"Host(`{FQDN}`)"})
+    route = cfg.route.model_copy(update={"unlogged_path_prefixes": UNLOGGED, "tls_host_rule": f"Host(`{FQDN}`)"})
     text = render("route.traefik.yml.j2", cfg.model_copy(update={"route": route}))
     routers = yaml.safe_load(text)["http"]["routers"]
     plain, secure = routers[f"{FQDN}-unlogged-router"], routers[f"{FQDN}-unlogged-secure-router"]
-    paths = "PathRegexp(`^/anmelden/[^/]+`) || PathRegexp(`^/beitreten/[^/]+`)"
+    paths = "PathRegexp(`^/anmelden/.`) || PathRegexp(`^/beitreten/.`)"
 
     assert plain["rule"] == f"({cfg.route.host_rule}) && ({paths})"
     assert secure["rule"] == f"(Host(`{FQDN}`)) && ({paths})"
@@ -666,45 +667,46 @@ def test_unlogged_paths_get_their_own_routers_without_access_log(cfg: DjangoSite
             assert router.get(key) == site.get(key)
 
 
+def test_an_unlogged_prefix_matches_only_paths_below_it(cfg: DjangoSiteConfig) -> None:
+    route = cfg.route.model_copy(update={"unlogged_path_prefixes": ("/a.b", "/x_y-z~1")})
+    rule = unlogged_rule(cfg.model_copy(update={"route": route}), "Host(`h`)")
+    patterns = re.findall(r"PathRegexp\(`([^`]*)`\)", rule)
+
+    assert patterns == ["^/a[.]b/.", "^/x_y-z~1/."]
+    assert "\\" not in rule
+
+    def unlogged(path: str) -> bool:
+        return any(re.match(p, path) for p in patterns)
+
+    assert unlogged("/a.b/token/")
+    assert unlogged("/a.b/bestaetigen/x:y/")
+    assert unlogged("/x_y-z~1/t")
+    for path in ("/a.b/", "/a.b", "/axb/t/", "/a.bc/t", "/", "/other/a.b/t"):
+        assert not unlogged(path), path
+
+
 def test_unlogged_routers_are_rendered_only_when_set(cfg: DjangoSiteConfig) -> None:
     assert "unlogged" not in render("route.traefik.yml.j2", cfg)
     assert "observability" not in render("route.traefik.yml.j2", cfg)
 
 
 @pytest.mark.parametrize(
-    "pattern",
-    [
-        "/anmelden/",
-        "^anmelden/",
-        "^/a`b",
-        '^/a"b',
-        "^/a\\d",
-        "^/a\nb",
-        "^/a\x00b",
-        "^/a\tb",
-        "^/a b",
-        "^/(unclosed",
-        "^/a/(?!expired)[^/]+",
-        "^/a/(?P<t>[^/]+)",
-        "^/a/(?i)b",
-        "^/a/[^/]++",
-        "^/a/x{2}+",
-        "^",
-    ],
+    "prefix",
+    ["anmelden", "/anmelden/", "/", "/a`b", '/a"b', "/a\\b", "/a\nb", "/a\x00b", "/a b", "/a/(x)", "/a/[^/]+", "/a//b"],
 )
-def test_unlogged_path_regexps_are_anchored_plain_regexps(pattern: str) -> None:
-    with pytest.raises(ValueError, match=r"unlogged_path_regexps|pattern|at least|RE2"):
+def test_unlogged_path_prefixes_are_plain_prefixes(prefix: str) -> None:
+    with pytest.raises(ValueError, match="pattern"):
         Route.model_validate(
             {
                 "fqdn": FQDN,
                 "host_rule": f"Host(`{FQDN}`)",
                 "public_reason": "x",
-                "unlogged_path_regexps": [pattern],
+                "unlogged_path_prefixes": [prefix],
             }
         )
 
 
-def test_unlogged_path_regexps_need_a_classic_route() -> None:
+def test_unlogged_path_prefixes_need_a_classic_route() -> None:
     with pytest.raises(ValueError, match="non-Wagtail"):
         Route.model_validate(
             {
@@ -712,7 +714,7 @@ def test_unlogged_path_regexps_need_a_classic_route() -> None:
                 "host_rule": f"Host(`{FQDN}`)",
                 "public_reason": "x",
                 "wagtail": True,
-                "unlogged_path_regexps": list(UNLOGGED),
+                "unlogged_path_prefixes": list(UNLOGGED),
             }
         )
 

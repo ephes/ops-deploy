@@ -86,11 +86,17 @@ def next_rule(cfg: DjangoSiteConfig, host_rule: str) -> str:
 
 
 def unlogged_rule(cfg: DjangoSiteConfig, host_rule: str) -> str:
-    """An unlogged router's rule: the site router's host rule and the secret-bearing path regexps."""
+    """An unlogged router's rule: the site router's host rule and paths below the unlogged prefixes.
 
-    if not cfg.route.unlogged_path_regexps:
+    Each prefix becomes ``PathRegexp(`^<prefix>/.`)``: the prefix, a slash and at
+    least one more character. A prefix holds only letters, digits and ``_~%-.``
+    (``PathPrefix``); the dot is written ``[.]``, so the expression needs no
+    backslash and reads alike in Go's RE2 (Traefik) and Python's ``re``.
+    """
+
+    if not cfg.route.unlogged_path_prefixes:
         return ""
-    paths = " || ".join(f"PathRegexp(`{p}`)" for p in cfg.route.unlogged_path_regexps)
+    paths = " || ".join(f"PathRegexp(`^{p.replace('.', '[.]')}/.`)" for p in cfg.route.unlogged_path_prefixes)
     return f"({host_rule}) && ({paths})"
 
 

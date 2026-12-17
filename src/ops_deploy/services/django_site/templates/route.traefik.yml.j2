@@ -88,7 +88,7 @@ http:
 {% endfor %}
 {% endif %}
 {% endif %}
-{% if cfg.route.unlogged_path_regexps %}
+{% if cfg.route.unlogged_path_prefixes %}
 
     # Paths that carry secrets (login or invite tokens): routed like the
     # rest, but Traefik writes no access log line for them. The longer rule

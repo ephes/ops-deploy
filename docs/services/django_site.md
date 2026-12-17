@@ -275,7 +275,7 @@ reach the host only through `secret_file` (`.env`, the stamp) or stdin.
 | `workers` | `()` | `DbWorker` unit/backend/id/queue/interval/args, sharing app env and gated rollout |
 | `repair_cache_ownership` | `false` | Repair cache entry owner/group recursively, preserving modes |
 | `frontend` | `None` | `NextStandalone`, below |
-| `route` | required | `Route`: `fqdn`, `name` (the route file; default the unit), `host_rule`, `tls_host_rule` (default `host_rule`), `cert_resolver` (`letsencrypt`), `cert_domains` (empty; see "Retrying a certificate order"), `backend` (`localhost`), `canonical_redirect_regex` and `canonical_redirect_replacement` (both or neither: a permanent `redirect-canonical-host` middleware on the HTTPS router, heis's), exactly one of `public_reason` (a public website) and `auth` (`RouteAuth`, Wagtail routes only: Basic Auth outside `internal_ip_ranges`), `unlogged_path_regexps` (empty; see "Paths kept out of the access log") |
+| `route` | required | `Route`: `fqdn`, `name` (the route file; default the unit), `host_rule`, `tls_host_rule` (default `host_rule`), `cert_resolver` (`letsencrypt`), `cert_domains` (empty; see "Retrying a certificate order"), `backend` (`localhost`), `canonical_redirect_regex` and `canonical_redirect_replacement` (both or neither: a permanent `redirect-canonical-host` middleware on the HTTPS router, heis's), exactly one of `public_reason` (a public website) and `auth` (`RouteAuth`, Wagtail routes only: Basic Auth outside `internal_ip_ranges`), `unlogged_path_prefixes` (empty; see "Paths kept out of the access log") |
 | `checks` | `Checks()` | `port_retries` (30), `path` (`/`), `statuses` (200, 301, 302), `public` (`UrlCheck`s), `csrf_path` |
 | `restore_scrub` | `None` | `RestoreScrub(sql)`, PostgreSQL only: the oneshot `<unit>-restore-scrub.service` a restore job starts (below) |
 | `hardening` | `false` | `true` or `"strict"`: the systemd sandbox above |
@@ -506,37 +506,6 @@ certificate must cover. The deploy that sets
 it changes the router, so Traefik orders again. Set it only once DNS answers
 with the host's address everywhere, as Let's Encrypt allows 5 failed
 validations per name and hour.
-
-### Paths kept out of the access log
-
-Traefik's access log (common log format) records every request path, and
-Vector ships `/var/log/traefik/access.log` to Logyard. A site whose links
-carry a secret in the path (mail login or invite tokens) lists those paths in
-`route.unlogged_path_regexps`, Traefik `PathRegexp` expressions anchored at
-the path's start (`^/...`; no backtick, quote or backslash), for example
-`("^/anmelden/[^/]+", "^/beitreten/[^/]+")`. The route file then has two more
-routers, `<fqdn>-unlogged-router` and `<fqdn>-unlogged-secure-router`: rule
-`(<host rule>) && (PathRegexp(...) || ...)`, the same entry points,
-middlewares, service and TLS as the site's routers, and
-`observability.accessLogs: false` (Traefik 3.3 or newer reads it from the
-file provider). Traefik prefers them by their longer rule, so a matching
-request leaves no access log line at all (not even its client address); every
-other path of the site is logged as before. The expressions must be valid in
-Go's RE2 as well as Python's `re`: printable ASCII only, no `(?` groups
-(lookarounds, flags, names) and no possessive quantifiers, since Traefik would
-refuse such a rule and drop both routers while the site's routers keep
-serving and logging those paths.
-
-What the routers cannot cover, and the host must keep that way: headers
-(referer, user agent) stay out of the access log only while the Traefik
-service keeps its default `accessLog.fields.headers` (dropped); a
-redirection on the `web` entry point itself (`traefik_deploy`'s
-`http_redirect_to_https`, default on; an internal router that wins over every
-file router)
-answers plain-HTTP requests before these routers, and with
-`accessLog.addInternals` enabled it would log their path. Classic routes
-without a frontend only; the app keeps such paths out of its own logs
-itself.
 There is one environment/launcher/unit format for all sites.
 
 | Origin file or behavior | Canonical change | Reason |
@@ -559,6 +528,38 @@ Coverage: `test_django_site_postgres.py`, `test_django_site_wagtail_route.py`
 (synthetic Linux/PostgreSQL Django app, data retention, no-op rerun,
 pending-source resume).
 
+
+### Paths kept out of the access log
+
+Traefik's access log (common log format) records every request path, and
+Vector ships `/var/log/traefik/access.log` to Logyard. A site whose links
+carry a secret in the path (mail login or invite tokens) lists the path
+prefixes above those secrets in `route.unlogged_path_prefixes`, plain paths
+like `PathPrefix` values (letters, digits, `_~%-.`, no trailing slash), for
+example `("/anmelden", "/beitreten")`. Each prefix becomes
+``PathRegexp(`^<prefix>/.`)`` (the dot of a prefix written `[.]`): every path
+below it, but not `<prefix>/` itself. The module writes the expression
+itself, so it needs no backslash and reads alike in Go's RE2 (Traefik) and
+Python's `re`; free regular expressions are not accepted, since Traefik
+refuses some that Python takes and would then drop both routers while the
+site's routers keep serving and logging those paths. The route file has two
+more routers, `<fqdn>-unlogged-router` and `<fqdn>-unlogged-secure-router`:
+rule ``(<host rule>) && (PathRegexp(...) || ...)``, the same entry points,
+middlewares, service and TLS as the site's routers, and
+`observability.accessLogs: false` (Traefik 3.3 or newer reads it from the
+file provider). Traefik prefers them by their longer rule, so a matching
+request leaves no access log line at all (not even its client address);
+every other path of the site is logged as before.
+
+What the routers cannot cover, and the host must keep that way: headers
+(referer, user agent) stay out of the access log only while the Traefik
+service keeps its default `accessLog.fields.headers` (dropped); a
+redirection on the `web` entry point itself (`traefik_deploy`'s
+`http_redirect_to_https`, default on; an internal router that wins over every
+file router) answers plain-HTTP requests before these routers, and with
+`accessLog.addInternals` enabled it would log their path. Classic routes
+without a frontend only; the app keeps such paths out of its own logs
+itself.
 
 ### Basic Auth on a Wagtail route
 

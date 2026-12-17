@@ -648,7 +648,7 @@ def _front(**changes: Any) -> dict[str, Any]:
                 "fqdn": FQDN,
                 "host_rule": f"Host(`{FQDN}`)",
                 "public_reason": "x",
-                "unlogged_path_regexps": ["^/anmelden/[^/]+"],
+                "unlogged_path_prefixes": ["/anmelden"],
             }
         },
     ],

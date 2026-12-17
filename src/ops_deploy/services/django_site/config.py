@@ -37,16 +37,6 @@ RelDir = Annotated[str, Field(pattern=r"^([A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*)?$")]
 MarkerName = Annotated[str, Field(pattern=r"^\.ops-deploy-[a-z0-9-]+$")]
 UrlPath = Annotated[str, Field(pattern=r"^/[A-Za-z0-9._~/%-]*$")]
 # A route prefix: at least one segment, no trailing slash (``/app``, not ``/app/``).
-# A Traefik ``PathRegexp`` anchored at the path's start; lands in backticks in a
-# double-quoted rule. Printable ASCII without backtick, quote or backslash, and
-# (in the validator) only syntax that Go's RE2 and Python's ``re`` read alike.
-PathRegexp = Annotated[
-    str, Field(min_length=2, max_length=200, pattern=r"^\^/[A-Za-z0-9/_.~%:@!=&;,'()\[\]{}^$|*+?-]*$")
-]
-# Groups with flags, lookarounds or names, and possessive quantifiers: Python
-# accepts some of them, Go's RE2 (Traefik) refuses them, and a refused rule
-# drops the unlogged routers while the site's routers keep serving (and logging).
-_NON_RE2 = re.compile(r"\(\?|[*+?}]\+")
 PathPrefix = Annotated[str, Field(pattern=r"^(/[A-Za-z0-9_~%-][A-Za-z0-9._~%-]*)+$")]
 # A path segment: no quotes, spaces or shell syntax, never ``.`` or ``..``.
 Name = Annotated[str, Field(pattern=r"^\.?[A-Za-z0-9_-][A-Za-z0-9._-]*$")]
@@ -484,24 +474,18 @@ class Route(Part):
     # required unless ``auth`` puts the site behind Basic Auth.
     public_reason: Label | None = None
     auth: RouteAuth | None = None
-    # Paths that carry secrets (login or invite tokens): requests whose path matches one
-    # of these go through two more routers, same middlewares, service and TLS, with
-    # Traefik's access log off (``observability.accessLogs: false``), so the path never
-    # reaches the access log or what ships it. Traefik gives these routers precedence
-    # by their longer rule.
-    unlogged_path_regexps: tuple[PathRegexp, ...] = ()
+    # Path prefixes whose deeper paths carry secrets (login or invite tokens):
+    # requests below one of them (``<prefix>/`` and at least one more character)
+    # go through two more routers, same middlewares, service and TLS, with
+    # Traefik's access log off (``observability.accessLogs: false``), so the path
+    # never reaches the access log or what ships it. ``<prefix>/`` itself stays
+    # logged. Traefik gives these routers precedence by their longer rule.
+    unlogged_path_prefixes: tuple[PathPrefix, ...] = ()
 
     @model_validator(mode="after")
     def _redirect_is_complete(self) -> Self:
-        if self.unlogged_path_regexps and self.wagtail:
-            raise ValueError("unlogged_path_regexps requires a classic (non-Wagtail) route")
-        for pattern in self.unlogged_path_regexps:
-            if _NON_RE2.search(pattern):
-                raise ValueError(f"unlogged_path_regexps: {pattern!r} uses syntax Traefik (RE2) may refuse")
-            try:
-                re.compile(pattern)
-            except re.error as exc:
-                raise ValueError(f"unlogged_path_regexps: invalid regexp {pattern!r}: {exc}") from None
+        if self.unlogged_path_prefixes and self.wagtail:
+            raise ValueError("unlogged_path_prefixes requires a classic (non-Wagtail) route")
         if self.wagtail and (
             self.tls_host_rule or self.canonical_redirect_regex or self.canonical_redirect_replacement
         ):
@@ -667,8 +651,8 @@ class DjangoSiteConfig(BaseServiceConfig):
             raise ValueError("noindex middleware must be attached to the Wagtail route")
         if self.route.wagtail and self.frontend is not None:
             raise ValueError("Wagtail route does not support a frontend")
-        if self.route.unlogged_path_regexps and self.frontend is not None:
-            raise ValueError("unlogged_path_regexps does not support a frontend")
+        if self.route.unlogged_path_prefixes and self.frontend is not None:
+            raise ValueError("unlogged_path_prefixes does not support a frontend")
         if self.route.auth is not None and (self.checks.public or self.checks.csrf_path):
             raise ValueError("public checks run without credentials and cannot pass Basic Auth (route.auth)")
         if self.restore_scrub is not None and not isinstance(self.database, PostgresDb):
