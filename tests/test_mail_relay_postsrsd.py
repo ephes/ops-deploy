@@ -46,11 +46,13 @@ def config(**changes: Any) -> MailRelayConfig:
     return MailRelayConfig.model_validate({**SRS, **changes})
 
 
-# sha256 of the renders before postsrsd 2.x support (ops-deploy 0d74681).
+# sha256 of the renders before postsrsd 2.x support (ops-deploy 0d74681). The two
+# SRS main.cf pins were renewed on 2026-12-17, when SRS forward rewriting moved
+# from main.cf to master.cf's cleanup_submission (test_srs_rewrites_only_submitted_mail).
 PRE_2X = {
-    ("srs", "main.cf.j2"): "fced7f92ff2431f0723e7f18d8ab13a61cc1ab2431a529fe6d5e751b43ae2eea",
+    ("srs", "main.cf.j2"): "691e1c0a3e1b45bb938f537ee3fb6601e3eda6fa0a9343c5a8a62fec28ce5291",
     ("srs", "postsrsd.default.j2"): "d58873cddd428a408129fc6cb54e8e48618e6ead0fd2acdea050ba9df32c6c05",
-    ("srs-tcp", "main.cf.j2"): "af462097a7df9751563da5e5a535fed07ffc4ac0eae441223a19e29c88b79594",
+    ("srs-tcp", "main.cf.j2"): "acb8d3cbea5f5cf00d5776df730035a9d4c2ca1fc8840b92a11f7b8301fb4a11",
     ("srs-tcp", "postsrsd.default.j2"): "6ce41e8766e1ec78a5367856abe209974bdbc629f2b331a8123fbe1df972400a",
     ("plain", "main.cf.j2"): "f83ff643b3986134aa81e5a1aa63ca963653afe58a9b93e8329ee17038ec5a7c",
 }
@@ -100,11 +102,15 @@ def test_2x_renders_postsrsd_conf_and_socketmap_maps() -> None:
     cfg = config()
     main = render_role("main.cf.j2", cfg, SECRETS, postsrsd_major=2)
     assert "recipient_canonical_maps = socketmap:unix:srs:reverse, hash:/etc/postfix/recipient_canonical\n" in main
-    assert "sender_canonical_maps = socketmap:unix:srs:forward\nsender_canonical_classes = envelope_sender\n" in main
+    assert "sender_canonical" not in main
     assert "tcp:" not in main
     # Everything else in main.cf is the 1.x render.
-    old = render_role("main.cf.j2", cfg, SECRETS).replace("tcp:127.0.0.1:10002", "socketmap:unix:srs:reverse")
-    assert old.replace("tcp:127.0.0.1:10001", "socketmap:unix:srs:forward") == main
+    assert render_role("main.cf.j2", cfg, SECRETS).replace("tcp:127.0.0.1:10002", "socketmap:unix:srs:reverse") == main
+    master = render_role("master.cf.j2", cfg, SECRETS, postsrsd_major=2)
+    assert "  -o sender_canonical_maps=socketmap:unix:srs:forward\n" in master
+    assert "tcp:" not in master
+    old = render_role("master.cf.j2", cfg, SECRETS)
+    assert old.replace("tcp:127.0.0.1:10001", "socketmap:unix:srs:forward") == master
     conf = render_role("postsrsd.conf.j2", cfg, SECRETS, postsrsd_major=2)
     settings = [line for line in conf.splitlines() if line and not line.startswith("#")]
     assert settings == [
@@ -126,9 +132,60 @@ def test_2x_renders_postsrsd_conf_and_socketmap_maps() -> None:
     assert "fixture-srs-secret" not in conf
 
 
+def services(master: str) -> dict[str, list[str]]:
+    """master.cf entries: the service line's first two fields, and its -o options."""
+
+    entries: dict[str, list[str]] = {}
+    current: list[str] = []
+    for line in master.splitlines():
+        if line.startswith("  -o "):
+            current.append(line.removeprefix("  -o "))
+        elif line and not line.startswith(("#", " ")):
+            current = entries.setdefault(" ".join(line.split()[:2]), [])
+    return entries
+
+
+@pytest.mark.parametrize("discard", [True, False])
+def test_srs_rewrites_only_submitted_mail(discard: bool) -> None:
+    # Port-25 mail for the backend keeps its envelope sender, so the backend's
+    # SPF/DMARC checks the real sender; only the backend's forwards (587/465) get SRS.
+    cfg = config(submission_discard_spam=discard)
+    main = render_role("main.cf.j2", cfg, SECRETS)
+    assert "sender_canonical_maps" not in main
+    assert "sender_canonical_classes" not in main
+    assert "recipient_canonical_maps = tcp:127.0.0.1:10002, hash:/etc/postfix/recipient_canonical\n" in main
+    entries = services(render_role("master.cf.j2", cfg, SECRETS))
+    for name in ("smtp inet", "smtpd pass", "pickup unix", "cleanup unix"):
+        assert not any(o.startswith(("cleanup_service_name=", "sender_canonical")) for o in entries.get(name, []))
+    for name in ("submission inet", "smtps inet"):
+        assert "cleanup_service_name=cleanup_submission" in entries[name]
+    cleanup = entries["cleanup_submission unix"]
+    assert cleanup[-2:] == ["sender_canonical_maps=tcp:127.0.0.1:10001", "sender_canonical_classes=envelope_sender"]
+    assert ("header_checks=regexp:/etc/postfix/submission_header_checks" in cleanup) is discard
+
+
+def test_discard_without_srs_keeps_its_cleanup() -> None:
+    entries = services(render_role("master.cf.j2", config(srs_enabled=False, submission_discard_spam=True), SECRETS))
+    assert entries["cleanup_submission unix"] == [
+        "header_checks=regexp:/etc/postfix/submission_header_checks",
+        "nested_header_checks=",
+        "mime_header_checks=",
+    ]
+    assert "cleanup_service_name=cleanup_submission" in entries["submission inet"]
+    plain = services(render_role("master.cf.j2", config(srs_enabled=False), SECRETS))
+    assert "cleanup_submission unix" not in plain
+    assert not any("cleanup_service_name" in option for options in plain.values() for option in options)
+
+
+def test_srs_without_submission_refused() -> None:
+    with pytest.raises(ValueError, match="requires submission"):
+        config(submission_enabled=False)
+
+
 def test_srs_off_renders_the_same_for_both_majors() -> None:
     cfg = config(srs_enabled=False)
-    assert render_role("main.cf.j2", cfg, SECRETS, postsrsd_major=2) == render_role("main.cf.j2", cfg, SECRETS)
+    for template in ("main.cf.j2", "master.cf.j2"):
+        assert render_role(template, cfg, SECRETS, postsrsd_major=2) == render_role(template, cfg, SECRETS)
 
 
 def host(version: str | None, *, candidate: str | None = None, files: dict[str, str] | None = None) -> dict[str, Any]:
@@ -167,7 +224,7 @@ def test_2x_switches_postsrsd_before_postfix_maps() -> None:
     order = names(result)
     uploads = [path for path, _ in result.uploads]
     # Secret, postsrsd.conf, 1.x file removal, postsrsd restart and the
-    # socketmap round trip all come before main.cf names the socketmap.
+    # socketmap round trip all come before main.cf and master.cf name the socketmap.
     sequence = [
         "Remember postsrsd restart owed",
         "Retain configured SRS signing secret",
@@ -181,12 +238,15 @@ def test_2x_switches_postsrsd_before_postfix_maps() -> None:
     positions = [order.index(name) for name in sequence]
     assert positions == sorted(positions)
     assert uploads.index("/etc/postsrsd.conf") < uploads.index("/etc/postfix/main.cf")
+    assert uploads.index("/etc/postsrsd.conf") < uploads.index("/etc/postfix/master.cf")
     restart = next(op for op in result.ops if op.name == P + "Restart postsrsd.service")
     assert restart.changed
     assert "rm -f /etc/default/postsrsd" in " ".join(result.executed_commands)
     main = dict(result.uploads)["/etc/postfix/main.cf"].decode()
-    assert "socketmap:unix:srs:forward" in main
-    assert "tcp:" not in main
+    master = dict(result.uploads)["/etc/postfix/master.cf"].decode()
+    assert "socketmap:unix:srs:reverse" in main
+    assert "-o sender_canonical_maps=socketmap:unix:srs:forward" in master
+    assert "tcp:" not in main + master
     # No 1.x leftovers: tcp listener waits, defaults validation or upload.
     assert "Verify relay SRS forward listener" not in order
     assert "Validate relay postsrsd defaults" not in order

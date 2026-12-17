@@ -89,6 +89,8 @@ class MailRelayConfig(BaseServiceConfig):
             raise ValueError("postscreen requires DNSBL sites")
         if self.srs_enabled and not self.srs_domain:
             raise ValueError("SRS requires its domain")
+        if self.srs_enabled and not self.submission_enabled:
+            raise ValueError("SRS rewrites only submitted mail and requires submission")
         for value in self.model_dump().values():
             if isinstance(value, str) and re.search(r"[\x00-\x1f\x7f]", value):
                 raise ValueError("relay configuration text must not contain controls")

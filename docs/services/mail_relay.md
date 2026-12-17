@@ -39,6 +39,20 @@ by their existing services. Plaintext credentials use protected stdin, never arg
 or environment; fixed diagnostics do not disclose secrets or stored verifiers.
 
 
+## Which mail SRS rewrites
+
+SRS forward rewriting (envelope sender only, never `From:`) applies only to
+mail submitted on 587/465: master.cf gives `cleanup_submission` the
+`sender_canonical_maps`, and main.cf has none. That is the backend's way out,
+including its alias forwards to external addresses, which need SRS so the
+receiver's SPF check passes. Port-25 mail for the hosted domains reaches the
+backend with its original envelope sender, so the backend's SPF and DMARC
+check the real sender. Until 2026-12-17 the rewrite sat in main.cf and also
+hit that inbound mail: the backend then checked SPF of the SRS domain against
+the real sender's IP, and every external message failed SPF. The reverse map
+(`recipient_canonical_maps`) stays global, so bounces to SRS addresses still
+reach the original sender. `srs_enabled` requires `submission_enabled`.
+
 ## postsrsd 1.x and 2.x
 
 postsrsd 1.x (Ubuntu 24.04, Debian 13: 1.10) reads `/etc/default/postsrsd` and
@@ -54,7 +68,8 @@ plans for the installed one. Any other major is refused.
 
 **1.x** is unchanged: the same files, `tcp:<srs_listen_addr>:<port>` maps, op
 order and listener waits as before 2.x support (byte-identical renders, pinned
-by `tests/test_mail_relay_postsrsd.py`).
+by `tests/test_mail_relay_postsrsd.py`; the main.cf pins were renewed when the
+forward map moved to master.cf).
 
 **2.x** renders `/etc/postsrsd.conf` from the same inputs:
 
@@ -67,10 +82,9 @@ by `tests/test_mail_relay_postsrsd.py`).
 | `RUN_AS`, `CHROOT` (`postsrsd`, `/var/lib/postsrsd`) | `unprivileged-user`, `chroot-dir` |
 | `SRS_LISTEN_ADDR`, `SRS_FORWARD_PORT`, `SRS_REVERSE_PORT` | `socketmap = unix:/var/spool/postfix/srs` |
 
-main.cf then names `socketmap:unix:srs:forward` and
-`socketmap:unix:srs:reverse` (relative to the queue directory, where the
-chrooted cleanup daemon finds the socket); everything else in main.cf stays the
-same. `srs_listen_addr`, `srs_forward_port` and `srs_reverse_port` have no 2.x
+master.cf (`cleanup_submission`) then names `socketmap:unix:srs:forward` and
+main.cf `socketmap:unix:srs:reverse` (relative to the queue directory, where the
+chrooted cleanup daemons find the socket); everything else stays the same. `srs_listen_addr`, `srs_forward_port` and `srs_reverse_port` have no 2.x
 meaning and are refused unless they keep their defaults; the SRS domains and the
 secret path must be plain names (they are quoted into the file). The secret file
 is the one 1.x used, so addresses 1.x issued still reverse: with the same secret,
@@ -82,7 +96,7 @@ On 2.x the deploy switches postsrsd before Postfix: the secret, `postsrsd.conf`,
 removal of the 1.x `/etc/default/postsrsd`, postsrsd enable/start/restart, and a
 read-only socketmap round trip (a foreign sender is rewritten into the SRS domain
 and back; an own domain and its subdomains are not rewritten) all run before
-main.cf names the socketmap and Postfix restarts. The foreign sender is
+main.cf and master.cf name the socketmap and Postfix restarts. The foreign sender is
 `ops-deploy-srs-probe@` the first of `srs-probe.invalid`, `srs-probe.example`,
 `srs-probe.test` and `srs-probe.localhost` that is neither the SRS domain nor
 an exclusion or below one; if none is left the deploy refuses before any change.
@@ -114,8 +128,9 @@ leaves (2.x on its packaged configuration, the 1.x defaults file, a 1.x main.cf
 and the SRS secret). It covers the switch (socketmap round trip before the
 Postfix restart, no 1.x file or listener left, secret bytes and inode kept),
 `postmap -q` against the configured tables in the queue directory, a message
-through `sendmail` and the chrooted cleanup daemon (sender rewritten, a bounce
-to the SRS address reversed, an own sender untouched), a second run without a
+through `sendmail` and the chrooted default cleanup daemon (sender not
+rewritten outside submission, a bounce to the SRS address reversed, an own
+sender untouched), a second run without a
 managed change or a new daemon PID, and a drifted `postsrsd.conf` restored with
 a postsrsd restart only.
 

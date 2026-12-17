@@ -55,16 +55,11 @@ recipient_canonical_classes = envelope_recipient
 {% endif %}
 {% if mail_relay_srs_enabled %}
 
-# SRS forward rewriting. envelope_sender ONLY: including header_sender would
-# rewrite the visible From: header, so recipients would see the SRS address
-# instead of who actually wrote to them. Postfix's default for this parameter is
-# "envelope_sender, header_sender", so it must be set explicitly, not left out.
-{% if mail_relay_postsrsd_socketmap %}
-sender_canonical_maps = {{ mail_relay_srs_socketmap_table }}:forward
-{% else %}
-sender_canonical_maps = tcp:{{ mail_relay_srs_listen_addr }}:{{ mail_relay_srs_forward_port }}
-{% endif %}
-sender_canonical_classes = envelope_sender
+# SRS forward rewriting is set on the submission cleanup service in master.cf
+# (cleanup_submission), not here: only mail the backend relays back out
+# (alias forwards on 587/465) needs it. Rewriting inbound port-25 mail on its
+# way to the backend made the backend's SPF/DMARC check the SRS domain against
+# the real sender's IP and fail every external message.
 {% endif %}
 
 # Do NOT set relayhost here - we use transport_maps for inbound relay

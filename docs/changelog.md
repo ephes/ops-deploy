@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- mail_relay (2026-12-17): SRS forward rewriting applies only to mail
+  submitted on 587/465. `sender_canonical_maps` moved from main.cf to the
+  `cleanup_submission` service in master.cf (which now exists whenever SRS or
+  the spam discard is on); port-25 mail for the backend keeps its original
+  envelope sender. Before, the backend (Rspamd on macmini) checked SPF of the
+  SRS domain against the real sender's IP and failed every external message
+  (`R_SPF_FAIL`, with few Received hops also `VIOLATED_DIRECT_SPF`), and DMARC
+  could not use SPF. The reverse map stays global. `srs_enabled` now requires
+  `submission_enabled`. Docs: `services/mail_relay.md`, "Which mail SRS
+  rewrites".
+
 - django_site (2026-12-17): `route.unlogged_path_prefixes` (default none)
   renders two more routers for the paths below those prefixes
   (``PathRegexp(`(?s)^<prefix>/.`)``, no percent escapes; `<fqdn>-unlogged-router`,

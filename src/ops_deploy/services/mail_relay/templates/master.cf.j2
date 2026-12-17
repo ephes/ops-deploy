@@ -34,7 +34,7 @@ submission inet n       -       n       -       -       smtpd
   -o smtpd_reject_unlisted_recipient=no
   -o smtpd_relay_restrictions=permit_sasl_authenticated,reject
   -o milter_macro_daemon_name=ORIGINATING
-{% if mail_relay_submission_discard_spam %}
+{% if mail_relay_submission_discard_spam or mail_relay_srs_enabled %}
   -o cleanup_service_name=cleanup_submission
 {% endif %}
 
@@ -49,17 +49,35 @@ smtps     inet  n       -       n       -       -       smtpd
   -o smtpd_reject_unlisted_recipient=no
   -o smtpd_relay_restrictions=permit_sasl_authenticated,reject
   -o milter_macro_daemon_name=ORIGINATING
-{% if mail_relay_submission_discard_spam %}
+{% if mail_relay_submission_discard_spam or mail_relay_srs_enabled %}
   -o cleanup_service_name=cleanup_submission
 {% endif %}
-{% if mail_relay_submission_discard_spam %}
+{% if mail_relay_submission_discard_spam or mail_relay_srs_enabled %}
 
-# Cleanup for submission/smtps: discards mail the backend tagged as spam
-# (mail_relay_submission_discard_spam). Top-level header only.
+# Cleanup for submission/smtps.
+{% if mail_relay_submission_discard_spam %}
+# Discards mail the backend tagged as spam (mail_relay_submission_discard_spam).
+# Top-level header only.
+{% endif %}
+{% if mail_relay_srs_enabled %}
+# SRS forward rewriting, only here: the backend's alias forwards leave through
+# this port, port-25 mail for the backend keeps its envelope sender.
+# envelope_sender ONLY: header_sender would rewrite the visible From: header.
+{% endif %}
 cleanup_submission unix n -     y       -       0       cleanup
+{% if mail_relay_submission_discard_spam %}
   -o header_checks=regexp:/etc/postfix/submission_header_checks
   -o nested_header_checks=
   -o mime_header_checks=
+{% endif %}
+{% if mail_relay_srs_enabled %}
+{% if mail_relay_postsrsd_socketmap %}
+  -o sender_canonical_maps={{ mail_relay_srs_socketmap_table }}:forward
+{% else %}
+  -o sender_canonical_maps=tcp:{{ mail_relay_srs_listen_addr }}:{{ mail_relay_srs_forward_port }}
+{% endif %}
+  -o sender_canonical_classes=envelope_sender
+{% endif %}
 {% endif %}
 {% endif %}
 

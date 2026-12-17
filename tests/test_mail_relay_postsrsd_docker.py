@@ -63,6 +63,7 @@ CFG = MailRelayConfig(
     submission_discard_spam=True,
 )
 DAEMONS = ("postfix", "postsrsd", "postgrey")
+SUBMISSION_SENDER_MAPS = "-P cleanup_submission/unix/sender_canonical_maps"
 
 
 class Fixture:
@@ -120,9 +121,10 @@ class Fixture:
             "&& cp /opt/postsrsd.conf.packaged /etc/postsrsd.conf "
             "&& printf '%s\\n' fixture-srs-signing-secret > /etc/postsrsd.secret && chmod 0600 /etc/postsrsd.secret"
         )
-        # The 1.x deploy's files: postsrsd defaults and a main.cf with tcp: maps.
+        # The 1.x deploy's files: postsrsd defaults, main.cf and master.cf with tcp: maps.
         self.sh("cat > /etc/default/postsrsd", stdin=render_role("postsrsd.default.j2", CFG, SECRETS))
         self.sh("cat > /etc/postfix/main.cf", stdin=render_role("main.cf.j2", CFG, SECRETS))
+        self.sh("cat > /etc/postfix/master.cf", stdin=render_role("master.cf.j2", CFG, SECRETS))
         # The package's postinst restarts postsrsd 2.x on its packaged configuration.
         self.sh("systemctl restart postsrsd; systemctl start postfix; true")
 
@@ -189,7 +191,9 @@ def test_switch_to_socketmap_then_converged(fixture: Fixture) -> None:
         "postsrsd.conf.j2", CFG, SECRETS, postsrsd_major=2
     )
     assert fixture.sh("stat -c '%i %s %a %U' /etc/postsrsd.secret && sha256sum /etc/postsrsd.secret") == secret_before
-    assert fixture.sh("postconf -h sender_canonical_maps") == "socketmap:unix:srs:forward"
+    # SRS forward rewriting only on the submission cleanup service, not for port 25 or pickup.
+    assert fixture.sh(f"postconf -h {SUBMISSION_SENDER_MAPS}") == "socketmap:unix:srs:forward"
+    assert fixture.sh("postconf -h sender_canonical_maps") == ""
     assert fixture.sh("postconf -h recipient_canonical_maps") == (
         "socketmap:unix:srs:reverse, hash:/etc/postfix/recipient_canonical"
     )
@@ -197,20 +201,21 @@ def test_switch_to_socketmap_then_converged(fixture: Fixture) -> None:
     listeners = "grep -ciE '^ *[0-9]+: [0-9A-F]+:271[12] [0-9A-F:]+ 0A ' /proc/net/tcp /proc/net/tcp6 || true"
     assert fixture.sh(listeners) == "/proc/net/tcp:0\n/proc/net/tcp6:0"
 
-    forward = fixture.lookup("alice@external.test", "sender_canonical_maps")
+    forward = fixture.lookup("alice@external.test", SUBMISSION_SENDER_MAPS)
     assert re.fullmatch(r"SRS0=[^=]{4}=[^=]{2}=external\.test=alice@relay\.example\.test", forward), forward
     assert fixture.lookup(forward, "recipient_canonical_maps") == "alice@external.test"
     for address in ("bob@own.example.test", "bob@fedi.own.example.test", "carol@relay.example.test"):
-        assert fixture.lookup(address, "sender_canonical_maps") == ""
+        assert fixture.lookup(address, SUBMISSION_SENDER_MAPS) == ""
     # The SRS table answers NOTFOUND for the rest, so the rewrite map behind it still applies.
     assert fixture.lookup("@alias.example.test", "recipient_canonical_maps") == "@own.example.test"
     forged = "SRS0=AAAA" + forward[len("SRS0=AAAA") :]
     assert forged != forward
     assert fixture.lookup(forged, "recipient_canonical_maps") == ""
 
-    # Through sendmail and the chrooted cleanup daemon (network-less, so it stays queued).
+    # Through sendmail and the chrooted default cleanup daemon (network-less, so it
+    # stays queued): no SRS outside submission, the reverse map still applies.
     sent = fixture.queued("alice@external.test", "someone@remote.example.net")
-    assert sent["sender"] == forward
+    assert sent["sender"] == "alice@external.test"
     bounce = fixture.queued("", forward)
     assert [entry["address"] for entry in bounce["recipients"]] == ["alice@external.test"]
     own = fixture.queued("bob@own.example.test", "someone@remote.example.net")
@@ -220,7 +225,7 @@ def test_switch_to_socketmap_then_converged(fixture: Fixture) -> None:
     again = fixture.deploy()
     assert managed(again) == []
     assert fixture.pids() == pids
-    assert fixture.lookup("alice@external.test", "sender_canonical_maps") == forward
+    assert fixture.lookup("alice@external.test", SUBMISSION_SENDER_MAPS) == forward
 
 
 def test_drifted_postsrsd_conf_is_restored_with_a_restart(fixture: Fixture) -> None:
