@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- echoport, weeknotes_home, os_apt_maintenance, software_live, obs_daily
+  (2026-12-17, quieter Telegram): Nyxmon alarms are meant for what is needed
+  at once, at night too; everything else is a warning, which Nyxmon reports
+  in its silent warning digest instead of a Telegram alert
+  (`NYXMON_NOTIFY_WARNING_DELIVERY=digest`). The rules these modules write
+  that were critical are now warnings: the Echoport backup freshness of
+  homepage/python-podcast and of weeknotes.home (status and next run), OS apt
+  maintenance (`last_run_ok`, `last_success_fresh`) and software health
+  (`$.host`, `schema_version`, `fresh`, `observation_ok`). Thresholds are
+  unchanged. obs_daily: new `triage_telegram` (default `true`, unchanged);
+  `false` keeps and acknowledges each triage result without sending its
+  digest to Telegram, so the triage freshness rule still moves. Docs:
+  `services/obs_daily.md` ("deliver").
+
 - agent_user, agent_run_vibe (2026-12-16): a macOS update (studio, 27.3)
   recreated the `vibe` record with `PrimaryGroupID` 20 (`staff`), so the
   account and every process it started held `staff`. agent_user now treats a

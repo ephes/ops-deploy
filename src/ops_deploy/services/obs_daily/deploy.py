@@ -41,7 +41,7 @@ from io import StringIO
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any
 
-from pydantic import Field, StrictFloat, StrictInt, model_validator
+from pydantic import Field, StrictBool, StrictFloat, StrictInt, model_validator
 from pyinfra import host
 from pyinfra.api import DeployError, deploy
 from pyinfra.api.operation import OperationMeta
@@ -115,7 +115,11 @@ class ObsDailyConfig(BaseServiceConfig):
     check. ``swap_in_floor_bytes_per_second`` is the swap-in rate below which
     a rise against the host's own past is not reported (swap levels are never
     a deviation). ``openclaw_state_db`` enables the hourly OpenClaw login
-    expiry probe when set to an absolute path.
+    expiry probe when set to an absolute path. ``triage_telegram`` (default
+    on) sends each delivered triage digest as one silent Telegram message;
+    off, ``obs_ctl.py deliver`` still keeps and acknowledges the result (the
+    freshness rule moves as before) but sends nothing, for a setup where the
+    findings reach the owner through the work app's morning bundle instead.
     """
 
     service_name: ServiceName = "obs-daily"
@@ -133,6 +137,7 @@ class ObsDailyConfig(BaseServiceConfig):
     influx_bucket: Name = "graphyard"
     status_listen: Listen = "127.0.0.1:9123"
     openclaw_state_db: str = ""
+    triage_telegram: StrictBool = True
     sleeping_hosts: tuple[Name, ...] = ()
     log_hosts: tuple[Name, ...] = ()
     non_systemd_hosts: tuple[Name, ...] = ()
@@ -263,6 +268,7 @@ def render_config(cfg: ObsDailyConfig) -> str:
         "sample_lines_per_window": cfg.sample_lines_per_window,
         "sample_budget_bytes": cfg.sample_budget_bytes,
         "pack_max_bytes": cfg.pack_max_bytes,
+        "triage_telegram": cfg.triage_telegram,
         "sender": {
             "user": cfg.user,
             "python": str(cfg.nyxmon_python),

@@ -257,7 +257,11 @@ database's directory first (see `login-openclaw` below).
   nothing to send); `ok_epoch` (behind `triage.age_seconds`, which Nyxmon
   checks) only for a delivered result with status `ok`, and to the time
   that triage ran (`ran_at`, finite epoch seconds, required for `ok`), so a
-  replayed old result never makes the triage look fresh. Exit 0 delivered
+  replayed old result never makes the triage look fresh. With
+  `triage_telegram: false` (default `true`) nothing is sent: the result is
+  kept and counts as delivered (`delivery: kept, Telegram off`), for a setup
+  where the findings, already filed as work items by the triage, reach the
+  owner through a morning bundle instead of a push. Exit 0 delivered
   or nothing to send, 1 the send failed, 2 unusable input, 3 lock busy.
 - `query` runs the triage's drill-down: `{"queries": [{"kind", "query",
   "start", "end", "limit", "step", "fn"}]}` (1 to 10 queries, each at most

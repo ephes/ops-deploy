@@ -378,8 +378,9 @@ def nyxmon_checks(cfg: WeeknotesHomeConfig) -> list[dict[str, Any]]:
                 "retries": 1,
                 "retry_delay": 2,
                 "checks": [
-                    {"path": f"{status_path}.status", "op": "==", "value": "ok", "severity": "critical"},
-                    {"path": f"{status_path}.next_scheduled", "op": "!=", "value": None, "severity": "critical"},
+                    # A backup that is no longer current is a warning (Nyxmon's warning digest).
+                    {"path": f"{status_path}.status", "op": "==", "value": "ok", "severity": "warning"},
+                    {"path": f"{status_path}.next_scheduled", "op": "!=", "value": None, "severity": "warning"},
                 ],
                 "notification_suppression": {
                     "url": health,

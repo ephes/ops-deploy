@@ -1040,7 +1040,9 @@ def nyxmon_checks(nyxmon: NyxmonCheck) -> list[dict[str, Any]]:
                         "path": f"$.targets_by_name.{target}.status",
                         "op": "==",
                         "value": "ok",
-                        "severity": "critical",
+                        # A backup that is no longer current is not needed at night:
+                        # a warning (Nyxmon's warning digest), not a Telegram alert.
+                        "severity": "warning",
                     }
                     for target in nyxmon.targets
                 ],

@@ -903,6 +903,29 @@ def test_deliver_sends_the_message_and_records_freshness_only_on_success(
     assert json.loads((tmp_path / "triage.json").read_text())["epoch"] == int(NOW + 200)
 
 
+def test_deliver_with_telegram_off_keeps_the_result_and_sends_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[str] = []
+    monkeypatch.setattr(ctl, "send", lambda config, message: sent.append(message) or (True, "delivered"))
+    config = {**json.loads(ctl_config(tmp_path).read_text()), "triage_telegram": False}
+    result = {"date": "2026-11-18", "status": "ok", "ran_at": NOW, "message": "Neu: x", "new_items": []}
+
+    assert ctl.deliver(config, json.dumps(result), NOW) == 0
+
+    assert sent == []
+    triage = json.loads((tmp_path / "triage.json").read_text())
+    assert (triage["delivered"], triage["delivery"]) == (True, "kept, Telegram off")
+    # The freshness rule still moves: the result reached the owner's morning bundle instead.
+    assert (triage["epoch"], triage["ok_epoch"]) == (int(NOW), int(NOW))
+    assert len(list((tmp_path / "triage").glob("2026-11-18-*.json"))) == 1
+
+
+def test_triage_telegram_defaults_on_and_reaches_the_rendered_config() -> None:
+    assert json.loads(render_config(cfg()))["triage_telegram"] is True
+    assert json.loads(render_config(cfg(triage_telegram=False)))["triage_telegram"] is False
+
+
 def test_send_runs_the_sender_as_nyxmon_through_systemd_run(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[list[str]] = []
 

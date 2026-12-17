@@ -15,7 +15,9 @@ as the numeric owner and group of the database's parent directory.
   standard input (``date``, ``status`` ``ok``/``skipped``/``failed``,
   ``detail``, ``message``, ``new_items``, ``ran_at``), keeps it as
   ``triage/<date>-<ns>-<pid>.json``, sends ``message`` (when not empty) as
-  one Telegram message through Nyxmon's notifier as the Nyxmon user, and
+  one Telegram message through Nyxmon's notifier as the Nyxmon user (only
+  while the config's ``triage_telegram`` is true; false keeps the result and
+  counts it as delivered without a message), and
   records the outcome in ``triage.json``, which the status endpoint reports
   to Nyxmon. It keeps no queue: it prints ``obs-ctl: delivered`` only once
   Telegram acknowledged the message (or there was nothing to send), and the
@@ -428,7 +430,13 @@ def _deliver_locked(config: dict[str, Any], result: dict[str, Any], now: float, 
     archive = f"{result['date']}-{time.time_ns()}-{os.getpid()}.json"
     write_as(user, os.path.join(state, "triage", archive), result)
     message = result["message"].strip()
-    delivered, detail = send(config, message) if message else (True, "nothing to send")
+    if not message:
+        delivered, detail = True, "nothing to send"
+    elif config.get("triage_telegram", True) is False:
+        # The owner reads the findings in the morning bundle (work app), not as a push.
+        delivered, detail = True, "kept, Telegram off"
+    else:
+        delivered, detail = send(config, message)
     status = {
         "date": result["date"],
         "status": result["status"],

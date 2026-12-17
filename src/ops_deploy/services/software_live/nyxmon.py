@@ -45,10 +45,12 @@ class SoftwareLiveNyxmonConfig(BaseServiceConfig):
 
 
 def checks(cfg: SoftwareLiveNyxmonConfig, secret: str) -> list[dict[str, Any]]:
+    # Software health is not needed at night: every rule is a warning (Nyxmon's
+    # warning digest), the former critical ones included.
     specs = [
-        ("$.schema_version", 2, "critical"),
-        ("$.summary.fresh", True, "critical"),
-        ("$.summary.observation_ok", True, "critical"),
+        ("$.schema_version", 2, "warning"),
+        ("$.summary.fresh", True, "warning"),
+        ("$.summary.observation_ok", True, "warning"),
         ("$.summary.os_ok", True, "warning"),
         ("$.summary.postgresql_ok", True, "warning"),
         ("$.summary.traefik_ok", True, "warning"),
@@ -69,7 +71,7 @@ def checks(cfg: SoftwareLiveNyxmonConfig, secret: str) -> list[dict[str, Any]]:
                 "auth": {"username": cfg.auth_user, "password": secret},
                 "checks": [
                     {"path": path, "op": "==", "value": value, "severity": severity}
-                    for path, value, severity in [("$.host", target.host_id, "critical"), *specs]
+                    for path, value, severity in [("$.host", target.host_id, "warning"), *specs]
                 ],
             },
         }

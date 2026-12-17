@@ -608,7 +608,8 @@ def test_nyxmon_check_payload_follows_the_playbook(cfg: EchoportConfig) -> None:
         f"$.targets_by_name.{t}.status"
         for t in ("homepage-production-db", "python-podcast-production-db", "homepage-media", "python-podcast-media")
     ]
-    assert {c["severity"] for c in data["checks"]} == {"critical"}
+    # Critical in the playbook; a warning since a stale backup is not needed at night.
+    assert {c["severity"] for c in data["checks"]} == {"warning"}
     suppression = data["notification_suppression"]
     assert suppression["reason"] == "echoport_backup_window_active"
     assert [c["value"] for c in suppression["active_if"]] == [0.5] * 4

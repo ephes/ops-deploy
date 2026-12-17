@@ -458,8 +458,9 @@ def nyxmon_checks(cfg: OsAptNyxmonConfig, secret: str) -> list[dict[str, Any]]:
                 "retry_delay": 2.0,
                 "auth": {"username": cfg.auth_user, "password": secret},
                 "checks": [
-                    {"path": "$.summary.last_run_ok", "op": "==", "value": True, "severity": "critical"},
-                    {"path": "$.summary.last_success_fresh", "op": "==", "value": True, "severity": "critical"},
+                    # Maintenance is not needed at night: every rule is a warning (digest).
+                    {"path": "$.summary.last_run_ok", "op": "==", "value": True, "severity": "warning"},
+                    {"path": "$.summary.last_success_fresh", "op": "==", "value": True, "severity": "warning"},
                     {"path": "$.meta.state_file_fresh", "op": "==", "value": True, "severity": "warning"},
                     {"path": "$.summary.overall_ok", "op": "==", "value": True, "severity": "warning"},
                     {"path": "$.reboot_required", "op": "==", "value": False, "severity": "warning"},
