@@ -518,13 +518,25 @@ the path's start (`^/...`; no backtick, quote or backslash), for example
 routers, `<fqdn>-unlogged-router` and `<fqdn>-unlogged-secure-router`: rule
 `(<host rule>) && (PathRegexp(...) || ...)`, the same entry points,
 middlewares, service and TLS as the site's routers, and
-`observability.accessLogs: false` (Traefik 3.1 or newer). Traefik prefers them
-by their longer rule, so a matching request leaves no access log line at all
-(not even its client address); every other path of the site is logged as
-before. Headers (referer, user agent) are not in the access log as long as
-the Traefik service keeps its default `accessLog.fields.headers` (dropped).
-Classic routes without a frontend only; the app keeps such paths out of its
-own logs itself.
+`observability.accessLogs: false` (Traefik 3.3 or newer reads it from the
+file provider). Traefik prefers them by their longer rule, so a matching
+request leaves no access log line at all (not even its client address); every
+other path of the site is logged as before. The expressions must be valid in
+Go's RE2 as well as Python's `re`: printable ASCII only, no `(?` groups
+(lookarounds, flags, names) and no possessive quantifiers, since Traefik would
+refuse such a rule and drop both routers while the site's routers keep
+serving and logging those paths.
+
+What the routers cannot cover, and the host must keep that way: headers
+(referer, user agent) stay out of the access log only while the Traefik
+service keeps its default `accessLog.fields.headers` (dropped); a
+redirection on the `web` entry point itself (`traefik_deploy`'s
+`http_redirect_to_https`, default on; an internal router that wins over every
+file router)
+answers plain-HTTP requests before these routers, and with
+`accessLog.addInternals` enabled it would log their path. Classic routes
+without a frontend only; the app keeps such paths out of its own logs
+itself.
 There is one environment/launcher/unit format for all sites.
 
 | Origin file or behavior | Canonical change | Reason |

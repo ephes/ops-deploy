@@ -673,10 +673,27 @@ def test_unlogged_routers_are_rendered_only_when_set(cfg: DjangoSiteConfig) -> N
 
 @pytest.mark.parametrize(
     "pattern",
-    ["/anmelden/", "^anmelden/", "^/a`b", '^/a"b', "^/a\\d", "^/a\nb", "^/(unclosed", "^"],
+    [
+        "/anmelden/",
+        "^anmelden/",
+        "^/a`b",
+        '^/a"b',
+        "^/a\\d",
+        "^/a\nb",
+        "^/a\x00b",
+        "^/a\tb",
+        "^/a b",
+        "^/(unclosed",
+        "^/a/(?!expired)[^/]+",
+        "^/a/(?P<t>[^/]+)",
+        "^/a/(?i)b",
+        "^/a/[^/]++",
+        "^/a/x{2}+",
+        "^",
+    ],
 )
 def test_unlogged_path_regexps_are_anchored_plain_regexps(pattern: str) -> None:
-    with pytest.raises(ValueError, match=r"unlogged_path_regexps|pattern|at least"):
+    with pytest.raises(ValueError, match=r"unlogged_path_regexps|pattern|at least|RE2"):
         Route.model_validate(
             {
                 "fqdn": FQDN,

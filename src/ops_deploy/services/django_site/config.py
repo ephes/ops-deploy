@@ -38,8 +38,15 @@ MarkerName = Annotated[str, Field(pattern=r"^\.ops-deploy-[a-z0-9-]+$")]
 UrlPath = Annotated[str, Field(pattern=r"^/[A-Za-z0-9._~/%-]*$")]
 # A route prefix: at least one segment, no trailing slash (``/app``, not ``/app/``).
 # A Traefik ``PathRegexp`` anchored at the path's start; lands in backticks in a
-# double-quoted rule.
-PathRegexp = Annotated[str, Field(min_length=2, max_length=200, pattern=r'^\^/[^`"\\\r\n]*$')]
+# double-quoted rule. Printable ASCII without backtick, quote or backslash, and
+# (in the validator) only syntax that Go's RE2 and Python's ``re`` read alike.
+PathRegexp = Annotated[
+    str, Field(min_length=2, max_length=200, pattern=r"^\^/[A-Za-z0-9/_.~%:@!=&;,'()\[\]{}^$|*+?-]*$")
+]
+# Groups with flags, lookarounds or names, and possessive quantifiers: Python
+# accepts some of them, Go's RE2 (Traefik) refuses them, and a refused rule
+# drops the unlogged routers while the site's routers keep serving (and logging).
+_NON_RE2 = re.compile(r"\(\?|[*+?}]\+")
 PathPrefix = Annotated[str, Field(pattern=r"^(/[A-Za-z0-9_~%-][A-Za-z0-9._~%-]*)+$")]
 # A path segment: no quotes, spaces or shell syntax, never ``.`` or ``..``.
 Name = Annotated[str, Field(pattern=r"^\.?[A-Za-z0-9_-][A-Za-z0-9._-]*$")]
@@ -489,6 +496,8 @@ class Route(Part):
         if self.unlogged_path_regexps and self.wagtail:
             raise ValueError("unlogged_path_regexps requires a classic (non-Wagtail) route")
         for pattern in self.unlogged_path_regexps:
+            if _NON_RE2.search(pattern):
+                raise ValueError(f"unlogged_path_regexps: {pattern!r} uses syntax Traefik (RE2) may refuse")
             try:
                 re.compile(pattern)
             except re.error as exc:
