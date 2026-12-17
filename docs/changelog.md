@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- mastodon (2026-12-17): nginx answers a missing local media file under
+  `/system/` with its own 404 (`try_files $uri =404`, as Mastodon's upstream
+  `nginx.conf`) instead of passing it to Rails. A client that retried one
+  missing custom emoji about 40 times a second had tripled production's load
+  and multiplied its log volume. The template's `mastodon_nginx_cache_enabled`
+  branch (default off) is unchanged. Docs: `services/mastodon.md`, "Build, migration and rollout".
+
 - mail_relay (2026-12-17): SRS forward rewriting applies only to mail
   submitted on 587/465. `sender_canonical_maps` moved from main.cf to the
   `cleanup_submission` service in master.cf (which now exists whenever SRS or

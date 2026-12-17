@@ -241,3 +241,13 @@ def test_added_fields_keep_role_defaults() -> None:
         "traefik_local_domain_cert_resolver",
     ]:
         assert getattr(cfg, field) == defaults["mastodon_" + field]
+
+
+def test_missing_local_media_is_answered_by_nginx_not_rails() -> None:
+    # 2026-12-16: a client fetched one missing custom emoji ~40 times a second;
+    # each miss went to Puma. Local media is served from disk or answered 404.
+    nginx = render(config(), "nginx.conf.j2")
+    system = nginx[nginx.index("location /system/ {") :]
+    system = system[: system.index("}")]
+    assert "try_files $uri =404;" in system
+    assert "@proxy" not in system

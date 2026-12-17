@@ -129,8 +129,11 @@ http {
             add_header Cache-Control "public, max-age=604800";
         }
 {% else %}
+        # Local media only: a file that is not on disk is answered 404 here,
+        # as Mastodon's own nginx.conf does, never by Rails (a client looping
+        # on one missing emoji kept Puma busy and its log growing, 2026-12-16).
         location /system/ {
-            try_files $uri @proxy;
+            try_files $uri =404;
             access_log off;
             add_header Cache-Control "public, max-age=604800";
         }

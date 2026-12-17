@@ -84,6 +84,13 @@ response cache status. Missing cache outputs or changed release inputs schedule
 priming; a converged repeat only verifies existing cache responses. Such normal
 read requests may still refresh nginx's derived cache/log state.
 
+Media is local (`public/system`): nginx serves a file under `/system/` from
+disk and answers a missing one with its own 404 (`try_files $uri =404`, as
+Mastodon's upstream `nginx.conf` does). Before 2026-12-17 a miss fell through
+to Rails, so a client retrying one missing custom emoji about 40 times a second
+kept Puma busy and its log growing. The template's `mastodon_nginx_cache_enabled`
+branch (default off, not a `MastodonConfig` field) is unchanged.
+
 ## Operational qualification
 
 Read the selected release's upstream upgrade notes, including skipped releases.
