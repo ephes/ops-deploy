@@ -368,7 +368,8 @@
 
 - APT maintenance now reports failed kernel checks through the Python and Rust
   endpoints and Nyxmon. Rust hosts need a metrics-httpd artifact containing
-  this change and its updated ops-control pin (0.1.2 omits the error). The reboot marker still works during a query failure.
+  this change and its updated ops-control pin (0.1.2 omits the error; metrics-httpd
+  0.1.3 carries it, to be released). The reboot marker still works during a query failure.
 
 - The backup collector keeps publishing snapshots and USB rotation ages when a
   USB replication result is corrupt. The report identifies the invalid field.
