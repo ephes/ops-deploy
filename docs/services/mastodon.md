@@ -56,6 +56,23 @@ The selected pipeline determines asset verification: Propshaft and Vite builds
 require their real manifests and referenced files; retained webpack/Sprockets
 manifests cannot qualify a current Propshaft/Vite release.
 
+Migrations follow upstream's two phases. Before any restart, `migrate` runs
+`SKIP_POST_DEPLOYMENT_MIGRATIONS=true rails db:migrate` and requires every
+candidate identity outside `db/post_migrate` to be applied; the old processes
+keep running against a schema they still understand. After the applications
+restarted, `migrate_post` runs the full `rails db:migrate` and requires all
+candidate identities, `db/post_migrate` included. A failed post phase leaves
+the rollout incomplete; the next run sees the pending identities and repeats
+both phases (the first is then a no-op). Mastodon 5.0 needs this split: its
+post-deployment migration drops `accounts.private_key`, which a running 4.7
+process still selects.
+
+With `yarn_use_corepack` (default) the Yarn step runs `corepack enable` in the
+selected Node. Node 25 and later no longer ship Corepack (Mastodon 5.0 selects
+Node 26 in `.nvmrc`), so a Node without a `corepack` binary first gets
+`npm install --global <corepack_npm_package>` (default `corepack@0.37.0`,
+which supports Node `^22.22.2 || ^24.15.0 || >=26`) in its own nvm prefix.
+
 Secret env bytes travel through redacted stdin to `secret_file` with service
 ownership and mode 0600. Application commands run as the service user with an
 explicit clean runtime environment. Credentials are never operation names or

@@ -41,6 +41,8 @@ class MastodonReleaseConfig(MastodonConfig):
     bundle_deployment: bool = False
     yarn_install: bool = True
     yarn_use_corepack: bool = True
+    # Node >= 25 ships without Corepack; installed with npm only when missing.
+    corepack_npm_package: Annotated[str, Field(pattern=r"^corepack@[0-9]+\.[0-9]+\.[0-9]+$")] = "corepack@0.37.0"
     yarn_global_install: bool = False
     yarn_flags: str = "--immutable"
     run_migrations: bool = True

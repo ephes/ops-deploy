@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- mastodon (2026-12-17): ready for Mastodon 5.0. Migrations run in upstream's
+  two phases: pre-deployment (`SKIP_POST_DEPLOYMENT_MIGRATIONS=true`) before
+  the restart, `db/post_migrate` after it (new host action `migrate_post`);
+  before, one `db:migrate` ran everything while the old processes still ran,
+  and 5.0's removal of `accounts.private_key` would have broken them until the
+  restart. The Yarn step installs Corepack with npm when the selected Node has
+  none (Node >= 25 no longer ships it; new field `corepack_npm_package`,
+  default `corepack@0.37.0`). Docs: `services/mastodon.md`, "Build, migration
+  and rollout".
+
 - mastodon (2026-12-17): nginx answers a missing local media file under
   `/system/` with its own 404 (`try_files $uri =404`, as Mastodon's upstream
   `nginx.conf`) instead of passing it to Rails. A client that retried one

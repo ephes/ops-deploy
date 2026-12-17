@@ -72,7 +72,7 @@ def test_release_orders_cache_clear_then_single_app_restart_then_health() -> Non
     joined = "\n".join(names)
     assert "Update selected Mastodon Git checkout" in joined
     assert "Install and verify selected locked Ruby dependencies" in joined
-    assert "Apply candidate pending migration identities: 20260102000000" in joined
+    assert "Apply candidate pre-deployment migrations (pending identities: 20260102000000)" in joined
     assert "Build and verify selected Mastodon production assets" in joined
     commands = run.executed_commands
     clear = next(i for i, value in enumerate(commands) if value.endswith(" cache_clear"))

@@ -176,7 +176,12 @@ def deploy_release(cfg: MastodonReleaseConfig, secrets: SecretValues) -> None:
         path=cfg.site_path + "/.env.production", content=environment, user="mastodon", group="mastodon", mode="0600"
     )
     if migrate_change:
-        action("migrate", "Apply candidate pending migration identities: " + ",".join(observed["pending_migrations"]))
+        action(
+            "migrate",
+            "Apply candidate pre-deployment migrations (pending identities: "
+            + ",".join(observed["pending_migrations"])
+            + ")",
+        )
     if assets_change:
         action("assets", "Build and verify selected Mastodon production assets")
 
@@ -251,6 +256,8 @@ def deploy_release(cfg: MastodonReleaseConfig, secrets: SecretValues) -> None:
                 restarted=True,
                 _if=any_changed(*maintenance_units),
             )
+    if migrate_change:
+        action("migrate_post", "Apply candidate post-deployment migrations after the restart")
     action("health", "Verify selected Mastodon instance health", read_only=True)
     if rollout:
         action("complete", "Complete successful Mastodon application rollout")

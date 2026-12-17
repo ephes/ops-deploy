@@ -611,9 +611,17 @@ def bundle(cfg):
     state_write("bundle", bundle_key(cfg))
 
 
+def node_bin(cfg):
+    return Path(cfg["nvm_dir"]) / "versions/node" / ("v" + cfg["node_version"]) / "bin"
+
+
 def yarn(cfg):
     debt(True)
     if cfg["yarn_use_corepack"]:
+        # Node 25 and later no longer ship Corepack; install the pinned package
+        # into the selected Node's global prefix (as upstream's Dockerfile does).
+        if not (node_bin(cfg) / "corepack").exists():
+            user(cfg, ["npm", "install", "--global", cfg["corepack_npm_package"]])
         user(cfg, ["corepack", "enable"])
     elif cfg["yarn_global_install"]:
         user(cfg, ["npm", "install", "-g", "yarn"])
@@ -623,14 +631,43 @@ def yarn(cfg):
     state_write("yarn", yarn_key(cfg))
 
 
+def post_migration_versions(cfg):
+    """Identities under db/post_migrate among the candidate's tracked paths."""
+    found = set()
+    for path in cfg["source_tracked_paths"]:
+        if path.startswith("db/post_migrate/") and path.endswith(".rb") and path.count("/") == 2:
+            match = re.fullmatch(r"([0-9]+)_.+\.rb", path.rsplit("/", 1)[1])
+            require(match is not None, "a candidate migration has no version identity")
+            found.add(match.group(1))
+    return found & set(cfg["migration_versions"])
+
+
 def migrate(payload):
+    """Pre-deployment phase: everything except db/post_migrate, before any restart.
+
+    Upstream's order: pre-deployment migrations while the old processes still
+    run, restart, then the post-deployment migrations (``migrate_post``).
+    """
     cfg = payload["config"]
     before = database_versions(payload)
-    pending = sorted(set(cfg["migration_versions"]) - set(before))
-    if pending:
+    pre = set(cfg["migration_versions"]) - post_migration_versions(cfg)
+    if set(cfg["migration_versions"]) - set(before):
+        # Any pending identity (post included) owes the restart and cache clear.
         debt(True)
+    if pre - set(before):
         # Confirm status with the candidate runtime/gems only after install.
         user(cfg, ["bundle", "exec", "rails", "db:migrate:status"], load_env=True)
+        user(cfg, ["env", "SKIP_POST_DEPLOYMENT_MIGRATIONS=true", "bundle", "exec", "rails", "db:migrate"], load_env=True)
+    after = database_versions(payload)
+    require(pre.issubset(after), "candidate pre-deployment migrations remain pending")
+    require(set(before).issubset(after), "existing migration history was removed")
+
+
+def migrate_post(payload):
+    """Post-deployment phase, after the new processes run; verifies ALL identities."""
+    cfg = payload["config"]
+    before = database_versions(payload)
+    if set(cfg["migration_versions"]) - set(before):
         user(cfg, ["bundle", "exec", "rails", "db:migrate"], load_env=True)
     after = database_versions(payload)
     require(
@@ -808,6 +845,8 @@ if __name__ == "__main__":
             print(json.dumps(inspect(payload)))
         elif action == "migrate":
             migrate(payload)
+        elif action == "migrate_post":
+            migrate_post(payload)
         elif action == "env-debt":
             debt(False)
         elif action == "complete":
