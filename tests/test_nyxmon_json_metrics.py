@@ -7,6 +7,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -297,3 +298,65 @@ def test_the_script_never_prints_the_login(db: Path) -> None:
 def test_the_script_is_fish_safe_on_a_command_line() -> None:
     # It travels inside a single-quoted ``sh -c`` argument (see ops_deploy.testing.fish_unsafe).
     assert "\\" not in SCRIPT
+
+
+# -- maintenance windows ----------------------------------------------------------------
+
+
+def hold(db: Path, until: int) -> dict[str, Any]:
+    # Writes the block Nyxmon's ``manage.py maintenance start`` writes.
+    block = {
+        "url": f"http://127.0.0.1:10017/maintenance/until/{until}/",
+        "timeout": 3,
+        "reason": "maintenance window: deploy",
+        "maintenance_window": {"id": "ab12", "until": until, "reason": "deploy"},
+    }
+    data = {**CHECK.desired_data(PASSWORD), "notification_suppression": block}
+    sql(db, "UPDATE health_check SET data = ?", json.dumps(data))
+    return block
+
+
+def stored(db: Path) -> dict[str, Any]:
+    return json.loads(rows(db)[0][-1])
+
+
+def test_an_open_maintenance_window_is_no_drift(db: Path) -> None:
+    answer(db, "apply")
+    hold(db, int(time.time()) + 600)
+    before = rows(db)
+
+    assert answer(db, "probe") == current()
+    assert answer(db, "apply") == "changed=false"
+    assert rows(db) == before
+
+
+def test_a_real_change_inside_a_window_keeps_the_window(db: Path) -> None:
+    answer(db, "apply")
+    block = hold(db, int(time.time()) + 600)
+    changed = JsonMetricsCheck(**{**CHECK.__dict__, "check_interval": 900})
+
+    assert answer(db, "apply", changed) == "changed=true"
+
+    assert stored(db) == {**changed.desired_data(PASSWORD), "notification_suppression": block}
+    assert answer(db, "probe", changed) == f"check {changed.digest(PASSWORD)}"
+
+
+def test_an_expired_window_is_dropped_by_the_next_write(db: Path) -> None:
+    answer(db, "apply")
+    hold(db, int(time.time()) - 1)
+    changed = JsonMetricsCheck(**{**CHECK.__dict__, "check_interval": 900})
+
+    assert answer(db, "apply", changed) == "changed=true"
+
+    assert stored(db) == changed.desired_data(PASSWORD)
+
+
+def test_a_desired_suppression_replaces_a_window(db: Path) -> None:
+    answer(db, "apply")
+    hold(db, int(time.time()) + 600)
+    own = {"url": "https://backup.example.invalid/state"}
+    changed = JsonMetricsCheck(**{**CHECK.__dict__, "data": {**CHECK.data, "notification_suppression": own}})
+
+    assert answer(db, "probe", changed) != f"check {changed.digest(PASSWORD)}"
+    assert answer(db, "apply", changed) == "changed=true"
+    assert stored(db)["notification_suppression"] == own

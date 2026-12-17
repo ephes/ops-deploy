@@ -8,6 +8,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -900,3 +901,72 @@ def test_malformed_payloads_write_nothing(db: Path, payload: Any) -> None:
 
     assert payload_script(db, "apply", payload).returncode != 0
     assert db.read_bytes() == before
+
+
+# -- maintenance windows ----------------------------------------------------------------
+
+
+def maintenance_block(until: int) -> dict[str, Any]:
+    # The block Nyxmon's ``manage.py maintenance start`` writes.
+    return {
+        "url": f"http://127.0.0.1:10017/maintenance/until/{until}/",
+        "timeout": 3,
+        "reason": "maintenance window: deploy",
+        "maintenance_window": {"id": "ab12", "until": until, "reason": "deploy"},
+    }
+
+
+def stored_data(db: Path) -> list[dict[str, Any]]:
+    return [json.loads(row[8]) for row in rows(db)]
+
+
+def hold(db: Path, until: int) -> None:
+    for check_id, raw in sqlite3.connect(db).execute("SELECT id, data FROM health_check").fetchall():
+        data = json.loads(raw)
+        if "notification_suppression" not in data:
+            data["notification_suppression"] = maintenance_block(until)
+            sql(db, "UPDATE health_check SET data = ? WHERE id = ?", json.dumps(data), check_id)
+
+
+def test_an_open_maintenance_window_is_no_drift(db: Path) -> None:
+    answer(db, "apply")
+    hold(db, int(time.time()) + 600)
+    before = rows(db)
+
+    assert answer(db, "check") == "changed=false"
+    assert answer(db, "apply") == "changed=false"
+    assert rows(db) == before
+
+
+def test_a_real_change_inside_a_window_keeps_the_window(db: Path) -> None:
+    answer(db, "apply")
+    until = int(time.time()) + 600
+    hold(db, until)
+    changed = [dict(check, check_interval=check["check_interval"] + 60) for check in CHECKS]
+
+    assert answer(db, "apply", changed) == "changed=true"
+
+    for data, check in zip(stored_data(db), changed, strict=True):
+        own = check["data"].get("notification_suppression")
+        assert data["notification_suppression"] == (own if own is not None else maintenance_block(until))
+
+
+def test_an_expired_window_is_dropped_by_the_next_write(db: Path) -> None:
+    answer(db, "apply")
+    hold(db, int(time.time()) - 1)
+    changed = [dict(check, check_interval=check["check_interval"] + 60) for check in CHECKS]
+
+    assert answer(db, "apply", changed) == "changed=true"
+
+    assert stored_data(db) == [check["data"] for check in changed]
+
+
+def test_a_desired_suppression_replaces_a_window(db: Path) -> None:
+    answer(db, "apply")
+    hold(db, int(time.time()) + 600)
+    own = {"url": "https://backup.example.invalid/state", "active_statuses": ["running"]}
+    changed = [dict(check, data={**check["data"], "notification_suppression": own}) for check in CHECKS]
+
+    assert answer(db, "check", changed) == "changed=true"
+    assert answer(db, "apply", changed) == "changed=true"
+    assert [data["notification_suppression"] for data in stored_data(db)] == [own] * len(CHECKS)

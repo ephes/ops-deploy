@@ -25,6 +25,13 @@
 # retried by the caller. The check's url is data["url"]. Prints
 # "changed=true" when it wrote something, else "changed=false".
 #
+# A maintenance window (Nyxmon's ``manage.py maintenance``) writes a
+# ``notification_suppression`` block marked ``maintenance_window`` into a
+# check. Such a block is left out of the comparison and the probe digest,
+# and ``apply`` carries it over while its ``until`` lies in the future, as
+# long as the desired data brings no ``notification_suppression`` of its own:
+# a deploy inside a window neither sees drift nor ends the window.
+#
 # ``probe`` writes nothing and needs no secret: on a read-only connection it
 # prints "service absent", "check absent" or "check <digest>", the sha256 of
 # the stored type, url, interval, data (in the comparison form above) and
@@ -44,6 +51,7 @@ import pathlib
 import sqlite3
 import stat
 import sys
+import time
 
 CHECK_TYPE = "json-metrics"
 REQUIRED_COLUMNS = {
@@ -96,6 +104,34 @@ def normalized(raw):
         return raw or ""
 
 
+MAINTENANCE_MARKER = "maintenance_window"
+
+
+def maintenance_block(raw):
+    # The stored data's maintenance-window block, else None.
+    try:
+        data = json.loads(raw or "{}")
+    except json.JSONDecodeError:
+        return None
+    block = data.get("notification_suppression") if isinstance(data, dict) else None
+    if isinstance(block, dict) and isinstance(block.get(MAINTENANCE_MARKER), dict):
+        return block
+    return None
+
+
+def without_maintenance(raw):
+    # ``normalized`` of the stored data with a maintenance-window block left out.
+    if maintenance_block(raw) is None:
+        return normalized(raw)
+    data = json.loads(raw)
+    return json.dumps({k: v for k, v in data.items() if k != "notification_suppression"}, sort_keys=True)
+
+
+def still_open(block):
+    until = block[MAINTENANCE_MARKER].get("until")
+    return isinstance(until, int) and not isinstance(until, bool) and until > time.time()
+
+
 def digest(check_type, url, interval, data_json, disabled):
     state = json.dumps([check_type, url, int(interval), data_json, int(disabled)])
     return hashlib.sha256(state.encode()).hexdigest()
@@ -145,7 +181,9 @@ def probe(cur, service_name, check_name):
         print("check absent")
         return
     _, check_type, url, interval, data, disabled, _, _ = rows[0]
-    print("check", digest(check_type, url, interval, normalized(data), disabled))
+    # A desired definition with its own suppression is never equal to a stored
+    # maintenance block, so leaving the block out cannot hide a real change.
+    print("check", digest(check_type, url, interval, without_maintenance(data), disabled))
 
 
 def apply(cur, service_name, check_name, desired):
@@ -175,13 +213,17 @@ def apply(cur, service_name, check_name, desired):
         return True
 
     check_id, current_type, current_url, current_interval, current_data, disabled, status, lease = rows[0]
+    held = None if "notification_suppression" in desired_data else maintenance_block(current_data)
+    stored_data_json = without_maintenance(current_data) if held is not None else normalized(current_data)
     differs = (
         current_type != CHECK_TYPE
         or current_url != check_url
         or int(current_interval) != check_interval
-        or normalized(current_data) != desired_data_json
+        or stored_data_json != desired_data_json
         or int(disabled) != 0
     )
+    if differs and held is not None and still_open(held):
+        desired_data_json = json.dumps({**desired_data, "notification_suppression": held}, sort_keys=True)
     if differs and status == "processing":
         sys.exit(f"Nyxmon check is currently processing with lease {lease}; retry after it becomes idle")
     if differs:

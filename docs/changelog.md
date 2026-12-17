@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- nyxmon_site_checks, _nyxmon_json_metrics (2026-12-17): a stored
+  `notification_suppression` block marked `maintenance_window` (written by
+  Nyxmon's `manage.py maintenance start` while a deploy runs) is no drift when
+  the desired check has no suppression of its own, and a write the deploy needs
+  anyway keeps it until its `until` has passed. Before, the check upsert of a
+  deploy ended the window it ran in. Docs: `services/nyxmon_site_checks.md`,
+  "Maintenance windows".
+
 - agent_user, agent_run_vibe (2026-12-16): a macOS update (studio, 27.3)
   recreated the `vibe` record with `PrimaryGroupID` 20 (`staff`), so the
   account and every process it started held `staff`. agent_user now treats a

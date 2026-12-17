@@ -116,6 +116,22 @@ input.
    runs and the probe runs again afterwards; it must then answer
    `changed=false`.
 
+### Maintenance windows
+
+Nyxmon's `manage.py maintenance start` writes a `notification_suppression`
+block marked `maintenance_window` into the checks of a service while a deploy
+or other planned work runs (ops-control's `just deploy-one` does that around
+each deploy). When a listed check's own `data` has no
+`notification_suppression`, the comparison leaves such a stored block out, so
+an open window is no drift, and a write the deploy needs anyway carries the
+block over while its `maintenance_window.until` lies in the future (an
+expired block is dropped). A definition with its own `notification_suppression`
+replaces the block. The shared json-metrics upsert
+(`services._nyxmon_json_metrics`) does the same, in its probe digest too.
+Other check writers (logyard, weeknotes_home, the Echoport runner checks)
+replace the block when they rewrite a check; their checks mostly carry a
+suppression of their own, which a window never touches.
+
 ## Parity with the playbooks
 
 The comparison and the writes are the playbooks' own: the same columns, the

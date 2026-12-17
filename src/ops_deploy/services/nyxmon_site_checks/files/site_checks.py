@@ -22,6 +22,13 @@
 # know), or when a check to delete is claimed by an agent (status
 # 'processing'), whose result write would otherwise outlive the check.
 #
+# A maintenance window (Nyxmon's ``manage.py maintenance``) writes a
+# ``notification_suppression`` block marked ``maintenance_window`` into a
+# check. When the desired data has no ``notification_suppression`` of its
+# own, the comparison ignores such a block, and a write carries it over while
+# its ``until`` lies in the future: a deploy inside a window neither sees
+# drift nor ends the window it runs in.
+#
 # ``check`` runs the same comparison on a read-only connection and writes
 # nothing. Both print "changed=true" when an apply wrote something (or, in
 # check mode, would), else "changed=false".
@@ -37,6 +44,25 @@ import pathlib
 import sqlite3
 import sys
 import stat
+import time
+
+MAINTENANCE_MARKER = "maintenance_window"
+
+
+def held_maintenance(current, desired):
+    # The maintenance-window block of the stored data, when the desired data
+    # brings no suppression of its own; else None.
+    if not isinstance(current, dict) or "notification_suppression" in desired:
+        return None
+    block = current.get("notification_suppression")
+    if isinstance(block, dict) and isinstance(block.get(MAINTENANCE_MARKER), dict):
+        return block
+    return None
+
+
+def still_open(block):
+    until = block[MAINTENANCE_MARKER].get("until")
+    return isinstance(until, int) and not isinstance(until, bool) and until > time.time()
 
 # The tables (and their column) that hold rows of a health check, as
 # Nyxmon's models cascade them on delete.
@@ -172,8 +198,13 @@ for check in checks:
         continue
 
     check_id, current_type, current_url, current_interval, current_data, current_disabled, status = existing
+    held = None
     try:
-        current_data_json = json.dumps(json.loads(current_data or "{}"), sort_keys=True)
+        current_obj = json.loads(current_data or "{}")
+        held = held_maintenance(current_obj, check["data"])
+        if held is not None:
+            current_obj = {k: v for k, v in current_obj.items() if k != "notification_suppression"}
+        current_data_json = json.dumps(current_obj, sort_keys=True)
     except json.JSONDecodeError:
         current_data_json = current_data or ""
     if (
@@ -186,6 +217,8 @@ for check in checks:
         if status == "processing":
             sys.exit(f"check {check_id} is being processed by an agent; nothing written, run again")
         changed = True
+        if held is not None and still_open(held):
+            desired_data_json = json.dumps({**check["data"], "notification_suppression": held}, sort_keys=True)
         if apply:
             cur.execute(
                 """
