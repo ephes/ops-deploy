@@ -1852,7 +1852,7 @@
   the failed unit as its alert. Takes effect with the `rustfs_replica` deploy.
 
 - macos_ssh_tunnel: `ThrottleInterval` 300 s (was 60 s). While the relay
-  (Atlas) was offline, the Studio's `eu.coreso.emerge.uat-tunnel` exited 255
+  (Atlas) was offline, the Studio's client UAT tunnel exited 255
   after its 10-second connect timeout about eight times per ten minutes and
   held Nyxmon's "Studio launchd crash loops" check critical (889 runs by
   2026-11-21). A tunnel that was up longer than 300 s still reconnects at once.
@@ -3130,7 +3130,7 @@
 
 - `services.macos_ssh_tunnel`: new `retire_identity` field for
   `state="absent"` (requires `manage_identity`). The removal then follows the
-  original Emerge removal play: stop and remove the tunnel, revoke every relay
+  original client-tunnel removal play: stop and remove the tunnel, revoke every relay
   `authorized_keys` line that ends with `identity_comment` (when `relay_home`
   is set), and only then remove the forwarding identity with the unchanged
   ops-library mutator. A relay failure keeps the identity for a retry. The
