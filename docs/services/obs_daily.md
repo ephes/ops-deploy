@@ -240,7 +240,8 @@ database's directory first (see `login-openclaw` below).
   (`--env-file`), as the Nyxmon user; systemd's `EnvironmentFile=` would open
   that Nyxmon-writable path as root. There is no queue on this host: it
   prints `obs-ctl: delivered` only once Telegram acknowledged the message
-  (or there was nothing to send), and the caller keeps the result and sends
+  (or there was nothing to send, or `triage_telegram` is `false` and the
+  result was kept), and the caller keeps the result and sends
   it again until the call exits 0 with that line, whole, on standard output
   (an SSH failure or timeout after the line counts as unconfirmed; the Studio keeps such results in its
   outbox, the newest 30: an outage of more than about a month loses the
@@ -444,7 +445,9 @@ has `age_seconds: 999999999` and `state: "no report"`.
 `triage.age_seconds` is the age of the last triage that ran (status `ok`)
 and reached the owner; a day that was `skipped` or `failed` is delivered as
 a notice (`delivery_age_seconds`) but lets `age_seconds` grow, so a triage
-that never runs shows up. The endpoint reads state files only when they are small regular files (a
+that never runs shows up. With `triage_telegram: false` "reached the owner"
+means kept on this host (no message): both ages then measure accepted
+results, not Telegram acknowledgements. The endpoint reads state files only when they are small regular files (a
 link or FIFO reads as missing). A missing file reads as age `999999999`, so a
 threshold check fails instead of passing on a missing value; `pack.errors` counts pack sections whose
 source failed.
