@@ -999,3 +999,14 @@ def test_a_block_without_a_valid_marker_is_drift(db: Path, marker: dict[str, Any
     assert answer(db, "check") == "changed=true"
     answer(db, "apply")
     assert stored_data(db) == [check["data"] for check in CHECKS]
+
+
+def test_a_desired_window_block_is_compared_as_is(db: Path) -> None:
+    answer(db, "apply")
+    desired = [
+        dict(check, data={**check["data"], "notification_suppression": maintenance_block(2**40)}) for check in CHECKS
+    ]
+
+    assert answer(db, "check", desired) == "changed=true"
+    answer(db, "apply", desired)
+    assert [data["notification_suppression"] for data in stored_data(db)] == [maintenance_block(2**40)] * len(CHECKS)

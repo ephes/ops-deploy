@@ -130,17 +130,18 @@ def maintenance_block(raw):
     return block if is_window(block) else None
 
 
-def comparable(raw):
-    # ``normalized`` with a null or maintenance-window suppression left out:
-    # Nyxmon reads null as no suppression, and a window is not part of the
-    # definition. The deploy's own digest uses the same form.
+def comparable(raw, stored):
+    # ``normalized`` with a null suppression left out (Nyxmon reads null as
+    # none) and, on the stored side only, a maintenance-window block: a window
+    # is not part of the stored definition, but a desired block is compared as
+    # is. The deploy's own digest uses the desired form.
     try:
         data = json.loads(raw or "{}")
     except json.JSONDecodeError:
         return raw or ""
     if isinstance(data, dict) and "notification_suppression" in data:
         block = data["notification_suppression"]
-        if block is None or is_window(block):
+        if block is None or (stored and is_window(block)):
             data = {k: v for k, v in data.items() if k != "notification_suppression"}
     return json.dumps(data, sort_keys=True)
 
@@ -200,7 +201,7 @@ def probe(cur, service_name, check_name):
     _, check_type, url, interval, data, disabled, _, _ = rows[0]
     # A desired definition with its own suppression keeps it in its digest, so
     # leaving a stored maintenance block out cannot hide a real change.
-    print("check", digest(check_type, url, interval, comparable(data), disabled))
+    print("check", digest(check_type, url, interval, comparable(data, True), disabled))
 
 
 def apply(cur, service_name, check_name, desired):
@@ -237,7 +238,7 @@ def apply(cur, service_name, check_name, desired):
         current_type != CHECK_TYPE
         or current_url != check_url
         or int(current_interval) != check_interval
-        or comparable(current_data) != comparable(desired_data_json)
+        or comparable(current_data, True) != comparable(desired_data_json, False)
         or int(disabled) != 0
     )
     if differs and held is not None and still_open(held):

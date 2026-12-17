@@ -123,7 +123,7 @@ block marked `maintenance_window` into the checks of a service while a deploy
 or other planned work runs (ops-control's `just deploy-one` does that around
 each deploy). A block counts as a window under Nyxmon's own rule: `maintenance_window` is
 an object with a string `id` and an integer `until`. The comparison leaves
-such a stored block out, and a null `notification_suppression` as well
+such a stored block out (a block in the desired data is compared as is), and a null `notification_suppression` as well
 (Nyxmon reads null as none), so an open window is no drift. When a listed
 check's own `data` has no `notification_suppression` (absent or null), a
 write the deploy needs anyway carries the block over while its
@@ -136,8 +136,9 @@ Other check writers replace the block when they rewrite a check:
 
 - weeknotes_home (`files/nyxmon_checks.py`): its local health check has no
   suppression of its own and the helper compares the full stored JSON, so a
-  `weeknotes_home` deploy rewrites that check and ends its window at once;
-  hold it by hand for longer work.
+  `weeknotes_home` deploy rewrites that check and ends its window, a manual
+  one too. For work that goes on after the deploy's check upsert, start a
+  window by hand again after that upsert.
 - logyard and the Echoport runner checks carry a suppression of their own,
   which a window never touches.
 

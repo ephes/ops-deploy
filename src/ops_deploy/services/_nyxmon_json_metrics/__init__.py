@@ -97,22 +97,11 @@ class JsonMetricsCheck(BaseModel):
         return hashlib.sha256(state.encode()).hexdigest()
 
 
-def _is_window(block: Any) -> bool:
-    marker = block.get("maintenance_window") if isinstance(block, dict) else None
-    return (
-        isinstance(marker, dict)
-        and isinstance(marker.get("id"), str)
-        and isinstance(marker.get("until"), int)
-        and not isinstance(marker.get("until"), bool)
-    )
-
-
 def _comparable(data: dict[str, Any]) -> dict[str, Any]:
-    """``data`` in the script's comparison form (``comparable``): a null or
-    maintenance-window ``notification_suppression`` is left out."""
+    """``data`` in the script's desired comparison form (``comparable``): a
+    null ``notification_suppression`` is left out (Nyxmon reads it as none)."""
 
-    block = data.get("notification_suppression", False)
-    if block is None or _is_window(block):
+    if "notification_suppression" in data and data["notification_suppression"] is None:
         return {k: v for k, v in data.items() if k != "notification_suppression"}
     return data
 

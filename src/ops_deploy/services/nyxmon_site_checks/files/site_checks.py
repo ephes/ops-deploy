@@ -71,12 +71,13 @@ def held_maintenance(current, desired):
     return block if is_window(block) else None
 
 
-def comparable(data):
-    # The data with a null or maintenance-window suppression left out: Nyxmon
-    # reads null as no suppression, and a window is not part of the definition.
+def comparable(data, stored):
+    # The data with a null suppression left out (Nyxmon reads null as none)
+    # and, on the stored side only, a maintenance-window block: a window is
+    # not part of the stored definition, but a desired block is compared as is.
     if isinstance(data, dict) and "notification_suppression" in data:
         block = data["notification_suppression"]
-        if block is None or is_window(block):
+        if block is None or (stored and is_window(block)):
             return {k: v for k, v in data.items() if k != "notification_suppression"}
     return data
 
@@ -222,14 +223,14 @@ for check in checks:
     try:
         current_obj = json.loads(current_data or "{}")
         held = held_maintenance(current_obj, check["data"])
-        current_data_json = json.dumps(comparable(current_obj), sort_keys=True)
+        current_data_json = json.dumps(comparable(current_obj, True), sort_keys=True)
     except json.JSONDecodeError:
         current_data_json = current_data or ""
     if (
         current_type != check_type
         or current_url != check_url
         or int(current_interval) != check_interval
-        or current_data_json != json.dumps(comparable(check["data"]), sort_keys=True)
+        or current_data_json != json.dumps(comparable(check["data"], False), sort_keys=True)
         or int(current_disabled) != 0
     ):
         if status == "processing":

@@ -388,3 +388,13 @@ def test_a_block_without_a_valid_marker_is_drift(db: Path, marker: dict[str, Any
     assert answer(db, "probe") != current()
     assert answer(db, "apply") == "changed=true"
     assert stored(db) == CHECK.desired_data(PASSWORD)
+
+
+def test_a_desired_window_block_is_compared_as_is(db: Path) -> None:
+    answer(db, "apply")
+    block = {"url": "https://x.invalid/", "maintenance_window": {"id": "ab12", "until": 2**40}}
+    desired = JsonMetricsCheck(**{**CHECK.__dict__, "data": {**CHECK.data, "notification_suppression": block}})
+
+    assert answer(db, "probe", desired) != f"check {desired.digest(PASSWORD)}"
+    assert answer(db, "apply", desired) == "changed=true"
+    assert stored(db)["notification_suppression"] == block
