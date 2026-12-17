@@ -398,3 +398,4 @@ def test_a_desired_window_block_is_compared_as_is(db: Path) -> None:
     assert answer(db, "probe", desired) != f"check {desired.digest(PASSWORD)}"
     assert answer(db, "apply", desired) == "changed=true"
     assert stored(db)["notification_suppression"] == block
+    assert answer(db, "apply", desired) == "changed=false"

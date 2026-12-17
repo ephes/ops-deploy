@@ -238,7 +238,7 @@ def apply(cur, service_name, check_name, desired):
         current_type != CHECK_TYPE
         or current_url != check_url
         or int(current_interval) != check_interval
-        or comparable(current_data, True) != comparable(desired_data_json, False)
+        or comparable(current_data, not own) != comparable(desired_data_json, False)
         or int(disabled) != 0
     )
     if differs and held is not None and still_open(held):

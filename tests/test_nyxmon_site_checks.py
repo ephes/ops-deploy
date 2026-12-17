@@ -1010,3 +1010,4 @@ def test_a_desired_window_block_is_compared_as_is(db: Path) -> None:
     assert answer(db, "check", desired) == "changed=true"
     answer(db, "apply", desired)
     assert [data["notification_suppression"] for data in stored_data(db)] == [maintenance_block(2**40)] * len(CHECKS)
+    assert answer(db, "check", desired) == "changed=false"

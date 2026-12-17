@@ -130,7 +130,10 @@ write the deploy needs anyway carries the block over while its
 `maintenance_window.until` lies in the future (an expired block is dropped).
 A definition with its own `notification_suppression` replaces the block. The
 shared json-metrics upsert (`services._nyxmon_json_metrics`) does the same,
-in its probe digest and the controller's digest too.
+in its probe digest and the controller's digest too. Its probe cannot see the
+desired side, so a desired definition that itself carries a window-marked
+block (not a real configuration) is planned as a change on every deploy;
+the apply then finds it converged and writes nothing.
 
 Other check writers replace the block when they rewrite a check:
 

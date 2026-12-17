@@ -223,7 +223,8 @@ for check in checks:
     try:
         current_obj = json.loads(current_data or "{}")
         held = held_maintenance(current_obj, check["data"])
-        current_data_json = json.dumps(comparable(current_obj, True), sort_keys=True)
+        own = check["data"].get("notification_suppression") is not None
+        current_data_json = json.dumps(comparable(current_obj, not own), sort_keys=True)
     except json.JSONDecodeError:
         current_data_json = current_data or ""
     if (
