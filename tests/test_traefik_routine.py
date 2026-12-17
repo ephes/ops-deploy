@@ -223,6 +223,65 @@ def test_converged_enrolled_caller_does_not_stage_upload_or_write_journal(tmp_pa
     assert list(tmp_path.iterdir()) == []
 
 
+def test_enrolled_host_restricts_world_readable_logs_outside_the_transaction(tmp_path: Path) -> None:
+    # The log modes are no core resource: no stage, no journal, no restart.
+    from ops_deploy.infra import traefik_routine as routine
+    from ops_deploy.infra.traefik_deploy import render_static, render_unit
+    from ops_deploy.infra.traefik_probes import Probe, ProbeBaseline
+    from ops_deploy.testing import run_deploy_fake
+    from tests import fakehost
+    from tests.test_infra_traefik import ACCESS_LOG, LOG_FIND, converged
+
+    cfg = routine.TraefikRoutineConfig(
+        version="3.7.13",
+        checksum="sha256:" + "a" * 64,
+        letsencrypt_email="fixture@example.com",
+        canonical_host="fixture",
+        ssh_address="127.0.0.1",
+        controller_journal=tmp_path / "fixture.json",
+        transaction_required=True,
+        authority="standing fixture authority",
+        implementation_reference="fixture",
+    )
+    live = {"version": "3.7.13", "dynamic_sha256": engine.canonical([])}
+    baseline = ProbeBaseline(
+        probes=(Probe(host="example.com", scheme="http", port=80, address="127.0.0.1"),),
+        entrypoints=("web",),
+        observations=({"status": "401", "exit": 0},),
+        dynamic={},
+    )
+    found = {
+        cfg.static_path: {"text": render_static(cfg)},
+        str(engine.UNIT_PATH): {"text": render_unit(cfg)},
+        str(engine.PROBE_CONFIG): {"text": baseline.model_dump_json()},
+        f"{cfg.dynamic_path}/certificates.yml": None,
+    }
+    with (
+        patch.object(routine, "admitted", return_value=({"identity": live, "phase": "clear"}, live)),
+        patch.object(routine, "resources", return_value=found),
+        patch.object(routine, "capture_memory_traefik_health_probes", return_value=baseline),
+        patch.object(routine, "apply_core", side_effect=AssertionError("unexpected mutation")),
+        patch.object(transport, "stage_transaction", side_effect=AssertionError("unexpected stage")),
+    ):
+        result = run_deploy_fake(
+            routine.deploy_traefik_routine,
+            cfg,
+            responses={
+                **converged(cfg),
+                **fakehost.stat(cfg.binary_path, mode="-rwxr-xr-x"),
+                **fakehost.stat(ACCESS_LOG, mode="-rw-r--r--"),
+                LOG_FIND: ["/var/log/traefik/access.log.1"],
+            },
+        )
+    assert result.succeeded, result.error
+    assert result.mutating_changed_ops == [
+        "Traefik ordinary routine | Ensure Traefik log file access.log",
+        "Traefik ordinary routine | Restrict rotated Traefik log files to root and adm",
+    ]
+    assert not any("restart" in command for command in result.executed_commands)
+    assert not cfg.controller_journal.exists()
+
+
 def test_required_enrollment_cannot_fall_back_to_unguarded_deployment(tmp_path: Path) -> None:
     from ops_deploy.infra import traefik_routine as routine
     from ops_deploy.testing import run_deploy_fake

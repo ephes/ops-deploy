@@ -377,6 +377,7 @@ def deploy_traefik_routine(cfg: TraefikRoutineConfig, *, runner: Runner | None =
             mode="0644",
         )
     ordinary._put("Configure Traefik log rotation", ordinary.render_logrotate(cfg), ordinary.LOGROTATE_PATH)
+    ordinary.restrict_log_files(cfg)
     ordinary._disarm_web_servers(cfg)
     ordinary._firewall(cfg)
     systemd.service(name="Ensure Traefik enabled and running", service="traefik.service", running=True, enabled=True)

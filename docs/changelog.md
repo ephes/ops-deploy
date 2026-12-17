@@ -13,6 +13,15 @@
   `submission_enabled`. Docs: `services/mail_relay.md`, "Which mail SRS
   rewrites".
 
+- traefik_deploy, traefik_routine (2026-12-17): Traefik's log files are mode
+  0640, owner root, group `log_group` (new field, default `adm`) instead of
+  world-readable 0644: logrotate's `create 0640 root adm` for each new access
+  log, a missing `access.log`/`traefik.log` created so before Traefik starts,
+  existing ones and rotated files (`*.1`, `*.N.gz`) fixed by the deploy (no
+  operation when they match). A missing group is refused before any change.
+  No restart; on transaction-managed hosts outside the core transaction.
+  Docs: `traefik.md`, "Files carried over from the former roles".
+
 - django_site (2026-12-17): `route.unlogged_path_prefixes` (default none)
   renders two more routers for the paths below those prefixes
   (``PathRegexp(`(?s)^<prefix>/.`)``, no percent escapes; `<fqdn>-unlogged-router`,

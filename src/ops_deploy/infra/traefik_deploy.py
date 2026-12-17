@@ -54,6 +54,10 @@ Email = Annotated[str, Field(pattern=r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-
 BindAddress = Annotated[str, Field(pattern=r"^[A-Za-z0-9.:\[\]-]+$")]
 WebUnit = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.@-]+\.service$")]
 Entrypoint = Literal["web", "web-secure", "traefik"]
+GroupName = Annotated[str, Field(pattern=r"^[a-z_][a-z0-9_-]{0,31}$")]
+# The access log carries client addresses, paths and user agents: only root
+# and ``log_group`` (Debian's ``adm``, which holds Vector for Logyard) read it.
+LOG_FILE_MODE = "0640"
 
 TRANSACTION_STATE = "/var/lib/traefik-transactions"
 UNIT_PATH = "/etc/systemd/system/traefik.service"
@@ -84,6 +88,8 @@ class TraefikDeployConfig(RoleConfig):
     static_config: AbsolutePath | None = None
     acme_storage: AbsolutePath | None = None
     log_dir: AbsolutePath = "/var/log/traefik"
+    # Group of the log files (mode 0640, owner root); must exist on the host.
+    log_group: GroupName = "adm"
     binary_path: AbsolutePath = "/usr/local/bin/traefik"
     file_certificates: tuple[FileCertificate, ...] = ()
 
@@ -265,7 +271,7 @@ def render_logrotate(cfg: TraefikDeployConfig) -> str:
         "# ExecReload, so `systemctl reload` fails; without the signal Traefik keeps\n"
         "# writing to the renamed access.log.1 and the fresh access.log stays empty,\n"
         "# which `notifempty` then never rotates again.\n"
-        f"{cfg.log_dir}/access.log {{\n{rotation}    create 0644 root root\n"
+        f"{cfg.log_dir}/access.log {{\n{rotation}    create {LOG_FILE_MODE} root {cfg.log_group}\n"
         "    postrotate\n"
         "        if systemctl is-active --quiet traefik.service; then\n"
         "            systemctl kill --signal=USR1 --kill-whom=main traefik.service\n"
@@ -314,6 +320,59 @@ def refuse_transaction_managed(required: bool, what: str) -> None:
             f"{what}: this host requires the guarded Traefik transaction workflow. "
             "Full deploy, restore and removal cannot bypass pending or recovery records."
         )
+
+
+LOG_FILES = ("access.log", "traefik.log")
+
+
+def rotated_log_files_find(cfg: TraefikDeployConfig, action: str) -> str:
+    """``find`` over Traefik's rotated log files whose owner, group or mode is
+    not root, ``log_group``, 0640, followed by ``action``."""
+
+    names = " -o ".join(f"-name '{name}.*'" for name in LOG_FILES)
+    return (
+        f"find {shlex.quote(cfg.log_dir)} -maxdepth 1 -type f \\( {names} \\) "
+        f"\\( ! -user root -o ! -group {cfg.log_group} -o ! -perm {LOG_FILE_MODE} \\) {action}"
+    )
+
+
+def restrict_log_files(cfg: TraefikDeployConfig) -> list[OperationMeta]:
+    """Give every Traefik log file mode 0640, owner root, group ``log_group``.
+
+    The current ``access.log`` and ``traefik.log`` are created so when missing:
+    Traefik opens an existing file as it is, and only creates a missing one
+    (then 0644 under systemd's umask). logrotate's ``create`` covers each new
+    access log; ``copytruncate`` keeps ``traefik.log`` in place. The rotated
+    files written before (``*.1``, ``*.N.gz``) are fixed by one ``find``,
+    planned only when one of them differs.
+    """
+
+    if not output(f"getent group {cfg.log_group}").strip():
+        raise DeployError(f"traefik_deploy: log group {cfg.log_group} does not exist on the host")
+    changes = [
+        files.file(
+            name=f"Ensure Traefik log file {name}",
+            path=f"{cfg.log_dir}/{name}",
+            present=True,
+            touch=False,
+            user="root",
+            group=cfg.log_group,
+            mode=LOG_FILE_MODE,
+        )
+        for name in LOG_FILES
+    ]
+    if output(rotated_log_files_find(cfg, "-print")).strip():
+        changes.append(
+            server.shell(
+                name=f"Restrict rotated Traefik log files to root and {cfg.log_group}",
+                commands=[
+                    rotated_log_files_find(
+                        cfg, f"-exec chown root:{cfg.log_group} {{}} + -exec chmod {LOG_FILE_MODE} {{}} +"
+                    )
+                ],
+            )
+        )
+    return changes
 
 
 def _put(name: str, content: str, dest: str) -> OperationMeta:
@@ -434,6 +493,7 @@ def deploy_traefik(cfg: TraefikDeployConfig) -> None:
         mode="0600",
     )
     _put("Configure Traefik log rotation", render_logrotate(cfg), LOGROTATE_PATH)
+    restrict_log_files(cfg)
     _firewall(cfg)
     _disarm_web_servers(cfg)
 

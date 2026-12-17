@@ -66,6 +66,9 @@ def converged(cfg: TraefikDeployConfig = CFG, /, **extra: Any) -> dict[str, Any]
         **fakehost.directory("/etc/systemd/system"),
         **fakehost.directory("/etc/logrotate.d"),
         "stat -c %a ": ["755"],
+        "getent group adm": ["adm:x:4:syslog,vector"],
+        **fakehost.stat("/var/log/traefik/access.log", group="adm", mode="-rw-r-----"),
+        **fakehost.stat("/var/log/traefik/traefik.log", group="adm", mode="-rw-r-----"),
         **fakehost.service("traefik.service"),
     }
     responses.update(extra)
@@ -88,6 +91,60 @@ def test_converged_host_changes_nothing() -> None:
     assert result.mutating_changed_ops == []
     assert result.changed_ops == CHECKS
     assert not any("restart" in command for command in result.executed_commands)
+
+
+LOG_FIND = "find /var/log/traefik -maxdepth 1 -type f"
+ACCESS_LOG = "/var/log/traefik/access.log"
+
+
+def test_world_readable_log_files_are_restricted_without_a_restart() -> None:
+    # The access log carries client addresses and paths: root and adm only.
+    result = ok(
+        converged(
+            **fakehost.stat(ACCESS_LOG, mode="-rw-r--r--"),
+            **{LOG_FIND: ["/var/log/traefik/access.log.1", "/var/log/traefik/access.log.2.gz"]},
+        )
+    )
+
+    assert result.mutating_changed_ops == [
+        "Traefik | Ensure Traefik log file access.log",
+        "Traefik | Restrict rotated Traefik log files to root and adm",
+    ]
+    assert f"chown root:adm {ACCESS_LOG}" in result.executed_commands
+    assert f"chmod 640 {ACCESS_LOG}" in result.executed_commands
+    [command] = [c for c in result.executed_commands if c.startswith(LOG_FIND)]
+    assert "\\( -name 'access.log.*' -o -name 'traefik.log.*' \\)" in command
+    assert "\\( ! -user root -o ! -group adm -o ! -perm 0640 \\)" in command
+    assert command.endswith("-exec chown root:adm {} + -exec chmod 0640 {} +")
+    assert not any("restart" in c for c in result.executed_commands)
+
+
+def test_log_files_take_the_configured_group() -> None:
+    cfg = CFG.model_copy(update={"log_group": "loggers"})
+    result = ok(
+        converged(
+            cfg,
+            **{"getent group loggers": ["loggers:x:990:"]},
+            **fakehost.stat(ACCESS_LOG, group="loggers", mode="-rw-r-----"),
+            **fakehost.stat("/var/log/traefik/traefik.log", group="loggers", mode="-rw-r-----"),
+        ),
+        cfg,
+    )
+
+    assert result.mutating_changed_ops == []
+    assert "    create 0640 root loggers\n" in render_logrotate(cfg)
+
+
+def test_missing_log_group_is_refused_before_any_change() -> None:
+    result = run(converged(**{"getent group adm": []}))
+
+    assert "log group adm does not exist" in str(result.error)
+    assert result.executed_commands == []
+
+
+def test_log_group_must_be_a_group_name() -> None:
+    with pytest.raises(ValueError, match="log_group"):
+        CFG.model_validate({**CFG.model_dump(), "log_group": "adm; rm -rf /"})
 
 
 def test_changed_static_config_is_written_then_traefik_restarts() -> None:
@@ -210,12 +267,17 @@ def test_fresh_host_installs_and_starts_without_restart() -> None:
         "cat /proc/1/comm": ["systemd"],
         "uname -m": ["aarch64"],
         **web_units(),
+        "getent group adm": ["adm:x:4:"],
         **fakehost.service("traefik.service", running=False, enabled=False),
     }
 
     result = ok(responses)
 
     changed = result.mutating_changed_ops
+    # Created 0640 before Traefik's first start, which would create them 0644.
+    for name in ("access.log", "traefik.log"):
+        assert changed.index(f"Traefik | Ensure Traefik log file {name}") < changed.index("Traefik | Ensure Traefik")
+    assert f"touch {ACCESS_LOG}" in result.executed_commands
     for path in ("/etc/traefik", "/etc/traefik/dynamic", "/etc/traefik/acme", "/var/log/traefik"):
         assert f"Traefik | Ensure {path}" in changed
     assert changed.index("Traefik | Install Traefik 3.7.13") < changed.index(

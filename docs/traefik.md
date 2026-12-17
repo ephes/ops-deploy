@@ -824,7 +824,21 @@ between the copy and the truncate are lost), `access.log` is renamed and
 Traefik is sent `SIGUSR1` in `postrotate` (only if `traefik.service` is
 active) so it reopens the file. The unit has no `ExecReload`, so the former
 `systemctl reload traefik || true` never worked: Traefik kept writing to the
-renamed `access.log.1` and the fresh `access.log` stayed empty. The binary is only replaced when its version differs, as in the role,
+renamed `access.log.1` and the fresh `access.log` stayed empty.
+
+Log file modes (2026-12-17, no longer the role's): every log file is mode
+`0640`, owner `root`, group `log_group` (default `adm`); before, the access
+log with client addresses, paths and user agents was readable for every
+user. logrotate creates each new `access.log` so (`create 0640 root adm`).
+The deploy creates a missing `access.log` and `traefik.log` with that mode
+before Traefik starts (Traefik only creates a missing file, then 0644 under
+systemd's umask, and opens an existing one as it is), sets it on existing
+ones, and fixes rotated files (`*.1`, `*.N.gz`) with one `find … -exec
+chown/chmod`, planned only when one differs. The log group must exist on the
+host (refused before any change otherwise); a log reader such as Vector
+(Logyard ships the access log) needs to be in it. On transaction-managed
+hosts this runs outside the core transaction, like the log rotation, and
+restarts nothing. The binary is only replaced when its version differs, as in the role,
 and UFW rules match those the former role added with `community.general.ufw`.
 During migration, a smoke test checked that the switch preserved those files
 and could restore the former role's ACME backup payload. Dynamic-route
@@ -850,6 +864,7 @@ recovery is covered under [The rollback set](#the-rollback-set).
 | `force_update` | `False` | reinstall the binary even at the wanted version |
 | `configure_firewall` | `True` | UFW rules on Debian-family hosts with `ufw` |
 | `logrotate_days` | `7` | |
+| `log_group` | `"adm"` | group of the log files (mode 0640, owner root); must exist on the host |
 | `mask_conflicting_web_services`, `conflicting_web_services` | `True`, nginx/apache2/caddy/lighttpd | |
 | `transaction_required` | `False` | refuse the host (see above) |
 | `alias_policy` | `{}` | entrypoint to `delete`; must cover every rendered entrypoint and needs 3.7.12+ (the role's assert) |
