@@ -25,7 +25,7 @@
 # A maintenance window (Nyxmon's ``manage.py maintenance``) writes a
 # ``notification_suppression`` block marked ``maintenance_window`` into a
 # check. When the desired data has no ``notification_suppression`` of its
-# own, the comparison ignores such a block, and a write carries it over while
+# own (absent or null), the comparison ignores such a block, and a write carries it over while
 # its ``until`` lies in the future: a deploy inside a window neither sees
 # drift nor ends the window it runs in.
 #
@@ -49,20 +49,40 @@ import time
 MAINTENANCE_MARKER = "maintenance_window"
 
 
+def is_window(block):
+    # A suppression block Nyxmon's maintenance command wrote (its own marker
+    # rule: a string id and an integer until).
+    marker = block.get(MAINTENANCE_MARKER) if isinstance(block, dict) else None
+    return (
+        isinstance(marker, dict)
+        and isinstance(marker.get("id"), str)
+        and isinstance(marker.get("until"), int)
+        and not isinstance(marker.get("until"), bool)
+    )
+
+
 def held_maintenance(current, desired):
     # The maintenance-window block of the stored data, when the desired data
-    # brings no suppression of its own; else None.
-    if not isinstance(current, dict) or "notification_suppression" in desired:
+    # brings no suppression of its own (absent or null, as Nyxmon reads it);
+    # else None.
+    if not isinstance(current, dict) or desired.get("notification_suppression") is not None:
         return None
     block = current.get("notification_suppression")
-    if isinstance(block, dict) and isinstance(block.get(MAINTENANCE_MARKER), dict):
-        return block
-    return None
+    return block if is_window(block) else None
+
+
+def comparable(data):
+    # The data with a null or maintenance-window suppression left out: Nyxmon
+    # reads null as no suppression, and a window is not part of the definition.
+    if isinstance(data, dict) and "notification_suppression" in data:
+        block = data["notification_suppression"]
+        if block is None or is_window(block):
+            return {k: v for k, v in data.items() if k != "notification_suppression"}
+    return data
 
 
 def still_open(block):
-    until = block[MAINTENANCE_MARKER].get("until")
-    return isinstance(until, int) and not isinstance(until, bool) and until > time.time()
+    return block[MAINTENANCE_MARKER]["until"] > time.time()
 
 # The tables (and their column) that hold rows of a health check, as
 # Nyxmon's models cascade them on delete.
@@ -202,23 +222,22 @@ for check in checks:
     try:
         current_obj = json.loads(current_data or "{}")
         held = held_maintenance(current_obj, check["data"])
-        if held is not None:
-            current_obj = {k: v for k, v in current_obj.items() if k != "notification_suppression"}
-        current_data_json = json.dumps(current_obj, sort_keys=True)
+        current_data_json = json.dumps(comparable(current_obj), sort_keys=True)
     except json.JSONDecodeError:
         current_data_json = current_data or ""
     if (
         current_type != check_type
         or current_url != check_url
         or int(current_interval) != check_interval
-        or current_data_json != desired_data_json
+        or current_data_json != json.dumps(comparable(check["data"]), sort_keys=True)
         or int(current_disabled) != 0
     ):
         if status == "processing":
             sys.exit(f"check {check_id} is being processed by an agent; nothing written, run again")
         changed = True
         if held is not None and still_open(held):
-            desired_data_json = json.dumps({**check["data"], "notification_suppression": held}, sort_keys=True)
+            carried = {**check["data"], "notification_suppression": held}
+            desired_data_json = json.dumps(carried, sort_keys=True)
         if apply:
             cur.execute(
                 """

@@ -923,7 +923,7 @@ def stored_data(db: Path) -> list[dict[str, Any]]:
 def hold(db: Path, until: int) -> None:
     for check_id, raw in sqlite3.connect(db).execute("SELECT id, data FROM health_check").fetchall():
         data = json.loads(raw)
-        if "notification_suppression" not in data:
+        if data.get("notification_suppression") is None:
             data["notification_suppression"] = maintenance_block(until)
             sql(db, "UPDATE health_check SET data = ? WHERE id = ?", json.dumps(data), check_id)
 
@@ -970,3 +970,32 @@ def test_a_desired_suppression_replaces_a_window(db: Path) -> None:
     assert answer(db, "check", changed) == "changed=true"
     assert answer(db, "apply", changed) == "changed=true"
     assert [data["notification_suppression"] for data in stored_data(db)] == [own] * len(CHECKS)
+
+
+def test_a_null_suppression_counts_as_none(db: Path) -> None:
+    nulled = [dict(check, data={**check["data"], "notification_suppression": None}) for check in CHECKS]
+    plain = [c for c in nulled if c["data"]["notification_suppression"] is None]
+    answer(db, "apply", plain)
+    until = int(time.time()) + 600
+    hold(db, until)
+
+    assert answer(db, "check", plain) == "changed=false"
+    changed = [dict(check, check_interval=check["check_interval"] + 60) for check in plain]
+    assert answer(db, "apply", changed) == "changed=true"
+    assert [data["notification_suppression"] for data in stored_data(db)] == [maintenance_block(until)] * len(plain)
+
+
+@pytest.mark.parametrize(
+    "marker", [{}, {"id": 1, "until": 2**40}, {"id": "x", "until": True}, {"id": "x", "until": "9"}]
+)
+def test_a_block_without_a_valid_marker_is_drift(db: Path, marker: dict[str, Any]) -> None:
+    answer(db, "apply")
+    for check_id, raw in sqlite3.connect(db).execute("SELECT id, data FROM health_check").fetchall():
+        data = json.loads(raw)
+        if "notification_suppression" not in data:
+            data["notification_suppression"] = {"url": "https://x.invalid/", "maintenance_window": marker}
+            sql(db, "UPDATE health_check SET data = ? WHERE id = ?", json.dumps(data), check_id)
+
+    assert answer(db, "check") == "changed=true"
+    answer(db, "apply")
+    assert stored_data(db) == [check["data"] for check in CHECKS]

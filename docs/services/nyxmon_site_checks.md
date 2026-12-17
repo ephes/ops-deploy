@@ -121,16 +121,25 @@ input.
 Nyxmon's `manage.py maintenance start` writes a `notification_suppression`
 block marked `maintenance_window` into the checks of a service while a deploy
 or other planned work runs (ops-control's `just deploy-one` does that around
-each deploy). When a listed check's own `data` has no
-`notification_suppression`, the comparison leaves such a stored block out, so
-an open window is no drift, and a write the deploy needs anyway carries the
-block over while its `maintenance_window.until` lies in the future (an
-expired block is dropped). A definition with its own `notification_suppression`
-replaces the block. The shared json-metrics upsert
-(`services._nyxmon_json_metrics`) does the same, in its probe digest too.
-Other check writers (logyard, weeknotes_home, the Echoport runner checks)
-replace the block when they rewrite a check; their checks mostly carry a
-suppression of their own, which a window never touches.
+each deploy). A block counts as a window under Nyxmon's own rule: `maintenance_window` is
+an object with a string `id` and an integer `until`. The comparison leaves
+such a stored block out, and a null `notification_suppression` as well
+(Nyxmon reads null as none), so an open window is no drift. When a listed
+check's own `data` has no `notification_suppression` (absent or null), a
+write the deploy needs anyway carries the block over while its
+`maintenance_window.until` lies in the future (an expired block is dropped).
+A definition with its own `notification_suppression` replaces the block. The
+shared json-metrics upsert (`services._nyxmon_json_metrics`) does the same,
+in its probe digest and the controller's digest too.
+
+Other check writers replace the block when they rewrite a check:
+
+- weeknotes_home (`files/nyxmon_checks.py`): its local health check has no
+  suppression of its own and the helper compares the full stored JSON, so a
+  `weeknotes_home` deploy rewrites that check and ends its window at once;
+  hold it by hand for longer work.
+- logyard and the Echoport runner checks carry a suppression of their own,
+  which a window never touches.
 
 ## Parity with the playbooks
 

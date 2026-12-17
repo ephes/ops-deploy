@@ -360,3 +360,31 @@ def test_a_desired_suppression_replaces_a_window(db: Path) -> None:
     assert answer(db, "probe", changed) != f"check {changed.digest(PASSWORD)}"
     assert answer(db, "apply", changed) == "changed=true"
     assert stored(db)["notification_suppression"] == own
+
+
+def test_a_null_suppression_counts_as_none(db: Path) -> None:
+    nulled = JsonMetricsCheck(**{**CHECK.__dict__, "data": {**CHECK.data, "notification_suppression": None}})
+    answer(db, "apply", nulled)
+    assert answer(db, "probe", nulled) == f"check {nulled.digest(PASSWORD)}"
+    block = hold(db, int(time.time()) + 600)
+
+    assert answer(db, "probe", nulled) == f"check {nulled.digest(PASSWORD)}"
+    assert answer(db, "apply", nulled) == "changed=false"
+    changed = JsonMetricsCheck(**{**nulled.__dict__, "check_interval": 900})
+    assert answer(db, "apply", changed) == "changed=true"
+    assert stored(db)["notification_suppression"] == block
+    assert answer(db, "probe", changed) == f"check {changed.digest(PASSWORD)}"
+
+
+@pytest.mark.parametrize("marker", [{}, {"id": 1, "until": 2**40}, {"id": "x", "until": True}])
+def test_a_block_without_a_valid_marker_is_drift(db: Path, marker: dict[str, Any]) -> None:
+    answer(db, "apply")
+    data = {
+        **CHECK.desired_data(PASSWORD),
+        "notification_suppression": {"url": "https://x.invalid/", "maintenance_window": marker},
+    }
+    sql(db, "UPDATE health_check SET data = ?", json.dumps(data))
+
+    assert answer(db, "probe") != current()
+    assert answer(db, "apply") == "changed=true"
+    assert stored(db) == CHECK.desired_data(PASSWORD)

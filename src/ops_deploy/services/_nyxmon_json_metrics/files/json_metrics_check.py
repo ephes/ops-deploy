@@ -29,7 +29,8 @@
 # ``notification_suppression`` block marked ``maintenance_window`` into a
 # check. Such a block is left out of the comparison and the probe digest,
 # and ``apply`` carries it over while its ``until`` lies in the future, as
-# long as the desired data brings no ``notification_suppression`` of its own:
+# long as the desired data brings no ``notification_suppression`` of its own
+# (absent or null):
 # a deploy inside a window neither sees drift nor ends the window.
 #
 # ``probe`` writes nothing and needs no secret: on a read-only connection it
@@ -107,6 +108,18 @@ def normalized(raw):
 MAINTENANCE_MARKER = "maintenance_window"
 
 
+def is_window(block):
+    # A suppression block Nyxmon's maintenance command wrote (its own marker
+    # rule: a string id and an integer until).
+    marker = block.get(MAINTENANCE_MARKER) if isinstance(block, dict) else None
+    return (
+        isinstance(marker, dict)
+        and isinstance(marker.get("id"), str)
+        and isinstance(marker.get("until"), int)
+        and not isinstance(marker.get("until"), bool)
+    )
+
+
 def maintenance_block(raw):
     # The stored data's maintenance-window block, else None.
     try:
@@ -114,22 +127,26 @@ def maintenance_block(raw):
     except json.JSONDecodeError:
         return None
     block = data.get("notification_suppression") if isinstance(data, dict) else None
-    if isinstance(block, dict) and isinstance(block.get(MAINTENANCE_MARKER), dict):
-        return block
-    return None
+    return block if is_window(block) else None
 
 
-def without_maintenance(raw):
-    # ``normalized`` of the stored data with a maintenance-window block left out.
-    if maintenance_block(raw) is None:
-        return normalized(raw)
-    data = json.loads(raw)
-    return json.dumps({k: v for k, v in data.items() if k != "notification_suppression"}, sort_keys=True)
+def comparable(raw):
+    # ``normalized`` with a null or maintenance-window suppression left out:
+    # Nyxmon reads null as no suppression, and a window is not part of the
+    # definition. The deploy's own digest uses the same form.
+    try:
+        data = json.loads(raw or "{}")
+    except json.JSONDecodeError:
+        return raw or ""
+    if isinstance(data, dict) and "notification_suppression" in data:
+        block = data["notification_suppression"]
+        if block is None or is_window(block):
+            data = {k: v for k, v in data.items() if k != "notification_suppression"}
+    return json.dumps(data, sort_keys=True)
 
 
 def still_open(block):
-    until = block[MAINTENANCE_MARKER].get("until")
-    return isinstance(until, int) and not isinstance(until, bool) and until > time.time()
+    return block[MAINTENANCE_MARKER]["until"] > time.time()
 
 
 def digest(check_type, url, interval, data_json, disabled):
@@ -181,9 +198,9 @@ def probe(cur, service_name, check_name):
         print("check absent")
         return
     _, check_type, url, interval, data, disabled, _, _ = rows[0]
-    # A desired definition with its own suppression is never equal to a stored
-    # maintenance block, so leaving the block out cannot hide a real change.
-    print("check", digest(check_type, url, interval, without_maintenance(data), disabled))
+    # A desired definition with its own suppression keeps it in its digest, so
+    # leaving a stored maintenance block out cannot hide a real change.
+    print("check", digest(check_type, url, interval, comparable(data), disabled))
 
 
 def apply(cur, service_name, check_name, desired):
@@ -213,13 +230,14 @@ def apply(cur, service_name, check_name, desired):
         return True
 
     check_id, current_type, current_url, current_interval, current_data, disabled, status, lease = rows[0]
-    held = None if "notification_suppression" in desired_data else maintenance_block(current_data)
-    stored_data_json = without_maintenance(current_data) if held is not None else normalized(current_data)
+    # Nyxmon reads a null suppression as none.
+    own = desired_data.get("notification_suppression") is not None
+    held = None if own else maintenance_block(current_data)
     differs = (
         current_type != CHECK_TYPE
         or current_url != check_url
         or int(current_interval) != check_interval
-        or stored_data_json != desired_data_json
+        or comparable(current_data) != comparable(desired_data_json)
         or int(disabled) != 0
     )
     if differs and held is not None and still_open(held):

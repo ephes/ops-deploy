@@ -92,9 +92,29 @@ class JsonMetricsCheck(BaseModel):
     def digest(self, password: str | None) -> str:
         """What ``probe`` prints for a row that already holds this check (see the script)."""
 
-        data_json = json.dumps(self.desired_data(password), sort_keys=True)
+        data_json = json.dumps(_comparable(self.desired_data(password)), sort_keys=True)
         state = json.dumps([CHECK_TYPE, self.url, self.check_interval, data_json, 0])
         return hashlib.sha256(state.encode()).hexdigest()
+
+
+def _is_window(block: Any) -> bool:
+    marker = block.get("maintenance_window") if isinstance(block, dict) else None
+    return (
+        isinstance(marker, dict)
+        and isinstance(marker.get("id"), str)
+        and isinstance(marker.get("until"), int)
+        and not isinstance(marker.get("until"), bool)
+    )
+
+
+def _comparable(data: dict[str, Any]) -> dict[str, Any]:
+    """``data`` in the script's comparison form (``comparable``): a null or
+    maintenance-window ``notification_suppression`` is left out."""
+
+    block = data.get("notification_suppression", False)
+    if block is None or _is_window(block):
+        return {k: v for k, v in data.items() if k != "notification_suppression"}
+    return data
 
 
 def check_command(check: JsonMetricsCheck, mode: Literal["guard", "probe", "apply"]) -> str:

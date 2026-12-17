@@ -204,8 +204,11 @@ form is not ported); other host monitoring deploys can call
 2. While planning, `probe` checks the required columns and prints `service
    absent`, `check absent` or `check <digest>`: the sha256 of the stored
    type, url, interval, data and disabled flag in the task's comparison
-   form. The controller computes the same digest for the desired row; when
-   they match, nothing else runs. The login is never read back or printed.
+   form, except that a null or Nyxmon maintenance-window
+   `notification_suppression` is left out of the data (see
+   [nyxmon_site_checks](nyxmon_site_checks.md#maintenance-windows)). The
+   controller computes the same digest for the desired row; when they
+   match, nothing else runs. The login is never read back or printed.
 3. Otherwise `apply` reads `{check_interval, data}` from stdin and upserts
    exactly as the task: a missing service is inserted (two with the name are
    refused), a missing check is inserted `idle` with `next_check_time`,
@@ -213,7 +216,9 @@ form is not ported); other host monitoring deploys can call
    interval, data (sorted JSON; non-JSON stored data is compared as text) or
    disabled flag differs is updated, re-enabled and reset to `idle` with 0
    schedule values, unless Nyxmon is processing it right now (then the run
-   fails). The step is retried 7 times 5 s apart, like the task.
+   fails). The step is retried 7 times 5 s apart, like the task. Unlike the
+   task, the comparison uses the form above, and a rewrite keeps an open
+   maintenance window when the desired data brings no suppression of its own.
 4. If the planning probe failed (an error, not an answer), the probe runs
    again after the apply and must succeed.
 
