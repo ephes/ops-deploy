@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- snappymail 3.3.3 (from 3.3.1; signed archive verified with the release
+  key, SHA-256 equal to the GitHub asset digest): 3.3.2 fixes
+  GHSA-m3v9-gh63-3jc8 (`encodeFileName` now encodes `#`, so independent
+  IMAP accounts no longer share a settings directory) and turns on the
+  outgoing HTTP client's `verify_peer` and `block_private_ips` by default;
+  3.3.3 is a bug-fix release on top. A new `_mail_web/releases` manifest
+  built like the earlier ones (the builder reproduces the 3.3.1 manifest byte
+  for byte); 3.3.1 becomes `previous_only`, 3.3.2 gets no manifest. No
+  `application.ini` key, domain model or `setup.php` change; PHP 8.2 minimum
+  unchanged.
+
 - The protected Daybook runtime profile accepts the Mastodon and Telegram
   intake adapters.
 
