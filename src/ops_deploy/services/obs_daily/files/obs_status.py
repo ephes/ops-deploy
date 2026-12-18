@@ -35,7 +35,15 @@
   backup runs) and, for the reader only, ``state`` (``disabled`` when
   automatic backups are off and none runs: OK, information only);
 - ``logins``: age, status, days remaining and expiry of the last Weeknotes
-  and OpenClaw sign-in reports, with ``known`` and ``expiring`` for checks.
+  and OpenClaw sign-in reports, with ``known`` and ``expiring`` for checks;
+- ``heartbeats`` (only with ``work_app_db``): the coordination system's signs
+  of life from the last ``obs_ctl.py heartbeats`` reading, as ages at request
+  time: ``coordinator``, ``watchdogs.<host>`` for each of ``watchdog_hosts``
+  and ``coordinations`` (``count`` and ``oldest_age_seconds`` of the
+  registered topic coordinations), plus ``ok`` and the reading's own
+  ``age_seconds``. The ages count from the stored times, so they keep
+  growing when the probe stops; a reading that failed ages every value to
+  ``999999999``.
 
 A missing file reads as age ``999999999``, so a threshold check fails instead
 of passing on a missing value.
@@ -449,6 +457,36 @@ def login_section(report: dict[str, Any], now: float, reasons: frozenset[str]) -
     }
 
 
+HEARTBEAT_REASONS = frozenset({"db_unreadable", "schema_unknown"})  # as obs_ctl.py
+
+
+def heartbeats_section(report: dict[str, Any], now: float, hosts: list[str]) -> dict[str, Any]:
+    """Ages of the coordination system's signs of life; a missing or failed reading fails every rule."""
+
+    epoch = _whole(report.get("epoch"))
+    watchdogs = report.get("watchdogs")
+    count = _whole(report.get("coordinations"))
+    ok = epoch is not None and report.get("status") == "ok" and isinstance(watchdogs, dict) and count is not None
+    reason = report.get("reason")
+
+    def age(value: Any) -> int:
+        return _age(value, now) if ok else NEVER
+
+    return {
+        "ok": ok,
+        "reason": reason if not ok and isinstance(reason, str) and reason in HEARTBEAT_REASONS else None,
+        # A failed reading is no reading: its age fails the freshness rule too.
+        "age_seconds": age(epoch),
+        "coordinator": {"age_seconds": age(report.get("coordinator"))},
+        "watchdogs": {host: {"age_seconds": age(watchdogs.get(host) if ok else None)} for host in hosts},
+        "coordinations": {
+            "count": count if ok else None,
+            # No registered topic coordination: none can be silent.
+            "oldest_age_seconds": 0 if ok and count == 0 else age(report.get("coordinations_oldest")),
+        },
+    }
+
+
 class Status:
     """Local freshness at request time; the Loki part from a background refresher, never waited for."""
 
@@ -502,7 +540,16 @@ class Status:
         openclaw = _read(os.path.join(state, "login-openclaw.json")) if openclaw_db else {}
         if openclaw.get("source") != openclaw_db:
             openclaw = {}  # a report about another (or no longer any) database
+        extra: dict[str, Any] = {}
+        work_app_db = self.config.get("work_app_db")
+        if work_app_db:
+            beats = _read(os.path.join(state, "heartbeats.json"))
+            if beats.get("source") != work_app_db:
+                beats = {}  # a reading of another database
+            hosts = [str(host) for host in self.config.get("watchdog_hosts") or []]
+            extra["heartbeats"] = heartbeats_section(beats, now, hosts)
         return {
+            **extra,
             "generated_at": pack.iso(now),
             "pack": {
                 "date": pack_date,

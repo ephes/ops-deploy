@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- obs_daily (2026-12-18, steuerungssystem-deploybar): heartbeat probe for the
+  coordination system. `ObsDailyConfig.work_app_db` enables
+  `obs-daily-heartbeats.timer` (every two minutes): `obs_ctl.py heartbeats`
+  reads, in a child running as the database directory's owner and read-only,
+  when the work app last saw `coordinator`, each `watchdog-<host>` of
+  `watchdog_hosts` (at most 16 hosts; longer lists fail validation) and the
+  oldest registered topic coordination (times only, no topic names), and the
+  status endpoint serves them as ages in the new `heartbeats` section, so Nyxmon on the work app's host notices a silent Mac
+  or coordination even when the Mac's own coord-watchdog is down. The
+  OpenClaw probe's owner drop and child pipe are shared helpers now
+  (`_become_directory_owner`, `_report_from_child`), unchanged in behaviour.
+  Takes effect at the next obs_daily deploy with `work_app_db` set; without
+  it nothing changes.
+
 - echoport runner (2026-12-18, steuerungssystem-deploybar): the generic runner
   `echoport-backup` (`backup.py.j2`) takes `ECHOPORT_ACTION=restore-scratch`
   for database targets without `backup_files` and archives with a manifest

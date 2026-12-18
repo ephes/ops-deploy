@@ -50,6 +50,14 @@ as the numeric owner and group of the database's parent directory.
 - ``obs_ctl.py --config FILE login-openclaw`` computes a login expiry report
   from OpenClaw's read-only SQLite database in that child and sends only
   the report back to be kept as ``login-openclaw.json``.
+- ``obs_ctl.py --config FILE heartbeats`` reads the signs of life of the
+  coordination system from the work app's read-only SQLite database
+  (``work_app_db``), in a child running as the owner of the database's
+  parent directory: when the coordinator (``coordinator``), each configured
+  host's coord-watchdog (``watchdog-<host>``) and the oldest registered topic
+  coordination (``coord-<slug>`` of its current version, the Stamm left out)
+  were last seen, as epoch seconds and without topic names. The report is
+  kept as ``heartbeats.json``; the status endpoint turns it into ages.
 """
 
 from __future__ import annotations
@@ -96,6 +104,15 @@ TM_CLOCK_SKEW = 60  # seconds; same limit in obs_status.py
 TIMEMACHINE_LOCK = "/run/obs-daily-timemachine.lock"
 WEEKNOTES_LOGIN_LOCK = "/run/obs-daily-login-weeknotes.lock"
 OPENCLAW_LOGIN_LOCK = "/run/obs-daily-login-openclaw.lock"
+HEARTBEATS_LOCK = "/run/obs-daily-heartbeats.lock"
+# coord-watchdog's defaults (agent-stuff tools/coord-watchdog: COORDINATOR_AGENT, STAMM_TOPIC): the Stamm's
+# sign of life is ``coordinator``, so its topic is not counted again among the topic coordinations.
+COORDINATOR_AGENT = "coordinator"
+STAMM_TOPIC = "stamm"
+HEARTBEAT_REASONS = frozenset({"db_unreadable", "schema_unknown"})
+# The report names only the configured watchdog hosts; it fits a pipe (64 KiB on Linux) with room to spare.
+MAX_HEARTBEAT_REPORT = 4096
+MAX_EPOCH = 10**10
 # The complete report fits in a pipe before the parent waits for the child.
 MAX_OPENCLAW_REPORT = 512  # POSIX minimum PIPE_BUF
 OPENCLAW_LOGIN_REASONS = frozenset(
@@ -836,25 +853,57 @@ def _openclaw_login_status(path: str, now: float) -> dict[str, Any]:
     }
 
 
-def _openclaw_report_as_owner(path: str, now: float) -> dict[str, Any]:
-    db = Path(path)
+def _become_directory_owner(db: Path, what: str) -> None:
+    """Drop to the numeric owner and group of ``db``'s parent directory (in a child), then check the file."""
+
     directory = db.parent.lstat()
     uid, gid = directory.st_uid, directory.st_gid
     if uid == 0 or gid == 0 or not stat.S_ISDIR(directory.st_mode):
-        raise Unreadable("OpenClaw database needs a parent directory owned by a non-root user and group")
+        raise Unreadable(f"{what} database needs a parent directory owned by a non-root user and group")
     if os.geteuid() == 0:
         # Numeric IDs: the owner is the container's user, which the host's passwd database need not know.
         os.setgroups([])
         os.setgid(gid)
         os.setuid(uid)
     if os.geteuid() != uid:
-        raise Unreadable("OpenClaw probe must run as the database directory owner")
+        raise Unreadable(f"{what} probe must run as the database directory owner")
     current = db.parent.lstat()
     if not stat.S_ISDIR(current.st_mode) or not os.path.samestat(directory, current) or current.st_uid != uid:
-        raise Unreadable("OpenClaw database parent directory changed")
+        raise Unreadable(f"{what} database parent directory changed")
     if not stat.S_ISREG(db.lstat().st_mode):
-        raise Unreadable("OpenClaw database needs a regular file")
+        raise Unreadable(f"{what} database needs a regular file")
+
+
+def _openclaw_report_as_owner(path: str, now: float) -> dict[str, Any]:
+    _become_directory_owner(Path(path), "OpenClaw")
     return _openclaw_login_status(path, now)
+
+
+def _report_from_child(produce: Callable[[], dict[str, Any]], limit: int) -> bytes | None:
+    """The JSON ``produce()`` returns in a forked child, at most ``limit`` bytes; None when it failed or hung."""
+
+    reader, writer = os.pipe()
+    with os.fdopen(reader, "rb", buffering=0) as pipe:
+        try:
+            pid = os.fork()
+            if pid == 0:
+                code = 1
+                try:
+                    # Keep only the report pipe, even if the child outlives the timeout.
+                    os.closerange(0, writer)
+                    os.closerange(writer + 1, os.sysconf("SC_OPEN_MAX"))
+                    raw = json.dumps(produce(), allow_nan=False).encode("ascii")
+                    if len(raw) <= limit and os.write(writer, raw) == len(raw):
+                        code = 0
+                finally:
+                    os._exit(code)
+        finally:
+            os.close(writer)
+        if wait_child(pid, READ_TIMEOUT, grace=1.0) != 0:
+            return None
+        os.set_blocking(reader, False)
+        raw = pipe.read(limit + 1)
+    return raw if raw and len(raw) <= limit else None
 
 
 def _read_openclaw_login_report(path: str, now: float) -> dict[str, Any]:
@@ -862,29 +911,8 @@ def _read_openclaw_login_report(path: str, now: float) -> dict[str, Any]:
 
     unreadable = {"status": "unknown", "reason": "db_unreadable", "warn_below_days": WARN_BELOW_DAYS}
     try:
-        reader, writer = os.pipe()
-        with os.fdopen(reader, "rb", buffering=0) as pipe:
-            try:
-                pid = os.fork()
-                if pid == 0:
-                    code = 1
-                    try:
-                        # Keep only the report pipe, even if the child outlives the timeout.
-                        os.closerange(0, writer)
-                        os.closerange(writer + 1, os.sysconf("SC_OPEN_MAX"))
-                        report = _openclaw_report_as_owner(path, now)
-                        raw = json.dumps(report, allow_nan=False).encode("ascii")
-                        if len(raw) <= MAX_OPENCLAW_REPORT and os.write(writer, raw) == len(raw):
-                            code = 0
-                    finally:
-                        os._exit(code)
-            finally:
-                os.close(writer)
-            if wait_child(pid, READ_TIMEOUT, grace=1.0) != 0:
-                return unreadable
-            os.set_blocking(reader, False)
-            raw = pipe.read(MAX_OPENCLAW_REPORT + 1)
-        if not raw or len(raw) > MAX_OPENCLAW_REPORT:
+        raw = _report_from_child(lambda: _openclaw_report_as_owner(path, now), MAX_OPENCLAW_REPORT)
+        if raw is None:
             return unreadable
         return parse_login_report(raw.decode("ascii"), OPENCLAW_LOGIN_REASONS)
     except (OSError, ValueError, RecursionError):
@@ -898,6 +926,130 @@ def login_openclaw_report(config: dict[str, Any], now: float) -> int:
     # The database the report is about: the endpoint shows it only while that is still the configured one.
     report = {**_read_openclaw_login_report(path, now), "source": path}
     return keep_probe_report(config, "login-openclaw", OPENCLAW_LOGIN_LOCK, report, now)
+
+
+class UnknownHeartbeats(ValueError):
+    """The work app's database could not be read as expected, with a fixed reason code."""
+
+
+def _seen(value: Any) -> int:
+    """An epoch second from SQLite's ``strftime('%s', ...)``; 0 (never) for anything else."""
+
+    return value if type(value) is int and 0 < value < MAX_EPOCH else 0
+
+
+def _work_app_heartbeats(path: str, hosts: list[str]) -> dict[str, Any]:
+    """When the coordination system's agents were last seen, from the work app's database, read-only.
+
+    Tables of the work app (work-ledger): ``runs_heartbeat`` (``agent``, ``last_seen``,
+    ``coordination_version``) and ``work_coordination`` (``slug``, ``version``, ``lead_client``,
+    ``archived_at``, ``updated_at``); Django keeps their times in UTC. A topic coordination counts when
+    it has a lead and is not archived; its sign of life is its ``coord-<slug>`` heartbeat admitted with
+    the current version, else (registered or handed over, the lead not checked in yet) the time it last
+    changed, as coord-watchdog judges it. Only times leave the child: no topic name, note or session.
+    """
+
+    try:
+        uri = Path(path).as_uri() + "?mode=ro"
+        with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=3, isolation_level=None)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("PRAGMA query_only=ON")
+            # One snapshot: a coordination archived or a topic checking in between the reads cannot mix.
+            db.execute("BEGIN")
+            beats = db.execute(
+                "SELECT agent, CAST(strftime('%s', last_seen) AS INTEGER), coordination_version"
+                " FROM runs_heartbeat WHERE agent = ? OR agent LIKE 'watchdog-%' OR agent LIKE 'coord-%'",
+                (COORDINATOR_AGENT,),
+            ).fetchall()
+            coordinations = db.execute(
+                "SELECT slug, version, CAST(strftime('%s', updated_at) AS INTEGER)"
+                " FROM work_coordination WHERE lead_client != '' AND archived_at IS NULL"
+            ).fetchall()
+            db.execute("COMMIT")
+    except sqlite3.OperationalError as error:
+        if str(error).startswith(("no such table", "no such column")):
+            raise UnknownHeartbeats("schema_unknown") from None
+        raise UnknownHeartbeats("db_unreadable") from None
+    except (sqlite3.Error, OSError, ValueError):
+        raise UnknownHeartbeats("db_unreadable") from None
+    seen = {agent: (_seen(at), version) for agent, at, version in beats if isinstance(agent, str)}
+    count, oldest = 0, None
+    for slug, version, updated in coordinations:
+        if not isinstance(slug, str) or slug == STAMM_TOPIC:
+            continue
+        at, admitted = seen.get(f"coord-{slug}", (0, None))
+        mark = at if at and admitted == version else _seen(updated)
+        count += 1
+        oldest = mark if oldest is None else min(oldest, mark)
+    return {
+        "status": "ok",
+        "coordinator": seen.get(COORDINATOR_AGENT, (0, None))[0],
+        "watchdogs": {host: seen.get(f"watchdog-{host}", (0, None))[0] for host in hosts},
+        "coordinations": count,
+        "coordinations_oldest": oldest,
+    }
+
+
+def _heartbeats_as_owner(path: str, hosts: list[str]) -> dict[str, Any]:
+    _become_directory_owner(Path(path), "Work app")
+    try:
+        return _work_app_heartbeats(path, hosts)
+    except UnknownHeartbeats as error:
+        return {"status": "unknown", "reason": str(error)}
+
+
+def _epoch_field(value: Any) -> bool:
+    return type(value) is int and 0 <= value < MAX_EPOCH
+
+
+def parse_heartbeats(raw: str, hosts: list[str]) -> dict[str, Any]:
+    """Accept only the two closed forms ``_heartbeats_as_owner`` writes."""
+
+    data = json.loads(raw, object_pairs_hook=_unique_object)
+    if not isinstance(data, dict):
+        raise ValueError("needs an object")
+    if data.get("status") == "unknown":
+        reason = data.get("reason")
+        if data.keys() != {"status", "reason"} or not isinstance(reason, str) or reason not in HEARTBEAT_REASONS:
+            raise ValueError("unknown needs only a known reason code")
+        return data
+    keys = {"status", "coordinator", "watchdogs", "coordinations", "coordinations_oldest"}
+    if data.get("status") != "ok" or data.keys() != keys:
+        raise ValueError("ok needs coordinator, watchdogs, coordinations and coordinations_oldest")
+    watchdogs = data["watchdogs"]
+    if not isinstance(watchdogs, dict) or set(watchdogs) != set(hosts):
+        raise ValueError("watchdogs must name exactly the configured hosts")
+    count, oldest = data["coordinations"], data["coordinations_oldest"]
+    if not _epoch_field(data["coordinator"]) or not all(_epoch_field(v) for v in watchdogs.values()):
+        raise ValueError("times must be epoch seconds")
+    if type(count) is not int or not 0 <= count <= 10_000:
+        raise ValueError("coordinations must be a count")
+    if (oldest is None) != (count == 0) or (oldest is not None and not _epoch_field(oldest)):
+        raise ValueError("coordinations_oldest must be epoch seconds when there are coordinations")
+    return data
+
+
+def _read_heartbeats(path: str, hosts: list[str]) -> dict[str, Any]:
+    """The bounded heartbeat report from a child running as the database directory owner."""
+
+    unreadable = {"status": "unknown", "reason": "db_unreadable"}
+    try:
+        raw = _report_from_child(lambda: _heartbeats_as_owner(path, hosts), MAX_HEARTBEAT_REPORT)
+        if raw is None:
+            return unreadable
+        return parse_heartbeats(raw.decode("ascii"), hosts)
+    except (OSError, ValueError, RecursionError):
+        return unreadable
+
+
+def heartbeats_report(config: dict[str, Any], now: float) -> int:
+    path = config.get("work_app_db")
+    if not path:
+        return 0
+    hosts = [str(host) for host in config.get("watchdog_hosts") or []]
+    # The database the report is about: the endpoint shows it only while that is still the configured one.
+    report = {**_read_heartbeats(path, hosts), "source": path}
+    return keep_probe_report(config, "heartbeats", HEARTBEATS_LOCK, report, now)
 
 
 def read_pack(state_dir: str) -> bytes | None:
@@ -1217,7 +1369,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Hand-over point for the observability triage")
     parser.add_argument("--config", required=True)
     parser.add_argument(
-        "action", choices=("pack", "deliver", "launchd", "query", "timemachine", "login-weeknotes", "login-openclaw")
+        "action",
+        choices=(
+            "pack", "deliver", "launchd", "query", "timemachine", "login-weeknotes", "login-openclaw", "heartbeats"
+        ),
     )
     args = parser.parse_args(argv)
     with open(args.config, encoding="utf-8") as handle:
@@ -1235,6 +1390,8 @@ def main(argv: list[str] | None = None) -> int:
         drop_privileges(config["sender"]["user"])
     if args.action == "login-openclaw":
         return login_openclaw_report(config, time.time())
+    if args.action == "heartbeats":
+        return heartbeats_report(config, time.time())
     try:
         raw = sys.stdin.read(MAX_INPUT + 1)
     except UnicodeError:

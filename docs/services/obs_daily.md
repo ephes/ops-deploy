@@ -19,7 +19,8 @@ known problems. Three parts:
    since 2026-11-23; with Codex before).
 3. **Status endpoint** (`obs-daily-status.service`): a loopback JSON endpoint
    for Nyxmon checks (pack and triage freshness, systemd restart loops,
-   launchd crash loops reported from a Mac, and Weeknotes and OpenClaw login expiry).
+   launchd crash loops reported from a Mac, Weeknotes and OpenClaw login expiry,
+   and, with `work_app_db`, the coordination system's signs of life).
 
 ```python
 from ops_deploy.services.obs_daily import ObsDailyConfig, deploy_obs_daily
@@ -37,10 +38,11 @@ deploy_obs_daily(ObsDailyConfig(sleeping_hosts=["atlas"]))
 | `/usr/local/lib/obs-daily/obs_daily_send.py` | the sender: Nyxmon's `AsyncTelegramNotifier` |
 | `/etc/obs-daily/config.json` | the shared rendered config (directory `root:nyxmon 0750`) |
 | `/etc/obs-daily/influx-token` | read-only InfluxDB token and its authorization ID (`root:nyxmon 0640`) |
-| `/var/lib/obs-daily/` | `packs/<date>.json` and `packs/latest.json`, `signatures.json`, `status.json`, `triage/<date>-<ns>-<pid>.json`, `triage.json`, `launchd.json`, `timemachine.json`, `login-weeknotes.json`, `login-openclaw.json` (`nyxmon:adm 2750`, files `0640`) |
+| `/var/lib/obs-daily/` | `packs/<date>.json` and `packs/latest.json`, `signatures.json`, `status.json`, `triage/<date>-<ns>-<pid>.json`, `triage.json`, `launchd.json`, `timemachine.json`, `login-weeknotes.json`, `login-openclaw.json`, `heartbeats.json` (`nyxmon:adm 2750`, files `0640`) |
 | `obs-daily-pack.service` / `.timer` | oneshot as the Nyxmon user at `on_calendar` (default `*-*-* 06:30:00`, `Persistent=true`), `ProtectSystem=strict`, only `site_path` writable, up to an hour (the first run fills the baseline) |
 | `obs-daily-status.service` | the endpoint as the Nyxmon user on `status_listen` (default `127.0.0.1:9123`), read-only system |
 | `obs-daily-login-openclaw.service` / `.timer` | root oneshot enabled by `openclaw_state_db` (the database is read by a child as its directory's owner), five minutes after boot and hourly thereafter with up to 30 seconds of jitter |
+| `obs-daily-heartbeats.service` / `.timer` | root oneshot enabled by `work_app_db` (the work app's database is read by a child as its directory's owner), two minutes after boot and every two minutes thereafter |
 
 The pack runs as the Nyxmon user because it reads Nyxmon's database
 (read-only, `mode=ro`) for the checks that are not ok and the HTTPS hosts
@@ -390,7 +392,34 @@ database's directory first (see `login-openclaw` below).
   only while `source` is the configured `openclaw_state_db`, so a changed
   path reads as no report until the next probe.
 
-Both reports use the password sign-in time plus 30 days as the deadline.
+- `heartbeats` takes no input. Set `ObsDailyConfig.work_app_db` to the
+  work app's SQLite database (work-ledger, for example
+  `/home/work/site/db.sqlite3`) to install and enable its timer, and
+  `watchdog_hosts` to the hosts whose coord-watchdog heartbeat
+  (`watchdog-<host>`) should be reported (at most 16, so the report stays
+within its 4 KiB). The path rules, the drop to the
+  parent directory's numeric owner and group, the `ReadWritePaths=-<dir>`
+  for a WAL database, `mode=ro`, `trusted_schema=OFF`, `query_only=ON`, the
+  20-second kill by PID and the removal of the units when the setting is
+  cleared are those of `login-openclaw`. The child reads two tables of the
+  work app: `runs_heartbeat` (`agent`, `last_seen`,
+  `coordination_version`) and `work_coordination` (`slug`, `version`,
+  `lead_client`, `archived_at`, `updated_at`), both in one read transaction.
+  It reports only epoch seconds:
+  when `coordinator` and each `watchdog-<host>` were last seen (0: never),
+  the number of topic coordinations with a lead that are not archived (the
+  Stamm, `stamm`, left out: its sign of life is `coordinator`) and the
+  oldest of their signs of life. A coordination's sign of life is its
+  `coord-<slug>` heartbeat when that was admitted with the coordination's
+  current `version`, otherwise the time the coordination last changed
+  (registered or handed over, the lead not checked in yet), as
+  agent-stuff's coord-watchdog judges it. No topic name, note or session
+  leaves the child. A missing table or column records `unknown` with
+  `schema_unknown` (the work app's schema changed: update the queries), any
+  other failure `db_unreadable`. The parent accepts only these two forms (at
+  most 4 KiB) and replaces `heartbeats.json`, with `source` as for OpenClaw.
+
+Both login reports use the password sign-in time plus 30 days as the deadline.
 Access token refreshes leave that deadline fixed. `expiring` starts when
 fewer than five days remain, `expired` applies at the deadline, and days
 are rounded down to one decimal place. No credential leaves either probe.
@@ -415,7 +444,11 @@ as the Nyxmon user under a separate lock in `/run` for each report.
                   "expires_at": "2026-11-23T11:00:00Z", "reason": null, "expiring": true, "known": true},
     "openclaw": {"age_seconds": 300, "status": "unknown", "days_remaining": null,
                  "expires_at": null, "reason": "store_missing", "expiring": false, "known": false}
-  }
+  },
+  "heartbeats": {"ok": true, "reason": null, "age_seconds": 40,
+                 "coordinator": {"age_seconds": 900},
+                 "watchdogs": {"studio": {"age_seconds": 120}, "atlas": {"age_seconds": 200}},
+                 "coordinations": {"count": 8, "oldest_age_seconds": 1500}}
 }
 ```
 
@@ -436,6 +469,15 @@ null when the deadline is unknown, and `reason` is null when it is known
 (or not one of the codes above). For Nyxmon checks, `expiring` is true for `expiring` and `expired`, and
 `known` is true for all three statuses with a deadline. A missing report
 has `age_seconds: 999999999` and `state: "no report"`.
+
+`heartbeats` appears only with `work_app_db`. Its ages are computed at
+request time from the stored times, so they keep growing when the probe or
+the agents stop; `age_seconds` is the age of the reading itself.
+`coordinations.oldest_age_seconds` is 0 when no topic coordination is
+registered. A missing reading, one about another database or a failed one
+(`ok: false`, `reason` `db_unreadable` or `schema_unknown`) reports
+`999999999` for every sign of life and for `age_seconds`, so every threshold
+rule fails.
 
 `triage.age_seconds` is the age of the last triage that ran (status `ok`)
 and reached the owner; a day that was `skipped` or `failed` is delivered as
@@ -545,6 +587,7 @@ or `triage.json` showing `delivery: delivered` for a non-empty message.
 ```bash
 systemctl start obs-daily-pack.service       # build today's pack (no message)
 systemctl start obs-daily-login-openclaw.service  # refresh the OpenClaw login report when enabled
+systemctl start obs-daily-heartbeats.service      # refresh the heartbeat reading when enabled
 journalctl -u obs-daily-pack.service -n 20
 curl -s http://127.0.0.1:9123/.well-known/obs-daily
 ```

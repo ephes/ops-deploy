@@ -23,7 +23,14 @@ so it holds no list of known problems:
   and of the last delivered triage, systemd units in a restart or failure
   loop on any log-shipping host (from Loki), and the last launchd and Time
   Machine reports from the Studio, as well as the Weeknotes and OpenClaw
-  login expiry reports.
+  login expiry reports and, with ``work_app_db``, the coordination system's
+  signs of life.
+- With ``work_app_db``, ``<service_name>-heartbeats.timer`` runs
+  ``obs_ctl.py heartbeats`` every two minutes as root: a child dropped to the
+  owner of the work app's database directory reads when the coordinator, the
+  coord-watchdog of each of ``watchdog_hosts`` and the oldest registered
+  topic coordination were last seen (read-only, times only), and the report
+  goes to ``site_path/heartbeats.json`` as the Nyxmon user.
 
 The deploy also provisions the read-only InfluxDB token
 (``files/influx_read_token.py``: ``influx auth create --read-bucket`` inside
@@ -115,7 +122,10 @@ class ObsDailyConfig(BaseServiceConfig):
     check. ``swap_in_floor_bytes_per_second`` is the swap-in rate below which
     a rise against the host's own past is not reported (swap levels are never
     a deviation). ``openclaw_state_db`` enables the hourly OpenClaw login
-    expiry probe when set to an absolute path.
+    expiry probe when set to an absolute path. ``work_app_db`` (the work
+    app's SQLite database, an absolute path) enables the heartbeat probe;
+    ``watchdog_hosts`` are the hosts whose ``watchdog-<host>`` heartbeat the
+    endpoint reports.
     """
 
     service_name: ServiceName = "obs-daily"
@@ -133,6 +143,9 @@ class ObsDailyConfig(BaseServiceConfig):
     influx_bucket: Name = "graphyard"
     status_listen: Listen = "127.0.0.1:9123"
     openclaw_state_db: str = ""
+    work_app_db: str = ""
+    # Bounded so the worst-case heartbeat report fits obs_ctl.py's 4 KiB limit (16 x 63-character names).
+    watchdog_hosts: Annotated[tuple[Name, ...], Field(max_length=16)] = ()
     sleeping_hosts: tuple[Name, ...] = ()
     log_hosts: tuple[Name, ...] = ()
     non_systemd_hosts: tuple[Name, ...] = ()
@@ -156,7 +169,14 @@ class ObsDailyConfig(BaseServiceConfig):
 
     @model_validator(mode="after")
     def _distinct(self) -> ObsDailyConfig:
-        for name in ("sleeping_hosts", "tls_hosts", "log_hosts", "non_systemd_hosts", "swap_in_hosts"):
+        for name in (
+            "sleeping_hosts",
+            "tls_hosts",
+            "log_hosts",
+            "non_systemd_hosts",
+            "swap_in_hosts",
+            "watchdog_hosts",
+        ):
             values = getattr(self, name)
             if len(set(values)) != len(values):
                 raise ValueError(f"{name} must be distinct")
@@ -172,6 +192,14 @@ class ObsDailyConfig(BaseServiceConfig):
                 "openclaw_state_db must be an absolute path to a file below a directory,"
                 " of letters, digits, '.', '_', '-' and single slashes"
             )
+        # Also in the heartbeat unit's ReadWritePaths=.
+        if self.work_app_db and not STATE_DB.fullmatch(self.work_app_db):
+            raise ValueError(
+                "work_app_db must be an absolute path to a file below a directory,"
+                " of letters, digits, '.', '_', '-' and single slashes"
+            )
+        if self.watchdog_hosts and not self.work_app_db:
+            raise ValueError("watchdog_hosts needs work_app_db")
         # Root runs obs_ctl.py from lib_dir with config_dir's config: neither may sit in (or hold)
         # a directory the Nyxmon user can change.
         for trusted in (self.lib_dir, self.config_dir):
@@ -191,6 +219,10 @@ class ObsDailyConfig(BaseServiceConfig):
     @property
     def login_openclaw_unit(self) -> str:
         return f"{self.service_name}-login-openclaw"
+
+    @property
+    def heartbeats_unit(self) -> str:
+        return f"{self.service_name}-heartbeats"
 
     @property
     def config_path(self) -> PurePosixPath:
@@ -242,6 +274,8 @@ def render_config(cfg: ObsDailyConfig) -> str:
         },
         "nyxmon_db": str(cfg.nyxmon_db),
         "openclaw_state_db": cfg.openclaw_state_db,
+        "work_app_db": cfg.work_app_db,
+        "watchdog_hosts": list(cfg.watchdog_hosts),
         "sleeping_hosts": list(cfg.sleeping_hosts),
         "log_hosts": list(cfg.log_hosts),
         "non_systemd_hosts": list(cfg.non_systemd_hosts),
@@ -390,6 +424,46 @@ def _render_login_openclaw_timer() -> str:
     )
 
 
+def _render_heartbeats_service(cfg: ObsDailyConfig) -> str:
+    return "\n".join(
+        [
+            "[Unit]",
+            "Description=Read the coordination system's signs of life from the work app",
+            "",
+            "[Service]",
+            "Type=oneshot",
+            "User=root",
+            "UMask=0027",
+            f"ExecStart={cfg.ctl_command('heartbeats')}",
+            "TimeoutStartSec=120",
+            "NoNewPrivileges=yes",
+            "ProtectSystem=full",  # the probe's lock is in /run
+            "ProtectHome=read-only",
+            # A read-only SQLite reader may still need -shm next to a WAL database; the child runs as its owner.
+            f"ReadWritePaths={cfg.site_path} -{PurePosixPath(cfg.work_app_db).parent}",
+            "",
+        ]
+    )
+
+
+def _render_heartbeats_timer() -> str:
+    return "\n".join(
+        [
+            "[Unit]",
+            "Description=Read the coordination system's signs of life every two minutes",
+            "",
+            "[Timer]",
+            "OnBootSec=2min",
+            "OnUnitActiveSec=2min",
+            "AccuracySec=10s",
+            "",
+            "[Install]",
+            "WantedBy=timers.target",
+            "",
+        ]
+    )
+
+
 def token_command(cfg: ObsDailyConfig, mode: str) -> str:
     args = [
         mode,
@@ -509,11 +583,13 @@ def _nyxmon_present(cfg: ObsDailyConfig) -> None:
     )
 
 
-def _login_openclaw_units(cfg: ObsDailyConfig) -> None:
-    service, timer = f"{cfg.login_openclaw_unit}.service", f"{cfg.login_openclaw_unit}.timer"
-    if cfg.openclaw_state_db:
-        service_file = systemd_unit(service, _render_login_openclaw_service(cfg))
-        timer_file = systemd_unit(timer, _render_login_openclaw_timer())
+def _optional_timer(unit: str, units: tuple[str, str] | None, what: str) -> None:
+    """Install ``unit``'s service and timer (their texts in ``units``), or stop and remove them when None."""
+
+    service, timer = f"{unit}.service", f"{unit}.timer"
+    if units is not None:
+        service_file = systemd_unit(service, units[0])
+        timer_file = systemd_unit(timer, units[1])
         service_rollout(timer, units=[service_file, timer_file])
         return
 
@@ -522,7 +598,17 @@ def _login_openclaw_units(cfg: ObsDailyConfig) -> None:
     if host.get_fact(File, path=str(UNIT_DIR / service)):
         systemd.service(name=f"Stop {service}", service=service, running=False)
     removed = [files.file(name=f"Remove {unit}", path=str(UNIT_DIR / unit), present=False) for unit in (timer, service)]
-    systemd.daemon_reload(name="Reload removed OpenClaw login units", _if=any_changed(*removed))
+    systemd.daemon_reload(name=f"Reload removed {what} units", _if=any_changed(*removed))
+
+
+def _login_openclaw_units(cfg: ObsDailyConfig) -> None:
+    units = (_render_login_openclaw_service(cfg), _render_login_openclaw_timer()) if cfg.openclaw_state_db else None
+    _optional_timer(cfg.login_openclaw_unit, units, "OpenClaw login")
+
+
+def _heartbeats_units(cfg: ObsDailyConfig) -> None:
+    units = (_render_heartbeats_service(cfg), _render_heartbeats_timer()) if cfg.work_app_db else None
+    _optional_timer(cfg.heartbeats_unit, units, "heartbeat probe")
 
 
 @deploy("Observability routine: daily evidence pack and status endpoint")
@@ -565,6 +651,7 @@ def deploy_obs_daily(cfg: ObsDailyConfig, secrets: SecretValues | None = None) -
         f"{cfg.status_unit}.service", units=[status_service], restart_when=[pack_script, status_script, config]
     )
     _login_openclaw_units(cfg)
+    _heartbeats_units(cfg)
     verify_probe(status_probe_command(cfg), name="status endpoint answers", expect="sections ok")
 
 

@@ -68,6 +68,7 @@ def _ctl_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ctl, "TIMEMACHINE_LOCK", str(tmp_path / "timemachine.lock"))
     monkeypatch.setattr(ctl, "WEEKNOTES_LOGIN_LOCK", str(tmp_path / "login-weeknotes.lock"))
     monkeypatch.setattr(ctl, "OPENCLAW_LOGIN_LOCK", str(tmp_path / "login-openclaw.lock"))
+    monkeypatch.setattr(ctl, "HEARTBEATS_LOCK", str(tmp_path / "heartbeats.lock"))
 
 
 pack = load("obs_pack")
@@ -114,6 +115,15 @@ def test_defaults() -> None:
         ({"openclaw_state_db": "/srv/open claw/state.sqlite"}, "must be an absolute path"),
         ({"openclaw_state_db": "/srv/../state.sqlite"}, "must be an absolute path"),
         ({"openclaw_state_db": "//srv/state.sqlite"}, "must be an absolute path"),
+        ({"work_app_db": "/home/work/my site/db.sqlite3"}, "work_app_db must be an absolute path"),
+        ({"work_app_db": "/db.sqlite3"}, "work_app_db must be an absolute path"),
+        ({"watchdog_hosts": ["studio"]}, "watchdog_hosts needs work_app_db"),
+        ({"work_app_db": "/home/work/site/db.sqlite3", "watchdog_hosts": ["a", "a"]}, "distinct"),
+        ({"work_app_db": "/home/work/site/db.sqlite3", "watchdog_hosts": ["bad host"]}, "watchdog_hosts"),
+        (
+            {"work_app_db": "/home/work/site/db.sqlite3", "watchdog_hosts": [f"h{i}" for i in range(17)]},
+            "watchdog_hosts",
+        ),
     ],
 )
 def test_bad_configs_are_refused(changes: dict[str, Any], message: str) -> None:
@@ -1123,6 +1133,48 @@ def test_openclaw_login_units_are_installed_only_when_configured() -> None:
         f"{P}Remove {timer}",
         f"{P}Remove {service}",
         f"{P}Reload removed OpenClaw login units",
+    } <= set(disabled.mutating_changed_ops)
+
+
+def test_heartbeat_units_are_installed_only_when_configured() -> None:
+    db = "/home/work/site/db.sqlite3"
+    config = cfg(work_app_db=db, watchdog_hosts=["studio", "atlas"])
+    service = f"{config.heartbeats_unit}.service"
+    timer = f"{config.heartbeats_unit}.timer"
+    service_text = od._render_heartbeats_service(config)
+    timer_text = od._render_heartbeats_timer()
+
+    rendered = json.loads(render_config(config))
+    assert (rendered["work_app_db"], rendered["watchdog_hosts"]) == (db, ["studio", "atlas"])
+    assert {
+        "Type=oneshot",
+        "User=root",
+        f"ExecStart={config.ctl_command('heartbeats')}",
+        "ProtectHome=read-only",
+        "ReadWritePaths=/var/lib/obs-daily -/home/work/site",
+    } <= set(service_text.splitlines())
+    assert {"OnBootSec=2min", "OnUnitActiveSec=2min"} <= set(timer_text.splitlines())
+    enabled = run(converged(config), config)
+    assert {f"{UNITS}/{service}", f"{UNITS}/{timer}"} <= set(enabled.uploaded_paths)
+    assert f"{P}Enable {timer}" in enabled.mutating_changed_ops
+    assert f"{P}Start {timer}" in enabled.mutating_changed_ops
+
+    installed = {
+        **converged(config),
+        **fakehost.file(f"{UNITS}/{service}", service_text),
+        **fakehost.file(f"{UNITS}/{timer}", timer_text),
+        **fakehost.service(timer),
+        **fakehost.service(service, enabled=False),
+    }
+    assert run(installed, config).mutating_changed_ops == []
+    disabled = run(installed, cfg())
+    assert {f"{UNITS}/{service}", f"{UNITS}/{timer}"}.isdisjoint(disabled.uploaded_paths)
+    assert {
+        f"{P}Stop {timer}",
+        f"{P}Stop {service}",
+        f"{P}Remove {timer}",
+        f"{P}Remove {service}",
+        f"{P}Reload removed heartbeat probe units",
     } <= set(disabled.mutating_changed_ops)
 
 
@@ -3314,3 +3366,255 @@ def test_disabling_openclaw_login_hides_an_old_report(tmp_path: Path) -> None:
     assert status_mod.Status(status_config(tmp_path)).document(NOW)["logins"] == {
         name: {"age_seconds": status_mod.NEVER, "state": "no report"} for name in ("weeknotes", "openclaw")
     }
+
+
+# -- heartbeats ------------------------------------------------------------------------------------
+
+HOSTS = ["studio", "atlas"]
+
+
+def sql_time(epoch: float) -> str:
+    """A time as Django stores it in SQLite (UTC, microseconds)."""
+
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(epoch)) + ".123456"
+
+
+def work_app_db(
+    tmp_path: Path,
+    beats: list[tuple[str, float, int | None]],
+    coordinations: list[tuple[str, int, str, float | None, float]],
+    *,
+    tables: bool = True,
+) -> Path:
+    """Rows of ``runs_heartbeat`` (agent, seen, version) and ``work_coordination`` (slug, version, lead, ...)."""
+
+    if tmp_path.stat().st_uid == 0:
+        pytest.skip("the probe requires a non-root database directory owner")
+    if tmp_path.stat().st_gid == 0 and os.getgid() != 0:
+        with suppress(OSError):
+            os.chown(tmp_path, -1, os.getgid())
+    if tmp_path.stat().st_gid == 0:
+        pytest.skip("the probe requires a non-root database directory group")
+    path = tmp_path / "db.sqlite3"
+    with closing(sqlite3.connect(path)) as db, db:
+        if not tables:
+            db.execute("CREATE TABLE other (x)")
+            return path
+        db.execute(
+            "CREATE TABLE runs_heartbeat (id INTEGER PRIMARY KEY, agent TEXT UNIQUE, last_seen DATETIME,"
+            " note TEXT, reported_by TEXT, coordination_version INTEGER)"
+        )
+        db.execute(
+            "CREATE TABLE work_coordination (id INTEGER PRIMARY KEY, slug TEXT UNIQUE, version INTEGER,"
+            " lead_client TEXT, archived_at DATETIME, updated_at DATETIME, state TEXT)"
+        )
+        for agent, seen, version in beats:
+            db.execute(
+                "INSERT INTO runs_heartbeat (agent, last_seen, note, reported_by, coordination_version)"
+                " VALUES (?, ?, 'private note', 'api:x', ?)",
+                (agent, sql_time(seen), version),
+            )
+        for slug, version, lead, archived, updated in coordinations:
+            db.execute(
+                "INSERT INTO work_coordination (slug, version, lead_client, archived_at, updated_at, state)"
+                " VALUES (?, ?, ?, ?, ?, 'private state')",
+                (slug, version, lead, None if archived is None else sql_time(archived), sql_time(updated)),
+            )
+    return path
+
+
+def run_heartbeats(tmp_path: Path, db: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    config = ctl_config(tmp_path)
+    data = json.loads(config.read_text())
+    config.write_text(json.dumps({**data, "work_app_db": str(db), "watchdog_hosts": HOSTS}))
+    monkeypatch.setattr(ctl.time, "time", lambda: NOW)
+    monkeypatch.setattr(sys, "stdin", None)  # the action must never read stdin
+    assert ctl.main(["--config", str(config), "heartbeats"]) == 0
+    kept: dict[str, Any] = json.loads((tmp_path / "heartbeats.json").read_text())
+    assert kept.pop("source") == str(db)
+    return kept
+
+
+def heartbeats_config(tmp_path: Path, db: Path) -> dict[str, Any]:
+    return {**status_config(tmp_path), "work_app_db": str(db), "watchdog_hosts": HOSTS}
+
+
+def test_heartbeats_report_times_only_and_the_endpoint_turns_them_into_ages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = work_app_db(
+        tmp_path,
+        [
+            ("coordinator", NOW - 600, None),
+            ("watchdog-studio", NOW - 60, None),
+            ("coord-stamm", NOW - 9000, 1),  # the Stamm's topic: covered by coordinator
+            ("coord-secret-topic", NOW - 1200, 2),
+            ("coord-replaced", NOW - 100, 1),  # admitted with an older version: no sign of life
+            ("coord-archived", NOW - 99999, 1),
+            ("watchdog-elsewhere", NOW - 5, None),
+            ("agent-run-studio", NOW - 1, None),
+        ],
+        [
+            ("stamm", 1, "desktop", None, NOW - 50000),
+            ("secret-topic", 2, "happy", None, NOW - 30),
+            ("replaced", 2, "desktop", None, NOW - 3000),
+            ("archived", 1, "desktop", NOW - 5000, NOW - 5000),
+            ("no-lead", 1, "", None, NOW - 99999),
+        ],
+    )
+    parent_pid, owner = os.getpid(), db.parent.stat().st_uid
+    read = ctl._work_app_heartbeats
+
+    def read_as_owner(path: str, hosts: list[str]) -> dict[str, Any]:
+        if os.getpid() == parent_pid or os.geteuid() != owner:
+            pytest.fail("the work app database must be read by the child as the directory owner")
+        result: dict[str, Any] = read(path, hosts)
+        return result
+
+    monkeypatch.setattr(ctl, "_work_app_heartbeats", read_as_owner)
+    before = db.read_bytes(), db.stat().st_mtime_ns
+
+    kept = run_heartbeats(tmp_path, db, monkeypatch)
+
+    assert kept == {
+        "status": "ok",
+        "coordinator": int(NOW - 600),
+        "watchdogs": {"studio": int(NOW - 60), "atlas": 0},
+        "coordinations": 2,
+        # replaced: no heartbeat of its current version, so the time it last changed counts
+        "coordinations_oldest": int(NOW - 3000),
+        "epoch": int(NOW),
+    }
+    assert (db.read_bytes(), db.stat().st_mtime_ns) == before
+    section = status_mod.Status(heartbeats_config(tmp_path, db)).document(NOW + 30)["heartbeats"]
+    never = status_mod.NEVER
+    assert section == {
+        "ok": True,
+        "reason": None,
+        "age_seconds": 30,
+        "coordinator": {"age_seconds": 630},
+        "watchdogs": {"studio": {"age_seconds": 90}, "atlas": {"age_seconds": never}},
+        "coordinations": {"count": 2, "oldest_age_seconds": 3030},
+    }
+    captured = capsys.readouterr()
+    output = captured.out + captured.err + (tmp_path / "heartbeats.json").read_text() + json.dumps(section)
+    for private in ("secret-topic", "private note", "private state", "elsewhere", "happy"):
+        assert private not in output
+
+
+def test_no_registered_topic_coordination_is_never_silent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = work_app_db(tmp_path, [("coordinator", NOW - 5, None)], [("stamm", 1, "desktop", None, NOW)])
+    kept = run_heartbeats(tmp_path, db, monkeypatch)
+    assert (kept["coordinations"], kept["coordinations_oldest"]) == (0, None)
+    section = status_mod.Status(heartbeats_config(tmp_path, db)).document(NOW)["heartbeats"]
+    assert section["coordinations"] == {"count": 0, "oldest_age_seconds": 0}
+
+
+def test_an_unknown_schema_or_missing_database_fails_every_age(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = work_app_db(tmp_path, [], [], tables=False)
+    kept = run_heartbeats(tmp_path, db, monkeypatch)
+    assert kept == {"status": "unknown", "reason": "schema_unknown", "epoch": int(NOW)}
+    section = status_mod.Status(heartbeats_config(tmp_path, db)).document(NOW)["heartbeats"]
+    never = status_mod.NEVER
+    assert section == {
+        "ok": False,
+        "reason": "schema_unknown",
+        "age_seconds": never,
+        "coordinator": {"age_seconds": never},
+        "watchdogs": {host: {"age_seconds": never} for host in HOSTS},
+        "coordinations": {"count": None, "oldest_age_seconds": never},
+    }
+
+    missing = tmp_path / "missing.sqlite3"
+    kept = run_heartbeats(tmp_path, missing, monkeypatch)
+    assert (kept["status"], kept["reason"]) == ("unknown", "db_unreadable")
+    assert not missing.exists()
+
+
+def test_the_heartbeats_section_is_served_only_for_the_configured_database(tmp_path: Path) -> None:
+    (tmp_path / "heartbeats.json").write_text(
+        json.dumps(
+            {
+                "status": "ok",
+                "coordinator": int(NOW),
+                "watchdogs": {"studio": int(NOW), "atlas": int(NOW)},
+                "coordinations": 0,
+                "coordinations_oldest": None,
+                "epoch": int(NOW),
+                "source": "/srv/other.sqlite3",
+            }
+        )
+    )
+    assert "heartbeats" not in status_mod.Status(status_config(tmp_path)).document(NOW)
+    section = status_mod.Status(heartbeats_config(tmp_path, tmp_path / "db.sqlite3")).document(NOW)["heartbeats"]
+    assert (section["ok"], section["age_seconds"], section["coordinator"]) == (
+        False,
+        status_mod.NEVER,
+        {"age_seconds": status_mod.NEVER},
+    )
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        {
+            "status": "ok",
+            "coordinator": 1,
+            "watchdogs": {"studio": 1},
+            "coordinations": 0,
+            "coordinations_oldest": None,
+        },
+        {
+            "status": "ok",
+            "coordinator": 1,
+            "watchdogs": {"studio": 1, "atlas": 1},
+            "coordinations": 1,
+            "coordinations_oldest": None,
+        },
+        {
+            "status": "ok",
+            "coordinator": 1.5,
+            "watchdogs": {"studio": 1, "atlas": 1},
+            "coordinations": 0,
+            "coordinations_oldest": None,
+        },
+        {
+            "status": "ok",
+            "coordinator": 1,
+            "watchdogs": {"studio": 1, "atlas": 1},
+            "coordinations": 0,
+            "coordinations_oldest": None,
+            "topic": "x",
+        },
+        {"status": "unknown", "reason": "other"},
+        {"status": "unknown", "reason": "db_unreadable", "detail": "x"},
+        {"status": "unknown", "reason": ["db_unreadable"]},
+    ],
+)
+def test_bad_heartbeat_reports_are_refused(report: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match=r"needs|must|unknown"):
+        ctl.parse_heartbeats(json.dumps(report), HOSTS)
+
+
+def test_the_largest_heartbeat_report_fits_the_child_limit() -> None:
+    hosts = [f"{i:02d}" + "h" * 61 for i in range(16)]
+    config = cfg(work_app_db="/home/work/site/db.sqlite3", watchdog_hosts=hosts)
+    report = {
+        "status": "ok",
+        "coordinator": ctl.MAX_EPOCH - 1,
+        "watchdogs": dict.fromkeys(config.watchdog_hosts, ctl.MAX_EPOCH - 1),
+        "coordinations": 10_000,
+        "coordinations_oldest": ctl.MAX_EPOCH - 1,
+    }
+    raw = json.dumps(report, allow_nan=False)
+    assert len(raw.encode("ascii")) <= ctl.MAX_HEARTBEAT_REPORT
+    assert ctl.parse_heartbeats(raw, list(config.watchdog_hosts)) == report
+
+
+def test_a_stuck_heartbeat_probe_is_killed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ctl, "_heartbeats_as_owner", lambda path, hosts: time.sleep(30))
+    monkeypatch.setattr(ctl, "READ_TIMEOUT", 0.2)
+    started = time.monotonic()
+    report = ctl._read_heartbeats(str(tmp_path / "db.sqlite3"), HOSTS)
+    assert report == {"status": "unknown", "reason": "db_unreadable"}
+    assert time.monotonic() - started < 5
