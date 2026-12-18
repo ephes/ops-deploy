@@ -50,7 +50,10 @@ its former manifest byte for byte (only `previous_only` changed). 3.3.2 and
 `8ac2dfa4c79e344b5b043be2cedd5c8e18a3f971395a8c9771fc79b9d2774173`), 3.0.0 (SHA-256
 `ac495fb8eb95a27c3f2bfab74db0d15b12079c35ef1c533dc70504865f21d000`) and the
 2.38 manifests stay `previous_only`. The JSON is `json.dumps(record, sort_keys=True)`,
-gzip with mtime 0 and compression level 6.
+gzip with mtime 0 and compression level 6. The builder records each mode
+without group and other write (`mode & 0o7755`): the 3.3.3 archive carries
+19 files as `0666` (`index.php`, JavaScript bundles), installed as `0644`;
+`tests/test_mail_web.py` refuses any manifest mode with those bits.
 
 SnappyMail 3.3.3 still needs PHP 8.2 or newer (it carries fallbacks for
 functions of PHP 8.3 to 8.5; macmini runs 8.3) and the same PHP extensions;

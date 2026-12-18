@@ -4,7 +4,8 @@
 
 - paperless (2026-12-18): Paperless-ngx 3.6.2 (was 3.6.1), a bug-fix
   release: no migration, unchanged lock apart from the project version,
-  unchanged search schema (no reindex). Release digest from the GitHub asset,
+  unchanged search schema (the release change still rebuilds the index
+  once). Release digest from the GitHub asset,
   hashed locally. See "Paperless-ngx 3.6.2 upgrade" in
   `docs/services/paperless.md`. Takes effect with the paperless deploy.
 
@@ -15,7 +16,10 @@
   outgoing HTTP client's `verify_peer` and `block_private_ips` by default;
   3.3.3 is a bug-fix release on top. A new `_mail_web/releases` manifest
   built like the earlier ones (the builder reproduces the 3.3.1 manifest byte
-  for byte); 3.3.1 becomes `previous_only`, 3.3.2 gets no manifest. No
+  for byte); 3.3.1 becomes `previous_only`, 3.3.2 gets no manifest. The
+  builder masks group and other write from file modes: 19 files of the 3.3.3
+  archive (`index.php`, JavaScript bundles) are `0666` upstream and install
+  as `0644`; a test refuses such bits in every release manifest. No
   `application.ini` key, domain model or `setup.php` change; PHP 8.2 minimum
   unchanged.
 

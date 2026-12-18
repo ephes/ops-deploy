@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import base64
+import gzip
 import hashlib
 import json
 import os
@@ -481,6 +482,18 @@ def test_snappy_selects_3_3_3_and_admits_older_releases_as_previous() -> None:
     assert not any(name.startswith("data/") for name in selected["files"])
     assert {r["version"] for r in previous} == {"2.38.0", "2.38.2", "3.0.0", "3.1.4", "3.2.0", "3.2.1", "3.3.1"}
     assert all(r["previous_only"] for r in previous)
+
+
+def test_release_manifests_never_grant_group_or_other_write() -> None:
+    # The helper installs each file with its manifest mode; upstream archives
+    # can carry 0666 (SnappyMail 3.3.3), which the builder masks to 0644.
+    releases = Path(__file__).parents[1] / "src/ops_deploy/services/_mail_web/releases"
+    manifests = sorted(releases.glob("*.json.gz"))
+    assert manifests
+    for path in manifests:
+        record = json.loads(gzip.decompress(path.read_bytes()))
+        loose = [name for name, entry in record["files"].items() if "mode" in entry and entry["mode"] & 0o022]
+        assert not loose, (path.name, loose[:3])
 
 
 def test_snappy_route_allowlist_mirrors_postfixadmin() -> None:

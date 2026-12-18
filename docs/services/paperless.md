@@ -14,9 +14,10 @@ The official `paperless-ngx-v3.6.2.tar.xz` SHA-256 is
 - **Database:** no new migration.
 - **Search:** the search schema module, tantivy and whoosh-compat are
   unchanged (schema version 5, same fingerprint,
-  `tests/fixtures/paperless/index-schema-3.6.2.json`), so the deploy does not
-  rebuild the index. 3.6.2 indexes the page count of a document's latest
-  version; documents reach that with their next index update.
+  `tests/fixtures/paperless/index-schema-3.6.2.json`). The release change is
+  still a rebuild trigger of the deploy's index step, so the first 3.6.2
+  deploy rebuilds the index once (stop, reindex, resume), which also stores
+  3.6.2's page count of each document's latest version.
 - **Settings and runtime:** `uv.lock` and `pyproject.toml` differ only in the
   project version; environment template, Python 3.14 and the psycopg
   versions stay.
