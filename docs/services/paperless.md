@@ -1,5 +1,29 @@
 # Paperless deployment and recovery
 
+## Paperless-ngx 3.6.2 upgrade (from 3.6.1)
+
+Source review (2026-12-18): official release
+[3.6.2](https://github.com/paperless-ngx/paperless-ngx/releases/tag/v3.6.2),
+compared with the released 3.6.1 source and lock file. A bug-fix release.
+
+The official `paperless-ngx-v3.6.2.tar.xz` SHA-256 is
+`3a78744c5a2ac3480bb72963a40528ae340a5792aadd6b5b12f7f6648b81942a`
+(downloaded release asset hashed locally, equal to the GitHub release asset
+`digest`).
+
+- **Database:** no new migration.
+- **Search:** the search schema module, tantivy and whoosh-compat are
+  unchanged (schema version 5, same fingerprint,
+  `tests/fixtures/paperless/index-schema-3.6.2.json`), so the deploy does not
+  rebuild the index. 3.6.2 indexes the page count of a document's latest
+  version; documents reach that with their next index update.
+- **Settings and runtime:** `uv.lock` and `pyproject.toml` differ only in the
+  project version; environment template, Python 3.14 and the psycopg
+  versions stay.
+- **Rollback to 3.6.1:** pin the previous ops-deploy revision (the 3.6.1
+  contract) and deploy it; no database restore is needed, since no migration
+  ran.
+
 ## Paperless-ngx 3.6.1 upgrade (from 3.5.1)
 
 Source review (2026-12-15): official releases
@@ -19,7 +43,7 @@ The official `paperless-ngx-v3.6.1.tar.xz` SHA-256 is
 - **Search:** tantivy 0.27.0 (was 0.26.2) brings a new English stemmer, so
   upstream raised the index schema version to 5; the field descriptors, and
   with them the schema fingerprint, are unchanged
-  (`tests/fixtures/paperless/index-schema-3.6.1.json`). The search-language
+  (the 3.6.1 fixture, renamed for 3.6.2 since). The search-language
   mapping is identical. The version change makes the deploy's index check
   rebuild the index once (stop, reindex, resume).
 - **Settings:** the environment template needs no change. 3.6.0 adds the

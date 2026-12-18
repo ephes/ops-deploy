@@ -10,15 +10,15 @@ from ops_deploy.services.paperless.index_contract import document_count_command,
 
 def test_verified_release_and_thumbnail_dependency() -> None:
     cfg = PaperlessConfig(traefik_domain="home.example.test")
-    assert cfg.version == "3.6.1"
-    assert RELEASE_SHA256 == "df4e292a3cbaf0fea77675f9172dea2f6534f74efa00baf180aea1bf4280327b"
+    assert cfg.version == "3.6.2"
+    assert RELEASE_SHA256 == "3a78744c5a2ac3480bb72963a40528ae340a5792aadd6b5b12f7f6648b81942a"
     packages = importlib.import_module("ops_deploy.services.paperless.deploy").PACKAGES
     assert "poppler-utils" in packages
     assert "imagemagick" not in packages
 
 
 def test_index_contract_counts_only_live_roots() -> None:
-    assert expected_index_sentinels("3.6.1", "eng")["schema_version"] == 5
+    assert expected_index_sentinels("3.6.2", "eng")["schema_version"] == 5
     assert "deleted_at IS NULL AND root_document_id IS NULL" in document_count_command("paperless", 5432)
 
 

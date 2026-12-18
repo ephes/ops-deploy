@@ -13,7 +13,7 @@ from ops_deploy.base.uv_install import UvInstallConfig
 from ops_deploy.core.config import UnixUser
 from ops_deploy.helpers.traefik import Hostname
 
-RELEASE_SHA256 = "df4e292a3cbaf0fea77675f9172dea2f6534f74efa00baf180aea1bf4280327b"
+RELEASE_SHA256 = "3a78744c5a2ac3480bb72963a40528ae340a5792aadd6b5b12f7f6648b81942a"
 
 
 def canonical_path(value: str) -> str:
@@ -63,7 +63,7 @@ class PaperlessConfig(RoleConfig):
     home_path: CanonicalPath = "/home/paperless"
     site_root: CanonicalPath = "/home/paperless/site"
     external_storage_root: CanonicalPath = "/mnt/cryptdata/paperless"
-    version: Literal["3.6.1"] = "3.6.1"
+    version: Literal["3.6.2"] = "3.6.2"
     python_version: Literal["3.14"] = "3.14"
     uv_install_dir: CanonicalPath = "/usr/local/bin"
     uv_binary: CanonicalPath = "/usr/local/bin/uv"

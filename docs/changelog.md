@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- paperless (2026-12-18): Paperless-ngx 3.6.2 (was 3.6.1), a bug-fix
+  release: no migration, unchanged lock apart from the project version,
+  unchanged search schema (no reindex). Release digest from the GitHub asset,
+  hashed locally. See "Paperless-ngx 3.6.2 upgrade" in
+  `docs/services/paperless.md`. Takes effect with the paperless deploy.
+
 - snappymail 3.3.3 (from 3.3.1; signed archive verified with the release
   key, SHA-256 equal to the GitHub asset digest): 3.3.2 fixes
   GHSA-m3v9-gh63-3jc8 (`encodeFileName` now encodes `#`, so independent

@@ -1,4 +1,4 @@
-"""Paperless 3.6.1 composition, prepared for owned native qualification."""
+"""Paperless 3.6.2 composition, prepared for owned native qualification."""
 
 from __future__ import annotations
 

@@ -1,5 +1,5 @@
 {
-  "scope": "Unmodified official v3.6.1 release source (field descriptors identical to v3.5.1; SCHEMA_VERSION 5 for tantivy 0.27's English stemmer) with whoosh-compat 0.3.0 and tantivy 0.27.0 as locked; namespace-only schema loading, no application/database initialization.",
+  "scope": "Unmodified official v3.6.2 release source (search schema module unchanged from v3.6.1; field descriptors identical to v3.5.1; SCHEMA_VERSION 5 for tantivy 0.27's English stemmer) with whoosh-compat 0.3.0 and tantivy 0.27.0 as locked; namespace-only schema loading, no application/database initialization.",
   "schema_version": 5,
   "schema_fingerprint": "cac16f9170382fd53b4ac9d854878783811c87c772ee23363692a2e3bf639b0f2959b4e978fae617830b43df24ca07dfee8d2f9f77eb7943e20c90b3a764a469",
   "field_descriptors": [
@@ -268,6 +268,6 @@
       null
     ]
   ],
-  "release": "3.6.1",
-  "archive_sha256": "df4e292a3cbaf0fea77675f9172dea2f6534f74efa00baf180aea1bf4280327b"
+  "release": "3.6.2",
+  "archive_sha256": "3a78744c5a2ac3480bb72963a40528ae340a5792aadd6b5b12f7f6648b81942a"
 }
