@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- traefik_deploy: the default release is 3.8.3 (from 3.8.2; under the owner's
+  standing approval for the 3.8 line). It fixes GHSA-jh7r-pf92-7jp8
+  (Compress middleware memory exhaustion; the route templates use
+  `compress`), GHSA-7vpc-68c2-vjw4 (TCP router TLS handshake without a
+  timeout) and GHSA-h7j7-gm2j-mq6j (Ingress-NGINX provider), all high and
+  affecting 3.8.2. Archive digests checked against the release's checksums
+  file and the GitHub asset digests (amd64 `363fd1d4…`, arm64 `eba6d6d2…`).
+  heis and verfuerth take it with their ordinary deploy and their
+  `*_traefik_checksum`; the smoke VM provisions 3.8.3. No 3.8.3 migration
+  item applies here (review in ops-control's `docs/TRAEFIK_UPDATES.md`).
+
 - The protected Daybook runtime profile accepts `feeds.intake.v1` for
   the scheduled RSS/Atom intake.
 

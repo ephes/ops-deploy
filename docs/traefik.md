@@ -33,27 +33,38 @@ deploy_traefik(
 deploy_traefik_remove(TraefikRemoveConfig(confirm=True))
 ```
 
-## Traefik 3.8.2 pin
+## Traefik 3.8.3 pin
 
-The default release is 3.8.2 (published 2026-12-10; default since
-2026-12-15), a patch of the 3.8 line the owner approved on 2026-11-24 (3.8.1
-was the default from 2026-12-10, 3.8.0 from 2026-11-24). The official
-[checksum manifest](https://github.com/traefik/traefik/releases/download/v3.8.2/traefik_v3.8.2_checksums.txt)
-matches the GitHub asset digests, and four `traefik-patch` runs of
-2026-12-15 resolved the same amd64 digest:
+The default release is 3.8.3 (published 2026-12-17; default since
+2026-12-18), a patch of the 3.8 line the owner approved on 2026-11-24 (3.8.2
+was the default from 2026-12-15, 3.8.1 from 2026-12-10, 3.8.0 from
+2026-11-24). The official
+[checksum manifest](https://github.com/traefik/traefik/releases/download/v3.8.3/traefik_v3.8.3_checksums.txt)
+matches the GitHub asset digests:
 
 | Archive | SHA-256 |
 | --- | --- |
-| linux_amd64 | `f2e544f0d445b084085cedde63385810ad28713edecbc6f37969bceb7f407b34` |
-| linux_arm64 | `4ad6ad7f9c76696171c67616c56162667124addde22bee76738fb9a3282b1f25` |
+| linux_amd64 | `363fd1d499dd6a17b9acab8650a254f9d3581f115c0d46c8f6ad21fc98743cd1` |
+| linux_arm64 | `eba6d6d2ba625e757aa1c4eb0556aff69427939defa769199e45792d4b6dea23` |
 
 No signature or attestation asset is advertised; verification is HTTPS plus
-the published checksum. 3.8.2 has bug fixes only (lego 5.9.0, go1.27.5, TLS
-options on servers transports); its
+the published checksum. 3.8.3 fixes three high advisories that affect 3.8.0
+through 3.8.2: GHSA-jh7r-pf92-7jp8 (Compress middleware: unbounded
+`Accept-Encoding` parsing exhausts memory; the route templates here use
+`compress`), GHSA-7vpc-68c2-vjw4 (TLS handshake of TCP routers with TLS
+termination without a timeout) and GHSA-h7j7-gm2j-mq6j (Kubernetes
+Ingress-NGINX provider, `X-Original-URL` forges past `auth-url`). Its
+[migration notes](https://doc.traefik.io/traefik/v3.8/migrate/v3/#v383)
+(TCP `IPAllowList` rejections logged at DEBUG, Gateway API TLS options, the
+OpenTelemetry reload metric unit, RFC 9110 quality values only in the
+Compress middleware, Ingress-NGINX forward-auth headers) need no edit of the
+templates here, which use none of these except `compress` without options.
+3.8.2 had bug fixes only (lego 5.9.0, go1.27.5, TLS options on servers
+transports); its
 [migration notes](https://doc.traefik.io/traefik/v3.8/migrate/v3/#v382)
 (servers transport TLS options, `core.strictHTTPServersTransport`, a
 post-quantum warning for every TLS option and servers transport) need no edit
-of the templates here. The previous default 3.8.1 fixes GHSA-h422-c34x-hh7w (entrypoint TLS
+of the templates here. 3.8.1 fixes GHSA-h422-c34x-hh7w (entrypoint TLS
 options shared across routers), GHSA-mr26-95m4-7g93 (WASM plugin mounts
 follow symlinks) and GHSA-wggr-xpvg-397w (Kubernetes
 `crossProviderNamespaces: []`), all high. Its
@@ -855,7 +866,7 @@ recovery is covered under [The rollback set](#the-rollback-set).
 
 | Field | Default | |
 |---|---|---|
-| `version` | `"3.8.2"` | the deploy's default release |
+| `version` | `"3.8.3"` | the deploy's default release |
 | `checksum` | required | `sha256:<hex>` of the release archive; the role allows none |
 | `arch` | `None` | `None`: from `uname -m` (`x86_64`, `aarch64`, `armv7l`, `armv6l`) |
 | `letsencrypt_email` | required | the role refuses its `CHANGEME@` placeholder; here a plain address is required |
