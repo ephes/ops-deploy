@@ -54,6 +54,7 @@ from SQLite reader bookkeeping.
 | `django_secret_key`, `influx_token` | core | the env file; the Influx token is also the InfluxDB init password and admin token (the role's defaults) |
 | `grafana_admin_password`, `grafana_influx_password` | core (with a runtime), auth | compose file; Grafana's InfluxDB v1 login |
 | `inventory_monitor_token` | core | must be present; empty disables machine access, else 32-128 URL-safe characters |
+| `health_export_token` | core | optional, 32-128 URL-safe characters when set |
 | `homeassistant_api_token`, `nyxmon_storage_metrics_password`, `homeassistant_unifi_password` | core | only when a metric collection spec refers to them |
 | `vector_ingest_token` | Vector | |
 | `basic_auth_password`, `basic_auth_user` (optional) | ingress | Traefik basic auth |
@@ -77,6 +78,22 @@ that is already set, and every key the code reads comes from the env file
 (systemd and the `manage.py` commands); the Home Assistant collectors take
 their URL and token from the metric collection specs. Nothing restarts. The
 source sync still excludes `src/django/.env`, so a local one is never shipped.
+
+## Health Auto Export
+
+Deploy ingress with `health_export_ip_ranges` set to the HTTPS receiver's
+trusted client networks before adding the `health_export_token` SOPS secret.
+The exact-path Traefik router forwards the Bearer token and checks the
+connection's source IP. Its access log is disabled. Graphyard's backend
+binds to loopback in the standard deployment.
+
+The core deploy supplies the secret in the protected Graphyard environment
+file. With the managed InfluxDB runtime, it creates the `graphyard_health`
+bucket when missing. The bucket has no expiry and is independent of the
+monitoring bucket and Grafana's existing permissions. For an external
+InfluxDB runtime, provision that bucket and give the configured Influx token
+permission to write it before enabling exports. To disable the receiver,
+remove the secret and deploy core. The bucket retains its stored records.
 
 ## Core (`GraphyardConfig`)
 

@@ -151,3 +151,34 @@ def test_vector_fragment_is_golden(variant: str) -> None:
 
 def test_vector_global_config() -> None:
     assert vector.render_global(vector_config()) == 'data_dir: "/var/lib/vector"\n'
+
+
+def test_health_export_env_takes_only_the_dedicated_optional_secret(tmp_path: Path) -> None:
+    cfg = core_config(make_source(tmp_path))
+    setting = "GRAPHYARD_HEALTH_EXPORT_TOKEN="
+    assert setting not in core.render("graphyard.env.j2", cfg, secrets_values())
+
+    token = "fixture_" * 5
+    secrets = secrets_values(health_export_token=token)
+    core.check_secrets(cfg, secrets)
+    assert f"{setting}{token}\n" in core.render("graphyard.env.j2", cfg, secrets)
+
+    with pytest.raises(ValueError, match="health_export_token") as error:
+        core.check_secrets(cfg, secrets_values(health_export_token="invalid fixture"))
+    assert "invalid fixture" not in str(error.value)
+
+
+def test_health_export_has_high_priority_ip_gated_https_route() -> None:
+    sources = ("192.168.178.0/24", "100.64.0.0/10", "fd7a:115c:a1e0::/48")
+    cfg = ingress_config(health_export_ip_ranges=sources, inventory_enabled=True)
+    http = yaml.safe_load(ingress.render_route(cfg, INGRESS_AUTH_HASH))["http"]
+    name = "graphyard-health-export"
+    router = http["routers"][name]
+    assert router["rule"] == "Host(`graphyard.example.invalid`) && Path(`/v1/health-auto-export`)"
+    assert router["entryPoints"] == ["web-secure"]
+    assert router["tls"] == {"certResolver": "letsencrypt"}
+    assert router["service"] == "graphyard"
+    assert router["priority"] > http["routers"]["graphyard-int"]["priority"]
+    assert router["middlewares"] == ["graphyard-health-export-sources", "graphyard-headers"]
+    assert router["observability"]["accessLogs"] is False
+    assert http["middlewares"]["graphyard-health-export-sources"] == {"ipAllowList": {"sourceRange": list(sources)}}

@@ -435,6 +435,23 @@ def test_retention_drift_updates_the_bucket(cfg: GraphyardConfig) -> None:
     assert any("influx bucket update --id" in c for c in run.executed_commands)
 
 
+@pytest.mark.parametrize("bucket_state", ["missing", "present"])
+def test_health_export_bucket_is_created_only_when_missing(cfg: GraphyardConfig, bucket_state: str) -> None:
+    secrets = secrets_values(health_export_token="fixture_" * 5)
+    responses = converged(cfg, secrets)
+    responses = {"--name graphyard_health": [bucket_state], **responses}
+
+    run = deploy(cfg, responses, secrets)
+
+    expected = ["Create the private Health Auto Export bucket when missing"] if bucket_state == "missing" else []
+    assert mutating(run) == expected
+    assert any("influx bucket list --org graphyard --name graphyard_health" in c for c in run.fact_commands)
+    assert any("influx bucket create --org graphyard --name graphyard_health" in c for c in run.executed_commands) == (
+        bucket_state == "missing"
+    )
+    assert all(secrets["health_export_token"] not in command for command in run.executed_commands)
+
+
 def test_missing_grafana_flux_token_is_created_on_the_host(cfg: GraphyardConfig) -> None:
     responses = converged(cfg)
     responses["graphyard-grafana check"] = ["missing"]

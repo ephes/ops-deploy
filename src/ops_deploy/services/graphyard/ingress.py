@@ -89,6 +89,7 @@ class GraphyardIngressConfig(RoleConfig):
     internal_ip_ranges: tuple[str, ...] = DEFAULT_INTERNAL_IP_RANGES
     # The private inventory POST router (host-bound bearer credentials).
     inventory_enabled: bool = False
+    health_export_ip_ranges: tuple[str, ...] = ()
 
     manage_graphyard_env: bool = True
     env_path: PurePosixPath = PurePosixPath("/etc/graphyard/graphyard.env")
@@ -103,14 +104,14 @@ class GraphyardIngressConfig(RoleConfig):
     # None: ``https://<grafana_host>``.
     grafana_public_url: EnvValue | None = None
 
-    @field_validator("internal_ip_ranges")
+    @field_validator("internal_ip_ranges", "health_export_ip_ranges")
     @classmethod
     def _networks(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         for item in value:
             try:
                 ipaddress.ip_network(item, strict=False)
             except ValueError:
-                raise ValueError("internal_ip_ranges must contain IP networks") from None
+                raise ValueError("source ranges must contain IP networks") from None
         return value
 
     @field_validator("env_path")
@@ -173,6 +174,7 @@ def role_vars(cfg: GraphyardIngressConfig, auth_hash: str | None) -> dict[str, o
         "graphyard_ingress_basic_auth_password_hash": auth_hash or "",
         "graphyard_ingress_internal_ip_ranges": list(cfg.internal_ip_ranges),
         "graphyard_ingress_inventory_enabled": cfg.inventory_enabled,
+        "graphyard_ingress_health_export_ip_ranges": cfg.health_export_ip_ranges,
     }
 
 

@@ -114,7 +114,8 @@ SPEC_SECRET_REFS = {
     ("unifi_device_traffic", "password", "password_secret_ref"): "homeassistant_unifi_password",
 }
 HOMEASSISTANT_SPEC_TYPES = ("home_assistant_sensor", "home_assistant_env_scan")
-INVENTORY_MONITOR_TOKEN = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
+URLSAFE_TOKEN = re.compile(r"[A-Za-z0-9_-]{32,128}")
+HEALTH_EXPORT_BUCKET = "graphyard_health"
 # The env file is read by systemd and sourced by bash (the role's manage.py
 # commands): a value must mean the same to both, so nothing that quotes,
 # expands, ends a word or starts a command.
@@ -706,8 +707,13 @@ def check_secrets(cfg: GraphyardConfig, secrets: SecretValues) -> None:
     if "inventory_monitor_token" not in secrets:
         raise ValueError("secret inventory_monitor_token must be present (empty disables machine access)")
     token = secrets["inventory_monitor_token"]
-    if token and not INVENTORY_MONITOR_TOKEN.match(token):
+    if token and not URLSAFE_TOKEN.fullmatch(token):
         raise ValueError("secret inventory_monitor_token must be empty or 32-128 URL-safe characters")
+    health_token = secrets.get("health_export_token", "")
+    if health_token and not URLSAFE_TOKEN.fullmatch(health_token):
+        raise ValueError("secret health_export_token must be empty or 32-128 URL-safe characters")
+    if health_token and cfg.influx.bucket == HEALTH_EXPORT_BUCKET:
+        raise ValueError("health export requires a separate InfluxDB bucket from Graphyard's metrics")
     if any(c in value for value in secrets.values() for c in "\r\n"):
         raise ValueError("secret values must be single lines")
     for key in ENV_SECRET_KEYS:
@@ -769,6 +775,7 @@ def role_vars(cfg: GraphyardConfig, secrets: SecretValues) -> dict[str, Any]:
         "graphyard_django_login_redirect_url": cfg.django.login_redirect_url,
         "graphyard_django_session_cookie_age_seconds": cfg.django.session_cookie_age_seconds,
         "graphyard_inventory_monitor_token": secrets["inventory_monitor_token"],
+        "graphyard_health_export_token": secrets.get("health_export_token", ""),
         "graphyard_influx_url": influx.url,
         "graphyard_influx_token": token,
         "graphyard_influx_org": influx.org,
@@ -963,6 +970,25 @@ def _runtime(cfg: GraphyardConfig, runtime: Runtime, compose: SecretContent, sec
     )
     _grafana_influx_auth(cfg, secrets)
     _grafana_flux_token(cfg, runtime, secrets)
+    if secrets.get("health_export_token"):
+        _health_export_bucket(cfg.influx)
+
+
+def _health_export_bucket(influx: Influx) -> None:
+    """Create the private bucket with the container CLI's existing admin config."""
+    container = shlex.quote(influx.container_name)
+    cli = f"docker exec {container} influx bucket"
+    options = shlex.join(["--org", influx.org, "--name", HEALTH_EXPORT_BUCKET])
+    parse = shlex.quote('import json, sys; print("present" if json.load(sys.stdin) else "missing")')
+    lookup = f'out=$({cli} list {options} --json) && printf "%s" "$out" | python3 -I -c {parse}'
+    found = strict_probe(_if_container(container, lookup, otherwise="missing"), name="Health export bucket")
+    if found != "present":
+        server.shell(
+            name="Create the private Health Auto Export bucket when missing",
+            commands=[
+                f'set -e; state=$({lookup}); [ "$state" = present ] || {cli} create {options} --retention 0s >/dev/null'
+            ],
+        )
 
 
 def _if_container(container: str, command: str, *, otherwise: str) -> str:

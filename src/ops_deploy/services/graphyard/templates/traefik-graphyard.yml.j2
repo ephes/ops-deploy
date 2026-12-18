@@ -5,6 +5,25 @@
 
 http:
   routers:
+{% if graphyard_ingress_health_export_ip_ranges %}
+    graphyard-health-export:
+      rule: "Host(`{{ graphyard_ingress_graphyard_host }}`) && Path(`/v1/health-auto-export`)"
+      entryPoints:
+        - web-secure
+      priority: 200
+      middlewares:
+        - graphyard-health-export-sources
+        - graphyard-headers
+      service: graphyard
+      observability:
+        accessLogs: false
+{% if graphyard_ingress_traefik_cert_resolver | default('') | length > 0 %}
+      tls:
+        certResolver: {{ graphyard_ingress_traefik_cert_resolver }}
+{% else %}
+      tls: {}
+{% endif %}
+{% endif %}
 {% if graphyard_ingress_inventory_enabled | bool %}
     # Match all sources here so untrusted callers cannot fall through to UI auth.
     graphyard-inventory:
@@ -190,6 +209,14 @@ http:
       service: grafana
 
   middlewares:
+{% if graphyard_ingress_health_export_ip_ranges %}
+    graphyard-health-export-sources:
+      ipAllowList:
+        sourceRange:
+{% for range in graphyard_ingress_health_export_ip_ranges %}
+          - "{{ range }}"
+{% endfor %}
+{% endif %}
 {% if graphyard_ingress_inventory_enabled | bool %}
     graphyard-inventory-sources:
       ipAllowList:

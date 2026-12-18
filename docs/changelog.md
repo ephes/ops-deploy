@@ -5,6 +5,10 @@
 - The protected Daybook runtime profile accepts `feeds.intake.v1` for
   the scheduled RSS/Atom intake.
 
+- Graphyard can provision a private `graphyard_health` InfluxDB bucket and
+  supply a dedicated Health Auto Export token from SOPS. The ingress role
+  can expose the HTTPS receiver to explicitly allowed client networks.
+
 - openclaw (2026-12-18, clanky-todos-abschalten): `openclaw_weeknotes_todo_enabled`
   (default `true`, unchanged bytes) turns the todo function of the weeknotes
   skill off. With `false` the deploy removes the `todo` and `snooze` command
