@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- openclaw (2026-12-18, obs-2026-12-18-2): the `weeknotes-md` skill sets its
+  mc alias with `--api S3v4`. Without it `mc alias set` probes the signature
+  version with GetBucketLocation and HeadBucket on a random bucket
+  (`probe-bsign-*`), which RustFS on fractal answered with two `AccessDenied`
+  every day at 09:00 CET. Takes effect at the next openclaw deploy (rewrites
+  the skill's `handler.sh` and restarts the gateway for the skill change).
+
 - echoport (2026-12-18, obs-2026-12-18-2): the backup account policy
   (`backup-account-policy.json.j2`) allows `s3:GetBucketObjectLockConfiguration`
   on its bucket. `mc cp` asks for the bucket's object lock settings before each

@@ -223,7 +223,7 @@
       "mode": "0640"
     },
     "/mnt/cryptdata/openclaw/data/skills/weeknotes-md/handler.sh": {
-      "sha256": "d8af42dd68baf3f887684276ad74d745cd5cd1cb3b556abd1adcf160de361912",
+      "sha256": "8f52416adca95230473a1087159cecb3532d3751b87cadff6441e8bfa6976e71",
       "owner": "1000",
       "group": "1000",
       "mode": "0750"
