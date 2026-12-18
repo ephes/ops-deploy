@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- rustfs (2026-12-18, obs-2026-12-18-1): `RustfsConfig.peer_hosts_entries`
+  (`RustfsHostsEntry`) pins a replication endpoint's host name in
+  `/etc/hosts` (appended when missing, refused on a conflicting line, never
+  rewritten). RustFS's musl binary queries all resolv.conf nameservers at
+  once, so a public fallback resolver's NXDOMAIN for a Tailnet name sometimes
+  won and replication PUTs failed with `dns error`. Takes effect with the
+  rustfs deploy of a source that declares entries.
+
 - mastodon (2026-12-17): ready for Mastodon 5.0. Migrations run in upstream's
   two phases: pre-deployment (`SKIP_POST_DEPLOYMENT_MIGRATIONS=true`) before
   the restart, `db/post_migrate` after it (new host action `migrate_post`);

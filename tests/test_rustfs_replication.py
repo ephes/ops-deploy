@@ -22,6 +22,7 @@ from ops_deploy.services.rustfs import (
     RustfsBucket,
     RustfsConfig,
     RustfsCredentials,
+    RustfsHostsEntry,
     RustfsIdentity,
     RustfsMonitorJob,
     RustfsPolicy,
@@ -237,6 +238,59 @@ def test_credentials_must_match_declarations(cfg: RustfsConfig, creds: RustfsCre
 def test_incoherent_replication_configuration_refused(change: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         RustfsConfig(**{**SOURCE.model_dump(), **change})
+
+
+PEER = RustfsHostsEntry(address="100.64.0.10", name="replica.example")
+PINNED = SOURCE.model_copy(update={"peer_hosts_entries": (PEER,)})
+HOSTS_ADD = PREFIX + "Add '100.64.0.10 replica.example' to /etc/hosts"
+
+
+@pytest.mark.parametrize(
+    ("hosts", "changed"),
+    [
+        ("127.0.0.1 localhost\n", [HOSTS_ADD]),
+        ("127.0.0.1 localhost\n100.64.0.10 replica.example # pinned\n", []),
+    ],
+)
+def test_peer_hosts_entry_is_appended_once(hosts: str, changed: list[str]) -> None:
+    response = {**monitor_facts(PINNED, SOURCE_CREDS), **fakehost.file("/etc/hosts", hosts)}
+    run = execute(PINNED, response, SOURCE_CREDS)
+    assert run.succeeded, run.error
+    assert run.mutating_changed_ops == changed
+    if changed:
+        (command,) = [c for c in run.executed_commands if "/etc/hosts" in c]
+        assert "grep -qxF -- '100.64.0.10 replica.example' /etc/hosts" in command
+
+
+@pytest.mark.parametrize(
+    "hosts",
+    [
+        "100.64.0.11 replica.example\n",
+        "100.64.0.10 replica.example other\n",
+        "100.64.0.10 other\n",
+    ],
+)
+def test_conflicting_hosts_lines_refuse_before_any_write(hosts: str) -> None:
+    response = {**monitor_facts(PINNED, SOURCE_CREDS), **fakehost.file("/etc/hosts", hosts)}
+    run = execute(PINNED, response, SOURCE_CREDS)
+    assert not run.succeeded
+    assert "/etc/hosts" in str(run.error)
+    assert run.mutating_changed_ops == []
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        ({"address": "100.64.0.10", "name": "elsewhere.example"},),
+        ({"address": "100.64.0.10", "name": "100.64.0.10"},),
+        ({"address": "127.0.0.1", "name": "replica.example"},),
+        ({"address": "100.064.0.10", "name": "replica.example"},),
+        ({"address": "100.64.0.10", "name": "replica.example"}, {"address": "100.64.0.11", "name": "replica.example"}),
+    ],
+)
+def test_peer_hosts_entries_only_for_replication_endpoints(entries: tuple[dict[str, str], ...]) -> None:
+    with pytest.raises(ValidationError):
+        RustfsConfig(**{**SOURCE.model_dump(), "peer_hosts_entries": entries})
 
 
 @pytest.mark.parametrize(

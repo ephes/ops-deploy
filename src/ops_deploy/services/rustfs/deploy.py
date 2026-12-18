@@ -18,7 +18,7 @@ from pydantic import SecretStr
 from pyinfra import host, state
 from pyinfra.api import DeployError, StringCommand, deploy, operation
 from pyinfra.api.operation import OperationMeta
-from pyinfra.facts.files import File, Sha256File
+from pyinfra.facts.files import File, FileContents, Sha256File
 from pyinfra.facts.server import Arch
 from pyinfra.operations import files, server
 
@@ -342,6 +342,40 @@ def port_preflight(port: int, unit: str = "rustfs.service") -> OperationMeta:
     )
 
 
+HOSTS = "/etc/hosts"
+
+
+def peer_hosts(cfg: RustfsConfig) -> None:
+    """Append missing replication peer lines to /etc/hosts; never rewrite a line.
+
+    Refuses when the address already has a line with other names, or the name
+    already resolves to another address there (a stale or foreign mapping).
+    """
+    if not cfg.peer_hosts_entries:
+        return
+    lines = []
+    for line in host.get_fact(FileContents, path=HOSTS) or []:
+        fields = line.split("#", 1)[0].split()
+        if fields:
+            lines.append((fields[0], fields[1:]))
+    for entry in cfg.peer_hosts_entries:
+        same_address = [names for address, names in lines if address == entry.address]
+        if any(names != [entry.name] for names in same_address):
+            raise DeployError(f"{HOSTS} already has another line for {entry.address}; not rewriting it")
+        if any(entry.name in names for address, names in lines if address != entry.address):
+            raise DeployError(f"{HOSTS} already maps {entry.name} to another address; not rewriting it")
+        if same_address:
+            continue
+        line = shlex.quote(entry.line)
+        server.shell(
+            name=f"Add '{entry.line}' to {HOSTS}",
+            commands=[
+                f"grep -qxF -- {line} {HOSTS} || "
+                f'{{ [ -z "$(tail -c 1 {HOSTS})" ] || echo >> {HOSTS}; echo {line} >> {HOSTS}; }}'
+            ],
+        )
+
+
 def intermediate_directories(cfg: RustfsConfig) -> list[str]:
     mount = PurePosixPath(cfg.required_mount)
     data = PurePosixPath(cfg.data_dir)
@@ -418,6 +452,9 @@ def deploy_rustfs(cfg: RustfsConfig, credentials: RustfsCredentials) -> None:
             cert_resolver=cfg.traefik_cert_resolver,
         )
         traefik_route(route, renderer=lambda route, auth_hash: render("traefik-rustfs.yml.j2", cfg), restart="none")
+
+    # Before the replication targets: the server resolves their endpoints.
+    peer_hosts(cfg)
 
     if cfg.buckets or cfg.policies or cfg.identities or cfg.replications:
         payload = iam_payload(cfg, credentials)

@@ -166,6 +166,17 @@ target write checks the remote bucket.
 - RustFS accepts private and Tailnet (100.64.0.0/10) target addresses and host
   names; loopback targets need `RUSTFS_REPLICATION_ALLOW_LOOPBACK_TARGET`,
   which only the local test sets.
+- `peer_hosts_entries` (`RustfsHostsEntry`: `address`, `name`) pins the host
+  name of a replication endpoint in `/etc/hosts` before the targets are
+  converged. The release binaries are static musl builds: musl sends a lookup
+  to every `nameserver` in `/etc/resolv.conf` at once and takes the first
+  answer, so a public fallback resolver that does not know a private (Tailnet)
+  name wins the race now and then with NXDOMAIN, and the replication PUT fails
+  with `dns error ... Name does not resolve` until a later resync. The deploy
+  appends a missing line, leaves an identical one alone and refuses when the
+  address or the name already has another line; it never rewrites or removes
+  one. Only names of declared replication endpoints are accepted; the
+  heartbeat writer reaches the same name through the same file.
 - `noncurrent_expiry_days` writes the one-rule lifecycle document
   `replicated-noncurrent-expiry` (noncurrent versions expire after that many
   days, delete markers without versions are removed), on source and replica.

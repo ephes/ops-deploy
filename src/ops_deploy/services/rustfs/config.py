@@ -17,6 +17,11 @@ Port = Annotated[StrictInt, Field(ge=1, le=65535)]
 BucketName = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")]
 # An object key below its bucket: no control characters, no empty or dot segments.
 ObjectKey = Annotated[str, Field(min_length=1, max_length=512, pattern=r"^[^\x00-\x1f\x7f?#]+$")]
+# A DNS host name (no address literal: it needs a letter in its last label).
+_HOSTNAME = (
+    r"^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*"
+    r"[A-Za-z]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"
+)
 # host:port of a remote S3 endpoint, as RustFS remote targets store it.
 HostPort = Annotated[str, Field(pattern=r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?:[0-9]{1,5}$")]
 Hours = Annotated[float, Field(gt=0, le=8760)]
@@ -79,6 +84,34 @@ class RustfsReplication(RoleConfig):
     endpoint: HostPort
     target_bucket: BucketName
     secure: StrictBool = False
+
+
+class RustfsHostsEntry(RoleConfig):
+    """One ``<address> <name>`` line in ``/etc/hosts`` for a replication peer.
+
+    RustFS's release binaries are static musl builds; musl asks every
+    ``nameserver`` of ``/etc/resolv.conf`` at once and takes the first answer,
+    so a public fallback resolver that does not know a private name (a tailnet
+    name) answers NXDOMAIN first now and then and a replication PUT fails with
+    "dns error". A hosts line makes the peer's name independent of DNS.
+    """
+
+    address: str
+    name: Annotated[str, Field(max_length=253, pattern=_HOSTNAME)]
+
+    @field_validator("address")
+    @classmethod
+    def unicast_ipv4(cls, value: str) -> str:
+        import ipaddress
+
+        address = ipaddress.IPv4Address(value)
+        if address.is_unspecified or address.is_multicast or address.is_loopback or str(address) != value:
+            raise ValueError("a hosts entry address must be one canonical unicast IPv4 address")
+        return value
+
+    @property
+    def line(self) -> str:
+        return f"{self.address} {self.name}"
 
 
 def _object_key(value: str) -> str:
@@ -274,6 +307,10 @@ class RustfsConfig(RoleConfig):
     identities: tuple[RustfsIdentity, ...] = ()
     replications: tuple[RustfsReplication, ...] = ()
     monitor: RustfsReplicationMonitor | None = None
+    # /etc/hosts lines for the host names of replication endpoints
+    # (RustfsHostsEntry); appended when missing, refused when the address or
+    # the name already has another line.
+    peer_hosts_entries: tuple[RustfsHostsEntry, ...] = ()
     systemd_memory_max: Annotated[str, Field(pattern=r"^([0-9]+[KMGT]?|infinity)?$")] = ""
     systemd_limit_nofile: Annotated[StrictInt, Field(ge=1)] = 65536
     systemd_tasks_max: Annotated[str, Field(pattern=r"^([0-9]+|infinity)$")] = "infinity"
@@ -346,6 +383,12 @@ class RustfsConfig(RoleConfig):
                 raise ValueError("a source monitor watches only buckets replicated under the same name")
             if self.monitor.status_port in (self.api_port, *MINIO_PORTS):
                 raise ValueError("the status port must differ from the API port and MinIO's ports")
+        names = [entry.name for entry in self.peer_hosts_entries]
+        addresses = [entry.address for entry in self.peer_hosts_entries]
+        if len(set(names)) != len(names) or len(set(addresses)) != len(addresses):
+            raise ValueError("each peer hosts entry name and address may appear once")
+        if not set(names) <= {item.endpoint.rsplit(":", 1)[0] for item in self.replications}:
+            raise ValueError("peer hosts entries are only for the host names of replication endpoints")
         if self.traefik_upstream is not None and not self.expose_via_traefik:
             raise ValueError("traefik_upstream needs expose_via_traefik")
         if self.traefik_api_aliases:
