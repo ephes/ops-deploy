@@ -19,6 +19,7 @@ Adapter = Literal[
     "mail.review.v1",
     "sessions.ship.v1",
     "archive.classify_quotes.v1",
+    "feeds.intake.v1",
     "weeknotes.reconcile.v1",
     "voice_memos.work.v1",
     "photos.archive_sync.v1",

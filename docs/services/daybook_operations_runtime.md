@@ -12,6 +12,11 @@ owner and capability-host interfaces. Fresh installation renders disabled;
 confirmation and action/start restrictions remain. The three packaged templates
 are byte-for-byte copies of ops-library cf3a0c74.
 
+For the RSS/Atom intake, the controller accepts the `feeds.intake.v1`
+adapter in `kinds`. Deploy a Daybook revision that supports it before the
+source can run. Scheduling and the OPML and state paths come from the
+Operations API and controller inventory.
+
 The normal default decision uses the current Main revision resolved once for the
 whole run. An enabled installation with exact declared source/lock/runtime and
 resource equality selects verification on unchanged resources. A change selects the original
