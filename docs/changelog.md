@@ -9,7 +9,9 @@
   (`GetObjectLockConfiguration`, about 65 a day on fractal) and now with "no
   object lock configuration", which it does not log. Bucket metadata only; no
   object access changes. Takes effect where the policy is written: the Echoport
-  deploy and, for RustFS-declared accounts, the RustFS deploy.
+  deploy renders this template; RustFS-declared per-target accounts take the
+  document their caller passes (ops-control's `backup_accounts.policy` needs
+  the same action) at the next RustFS deploy.
 
 - rustfs (2026-12-18, obs-2026-12-18-1): `RustfsConfig.peer_hosts_entries`
   (`RustfsHostsEntry`) pins a replication endpoint's host name in
