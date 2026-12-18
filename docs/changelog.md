@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- echoport (2026-12-18, obs-2026-12-18-2): the backup account policy
+  (`backup-account-policy.json.j2`) allows `s3:GetBucketObjectLockConfiguration`
+  on its bucket. `mc cp` asks for the bucket's object lock settings before each
+  upload; RustFS answered every backup run with `AccessDenied`
+  (`GetObjectLockConfiguration`, about 65 a day on fractal) and now with "no
+  object lock configuration", which it does not log. Bucket metadata only; no
+  object access changes. Takes effect where the policy is written: the Echoport
+  deploy and, for RustFS-declared accounts, the RustFS deploy.
+
 - rustfs (2026-12-18, obs-2026-12-18-1): `RustfsConfig.peer_hosts_entries`
   (`RustfsHostsEntry`) pins a replication endpoint's host name in
   `/etc/hosts` (appended when missing, refused on a conflicting line, never

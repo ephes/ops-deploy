@@ -200,7 +200,11 @@ Ansible's template options (including its `quote` filter), so `.env`, the
 unit, the Traefik route (given the same hash) and `staging-db-refresh.sh`
 stayed **byte-identical** to what Ansible wrote when the hosts moved over. The
 MinIO account's policy file is `minio_deploy`'s
-`backup-account-policy.json.j2`, shipped unchanged too.
+`backup-account-policy.json.j2`; since 2026-12-18 its bucket statement also
+allows `s3:GetBucketObjectLockConfiguration` (obs-2026-12-18-2): `mc cp`
+reads the bucket's object lock settings before every upload, and RustFS
+logged an `AccessDenied` for each backup run without it (about 65 a day on
+fractal; the uploads went on). The action reads bucket metadata only.
 `tests/test_echoport_golden.py` keeps these files as hosts have them
 (`tests/golden/echoport`, see [Testing](../concepts/testing.md)).
 

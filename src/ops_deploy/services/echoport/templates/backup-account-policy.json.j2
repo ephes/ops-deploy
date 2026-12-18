@@ -1,6 +1,9 @@
 {# s3:GetObjectVersion: mc cp/cat download with the versionId the HEAD returned;
    AWS-strict stores (RustFS) check that GET against GetObjectVersion, MinIO
-   accepts GetObject. Reading versions stays limited to the same resources. #}
+   accepts GetObject. Reading versions stays limited to the same resources.
+   s3:GetBucketObjectLockConfiguration: mc cp asks for the bucket's object
+   lock settings before every upload; without it RustFS logs AccessDenied for
+   each run (the upload goes on). It reads bucket metadata only, no objects. #}
 {% set object_actions = ['s3:GetObject', 's3:GetObjectVersion']
    + (['s3:PutObject'] if minio_backup_account_allow_put | bool else [])
    + (['s3:DeleteObject'] if minio_backup_account_allow_delete | bool else []) %}
@@ -9,7 +12,7 @@
   "Statement": [
     {
       "Effect": "Allow",
-      "Action": ["s3:GetBucketLocation"],
+      "Action": ["s3:GetBucketLocation", "s3:GetBucketObjectLockConfiguration"],
       "Resource": ["arn:aws:s3:::{{ minio_backup_account_bucket }}"]
     },
 {% if minio_backup_account_whole_bucket | bool %}
