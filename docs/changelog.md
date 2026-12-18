@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- echoport runner (2026-12-18, steuerungssystem-deploybar): the generic runner
+  `echoport-backup` (`backup.py.j2`) takes `ECHOPORT_ACTION=restore-scratch`
+  for database targets without `backup_files` and archives with a manifest
+  (others are refused before anything is written next to the live database;
+  the archive is still downloaded and extracted on the work mount): it restores the archive's database into
+  `<dir of the database>/.restore-scratch-<stamp>-<restore id>` as the
+  target's restore owner (`runuser`, never root, no service stop, no live
+  path), reads it back without following links, compares its SHA-256 with the
+  archive and runs `PRAGMA integrity_check`, then removes it unless the
+  request keeps it (new include `_restore_scratch_local.py.j2`). Successful
+  backups report `capabilities: ["restore-scratch"]`. `GenericRunnerRegistration`
+  gets `scratch_targets`: the registration sets Echoport's
+  `scratch_restore_enabled` on those targets (`_echoport.enable_scratch_restore`,
+  `files/echoport_scratch_flag.py`; never cleared). Live backup and restore
+  paths are unchanged. Takes effect when ops-control registers the runner
+  again (`just deploy-one echoport_backup_runner`); the runner golden digests
+  change. See [the generic runner's scratch restore](services/echoport_runner.md#local-scratch-restore-in-the-generic-runner-_restore_scratch_localpyj2).
+
 - openclaw (2026-12-18, obs-2026-12-18-2): the `weeknotes-md` skill sets its
   mc alias with `--api S3v4`. Without it `mc alias set` probes the signature
   version with GetBucketLocation and HeadBucket on a random bucket

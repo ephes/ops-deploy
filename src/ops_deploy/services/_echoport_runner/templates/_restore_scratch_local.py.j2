@@ -1,0 +1,325 @@
+# --- Local restore into a scratch destination (ECHOPORT_ACTION=restore-scratch)
+#
+# For the generic runner (backup.py.j2), which runs as root on the host that
+# holds the target's SQLite database. The archive's database is restored next
+# to the live one, into <dir of the live database>/.restore-scratch-<UTC
+# stamp>-<restore id>, with no service stop and no write to a live path. The
+# copy is read back and compared with the archive (SHA-256, PRAGMA
+# integrity_check), then removed unless the request keeps it for inspection.
+#
+# Every write and the removal run as the target's restore owner (runuser -u
+# <user> -g <group>), never as root: the scratch dir lies in a directory that
+# user owns, so a symlink planted there can only make the user's own
+# processes write the user's own files. Root only reads the copy back, through
+# a descriptor opened with O_NOFOLLOW.
+#
+# Only database targets without backup_files: Echoport sends no file list with
+# a scratch request, and an archive that carries files fails the manifest
+# check (fail closed). The live fields ECHOPORT_DB_PATH and
+# ECHOPORT_SERVICE_NAME arrive poisoned and are never read here.
+#
+# The including template defines ALLOWED_BACKUP_ROOTS, validate_path,
+# calculate_sha256, update_step, emit_echoport_result, finish_deployment,
+# open_run_dir, minio_object, MinioAliasError, download_from_minio,
+# extract_tarball, check_restore_contents and sqlite_integrity_error.
+import signal
+import pwd as _scratch_pwd
+import grp as _scratch_grp
+import stat as _scratch_stat
+
+SCRATCH_ACTION = "restore-scratch"
+# Reported in every successful backup's ECHOPORT_RESULT: Echoport sends a
+# scratch restore only to a target whose newest backup came from such a runner.
+RUNNER_CAPABILITIES = [SCRATCH_ACTION]
+_SCRATCH_SAFE_PATH_RE = re.compile(r"^/[A-Za-z0-9._/-]+$")
+_SCRATCH_ID_RE = re.compile(r"^[0-9]{1,12}$")
+_SCRATCH_OWNER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}:[a-z_][a-z0-9_-]{0,31}$")
+
+
+class ScratchError(Exception):
+    """A scratch restore step failed."""
+
+
+def scratch_layout(db_path: str, restore_id: str, now: Optional[datetime] = None) -> dict:
+    """The scratch dir for ``db_path`` and this restore, from the paths alone."""
+    parts = db_path.split("/")[1:]
+    if not _SCRATCH_SAFE_PATH_RE.match(db_path) or len(parts) < 2 or any(p in ("", ".", "..") for p in parts):
+        raise ScratchError(f"database path is not a plain absolute path: {db_path!r}")
+    if not validate_path(db_path):
+        raise ScratchError(f"database path is not under an allowed root: {db_path}")
+    root, name = db_path.rsplit("/", 1)
+    if any(p.startswith(".restore-scratch-") for p in parts):
+        raise ScratchError(f"database path lies inside a scratch dir: {db_path}")
+    if not _SCRATCH_ID_RE.match(restore_id or ""):
+        raise ScratchError(f"invalid restore id: {restore_id!r}")
+    stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%dT%H%M%SZ")
+    scratch = f"{root}/.restore-scratch-{stamp}-{restore_id}"
+    return {"root": root, "scratch": scratch, "db_name": name, "db": f"{scratch}/{name}"}
+
+
+def scratch_owner(owner: str) -> tuple:
+    """``user:group`` of the restore owner: (user, group, uid, gid); not root."""
+    if not _SCRATCH_OWNER_RE.match(owner or ""):
+        raise ScratchError(f"a scratch restore needs the target's restore owner as user:group (got {owner!r})")
+    user, group = owner.split(":")
+    try:
+        uid = _scratch_pwd.getpwnam(user).pw_uid
+        gid = _scratch_grp.getgrnam(group).gr_gid
+    except KeyError:
+        raise ScratchError(f"restore owner {owner} does not exist on this host") from None
+    if uid == 0 or gid == 0:
+        raise ScratchError("a scratch restore never writes as root")
+    return user, group, uid, gid
+
+
+def scratch_as_owner(user: str, group: str, argv: list) -> list:
+    """``argv`` as the restore owner (tests replace this)."""
+    return ["runuser", "-u", user, "-g", group, "--", *argv]
+
+
+# Writes the database (stdin) to a NEW file argv[1]: O_CREAT|O_EXCL|O_NOFOLLOW,
+# so an existing name (a file, a symlink or a FIFO the owner put there) fails
+# at once instead of being followed or blocking.
+_SCRATCH_WRITE_CODE = (
+    "import os, shutil, sys\n"
+    "fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)\n"
+    "with os.fdopen(fd, 'wb') as out:\n"
+    "    shutil.copyfileobj(sys.stdin.buffer, out, 1 << 20)\n"
+)
+# A step that takes longer than this is stopped (the run then cleans up).
+SCRATCH_STEP_TIMEOUT = 1800
+
+
+def _scratch_run(user: str, group: str, argv: list, stdin=None) -> None:
+    """Run ``argv`` as the owner in its own process group; on timeout the whole
+    group is killed and reaped before the caller cleans up."""
+    proc = subprocess.Popen(
+        scratch_as_owner(user, group, argv), stdin=stdin, stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE, start_new_session=True,
+    )
+    try:
+        _out, err = proc.communicate(timeout=SCRATCH_STEP_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.communicate()
+        raise ScratchError(f"{argv[0]} as {user} took longer than {SCRATCH_STEP_TIMEOUT} s; stopped") from None
+    if proc.returncode != 0:
+        detail = (err or b"").decode("utf-8", "replace").strip()[:300]
+        raise ScratchError(f"{argv[0]} as {user} failed (exit {proc.returncode}): {detail}")
+
+
+def scratch_mkdir(layout: dict, user: str, group: str) -> None:
+    """Create the fresh scratch dir (0700) as the owner; fails if the name exists."""
+    _scratch_run(user, group, ["mkdir", "-m", "0700", "--", layout["scratch"]])
+
+
+def scratch_write(layout: dict, archived_db: Path, user: str, group: str) -> None:
+    """Write the database into the scratch dir as the owner (never over an existing file)."""
+    with open(archived_db, "rb") as source:
+        _scratch_run(user, group, [sys.executable, "-I", "-c", _SCRATCH_WRITE_CODE, layout["db"]], stdin=source)
+
+
+def scratch_read_back(layout: dict, uid: int, verify_dir: Path, size: int) -> Path:
+    """Copy the scratch database into ``verify_dir`` (root's) without following links.
+
+    The scratch dir must hold exactly the database: a directory of the owner,
+    mode 0700, and in it one regular file of the owner with the archived
+    database's ``size`` (read at most that plus one byte, so an owner who swaps
+    in a larger file or a FIFO cannot fill the work mount or block the run).
+    """
+    dir_fd = os.open(layout["scratch"], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        st = os.fstat(dir_fd)
+        if st.st_uid != uid or _scratch_stat.S_IMODE(st.st_mode) != 0o700:
+            raise ScratchError(f"{layout['scratch']} is not the owner's 0700 directory")
+        entries = sorted(os.listdir(dir_fd))
+        if entries != [layout["db_name"]]:
+            raise ScratchError(f"{layout['scratch']} holds {len(entries)} entries, expected only the database")
+        fd = os.open(layout["db_name"], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
+    copy = verify_dir / layout["db_name"]
+    with os.fdopen(fd, "rb") as source:
+        st = os.fstat(source.fileno())
+        if not _scratch_stat.S_ISREG(st.st_mode) or st.st_uid != uid:
+            raise ScratchError(f"{layout['db']} is not a regular file of the owner")
+        copied = 0
+        with open(copy, "xb") as target:
+            while copied <= size:
+                chunk = source.read(min(1 << 20, size + 1 - copied))
+                if not chunk:
+                    break
+                target.write(chunk)
+                copied += len(chunk)
+    if copied != size:
+        raise ScratchError(f"{layout['db']} has {'more than ' if copied > size else ''}{copied} bytes,"
+                           f" the archive's database {size}")
+    return copy
+
+
+def scratch_table_count(db: Path) -> int:
+    uri = db.absolute().as_uri() + "?mode=ro&immutable=1"
+    result = subprocess.run(
+        ["sqlite3", uri, "SELECT count(*) FROM sqlite_master WHERE type = 'table';"],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        raise ScratchError(f"table count failed: {(result.stderr or '').strip()[:200]}")
+    return int(result.stdout.strip())
+
+
+def scratch_remove(layout: dict, user: str, group: str) -> None:
+    """``rm -rf`` of the scratch dir as the owner; it must be gone afterwards."""
+    _scratch_run(user, group, ["rm", "-rf", "--", layout["scratch"]])
+    if os.path.lexists(layout["scratch"]):
+        raise ScratchError(f"{layout['scratch']} is still there after its removal")
+
+
+def emit_scratch_result(success: bool, *, layout: Optional[dict], kept: bool, cleaned: bool,
+                        verification: Optional[dict], error: str = None, **fields) -> None:
+    """ECHOPORT_RESULT of a scratch restore (Echoport checks every field)."""
+    result = {"success": success, "destination": "scratch", "kept": kept, "cleaned": cleaned}
+    result.update({key: fields.get(key, default) for key, default in (
+        ("bucket", ""), ("key", ""), ("size_bytes", 0), ("checksum_sha256", ""), ("file_count", 0))})
+    if layout:
+        result["scratch_path"] = layout["scratch"]
+    if verification is not None:
+        result["verification"] = verification
+    if error:
+        result["error"] = error[:1000]
+    update_step("result", "success" if success else "failure", "ECHOPORT_RESULT:" + json.dumps(result))
+
+
+def main_restore_scratch(config: Optional[Dict], context: Dict, cenv: Dict) -> int:
+    """Restore the archive's database into a fresh scratch dir and verify it."""
+    update_step("init", "running", "Starting scratch restore")
+
+    def refuse(message: str) -> int:
+        print(f"Scratch restore refused: {message}", file=sys.stderr)
+        update_step("init", "failure", message)
+        emit_scratch_result(False, layout=None, kept=False, cleaned=False, verification=None, error=message)
+        finish_deployment("failure", message)
+        return 1
+
+    target_name = cenv.get("ECHOPORT_TARGET", "unknown")
+    restore_id = cenv.get("ECHOPORT_RESTORE_ID", "")
+    db_path = cenv.get("ECHOPORT_RESTORE_SCRATCH_DB_PATH", "")
+    keep_flag = cenv.get("ECHOPORT_RESTORE_KEEP_SCRATCH", "")
+    bucket = cenv.get("ECHOPORT_BUCKET", DEFAULT_BUCKET)
+    storage_key = cenv.get("ECHOPORT_KEY", "")
+    expected_checksum = cenv.get("ECHOPORT_CHECKSUM", "")
+
+    if cenv.get("ECHOPORT_RESTORE_DESTINATION") != "scratch":
+        return refuse("ECHOPORT_RESTORE_DESTINATION must be scratch")
+    if keep_flag not in ("0", "1"):
+        return refuse("ECHOPORT_RESTORE_KEEP_SCRATCH must be 0 or 1")
+    keep = keep_flag == "1"
+    if cenv.get("ECHOPORT_BACKUP_FILES", ""):
+        return refuse("a scratch restore of this runner takes no backup files")
+    if not storage_key or not expected_checksum:
+        return refuse("a scratch restore needs the archive key and its checksum")
+    try:
+        layout = scratch_layout(db_path, restore_id)
+        user, group, uid, _gid = scratch_owner(cenv.get("ECHOPORT_RESTORE_OWNER", ""))
+        minio_object(bucket, storage_key)
+    except (ScratchError, MinioAliasError) as e:
+        return refuse(str(e))
+    if os.path.lexists(layout["scratch"]):
+        return refuse(f"{layout['scratch']} already exists")
+
+    print(f"Scratch restore of {target_name} (restore {restore_id}) into {layout['scratch']}"
+          f" as {user}:{group}; keep: {keep}", file=sys.stderr)
+    update_step("init", "success", f"Scratch restore into {layout['scratch']}")
+
+    work_dir = open_run_dir("echoport_restore_")
+    if work_dir is None:
+        return 1
+    restore_dir = work_dir / "restore"
+    restore_dir.mkdir(parents=True)
+    verify_dir = work_dir / "verify"
+    verify_dir.mkdir(mode=0o700)
+
+    created = False
+    kept = cleaned = False
+    verification = None
+    error = None
+    result_fields: dict = {}
+    try:
+        update_step("download", "running", "Downloading backup from MinIO")
+        tarball_path = work_dir / "backup.tar.gz"
+        if not download_from_minio(bucket, storage_key, tarball_path):
+            raise ScratchError("Download failed")
+        update_step("download", "success", f"Downloaded backup ({tarball_path.stat().st_size:,} bytes)")
+
+        update_step("verify", "running", "Verifying backup integrity")
+        archive_sha256 = calculate_sha256(tarball_path)
+        if archive_sha256 != expected_checksum:
+            raise ScratchError(f"Checksum mismatch: expected {expected_checksum}, got {archive_sha256}")
+        update_step("verify", "success", "Backup integrity verified")
+
+        update_step("extract", "running", "Extracting backup")
+        if extract_tarball(tarball_path, restore_dir) is None:
+            raise ScratchError("Extraction failed")
+        manifest = restore_dir / "manifest.json"
+        if manifest.is_symlink() or not manifest.is_file():
+            # An archive without a manifest may hold files the check cannot see.
+            raise ScratchError("a scratch restore needs an archive with a manifest")
+        check_restore_contents(restore_dir, target_name, db_path, [])
+        archived_db = restore_dir / layout["db_name"]
+        db_sha256 = calculate_sha256(archived_db)
+        update_step("extract", "success", "Backup extracted and contents verified")
+
+        update_step("restore", "running", f"Restoring the database into {layout['scratch']}")
+        scratch_mkdir(layout, user, group)
+        created = True  # this run made the dir: from here on always clean up
+        scratch_write(layout, archived_db, user, group)
+        copy = scratch_read_back(layout, uid, verify_dir, archived_db.stat().st_size)
+        copy_sha256 = calculate_sha256(copy)
+        integrity = sqlite_integrity_error(copy, immutable=True)
+        verification = {
+            "ok": copy_sha256 == db_sha256 and integrity is None,
+            "archive_sha256": archive_sha256,
+            "db_sha256": copy_sha256,
+            "integrity": "ok" if integrity is None else integrity[:200],
+            "tables": scratch_table_count(copy) if integrity is None else None,
+            "entries": 1,
+        }
+        if copy_sha256 != db_sha256:
+            raise ScratchError("the scratch database differs from the archive's database")
+        if integrity is not None:
+            raise ScratchError(f"scratch database {integrity}")
+        update_step("restore", "success", f"Scratch database verified ({verification['tables']} tables)")
+        result_fields = {"bucket": bucket, "key": storage_key, "size_bytes": tarball_path.stat().st_size,
+                         "checksum_sha256": archive_sha256, "file_count": 1}
+    except Exception as e:
+        error = str(e) or type(e).__name__
+        print(f"Scratch restore failed: {error}", file=sys.stderr)
+        update_step("error", "failure", error[:1000])
+    finally:
+        if created and not (keep and error is None):
+            try:
+                scratch_remove(layout, user, group)
+                cleaned = True
+            except Exception as e:
+                cleanup_error = f"cleanup of {layout['scratch']} failed: {e}"
+                print(cleanup_error, file=sys.stderr)
+                error = f"{error}; {cleanup_error}" if error else cleanup_error
+        elif created:
+            kept = True
+        try:
+            shutil.rmtree(work_dir)
+        except Exception as e:
+            print(f"Failed to cleanup temp dir: {e}", file=sys.stderr)
+
+    if error:
+        emit_scratch_result(False, layout=layout if created else None, kept=kept, cleaned=cleaned,
+                            verification=verification, error=error)
+        finish_deployment("failure", "Scratch restore failed")
+        return 1
+    emit_scratch_result(True, layout=layout, kept=kept, cleaned=cleaned, verification=verification,
+                        **result_fields)
+    finish_deployment("success", f"Scratch restore verified: {layout['scratch']} ({'kept' if kept else 'removed'})")
+    return 0

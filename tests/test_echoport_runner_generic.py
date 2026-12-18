@@ -249,3 +249,34 @@ def test_another_template_is_refused() -> None:
             accesses=cfg.accesses,
             variables=cfg.variables,
         )
+
+
+SCRATCH_FLAG = "Allow Echoport scratch restores of archive"
+
+
+def test_a_scratch_target_gets_the_flag_after_the_runner() -> None:
+    cfg = registration(scratch_targets=("archive",))
+    responses = {**converged(cfg), "/home/echoport/site/manage.py": ["pending"]}
+    run = run_deploy_fake(deploy(cfg), responses=responses)
+
+    assert run.succeeded, run.error
+    names = [n.split(" | ", 1)[-1] for n in run.mutating_changed_ops]
+    assert names == [SCRATCH_FLAG]
+    [apply] = [c for c in run.executed_commands if "scratch_restore_enabled" in c and '"mode": "apply"' in c]
+    assert '"name": "archive"' in apply
+    assert '"fastdeploy_service": "echoport-backup"' in apply
+
+
+def test_a_set_flag_plans_nothing() -> None:
+    cfg = registration(scratch_targets=("archive",))
+    responses = {**converged(cfg), "/home/echoport/site/manage.py": ["unchanged"]}
+    run = run_deploy_fake(deploy(cfg), responses=responses)
+
+    assert run.succeeded, run.error
+    assert run.mutating_changed_ops == []
+
+
+@pytest.mark.parametrize("targets", [("unknown",), ("archive", "archive")])
+def test_scratch_targets_must_be_distinct_targets_of_the_runner(targets: tuple[str, ...]) -> None:
+    with pytest.raises(ValueError, match="scratch targets"):
+        registration(scratch_targets=targets)

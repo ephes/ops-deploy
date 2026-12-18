@@ -124,7 +124,8 @@ def finish_deployment(status: str = "success", message: str = None) -> None:
 
 def emit_echoport_result(success: bool, bucket: str = "", key: str = "",
                          size_bytes: int = 0, checksum_sha256: str = "",
-                         file_count: int = 0, error: str = None) -> None:
+                         file_count: int = 0, error: str = None,
+                         capabilities: Optional[list] = None) -> None:
     """
     Output ECHOPORT_RESULT as a step message for Echoport to parse.
 
@@ -150,6 +151,8 @@ def emit_echoport_result(success: bool, bucket: str = "", key: str = "",
     }
     if error:
         result["error"] = error
+    if capabilities:
+        result["capabilities"] = capabilities
 
     # Emit as a step so FastDeploy captures it in the steps array
     # Echoport parses ECHOPORT_RESULT: prefix from step messages
@@ -784,6 +787,9 @@ def restore_files(backup_dir: Path, backup_files: list) -> tuple[int, str | None
 {% include '_action.py.j2' %}
 
 
+{% include '_restore_scratch_local.py.j2' %}
+
+
 def main() -> int:
     """Main entry point - dispatch to backup or restore."""
     # Read configuration to determine action
@@ -810,10 +816,12 @@ def main() -> int:
             context = {}
 
     cenv = context.get("env", {})
-    action = requested_action(cenv)
+    action = requested_action(cenv, ("backup", "restore", SCRATCH_ACTION))
 
     if action == "restore":
         return main_restore(config, context, cenv)
+    elif action == SCRATCH_ACTION:
+        return main_restore_scratch(config, context, cenv)
     else:
         return main_backup(config, context, cenv)
 
@@ -1223,6 +1231,7 @@ def main_backup(config: Optional[Dict], context: Dict, cenv: Dict) -> int:
             size_bytes=size_bytes,
             checksum_sha256=checksum,
             file_count=file_count,
+            capabilities=RUNNER_CAPABILITIES,
         )
 
         finish_deployment("success", f"Backup completed: {bucket}/{storage_key}")

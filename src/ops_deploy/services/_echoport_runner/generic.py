@@ -15,7 +15,10 @@ RustFS and root ``mc`` alias. :class:`GenericRunnerRegistration` carries the val
    replaces the file;
 3. ``fastdeploy_runner`` with the role's settings (:func:`.install_runner`);
 4. per target, in the playbook's order, root's alias and the proof of the
-   target's RustFS account (:func:`.access.minio_access`).
+   target's RustFS account (:func:`.access.minio_access`);
+5. (beyond the playbook) ``scratch_restore_enabled`` on each of
+   ``scratch_targets`` (:func:`ops_deploy.services._echoport.enable_scratch_restore`),
+   so Echoport may send the runner's local ``restore-scratch``.
 
 The role's own ``minio_alias`` include is skipped by the playbook (it passes
 no credentials), so it is not ported.
@@ -40,6 +43,7 @@ from pyinfra.api import DeployError, deploy
 from pyinfra.operations import apt
 
 from ops_deploy.base._common import RoleConfig
+from ops_deploy.services._echoport import enable_scratch_restore
 from ops_deploy.services._echoport.mc import install_mc
 from ops_deploy.services._echoport_runner import RunnerConfig, install_runner
 from ops_deploy.services._echoport_runner.access import MinioAccess, minio_access
@@ -62,6 +66,9 @@ class GenericRunnerRegistration(RoleConfig):
     accesses: tuple[MinioAccess, ...] = Field(min_length=1)
     variables: Mapping[str, Any]
     packages: tuple[Package, ...] = ("sqlite3",)
+    # Targets whose Echoport row gets ``scratch_restore_enabled`` (the runner's
+    # local ``restore-scratch``); each must be one of ``accesses``. Never cleared here.
+    scratch_targets: tuple[str, ...] = ()
 
     @model_validator(mode="after")
     def _playbook_asserts(self) -> GenericRunnerRegistration:
@@ -76,6 +83,9 @@ class GenericRunnerRegistration(RoleConfig):
         targets = [access.target for access in self.accesses]
         if len(set(targets)) != len(targets):
             problems.append("every target has one access")
+        unknown = [name for name in self.scratch_targets if name not in targets]
+        if unknown or len(set(self.scratch_targets)) != len(self.scratch_targets):
+            problems.append(f"scratch targets must be distinct targets of this runner (not {unknown})")
         if len({access.retired_aliases for access in self.accesses}) > 1:
             # They are removed once, with the first access.
             problems.append("every access retires the same aliases")
@@ -112,6 +122,10 @@ def install_generic_registration(cfg: GenericRunnerRegistration, *, secrets: Map
     for index, access in enumerate(cfg.accesses):
         once = access if index == 0 else access.model_copy(update={"retired_aliases": ()})
         minio_access(once, access_key=access.account.user, secret_key=secrets[access.target])
+    # After the runner: the flag only lets Echoport ask; it still sends a
+    # scratch restore only once a backup by this runner reported the capability.
+    for target in cfg.scratch_targets:
+        enable_scratch_restore(target, fastdeploy_service=cfg.runner.service)
 
 
 register_generic_runner = deploy("Echoport generic runner registration")(install_generic_registration)

@@ -1,9 +1,9 @@
 {
   "delve-backup": "4a261daf91c0f2a0e2d916270b773ede07a68a2c1f26a27f4692252cc43ee2c8",
   "django-chat-staging-db-backup": "08def32780448d73e0db5d341f7c891acf6458addac21c8febb7168bd234a274",
-  "echoport-backup": "48f3d85f32db178293d064649dbb052da0c3f455633af309970f6d9663431dd2",
-  "echoport-backup-macmini": "51ca2414786517154739d82e80e8e257ef898d00c5872a416c772db4ba04d57f",
-  "echoport-backup-switched-fixture": "b31a092a9d3ef277330f791008ab90933dc9d6a50d9fcc9c35a65b1b46c68d6d",
+  "echoport-backup": "93a015e1b4ee77d48a6ef34735d11a03a0e42977565bf31172591d2d50416ea0",
+  "echoport-backup-macmini": "80fdc46790fdd48c6026b33903d2f147de0d2d98546ed5f97125708194998ed4",
+  "echoport-backup-switched-fixture": "01acfb34feb03aae3024033ecaaa9db0ed0b640928c21a32888588a0b226edb1",
   "echoport-self-backup": "723cb91bfa913ab60fe2350326f2d794a979ed976a2e3df05f0332ec3867a5b9",
   "fastdeploy-backup": "7094d60ce62b8d182c3c123c6902ed4ee0ea97a6f7bf6561bdbbe84d390f2d64",
   "ggs-lennestrasse-staging-db-backup": "023ddfddc97dac44a532e2caa1f4f5f053db6fdc069318f7bf5f0c3f888f0a55",

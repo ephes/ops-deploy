@@ -22,8 +22,9 @@ FLOWS = {
     "main_backup": "backup",
     "main_restore": "restore",
     "scratch_restore_from_context": "restore-scratch",
+    "main_restore_scratch": "restore-scratch",
 }
-SCRATCH_TEMPLATES = {"marina_staging_backup.py.j2", "villakunterbunt_staging_backup.py.j2"}
+SCRATCH_TEMPLATES = {"backup.py.j2", "marina_staging_backup.py.j2", "villakunterbunt_staging_backup.py.j2"}
 SCRATCH_RUNNERS = {name for name, spec in INPUTS.items() if spec["template"] in SCRATCH_TEMPLATES}
 
 

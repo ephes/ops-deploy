@@ -56,7 +56,7 @@ mutating operation.
 
 `templates/` holds the role's `templates/*.py.j2` with the includes
 `_action.py.j2`, `_backup_key.py.j2`, `_restore_scratch.py.j2`,
-`_work_dir.py.j2` and `_sqlite_backup.py.j2`; ops-deploy is their source
+`_restore_scratch_local.py.j2`, `_work_dir.py.j2` and `_sqlite_backup.py.j2`; ops-deploy is their source
 since ops-library was archived (2026-11-17), and later fixes (for example
 the FastDeploy restore recovery below) change them here only. The ones in
 `render.FORKED` had moved on before that: `unifi_backup.py.j2` and `minecraft_java_backup.py.j2`
@@ -65,7 +65,8 @@ restores onto a fresh install, below), and
 `villakunterbunt_staging_backup.py.j2` (2026-11-10: the restart of the
 staging services is armed before the first stop and tries every service,
 so a failed Django stop or start no longer leaves Next.js down), and
-`marina_staging_backup.py.j2` (2026-12-06, below). The copies in ops-deploy
+`marina_staging_backup.py.j2` (2026-12-06, below), and `backup.py.j2`
+(2026-12-18, the local scratch restore, below). The copies in ops-deploy
 are the ones used for deployment.
 
 ### Selecting a job (`ECHOPORT_ACTION`)
@@ -73,7 +74,7 @@ are the ones used for deployment.
 Every runner template reads the action through `_action.py.j2`. In the job's
 `context.env`, omit `ECHOPORT_ACTION` for the default backup, or set it to the
 exact string `backup` or `restore`; the marina and villakunterbunt runners
-also take `restore-scratch` (below). An empty string, JSON null, another type,
+and the generic runner `echoport-backup` also take `restore-scratch` (below). An empty string, JSON null, another type,
 another spelling (`RESTORE`) or an unknown action fails the job: the runner
 reports the input error in `ECHOPORT_RESULT` before either flow starts. The
 change reaches a host when its runner is registered again.
@@ -171,6 +172,48 @@ SQLite's read-only, immutable integrity check. If verification fails, the
 runner leaves the service, live data and SQLite sidecars untouched.
 Files keep their archived mode, without setuid and setgid bits. Extraction
 needs a Python with tarfile extraction filters (3.12, or a patched 3.11).
+
+### Local scratch restore in the generic runner (`_restore_scratch_local.py.j2`)
+
+Since 2026-12-18 the generic runner (`backup.py.j2`, root on the host of its
+targets) takes `ECHOPORT_ACTION=restore-scratch` (Echoport `manage.py restore
+<target> <run> --destination scratch [--keep-scratch]`) for database targets
+without `backup_files`. It reads only the scratch fields of the request
+(`ECHOPORT_RESTORE_SCRATCH_DB_PATH`, `ECHOPORT_RESTORE_KEEP_SCRATCH` `0`/`1`,
+`ECHOPORT_RESTORE_DESTINATION=scratch`, `ECHOPORT_RESTORE_OWNER`), never the
+poisoned `ECHOPORT_DB_PATH` and `ECHOPORT_SERVICE_NAME`, and refuses before
+any write: a database path that is not plain or not under
+`ALLOWED_BACKUP_ROOTS`, a restore ID that is not 1 to 12 digits, a request
+with backup files, a restore owner that is not `user:group`, missing on the
+host or root, a missing key or checksum, an existing scratch name.
+
+Then, like the live restore, it downloads the archive, checks its SHA-256
+against the run record, extracts it and checks the manifest (target, database
+source and filename, no files); an archive without a manifest is refused. It creates
+`<dir of the database>/.restore-scratch-<UTC stamp>-<restore id>` (`0700`)
+and writes the archive's database into it, both as the restore owner
+(`runuser -u <user> -g <group>`, `mkdir` without `-p`, the database written
+by `python3 -I` to a new file opened `O_CREAT|O_EXCL|O_NOFOLLOW`, so a name
+the owner placed there first fails instead of blocking; each step runs in its
+own process group, killed and reaped after 30 minutes), never as root and with no `systemctl`. Root reads the copy
+back through descriptors opened with `O_NOFOLLOW`: the dir must be the
+owner's with mode `0700` and hold only the database, a regular file of the
+owner (opened non-blocking, so a FIFO cannot stall the run) with exactly the
+archived database's size (copied in 1 MiB chunks, at most that size plus one
+byte). Verification: the copy's SHA-256 equals the archive's database,
+`PRAGMA integrity_check` (read-only, immutable) prints `ok`, plus the table
+count. Unless the request keeps the copy (and only after a passed
+verification), the owner removes the dir (`rm -rf --`), which must then be
+gone; a failed run always removes it. The result carries `destination`,
+`scratch_path`, `kept`, `cleaned` and `verification` (`ok`,
+`archive_sha256`, `db_sha256`, `integrity`, `tables`, `entries`). Every
+successful backup now reports `capabilities: ["restore-scratch"]`.
+
+A kept copy is removed by its owner (ops-control has the recipe for the work
+app). `tests/test_echoport_runner_generic_restore_scratch.py` drives the
+rendered runner with a real archive (live database unchanged, refusals before
+any write, a differing copy, an extra entry and a symlinked database fail and
+are removed, an existing scratch name is never removed).
 
 ### Live SQLite restore in the marina template
 
@@ -876,7 +919,14 @@ deploy) runs, in the playbook's order:
   (`root:root 0755`, as `get_url` with the checksum);
 - the runner (`install_runner`);
 - per target, `access.minio_access`: root's alias and the proof of the
-  target's RustFS account through it.
+  target's RustFS account through it;
+- beyond the playbook, per name in `scratch_targets` (each one of the
+  runner's targets, default none), `_echoport.enable_scratch_restore`: sets
+  `scratch_restore_enabled` on that Echoport target (`files/echoport_scratch_flag.py`,
+  probe then apply as the echoport user). It refuses a target that is missing,
+  served by another runner, without `db_path` or with `backup_files`, and an
+  Echoport without the field; it never clears the flag (clear it in the Echoport admin before
+  rolling the runner back).
 
 Two differences from the playbook: a host without `mc` reads every alias as
 missing while planning (the pinned client is installed before the aliases);
