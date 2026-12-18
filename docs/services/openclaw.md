@@ -96,8 +96,9 @@ are the weekly restart timer and its service, which are new in this port (not in
 the role); `tests/test_openclaw.py` pins their bytes; and the `weeknotes-md`
 handler, which since 2026-12-18 sets its mc alias with `--api S3v4` (no
 signature probe on a random bucket, which RustFS logged as `AccessDenied`
-daily) and then lists the bucket prefix once to prove the store is reachable
-(obs-2026-12-18-2; `tests/golden/openclaw` holds its hash). The bind-mounted
+daily; obs-2026-12-18-2; `tests/golden/openclaw` holds its hash). The alias
+step no longer touches the store, so with fractal unreachable a read reports
+the note as absent instead of failing at the alias; writes still fail. The bind-mounted
 data tree belongs to the container's uid/gid 1000, which may have another name
 on the host, so those files and directories are compared and set by number.
 

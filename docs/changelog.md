@@ -6,10 +6,9 @@
   mc alias with `--api S3v4`. Without it `mc alias set` probes the signature
   version with GetBucketLocation and HeadBucket on a random bucket
   (`probe-bsign-*`), which RustFS on fractal answered with two `AccessDenied`
-  every day at 09:00 CET. Since the alias is then set without any request,
-  the handler lists the bucket prefix once right after it, so an unreachable
-  store or bad keys still fail the alias step instead of looking like a
-  missing note. Takes effect at the next openclaw deploy (rewrites
+  every day at 09:00 CET. The alias step then makes no request: with the
+  store unreachable a read reports the note as absent instead of failing at
+  the alias (writes still fail). Takes effect at the next openclaw deploy (rewrites
   the skill's `handler.sh` and restarts the gateway for the skill change).
 
 - echoport (2026-12-18, obs-2026-12-18-2): the backup account policy
