@@ -298,6 +298,7 @@ def test_peer_hosts_entry_names_ignore_case_and_allow_digit_labels() -> None:
     [
         ({"address": "100.64.0.10", "name": "elsewhere.example"},),
         ({"address": "100.64.0.10", "name": "100.64.0.10"},),
+        ({"address": "100.64.0.10", "name": "0x6464000a"},),
         ({"address": "127.0.0.1", "name": "replica.example"},),
         ({"address": "255.255.255.255", "name": "replica.example"},),
         ({"address": "100.064.0.10", "name": "replica.example"},),

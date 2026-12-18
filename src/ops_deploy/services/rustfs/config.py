@@ -116,11 +116,16 @@ class RustfsHostsEntry(RoleConfig):
     @classmethod
     def host_name(cls, value: str) -> str:
         import ipaddress
+        import socket
 
         try:
             ipaddress.ip_address(value)
         except ValueError:
-            return value.lower()
+            try:
+                # Legacy IPv4 spellings (0x6464000a, 100.1) the resolver takes as addresses.
+                socket.inet_aton(value)
+            except OSError:
+                return value.lower()
         raise ValueError("a hosts entry name must be a host name, not an address")
 
     @property
