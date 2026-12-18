@@ -17,11 +17,6 @@ Port = Annotated[StrictInt, Field(ge=1, le=65535)]
 BucketName = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")]
 # An object key below its bucket: no control characters, no empty or dot segments.
 ObjectKey = Annotated[str, Field(min_length=1, max_length=512, pattern=r"^[^\x00-\x1f\x7f?#]+$")]
-# A DNS host name (no address literal: it needs a letter in its last label).
-_HOSTNAME = (
-    r"^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*"
-    r"[A-Za-z]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"
-)
 # host:port of a remote S3 endpoint, as RustFS remote targets store it.
 HostPort = Annotated[str, Field(pattern=r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?:[0-9]{1,5}$")]
 Hours = Annotated[float, Field(gt=0, le=8760)]
@@ -97,7 +92,9 @@ class RustfsHostsEntry(RoleConfig):
     """
 
     address: str
-    name: Annotated[str, Field(max_length=253, pattern=_HOSTNAME)]
+    # The host part of a HostPort endpoint, kept in lower case (names are
+    # compared without regard to case, as resolvers do).
+    name: Annotated[str, Field(pattern=r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")]
 
     @field_validator("address")
     @classmethod
@@ -105,9 +102,26 @@ class RustfsHostsEntry(RoleConfig):
         import ipaddress
 
         address = ipaddress.IPv4Address(value)
-        if address.is_unspecified or address.is_multicast or address.is_loopback or str(address) != value:
+        if (
+            address.is_unspecified
+            or address.is_multicast
+            or address.is_loopback
+            or address == ipaddress.IPv4Address("255.255.255.255")
+            or str(address) != value
+        ):
             raise ValueError("a hosts entry address must be one canonical unicast IPv4 address")
         return value
+
+    @field_validator("name")
+    @classmethod
+    def host_name(cls, value: str) -> str:
+        import ipaddress
+
+        try:
+            ipaddress.ip_address(value)
+        except ValueError:
+            return value.lower()
+        raise ValueError("a hosts entry name must be a host name, not an address")
 
     @property
     def line(self) -> str:
@@ -387,7 +401,7 @@ class RustfsConfig(RoleConfig):
         addresses = [entry.address for entry in self.peer_hosts_entries]
         if len(set(names)) != len(names) or len(set(addresses)) != len(addresses):
             raise ValueError("each peer hosts entry name and address may appear once")
-        if not set(names) <= {item.endpoint.rsplit(":", 1)[0] for item in self.replications}:
+        if not set(names) <= {item.endpoint.rsplit(":", 1)[0].lower() for item in self.replications}:
             raise ValueError("peer hosts entries are only for the host names of replication endpoints")
         if self.traefik_upstream is not None and not self.expose_via_traefik:
             raise ValueError("traefik_upstream needs expose_via_traefik")

@@ -250,6 +250,7 @@ HOSTS_ADD = PREFIX + "Add '100.64.0.10 replica.example' to /etc/hosts"
     [
         ("127.0.0.1 localhost\n", [HOSTS_ADD]),
         ("127.0.0.1 localhost\n100.64.0.10 replica.example # pinned\n", []),
+        ("100.64.0.10 REPLICA.example\n", []),
     ],
 )
 def test_peer_hosts_entry_is_appended_once(hosts: str, changed: list[str]) -> None:
@@ -268,6 +269,7 @@ def test_peer_hosts_entry_is_appended_once(hosts: str, changed: list[str]) -> No
         "100.64.0.11 replica.example\n",
         "100.64.0.10 replica.example other\n",
         "100.64.0.10 other\n",
+        "100.64.0.11 Replica.Example\n",
     ],
 )
 def test_conflicting_hosts_lines_refuse_before_any_write(hosts: str) -> None:
@@ -278,12 +280,26 @@ def test_conflicting_hosts_lines_refuse_before_any_write(hosts: str) -> None:
     assert run.mutating_changed_ops == []
 
 
+def test_peer_hosts_entry_names_ignore_case_and_allow_digit_labels() -> None:
+    endpoint = SOURCE.replications[0].model_copy(update={"endpoint": "3NAS:9020"})
+    cfg = RustfsConfig(
+        **{
+            **SOURCE.model_dump(),
+            "replications": (endpoint, SOURCE.replications[1]),
+            "peer_hosts_entries": ({"address": "100.64.0.12", "name": "3nas"},),
+        }
+    )
+    assert [entry.line for entry in cfg.peer_hosts_entries] == ["100.64.0.12 3nas"]
+    assert RustfsHostsEntry(address="100.64.0.12", name="Replica.Example").name == "replica.example"
+
+
 @pytest.mark.parametrize(
     "entries",
     [
         ({"address": "100.64.0.10", "name": "elsewhere.example"},),
         ({"address": "100.64.0.10", "name": "100.64.0.10"},),
         ({"address": "127.0.0.1", "name": "replica.example"},),
+        ({"address": "255.255.255.255", "name": "replica.example"},),
         ({"address": "100.064.0.10", "name": "replica.example"},),
         ({"address": "100.64.0.10", "name": "replica.example"}, {"address": "100.64.0.11", "name": "replica.example"}),
     ],

@@ -175,8 +175,9 @@ target write checks the remote bucket.
   with `dns error ... Name does not resolve` until a later resync. The deploy
   appends a missing line, leaves an identical one alone and refuses when the
   address or the name already has another line; it never rewrites or removes
-  one. Only names of declared replication endpoints are accepted; the
-  heartbeat writer reaches the same name through the same file.
+  one; names compare without regard to case. Only names of declared
+  replication endpoints are accepted. The heartbeat writer's
+  `replica_endpoint` profits only when it uses the same host name.
 - `noncurrent_expiry_days` writes the one-rule lifecycle document
   `replicated-noncurrent-expiry` (noncurrent versions expire after that many
   days, delete markers without versions are removed), on source and replica.

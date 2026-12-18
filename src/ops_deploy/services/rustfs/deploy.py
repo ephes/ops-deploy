@@ -349,7 +349,8 @@ def peer_hosts(cfg: RustfsConfig) -> None:
     """Append missing replication peer lines to /etc/hosts; never rewrite a line.
 
     Refuses when the address already has a line with other names, or the name
-    already resolves to another address there (a stale or foreign mapping).
+    already resolves to another address there (a stale or foreign mapping);
+    names compare without regard to case, as the resolver does.
     """
     if not cfg.peer_hosts_entries:
         return
@@ -357,7 +358,7 @@ def peer_hosts(cfg: RustfsConfig) -> None:
     for line in host.get_fact(FileContents, path=HOSTS) or []:
         fields = line.split("#", 1)[0].split()
         if fields:
-            lines.append((fields[0], fields[1:]))
+            lines.append((fields[0], [name.lower() for name in fields[1:]]))
     for entry in cfg.peer_hosts_entries:
         same_address = [names for address, names in lines if address == entry.address]
         if any(names != [entry.name] for names in same_address):
