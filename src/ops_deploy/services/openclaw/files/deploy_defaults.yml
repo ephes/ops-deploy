@@ -374,6 +374,12 @@ openclaw_weeknotes_lock_timeout: 5
 openclaw_weeknotes_max_payload_length: 4000
 openclaw_weeknotes_rate_limit_writes: 10
 openclaw_weeknotes_rate_limit_window_secs: 600
+# The todo function of the weeknotes skill: the /todo and /snooze command
+# skills, the handler's todo, reminder and snooze commands and the
+# weeknotes-reminder cron job. false turns it off and removes what an earlier
+# deploy installed (both command skill directories and every weeknotes-reminder
+# job); /note and the journal entries stay.
+openclaw_weeknotes_todo_enabled: true
 openclaw_weeknotes_reminder_cron: "0 9 * * 1-5"
 openclaw_weeknotes_reminder_command: "/todo reminder"
 # Telegram chat id for the reminder. Empty: the reminder is a system event in

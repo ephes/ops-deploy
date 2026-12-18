@@ -72,7 +72,7 @@ def directories(v: Vars) -> list[DirSpec]:
     if bool_(v["openclaw_weeknotes_enabled"]):
         notes, skills = v["openclaw_weeknotes_dir"], v["openclaw_weeknotes_skills_dir"]
         specs += [DirSpec(path, "0750") for path in (notes, f"{notes}/.snapshots", skills)]
-        names = [v["openclaw_weeknotes_skill_name"], *v["openclaw_weeknotes_command_skill_names"]]
+        names = [v["openclaw_weeknotes_skill_name"], *r.weeknotes_command_skills(v)]
         specs += [DirSpec(f"{skills}/{name}", "0750") for name in names]
     for feature in ("imap", "calendar", "homeassistant", "paperless", "opsgate"):
         if bool_(v[f"openclaw_{feature}_enabled"]):
@@ -152,12 +152,20 @@ def weeknotes_files(v: Vars) -> list[FileSpec]:
     }
     return [
         _template(v, "weeknotes-md-skill.json.j2", f"{skills}/{name}/skill.json", "0640"),
-        *(
-            _template(v, pages[item], f"{skills}/{item}/SKILL.md", "0640")
-            for item in v["openclaw_weeknotes_command_skill_names"]
-        ),
+        *(_template(v, pages[item], f"{skills}/{item}/SKILL.md", "0640") for item in r.weeknotes_command_skills(v)),
         _template(v, "weeknotes-md-handler.sh.j2", f"{skills}/{name}/handler.sh", "0750"),
     ]
+
+
+def retired_weeknotes_skill_dirs(v: Vars) -> list[str]:
+    """The /todo and /snooze command skill directories, removed while the todo function is off.
+
+    ``validate`` refuses a weeknotes skill named like one of them (its handler serves /note too).
+    """
+
+    if bool_(v["openclaw_weeknotes_todo_enabled"]):
+        return []
+    return [f"{v['openclaw_weeknotes_skills_dir']}/{name}" for name in r.TODO_COMMAND_SKILLS]
 
 
 def _credentials(path: str, payload: Mapping[str, Any]) -> FileSpec:

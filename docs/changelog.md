@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- openclaw (2026-12-18, clanky-todos-abschalten): `openclaw_weeknotes_todo_enabled`
+  (default `true`, unchanged bytes) turns the todo function of the weeknotes
+  skill off. With `false` the deploy removes the `todo` and `snooze` command
+  skills (their directories too), writes a `skill.json` with only `note`, makes
+  the handler refuse `todo`, `reminder` and `snooze`, and removes every
+  `weeknotes-reminder` cron job, disabled ones too (`openclaw_host.py cron`
+  with `absent`; a failed removal fails the deploy). The reminder command may
+  be empty then; `false` needs `openclaw_weeknotes_enabled: true` and a
+  weeknotes skill not named `todo` or `snooze`. `/note add|find` stays. Takes effect at
+  `just deploy-one openclaw` with the variable set. See
+  [OpenClaw](services/openclaw.md#what-it-does).
+
 - obs_daily (2026-12-18, steuerungssystem-deploybar): heartbeat probe for the
   coordination system. `ObsDailyConfig.work_app_db` enables
   `obs-daily-heartbeats.timer` (every two minutes): `obs_ctl.py heartbeats`

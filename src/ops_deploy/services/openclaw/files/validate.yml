@@ -791,11 +791,12 @@
   ansible.builtin.assert:
     that:
       - openclaw_weeknotes_backend in ['local', 's3']
-      - openclaw_weeknotes_reminder_command | length > 0
+      - (not (openclaw_weeknotes_todo_enabled | bool)) or (openclaw_weeknotes_reminder_command | length > 0)
       - openclaw_weeknotes_max_payload_length | int > 0
     fail_msg: >-
       openclaw_weeknotes_backend must be either 'local' or 's3',
-      openclaw_weeknotes_reminder_command must not be empty, and
+      openclaw_weeknotes_reminder_command must not be empty while
+      openclaw_weeknotes_todo_enabled is true, and
       openclaw_weeknotes_max_payload_length must be positive.
   when: openclaw_weeknotes_enabled | bool
 

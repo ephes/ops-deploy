@@ -1,8 +1,13 @@
 {
   "name": "{{ openclaw_weeknotes_skill_name }}",
   "version": "1.0.0",
+{% if openclaw_weeknotes_todo_enabled | bool %}
   "description": "Weeknotes and todo management via markdown files",
+{% else %}
+  "description": "Weeknotes journal entries via markdown files",
+{% endif %}
   "commands": {
+{% if openclaw_weeknotes_todo_enabled | bool %}
     "todo": {
       "description": "Manage todo items (add, list)",
       "subcommands": {
@@ -14,6 +19,7 @@
         }
       }
     },
+{% endif %}
     "note": {
       "description": "Manage journal entries",
       "subcommands": {
@@ -24,10 +30,14 @@
           "description": "Search current note context: /note find <text>"
         }
       }
+{% if openclaw_weeknotes_todo_enabled | bool %}
     },
     "snooze": {
       "description": "Suppress today's daily reminder (one-day snooze): /snooze"
     }
+{% else %}
+    }
+{% endif %}
   },
   "handler": {
     "type": "executable",

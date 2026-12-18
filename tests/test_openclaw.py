@@ -641,6 +641,160 @@ def test_reminder_script_is_silent_without_todos(tmp_path: Path, body: str, code
     assert (result.returncode, result.stdout) == (code, stdout)
 
 
+class CronStore:
+    """A fake ``subprocess.run`` holding cron jobs: ``cron rm <id>`` removes one (``failing`` ids fail)."""
+
+    def __init__(self, *jobs: dict[str, Any], failing: tuple[str, ...] = (), listing: int = 0) -> None:
+        self.jobs = list(jobs)
+        self.failing = failing
+        self.listing = listing
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        self.calls.append(list(argv))
+        verb = argv[7:9]
+        if verb == ["cron", "list"]:
+            return subprocess.CompletedProcess(argv, self.listing, json.dumps({"jobs": self.jobs}), "")
+        if verb == ["cron", "rm"] and argv[9] not in self.failing:
+            self.jobs = [job for job in self.jobs if job["id"] != argv[9]]
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return subprocess.CompletedProcess(argv, 1, "", "")
+
+
+ABSENT = {"site_dir": "/home/openclaw/site", "absent": True}
+OTHER_JOB = {**JOB, "id": "o1", "name": "heartbeat-main"}
+
+
+@pytest.mark.parametrize(
+    ("jobs", "pending"), [((COMMAND_JOB,), True), ((JOB, COMMAND_JOB), True), ((), False), ((OTHER_JOB,), False)]
+)
+def test_absent_cron_check(monkeypatch: pytest.MonkeyPatch, jobs: tuple[dict[str, Any], ...], pending: bool) -> None:
+    script = host_script()
+    store = CronStore(*jobs)
+    monkeypatch.setattr(script, "run", store)
+
+    assert script.cron(ABSENT, False) is pending
+    assert [call[7:9] for call in store.calls] == [["cron", "list"]]
+
+
+def test_absent_cron_removes_every_reminder_job_and_nothing_else(monkeypatch: pytest.MonkeyPatch) -> None:
+    script = host_script()
+    store = CronStore(JOB, COMMAND_JOB, OTHER_JOB)
+    monkeypatch.setattr(script, "run", store)
+
+    assert script.cron(ABSENT, True) is True
+    assert store.jobs == [OTHER_JOB]
+    # Disabled jobs are listed too.
+    assert all("--all" in call for call in store.calls if call[7:9] == ["cron", "list"])
+    assert [call[7:10] for call in store.calls if call[7:9] == ["cron", "rm"]] == [
+        ["cron", "rm", "j1"],
+        ["cron", "rm", "j3"],
+    ]
+    assert not any(call[7:9] == ["cron", "add"] for call in store.calls)
+    assert script.cron(ABSENT, True) is False
+
+
+@pytest.mark.parametrize(("failing", "listing"), [(("j3",), 0), ((), 1)])
+def test_absent_cron_fails_loudly(monkeypatch: pytest.MonkeyPatch, failing: tuple[str, ...], listing: int) -> None:
+    script = host_script()
+    monkeypatch.setattr(script, "run", CronStore(COMMAND_JOB, failing=failing, listing=listing))
+    monkeypatch.setattr(script.time, "sleep", lambda _: None)
+
+    with pytest.raises(script.StepError):
+        script.cron(ABSENT, True)
+
+
+def todo_off() -> tuple[OpenClawConfig, dict[str, Any]]:
+    cfg = with_variables(openclaw_weeknotes_todo_enabled=False)
+    return cfg, cfg.role_variables(SECRETS)
+
+
+def test_todo_off_keeps_note_and_drops_todo_and_snooze() -> None:
+    _, v = todo_off()
+    paths = [spec.path for spec in layout.weeknotes_files(v)]
+    skill = json.loads(next(spec.content for spec in layout.weeknotes_files(v) if spec.path.endswith("skill.json")))
+    manifest = layout.manifest_file(v).content.decode()
+
+    assert paths == [
+        f"{DATA}/skills/weeknotes-md/skill.json",
+        f"{DATA}/skills/note/SKILL.md",
+        f"{DATA}/skills/weeknotes-md/handler.sh",
+    ]
+    assert list(skill["commands"]) == ["note"]
+    assert '"todo"' not in manifest
+    assert '"snooze"' not in manifest
+    assert '"note"' in manifest
+    assert layout.retired_weeknotes_skill_dirs(v) == [f"{DATA}/skills/todo", f"{DATA}/skills/snooze"]
+    assert f"{DATA}/skills/todo" not in [spec.path for spec in layout.directories(v)]
+    assert layout.retired_weeknotes_skill_dirs(V) == []
+
+
+@pytest.mark.parametrize(("command", "code"), [("todo list", 1), ("reminder", 1), ("snooze", 1), ("hello", 0)])
+def test_todo_off_handler_refuses_todo_commands(tmp_path: Path, command: str, code: int) -> None:
+    _, v = todo_off()
+    spec = next(spec for spec in layout.weeknotes_files(v) if spec.path.endswith("handler.sh"))
+    handler = tmp_path / "handler.sh"
+    handler.write_bytes(spec.content)
+    result = subprocess.run(["bash", str(handler), *command.split()], capture_output=True, text=True, cwd=tmp_path)
+
+    assert result.returncode == code
+    assert ("The todo function is turned off" in result.stdout) is (code == 1)
+    assert "snooze" not in subprocess.run(["bash", str(handler)], capture_output=True, text=True).stdout
+
+
+def test_todo_off_removes_the_todo_function_from_a_deployed_host() -> None:
+    cfg, v = todo_off()
+    responses = converged(v)
+    for path in layout.retired_weeknotes_skill_dirs(v):
+        responses[f"if test -e {shlex.quote(path)}; then echo present"] = ["present"]
+    for spec in [*layout.weeknotes_files(v), layout.manifest_file(v)]:
+        if spec.path.endswith(("skill.json", "handler.sh", "managed-skills-manifest.json")):
+            for key in owned(spec):
+                responses.pop(key)
+    responses[" cron check )"] = ["pending"]
+    result = run(responses, cfg)
+    names = result.mutating_changed_ops
+
+    assert names == [
+        f"{P}Remove retired command skill directory {DATA}/skills/todo",
+        f"{P}Remove retired command skill directory {DATA}/skills/snooze",
+        f"{P}Write {DATA}/skills/weeknotes-md/skill.json",
+        f"{P}Write {DATA}/skills/weeknotes-md/handler.sh",
+        f"{P}Restart openclaw (weeknotes)",
+        f"{P}Remove the weeknotes reminder cron job",
+        f"{P}Write {DATA}/managed-skills-manifest.json",
+        f"{P}Reset session bindings when managed skills changed",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("changes", "match"),
+    [
+        ({"openclaw_weeknotes_skill_name": "todo"}, "must not be todo or snooze"),
+        ({"openclaw_weeknotes_skill_name": "snooze"}, "must not be todo or snooze"),
+        ({"openclaw_weeknotes_enabled": False}, "needs openclaw_weeknotes_enabled true"),
+    ],
+)
+def test_todo_off_refuses_what_it_cannot_clean_up_safely(changes: dict[str, Any], match: str) -> None:
+    with pytest.raises(ValidationError, match=match):
+        with_variables(openclaw_weeknotes_todo_enabled=False, **changes).role_variables(SECRETS)
+
+
+def test_todo_off_needs_no_reminder_command() -> None:
+    with pytest.raises(ValidationError, match="Weeknotes backend"):
+        with_variables(openclaw_weeknotes_reminder_command="").role_variables(SECRETS)
+    with_variables(openclaw_weeknotes_todo_enabled=False, openclaw_weeknotes_reminder_command="").role_variables(
+        SECRETS
+    )
+
+
+def test_todo_off_converged_host_changes_nothing() -> None:
+    cfg, v = todo_off()
+    result = run(converged(v), cfg)
+
+    assert result.mutating_changed_ops == []
+
+
 def test_reminder_delivery_target_must_be_a_chat_id() -> None:
     def delivered(to: str) -> OpenClawConfig:
         return with_variables(openclaw_weeknotes_enabled=True, openclaw_weeknotes_reminder_deliver_to=to)

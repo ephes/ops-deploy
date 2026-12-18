@@ -562,6 +562,19 @@ def sort(values: Iterable[str]) -> list[str]:
     return sorted(values, key=lambda value: value.lower())
 
 
+# The weeknotes command skills of the todo function (``openclaw_weeknotes_todo_enabled``).
+TODO_COMMAND_SKILLS = ("todo", "snooze")
+
+
+def weeknotes_command_skills(v: Mapping[str, Any]) -> list[str]:
+    """The weeknotes command skills the deploy installs: without the todo function, not /todo and /snooze."""
+
+    names = list(v["openclaw_weeknotes_command_skill_names"])
+    if bool_(v["openclaw_weeknotes_todo_enabled"]):
+        return names
+    return [name for name in names if name not in TODO_COMMAND_SKILLS]
+
+
 def managed_skills_manifest(v: Mapping[str, Any]) -> str:
     """session_state.yml's manifest file content.
 
@@ -572,7 +585,7 @@ def managed_skills_manifest(v: Mapping[str, Any]) -> str:
 
     slash: list[Any] = []
     if bool_(v["openclaw_weeknotes_enabled"]):
-        slash += list(v["openclaw_weeknotes_command_skill_names"])
+        slash += weeknotes_command_skills(v)
     for feature in ("imap", "calendar", "paperless", "homeassistant", "opsgate"):
         if bool_(v[f"openclaw_{feature}_enabled"]):
             slash.append(v[f"openclaw_{feature}_command_skill_name"])

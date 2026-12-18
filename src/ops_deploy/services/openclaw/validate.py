@@ -143,6 +143,19 @@ def validate(variables: dict[str, Any]) -> None:
     deliver_to = str(variables.get("openclaw_weeknotes_reminder_deliver_to") or "").strip()
     if to_bool(variables["openclaw_weeknotes_enabled"]) and deliver_to and not re.fullmatch(r"-?[0-9]+", deliver_to):
         raise ValidationError("weeknotes reminder: openclaw_weeknotes_reminder_deliver_to must be a Telegram chat id")
+    # Not in the role either: retiring the todo function removes the todo and snooze
+    # command skill directories, so it needs the weeknotes deploy and a weeknotes skill
+    # of its own name (the handler in that directory serves /note too).
+    if not to_bool(variables["openclaw_weeknotes_todo_enabled"]):
+        if not to_bool(variables["openclaw_weeknotes_enabled"]):
+            raise ValidationError(
+                "weeknotes todo: openclaw_weeknotes_todo_enabled false needs openclaw_weeknotes_enabled true"
+            )
+        if variables["openclaw_weeknotes_skill_name"] in ("todo", "snooze"):
+            raise ValidationError(
+                "weeknotes todo: openclaw_weeknotes_skill_name must not be todo or snooze "
+                "while the todo function is off"
+            )
 
 
 def host_checks(variables: dict[str, Any]) -> list[tuple[str, str]]:

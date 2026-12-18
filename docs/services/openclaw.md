@@ -125,6 +125,23 @@ handler prints nothing (no open todos, or snoozed today) the job prints
 `NO_REPLY` and nothing is sent. A failing handler fails the run. The `cron`
 step replaces a job of the other form, or one with another chat or script.
 
+`openclaw_weeknotes_todo_enabled` (default `true`) switches the todo function
+of the weeknotes skill. With `false` the deploy installs only the `/note`
+command skill (`render.weeknotes_command_skills` drops `todo` and `snooze`
+from `openclaw_weeknotes_command_skill_names`), removes the `todo` and
+`snooze` command skill directories an earlier deploy left, renders a
+`skill.json` with only the `note` command, and the handler answers `todo`,
+`reminder` and `snooze` with "The todo function is turned off" (exit 1).
+The `cron` step then gets `absent` in its request and removes every
+`weeknotes-reminder` job, disabled ones too (`cron list --all`); unlike the
+registration, a failed listing or removal fails the deploy. The managed-skills
+manifest loses both names, so the session bindings are reset.
+`openclaw_weeknotes_reminder_command` may then be empty. Validation refuses
+`false` without `openclaw_weeknotes_enabled: true` and with a weeknotes skill
+named `todo` or `snooze` (`openclaw_weeknotes_skill_name`; its directory holds
+the handler `/note` needs). The weeknotes data directory (notes, snapshots,
+`.snooze`) stays. With the default the files are the role's bytes.
+
 Every deploy also installs `openclaw-gateway-weekly-restart.timer`
 (`OnCalendar=Sun *-*-* 04:00:00`, host local time; a missed run is not made
 up at boot) and its oneshot service, which runs `systemctl try-restart` of

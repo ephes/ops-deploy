@@ -10,7 +10,9 @@
 #   plugins     tasks/plugins.yml: the pinned official Codex plugin.
 #   migrations  tasks/upgrade_migrations.yml, then config.yml again when it ran.
 #   audio       tasks/audio_transcription.yml: the SecretRef plan apply.
-#   cron        the reminder cron registration of tasks/weeknotes.yml.
+#   cron        the reminder cron registration of tasks/weeknotes.yml; with
+#               ``absent`` in the request (todo function off) the removal of
+#               every weeknotes-reminder job instead.
 #   health      tasks/health.yml (port, container, gateway RPC, Telegram).
 #   session     the session-binding reset of tasks/session_state.yml.
 #
@@ -500,8 +502,9 @@ def retried(argv, attempts, delay):
     return result
 
 
-def cron_jobs(request):
-    result = retried(compose_cli(request, "cron", "list", "--json"), 4, 3)
+def cron_jobs(request, include_disabled=False):
+    extra = ["--all"] if include_disabled else []
+    result = retried(compose_cli(request, "cron", "list", *extra, "--json"), 4, 3)
     if result.returncode != 0 or not result.stdout.strip():
         return None
     jobs = json.loads(result.stdout).get("jobs", [])
@@ -550,7 +553,26 @@ def cron_add(request):
     return retried(argv, 6, 3).returncode == 0
 
 
+def cron_absent(request, apply):
+    """Every weeknotes-reminder job, disabled ones too, is removed; unlike the registration a failure fails the step."""
+    jobs = cron_jobs(request, include_disabled=True)
+    if jobs is None:
+        raise StepError("cannot list the gateway's cron jobs")
+    if not jobs:
+        return False
+    if not apply:
+        return True
+    for job in jobs:
+        if run(compose_cli(request, "cron", "rm", str(job.get("id", "")), "--json")).returncode != 0:
+            raise StepError(f"cannot remove cron job {job.get('id', '')}")
+    if cron_jobs(request, include_disabled=True) != []:
+        raise StepError("a weeknotes-reminder job is still registered")
+    return True
+
+
 def cron(request, apply):
+    if request.get("absent"):
+        return cron_absent(request, apply)
     jobs = cron_jobs(request)
     if jobs and not cron_drifted(request, jobs):
         return False

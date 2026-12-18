@@ -411,6 +411,26 @@ def _cron(v: Vars) -> OperationMeta:
     return host_step("Register the weeknotes reminder cron job", "cron", request, lambda: state)
 
 
+def _cron_absent(v: Vars) -> OperationMeta:
+    """The todo function is off: every ``weeknotes-reminder`` job is removed (a failure fails the deploy)."""
+
+    port = int(v["openclaw_host_port"])
+    wait_port(port, host=v["openclaw_bind_host"], retries=30, name="Wait for gateway to accept commands")
+    request = {"site_dir": v["openclaw_site_dir"], "absent": True}
+    state = pending("cron", request)
+    return host_step("Remove the weeknotes reminder cron job", "cron", request, lambda: state)
+
+
+def _retired_todo_skills(v: Vars) -> list[Meta]:
+    """The todo function is off: the /todo and /snooze command skill directories go."""
+
+    return [
+        server.shell(name=f"Remove retired command skill directory {path}", commands=[f"rm -rf -- {shlex.quote(path)}"])
+        for path in layout.retired_weeknotes_skill_dirs(v)
+        if present(path)
+    ]
+
+
 def _features(v: Vars) -> list[Meta]:
     """imap.yml to opsgate.yml (with the legacy /ha directory removal) and workspace_skills.yml."""
 
@@ -612,10 +632,14 @@ def deploy_openclaw(cfg: OpenClawConfig, secrets: OpenClawSecrets) -> None:
     restart_openclaw(v, "deploy", [image, env, *config, *runtime, compose, unit])
     if bool_(v["openclaw_healthcheck_enabled"]):
         mark_read_only(host_step("Run OpenClaw health check", "health", health_request(v), lambda: True))
+    todo = bool_(v["openclaw_weeknotes_todo_enabled"])
     if bool_(v["openclaw_weeknotes_enabled"]):
-        weeknotes = [write(spec) for spec in layout.weeknotes_files(v)]
+        weeknotes = [*_retired_todo_skills(v), *(write(spec) for spec in layout.weeknotes_files(v))]
         restart_openclaw(v, "weeknotes", weeknotes)
-        _cron(v)
+        if todo:
+            _cron(v)
+        else:
+            _cron_absent(v)
     skills = _features(v)
     workspace = _workspace_skills(v)
     _metrics(v, cfg, [*skills, *workspace])

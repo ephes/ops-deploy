@@ -964,12 +964,26 @@ cmd_reminder() {
 
 if [[ $# -lt 1 ]]; then
   printf 'Usage: handler.sh <command> [subcommand] [args...]\n'
+{% if openclaw_weeknotes_todo_enabled | bool %}
   printf 'Commands: todo add|list, note add|find, reminder, snooze, hello\n'
+{% else %}
+  printf 'Commands: note add|find, hello\n'
+{% endif %}
   exit 1
 fi
 
 cmd="$1"; shift
 
+{% if not (openclaw_weeknotes_todo_enabled | bool) %}
+# The todo function is turned off (openclaw_weeknotes_todo_enabled: false).
+case "$cmd" in
+  todo|reminder|snooze)
+    printf 'The todo function is turned off. Available: note add|find\n'
+    exit 1
+    ;;
+esac
+
+{% endif %}
 case "$cmd" in
   todo)
     [[ $# -lt 1 ]] && { printf 'Usage: todo add|list'; exit 1; }
@@ -999,7 +1013,11 @@ case "$cmd" in
     printf 'Hello from weeknotes-md skill!'
     ;;
   *)
+{% if openclaw_weeknotes_todo_enabled | bool %}
     printf 'Unknown command: %s\nAvailable: todo add|list, note add|find, reminder, snooze, hello\n' "$cmd"
+{% else %}
+    printf 'Unknown command: %s\nAvailable: note add|find, hello\n' "$cmd"
+{% endif %}
     exit 1
     ;;
 esac
