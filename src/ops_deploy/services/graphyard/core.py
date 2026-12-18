@@ -978,15 +978,22 @@ def _health_export_bucket(influx: Influx) -> None:
     """Create the private bucket with the container CLI's existing admin config."""
     container = shlex.quote(influx.container_name)
     cli = f"docker exec {container} influx bucket"
-    options = shlex.join(["--org", influx.org, "--name", HEALTH_EXPORT_BUCKET])
-    parse = shlex.quote('import json, sys; print("present" if json.load(sys.stdin) else "missing")')
-    lookup = f'out=$({cli} list {options} --json) && printf "%s" "$out" | python3 -I -c {parse}'
+    org = shlex.join(["--org", influx.org])
+    bucket = shlex.quote(HEALTH_EXPORT_BUCKET)
+    parse = shlex.quote(
+        'import json, sys; found = any(row["name"] == sys.argv[1] for row in json.load(sys.stdin)); '
+        'print("present" if found else "missing")'
+    )
+    # A missing bucket can fail a name-filtered lookup. The organization
+    # listing lets us distinguish absence from a real CLI failure.
+    lookup = f'out=$({cli} list {org} --limit 0 --json) && printf "%s" "$out" | python3 -I -c {parse} {bucket}'
     found = strict_probe(_if_container(container, lookup, otherwise="missing"), name="Health export bucket")
     if found != "present":
         server.shell(
             name="Create the private Health Auto Export bucket when missing",
             commands=[
-                f'set -e; state=$({lookup}); [ "$state" = present ] || {cli} create {options} --retention 0s >/dev/null'
+                f'set -e; state=$({lookup}); [ "$state" = present ] || '
+                f"{cli} create {org} --name {bucket} --retention 0s >/dev/null"
             ],
         )
 

@@ -439,13 +439,13 @@ def test_retention_drift_updates_the_bucket(cfg: GraphyardConfig) -> None:
 def test_health_export_bucket_is_created_only_when_missing(cfg: GraphyardConfig, bucket_state: str) -> None:
     secrets = secrets_values(health_export_token="fixture_" * 5)
     responses = converged(cfg, secrets)
-    responses = {"--name graphyard_health": [bucket_state], **responses}
+    responses = {"--limit 0 --json": [bucket_state], **responses}
 
     run = deploy(cfg, responses, secrets)
 
     expected = ["Create the private Health Auto Export bucket when missing"] if bucket_state == "missing" else []
     assert mutating(run) == expected
-    assert any("influx bucket list --org graphyard --name graphyard_health" in c for c in run.fact_commands)
+    assert any("influx bucket list --org graphyard --limit 0 --json" in c for c in run.fact_commands)
     assert any("influx bucket create --org graphyard --name graphyard_health" in c for c in run.executed_commands) == (
         bucket_state == "missing"
     )

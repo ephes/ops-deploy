@@ -12,6 +12,8 @@ import pytest
 
 from ops_deploy.services.graphyard import auth as auth_module
 from ops_deploy.services.graphyard import core as core_module
+from tests.graphyard_fixtures import macmini_core_config, make_source, secrets_values
+from tests.test_graphyard import converged, deploy
 from tests.test_remote_shell_execution import LOGIN_SHELLS, run_remote
 
 
@@ -100,3 +102,39 @@ def test_provisioning_url_check_reports_and_apply_rewrites(tmp_path: Path, login
     assert run("apply") == "CHANGED"
     assert provisioning.read_text().endswith(f"    url: {target}\n")
     assert run("check") == "UNCHANGED"
+
+
+@pytest.mark.parametrize("login_shell", LOGIN_SHELLS)
+def test_health_bucket_creation_runs_twice_when_name_lookup_would_fail(tmp_path: Path, login_shell: str) -> None:
+    cfg = macmini_core_config(make_source(tmp_path))
+    secrets = secrets_values(health_export_token="fixture_" * 5)
+    run = deploy(cfg, converged(cfg, secrets), secrets)
+    (create,) = (c for c in run.executed_commands if "influx bucket create" in c)
+    bucket = tmp_path / "created"
+    docker = tmp_path / "docker"
+    docker.write_text(
+        """#!/bin/sh
+case "$5" in
+    list)
+        case "$*" in *--name*) echo 'bucket "graphyard_health" not found' >&2; exit 1 ;; esac
+        if [ -f @bucket@ ]; then
+            echo '[{"name":"graphyard_health"}]'
+        else
+            echo '[{"name":"graphyard"}]'
+        fi
+        ;;
+    create) echo created >> @bucket@ ;;
+    *) exit 2 ;;
+esac
+""".replace("@bucket@", shlex.quote(str(bucket)))
+    )
+    docker.chmod(0o755)
+    path = os.environ["PATH"]
+    # Set PATH inside the command too, since fish startup can prepend tools.
+    command = f"export PATH={shlex.quote(f'{tmp_path}:{path}')}; {create}"
+
+    first = run_remote(command, login_shell, path)
+    assert first.returncode == 0, first.stderr
+    second = run_remote(command, login_shell, path)
+    assert second.returncode == 0, second.stderr
+    assert bucket.read_text() == "created\n"
