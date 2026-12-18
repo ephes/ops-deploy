@@ -13,6 +13,10 @@
   `*_traefik_checksum`; the smoke VM provisions 3.8.3. No 3.8.3 migration
   item applies here (review in ops-control's `docs/TRAEFIK_UPDATES.md`).
 
+- OpenClaw waits for the gateway after restarting it for Weeknotes changes
+  for up to the configured startup budget (300 seconds by default). A
+  listener that stays closed still fails the deploy.
+
 - The protected Daybook runtime profile accepts `feeds.intake.v1` for
   the scheduled RSS/Atom intake.
 

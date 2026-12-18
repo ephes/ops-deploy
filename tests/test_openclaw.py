@@ -250,6 +250,25 @@ def test_pending_host_steps_restart_the_gateway_before_the_health_check() -> Non
     assert names.index(f"{P}Restart openclaw (deploy)") < names.index(f"{P}Run OpenClaw health check")
 
 
+@pytest.mark.parametrize(("todo", "override"), [(True, None), (False, None), (False, 240)])
+def test_weeknotes_gateway_wait_uses_the_startup_budget(todo: bool, override: int | None) -> None:
+    cfg = with_variables(openclaw_weeknotes_todo_enabled=todo)
+    if override is not None:
+        cfg = with_variables(openclaw_weeknotes_todo_enabled=todo, openclaw_startup_timeout=override)
+    result = run(fakehost.UBUNTU, cfg)
+
+    names = [op.name for op in result.ops]
+    wait = f"{P}Wait for gateway to accept commands"
+    cron = "Register" if todo else "Remove"
+    assert names.index(f"{P}Restart openclaw (weeknotes)") < names.index(wait)
+    assert names.index(wait) < names.index(f"{P}{cron} the weeknotes reminder cron job")
+    (command,) = [cmd for cmd in result.executed_commands if "/dev/tcp/" in cmd]
+    assert f"seq 1 {override or 300}" in command
+    assert "sleep 1" in command
+    assert "did not open" in command
+    assert "exit 1" in command
+
+
 def test_new_release_activates_and_rebuilds() -> None:
     responses = converged()
     responses["rev-parse HEAD"] = ["pending"]

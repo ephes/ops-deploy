@@ -111,6 +111,13 @@ also runs on a freshly seeded file),
 The `check` mode decides while planning, so a converged host gets no mutating
 operation; a failed check runs the step.
 
+The deploy waits for the gateway listener before registering or removing the
+`weeknotes-reminder` cron job. The
+deploy probes once per second after the Weeknotes restart, with the same
+`openclaw_startup_timeout` budget as the initial health check (default 300
+seconds) to allow for the startup Doctor. A closed port at the end of the
+wait still fails the deploy.
+
 The `weeknotes-reminder` cron job (`openclaw_weeknotes_reminder_cron`,
 default weekdays 09:00 in the gateway's timezone) has two forms. With
 `openclaw_weeknotes_reminder_deliver_to` empty (the default, the role's

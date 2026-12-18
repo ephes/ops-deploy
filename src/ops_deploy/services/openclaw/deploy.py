@@ -395,8 +395,6 @@ REMINDER_SCRIPT = (
 
 
 def _cron(v: Vars) -> OperationMeta:
-    port = int(v["openclaw_host_port"])
-    wait_port(port, host=v["openclaw_bind_host"], retries=30, name="Wait for gateway to accept commands")
     request = {
         "site_dir": v["openclaw_site_dir"],
         "cron": v["openclaw_weeknotes_reminder_cron"],
@@ -414,8 +412,6 @@ def _cron(v: Vars) -> OperationMeta:
 def _cron_absent(v: Vars) -> OperationMeta:
     """The todo function is off: every ``weeknotes-reminder`` job is removed (a failure fails the deploy)."""
 
-    port = int(v["openclaw_host_port"])
-    wait_port(port, host=v["openclaw_bind_host"], retries=30, name="Wait for gateway to accept commands")
     request = {"site_dir": v["openclaw_site_dir"], "absent": True}
     state = pending("cron", request)
     return host_step("Remove the weeknotes reminder cron job", "cron", request, lambda: state)
@@ -636,6 +632,15 @@ def deploy_openclaw(cfg: OpenClawConfig, secrets: OpenClawSecrets) -> None:
     if bool_(v["openclaw_weeknotes_enabled"]):
         weeknotes = [*_retired_todo_skills(v), *(write(spec) for spec in layout.weeknotes_files(v))]
         restart_openclaw(v, "weeknotes", weeknotes)
+        # The entry-point Doctor can delay the listener after this second restart too.
+        # At one second between probes, use the same startup budget as the health check.
+        wait_port(
+            int(v["openclaw_host_port"]),
+            host=v["openclaw_bind_host"],
+            retries=int(v["openclaw_startup_timeout"]),
+            delay=1,
+            name="Wait for gateway to accept commands",
+        )
         if todo:
             _cron(v)
         else:
