@@ -17,6 +17,11 @@ adapter in `kinds`. Deploy a Daybook revision that supports it before the
 source can run. Scheduling and the OPML and state paths come from the
 Operations API and controller inventory.
 
+The controller also accepts `mastodon.intake.v1` and `telegram.intake.v1`
+in `kinds`. Deploy a Daybook revision with both adapters. Inventory supplies
+their state paths and the Mastodon HTTPS origin. Daybook reads the account
+credentials from the runtime user's login Keychain at execution time.
+
 The normal default decision uses the current Main revision resolved once for the
 whole run. An enabled installation with exact declared source/lock/runtime and
 resource equality selects verification on unchanged resources. A change selects the original

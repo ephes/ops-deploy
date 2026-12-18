@@ -276,6 +276,8 @@ def test_every_daybook_adapter_the_controller_runs_is_admitted() -> None:
         "remarkable.notes.v1",
         "remarkable.reading.v1",
         "feeds.intake.v1",
+        "mastodon.intake.v1",
+        "telegram.intake.v1",
     ):
         assert (
             config(kinds=[{"adapter": adapter, "deadline": 600, "lease": 900, "run": {}}]).kinds[0].adapter == adapter

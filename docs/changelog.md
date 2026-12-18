@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The protected Daybook runtime profile accepts the Mastodon and Telegram
+  intake adapters.
+
 - traefik_deploy: the default release is 3.8.3 (from 3.8.2; under the owner's
   standing approval for the 3.8 line). It fixes GHSA-jh7r-pf92-7jp8
   (Compress middleware memory exhaustion; the route templates use
