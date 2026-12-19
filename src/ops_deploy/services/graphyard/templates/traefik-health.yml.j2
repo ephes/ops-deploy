@@ -1,9 +1,10 @@
+{% import "_edge.j2" as edge -%}
 http:
   routers:
     graphyard-health:
       entryPoints: [web-secure]
       rule: "Host(`{{ route.host }}`)"
-      middlewares: [graphyard-health-sources]
+      middlewares: [graphyard-health-sources, graphyard-health-headers]
       service: graphyard-health
       observability:
         accessLogs: false
@@ -13,6 +14,18 @@ http:
     graphyard-health-sources:
       ipAllowList:
         sourceRange: {{ route.internal_ip_ranges | to_json }}
+    graphyard-health-headers:
+      headers:
+        browserXssFilter: true
+        contentTypeNosniff: true
+        forceSTSHeader: true
+        stsIncludeSubdomains: true
+        stsSeconds: 15552000
+        customFrameOptionsValue: DENY
+        customRequestHeaders:
+          X-Forwarded-Proto: https
+{{- edge.request_headers(10) }}
+
   services:
     graphyard-health:
       loadBalancer:

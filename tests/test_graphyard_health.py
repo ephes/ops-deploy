@@ -47,8 +47,9 @@ def test_private_deploy(tmp_path: Path) -> None:
     assert list(route["routers"]) == ["graphyard-health"]
     router = route["routers"]["graphyard-health"]
     assert router["rule"] == "Host(`health.example.org`)"
-    assert router["middlewares"] == ["graphyard-health-sources"]
-    assert route["middlewares"] == {"graphyard-health-sources": {"ipAllowList": {"sourceRange": ["192.0.2.0/24"]}}}
+    assert router["middlewares"] == ["graphyard-health-sources", "graphyard-health-headers"]
+    assert route["middlewares"]["graphyard-health-sources"] == {"ipAllowList": {"sourceRange": ["192.0.2.0/24"]}}
+    assert route["middlewares"]["graphyard-health-headers"]["headers"]["customFrameOptionsValue"] == "DENY"
     assert router["observability"] == {"accessLogs": False}
     unit = run.written("/etc/systemd/system/graphyard-health.service").decode()
     assert "User=graphyard-health" in unit
@@ -111,7 +112,7 @@ def test_check_exact_read_scope(extra: bool, monkeypatch: pytest.MonkeyPatch) ->
     assert (result.value.code == 0) is (not extra)
 
 
-def test_separate_account_restore(tmp_path: Path) -> None:
+def test_account_snapshot_can_be_restored_in_isolation(tmp_path: Path) -> None:
     runner = load_runner("graphyard-backup")
     runner.HEALTH_DB_PATH = str(tmp_path / "accounts.db")
     runner.DB_PATH = str(tmp_path / "ops.db")

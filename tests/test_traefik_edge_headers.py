@@ -49,6 +49,7 @@ from ops_deploy.services._mail_web.render import render as render_mail_web
 from ops_deploy.services.daybook_operations_api.render import render_route as render_operations_route
 from ops_deploy.services.django_site import Route
 from ops_deploy.services.django_site.render import render as render_django
+from ops_deploy.services.graphyard._common import render_role as render_graphyard
 from ops_deploy.services.mailgun_relay.deploy import render_role as render_mailgun
 from ops_deploy.services.native_app.render import render_route as render_native_route
 from ops_deploy.services.openclaw import layout as openclaw_layout
@@ -194,6 +195,20 @@ SAMPLES: dict[str, Sample] = {
     "services/django_site/templates/wagtail-route.traefik.yml.j2": lambda tmp: django_routes(tmp, wagtail=True),
     "services/echoport/templates/traefik-echoport.yml.j2": goldens("echoport/*/traefik-echoport.yml"),
     "services/gotosocial/templates/traefik.yml.j2": goldens("gotosocial/*/traefik.yml"),
+    "services/graphyard/templates/traefik-health.yml.j2": lambda _: [
+        render_graphyard(
+            "traefik-health.yml.j2",
+            {
+                "route": TraefikRoute(
+                    name="graphyard-health",
+                    host="health.example.com",
+                    app_port=8064,
+                    cert_resolver="example",
+                    internal_only=True,
+                )
+            },
+        )
+    ],
     "services/graphyard/templates/traefik-graphyard.yml.j2": goldens("graphyard/ingress/*/traefik-graphyard.yml"),
     "services/homeassistant/templates/homeassistant.traefik.yml.j2": goldens(
         "homeassistant/*/homeassistant.traefik.yml"
