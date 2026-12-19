@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from typing import Any
 
@@ -259,7 +260,7 @@ def nvme_entry(device: str) -> dict[str, Any]:
 
 
 def parse_nvme_report(entry: dict[str, Any], stdout: str, stderr: str, returncode: int) -> None:
-    """Fill ``entry`` from one ``smartctl -j -H -A -d nvme`` answer."""
+    """Fill ``entry`` from one ``smartctl -j -i -H -A -d nvme`` answer."""
     try:
         report = json.loads(stdout or "{}")
     except json.JSONDecodeError:
@@ -276,18 +277,28 @@ def parse_nvme_report(entry: dict[str, Any], stdout: str, stderr: str, returncod
         return
     entry.update(values)
     entry["temperature_c"] = entry.pop("temperature")
+    serial = report.get("serial_number")
+    if isinstance(serial, str) and serial.strip():
+        entry["serial"] = serial.strip()
     # Critical Warning covers spare below threshold, temperature, reliability,
     # read-only media and a failed volatile backup; media errors are counted apart.
     entry["healthy"] = values["critical_warning"] == 0 and values["media_errors"] == 0
 
 
+def nvme_by_serial(devices: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Index only unambiguous controller identities."""
+    counts = Counter(entry["serial"] for entry in devices if "serial" in entry)
+    return {entry["serial"]: entry for entry in devices if counts[entry.get("serial")] == 1}
+
+
 def read_smart(devices: list[dict[str, Any]], driver: str, label: str) -> None:
-    """Read every device with ``smartctl -j -H -A -d <driver>`` in parallel.
+    """Read every device's SMART data in parallel.
 
     Fills ``error`` on a device that could not be read and hands each answer
     to its parser (``parse_nvme_report`` or ``parse_ata_report``).
     """
     parse = parse_nvme_report if driver == "nvme" else parse_ata_report
+    identify = ["-i"] if driver == "nvme" else []
     running: list[tuple[dict[str, Any], subprocess.Popen[str]]] = []
     for entry in devices:
         try:
@@ -306,6 +317,7 @@ def read_smart(devices: list[dict[str, Any]], driver: str, label: str) -> None:
                     f"--description=Tailscale metrics {label} health read " + entry["name"],
                     SMARTCTL_BIN,
                     "-j",
+                    *identify,
                     "-H",
                     "-A",
                     "-d",
@@ -503,6 +515,7 @@ def main() -> int:
             "nvme_detail": nvme_detail,
             "nvme_devices": nvme_devices,
             "nvme_by_name": {entry["name"]: entry for entry in nvme_devices},
+            "nvme_by_serial": nvme_by_serial(nvme_devices),
             "mdraid_consistency_required": REQUIRE_MDRAID_CONSISTENT,
             "mdraid_mismatch_max": MDRAID_MISMATCH_MAX,
             "mdraid_consistent": mdraid_consistent,

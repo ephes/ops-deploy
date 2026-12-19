@@ -302,6 +302,28 @@ def _nvme_exporter(
     return namespace
 
 
+def test_nvme_series_follow_serial_after_controller_renumbering(tmp_path: Path) -> None:
+    healthy_disk = {
+        "serial_number": " SERIAL-A  ",
+        "nvme_smart_health_information_log": _health_log(available_spare=100),
+    }
+    worn_disk = {"serial_number": "SERIAL-B", "nvme_smart_health_information_log": _health_log(available_spare=68)}
+    for index, (first, second) in enumerate(((healthy_disk, worn_disk), (worn_disk, healthy_disk))):
+        run_path = tmp_path / str(index)
+        run_path.mkdir()
+        ns = _nvme_exporter(run_path, {"/dev/nvme0": first, "/dev/nvme1": second})
+        healthy, devices, _ = ns["probe_nvme"]()
+        assert healthy
+        by_serial = ns["nvme_by_serial"](devices)
+        assert by_serial["SERIAL-B"]["name"] == ("nvme1", "nvme0")[index]
+        assert {serial: disk["available_spare"] for serial, disk in by_serial.items()} == {
+            "SERIAL-A": 100,
+            "SERIAL-B": 68,
+        }
+        assert ns["nvme_by_serial"]([*devices, {"name": "nvme2"}]) == by_serial
+        assert ns["nvme_by_serial"]([*devices, {"serial": "SERIAL-B"}]) == {"SERIAL-A": by_serial["SERIAL-A"]}
+
+
 def test_nvme_probe_reports_each_controller_and_healthy_summary(tmp_path: Path) -> None:
     ns = _nvme_exporter(
         tmp_path,
@@ -331,7 +353,7 @@ def test_nvme_probe_reports_each_controller_and_healthy_summary(tmp_path: Path) 
     assert scopes == [
         f"--scope --quiet --collect --unit=tailscale-metrics-nvme-{name} "
         f"--description=Tailscale metrics NVMe health read {name} | "
-        f"{tmp_path / 'smartctl'} -j -H -A -d nvme /dev/{name}"
+        f"{tmp_path / 'smartctl'} -j -i -H -A -d nvme /dev/{name}"
         for name in ("nvme0", "nvme1")
     ]
 

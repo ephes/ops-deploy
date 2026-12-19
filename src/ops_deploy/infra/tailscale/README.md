@@ -36,7 +36,7 @@ it is recovery debt, not an adoption or hardware-attestation marker.
 NVMe health (`nvme_devices`, `require_nvme_healthy`, `smartctl_bin`,
 `systemd_run_bin`): with up to eight controller nodes such as `/dev/nvme0`
 configured, the deploy installs `smartmontools` and the root collector reads
-every controller's SMART/health log with `smartctl -j -H -A -d nvme` in
+every controller's identity and SMART/health log with `smartctl -j -i -H -A -d nvme` in
 parallel. Each read runs in its own transient scope (`systemd-run --scope
 --collect --unit=tailscale-metrics-nvme-<disk>`), so a reader stuck in
 uninterruptible I/O stays out of the collector unit's cgroup and cannot hold
@@ -49,7 +49,10 @@ that misses the deadline is killed once and never waited for, and its disk is
 reported unhealthy with the timeout. The values land in
 `storage.nvme_devices`/`storage.nvme_by_name`: `critical_warning`,
 `temperature_c`, `available_spare`, `available_spare_threshold`,
-`percentage_used`, `media_errors`, `num_err_log_entries`. A controller is
+`percentage_used`, `media_errors`, `num_err_log_entries`, and `serial` when
+reported. Use `storage.nvme_by_serial` to follow a physical device across
+controller renumbering. Missing or duplicate serials have no entry in that
+index. A controller is
 healthy when Critical Warning is 0 (it covers spare below threshold,
 temperature, reliability, read-only media) and no media error was ever
 counted; an unreadable device, a missing reader or a log without these
