@@ -206,7 +206,8 @@ if not works():
 INFLUX_FLUX_TOKEN = """\
 import json, os, subprocess, sys, tempfile, urllib.error, urllib.parse, urllib.request
 base, org, bucket, description, env_path, container, mode = sys.argv[1:8]
-KEY = "GRAPHYARD_INFLUX_FLUX_TOKEN="
+reader = mode.startswith("reader-")
+KEY = "HEALTH_READ_TOKEN=" if reader else "GRAPHYARD_INFLUX_FLUX_TOKEN="
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -290,17 +291,23 @@ ours = [a for a in call("GET", listing, admin)["authorizations"] if owned(a)]
 # them, so stop instead of replacing a working token on every run.
 if any(not a.get("token") for a in ours):
     sys.exit("InfluxDB does not list token values (hashed tokens?); cannot verify the Grafana Flux read token")
-if mode == "check":
+if mode == "reader-verify":
+    token = sys.stdin.readline().strip()
+    if not any(a["token"] == token for a in ours) or not works(token):
+        sys.exit("expected a working, bucket-scoped read authorization")
+    print("ok")
+    sys.exit(0)
+if mode in ("check", "reader-check"):
     token = recorded()
     valid = bool(token) and any(a.get("token") == token for a in ours) and works(token)
-    print("missing" if not valid else "ok" if loaded(token) else "stale")
+    print("missing" if not valid else "ok" if reader or loaded(token) else "stale")
     sys.exit(0)
 keep = next((a for a in ours if works(a.get("token", ""))), None)
 if keep is None:
     body = {"orgID": org_id, "description": description, "permissions": wanted}
     keep = call("POST", "/api/v2/authorizations", admin, body)
 for auth in ours:
-    if auth["id"] != keep["id"]:
+    if not reader and auth["id"] != keep["id"]:
         call("DELETE", "/api/v2/authorizations/" + auth["id"], admin)
 token = keep["token"]
 if not works(token):
@@ -1153,7 +1160,7 @@ def _manage(cfg: GraphyardConfig, *args: str) -> str:
     return _in(cfg.django_path, runuser(cfg.user, ["bash", "-c", script], env=_home_env(cfg)))
 
 
-def _python(
+def sync_python(
     cfg: GraphyardConfig, synced: Sequence[OperationMeta | None]
 ) -> tuple[OperationMeta | None, OperationMeta | None]:
     """The venv (created once, like the role's ``creates``) and ``uv sync`` when something changed.
@@ -1437,7 +1444,7 @@ def core_steps(cfg: GraphyardConfig, secrets: SecretValues, rsync: RsyncRunner) 
         docker_steps(cfg.runtime.docker)
         _runtime(cfg, cfg.runtime, compose, secrets)
 
-    venv, deps = _python(cfg, [code, owned])
+    venv, deps = sync_python(cfg, [code, owned])
     changed = [code, venv, deps]
     env = _django(cfg, secrets, changed, specs)
     # The role's agent_rust.yml: after the migrations, so --check-schema sees the schema the agent runs against.

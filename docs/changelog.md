@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- [Graphyard](services/graphyard.md#private-dashboard) can provision a
+  monitoring Viewer and deploy a separate health dashboard behind a
+  source allowlist. The Echoport runner optionally snapshots its account
+  database for independent restore.
+
 - paperless (2026-12-18): Paperless-ngx 3.6.2 (was 3.6.1), a bug-fix
   release: no migration, unchanged lock apart from the project version,
   unchanged search schema (the release change still rebuilds the index

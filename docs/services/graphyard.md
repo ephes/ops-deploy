@@ -608,3 +608,31 @@ during failure handling and rollback: once every attempted component is back
 from the snapshot it starts the units that were running, otherwise it stops
 both; after any write the snapshot stays. Take the directory from the
 earlier `safety_snapshot` step and recover as above.
+
+## Private dashboard
+
+The optional deploys are independent of the stack. They assume the default
+local runtime (Grafana on 3300 with SQLite, InfluxDB 2.7 on 8086 with
+readable authorization metadata, org `graphyard` and the export bucket).
+
+1. `deploy_graphyard_access` takes `GraphyardAccessConfig(login=...)`,
+   `grafana_admin_password`, `grafana_viewer_password` and `influx_token`.
+   It reconciles a local Viewer in org 1 through the admin API and stages
+   the read-only token at `/etc/graphyard/health-read.env` (root, 0600)
+   for secure import into the controller's secret store. It never signs
+   in as the Viewer. Disabled, server admin and multi-org accounts fail.
+2. `deploy_graphyard_health` takes `GraphyardHealthConfig` with `login`,
+   `source_path`, optional git `source_commit`, the HTTPS `host`, a
+   `cert_resolver` and nonempty `internal_ip_ranges`. Supply
+   `health_login_password`, `health_secret_key`, `health_read_token` and
+   `influx_token` (only for the root scope check). Generate long URL-safe
+   credentials. The app receives only its own secret key and reader.
+   Requires uv and rsync as on the core host. A dedicated user, venv,
+   systemd unit and loopback port 8064 serve the site. Its only router
+   applies ipAllowList to every path, with no external or Basic Auth route.
+3. For the Graphyard Echoport runner set
+   `graphyard_echoport_backup_health_db_path` to
+   `/var/lib/graphyard-health/db.sqlite3` and allow that directory in
+   `graphyard_echoport_backup_allowed_roots`. When set the online copy
+   `sqlite/health.sqlite3` is required. Restore this file separately, with
+   the dashboard stopped. The stack restore leaves this independent DB alone.

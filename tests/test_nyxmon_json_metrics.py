@@ -317,7 +317,9 @@ def hold(db: Path, until: int) -> dict[str, Any]:
 
 
 def stored(db: Path) -> dict[str, Any]:
-    return json.loads(rows(db)[0][-1])
+    data = json.loads(rows(db)[0][-1])
+    assert isinstance(data, dict)
+    return data
 
 
 def test_an_open_maintenance_window_is_no_drift(db: Path) -> None:

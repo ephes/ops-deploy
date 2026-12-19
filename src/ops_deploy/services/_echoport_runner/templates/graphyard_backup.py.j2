@@ -48,6 +48,7 @@ VENV_PYTHON = "{{ graphyard_echoport_backup_venv_python }}"
 MANAGE_PY = "{{ graphyard_echoport_backup_manage_py }}"
 ENV_FILE = "{{ graphyard_echoport_backup_env_file }}"
 DB_PATH = "{{ graphyard_echoport_backup_db_path }}"
+HEALTH_DB_PATH = "{{ graphyard_echoport_backup_health_db_path | default('') }}"
 WEB_SERVICE = "{{ graphyard_echoport_backup_web_service }}"
 AGENT_SERVICE = "{{ graphyard_echoport_backup_agent_service }}"
 WEB_UNIT = "{{ graphyard_echoport_backup_web_unit }}"
@@ -228,6 +229,7 @@ def validate_config_paths(mode: str) -> None:
         MANAGE_PY,
         ENV_FILE,
         DB_PATH,
+        HEALTH_DB_PATH,
         WEB_UNIT,
         AGENT_UNIT,
         INFLUX_DATA_DIR,
@@ -807,6 +809,8 @@ def backup_flow(cenv: Dict[str, str]) -> int:
 
         emit_step("backup_sqlite", "running", "Creating SQLite backup")
         sqlite_backup(DB_PATH, payload / "sqlite" / "db.sqlite3")
+        if HEALTH_DB_PATH:
+            sqlite_backup(HEALTH_DB_PATH, payload / "sqlite" / "health.sqlite3")
         emit_step("backup_sqlite", "success", "SQLite backup created")
 
         emit_step("backup_influx", "running", "Creating native InfluxDB backup")
@@ -829,6 +833,7 @@ def backup_flow(cenv: Dict[str, str]) -> int:
             "host": os.uname().nodename,
             "paths": {
                 "db_path": DB_PATH,
+                "health_db_path": HEALTH_DB_PATH,
                 "env_file": ENV_FILE,
                 "web_unit": WEB_UNIT,
                 "agent_unit": AGENT_UNIT,
@@ -856,6 +861,7 @@ def backup_flow(cenv: Dict[str, str]) -> int:
             },
             "coverage": {
                 "sqlite_included": True,
+                "health_accounts_separate_restore": bool(HEALTH_DB_PATH),
                 "influx_native_backup_included": True,
                 "influx_config_included": INCLUDE_INFLUX_CONFIG,
                 "grafana_state_included": False,

@@ -1,0 +1,16 @@
+[Unit]
+Description=Private Graphyard health dashboard
+After=network.target graphyard-runtime.service
+
+[Service]
+User=graphyard-health
+Group=graphyard-health
+UMask=0077
+WorkingDirectory=/opt/apps/graphyard-health/site
+EnvironmentFile=/etc/graphyard-health.env
+ExecStart=/opt/apps/graphyard-health/site/.venv/bin/granian --workers 1 --interface wsgi --host 127.0.0.1 --port {{ port }} graphyard.health_site.wsgi:application
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

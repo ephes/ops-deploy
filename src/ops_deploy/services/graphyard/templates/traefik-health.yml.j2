@@ -1,0 +1,20 @@
+http:
+  routers:
+    graphyard-health:
+      entryPoints: [web-secure]
+      rule: "Host(`{{ route.host }}`)"
+      middlewares: [graphyard-health-sources]
+      service: graphyard-health
+      observability:
+        accessLogs: false
+      tls:
+        certResolver: {{ route.cert_resolver }}
+  middlewares:
+    graphyard-health-sources:
+      ipAllowList:
+        sourceRange: {{ route.internal_ip_ranges | to_json }}
+  services:
+    graphyard-health:
+      loadBalancer:
+        servers:
+          - url: "http://127.0.0.1:{{ route.app_port }}"
