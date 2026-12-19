@@ -137,7 +137,8 @@ class MailSpamConfig(BaseServiceConfig):
     greylist_score: StrictInt | float | None = 4
     rewrite_subject_score: StrictInt | float | None = 8
     subject_prefix: str = "[SPAM]"
-    dkim_signing_enabled: StrictBool = False
+    # None leaves local.d/dkim_signing.conf alone.
+    dkim_signing_enabled: StrictBool | None = None
     learn_spam_header: str = "X-Spam-Learn: spam"
     learn_ham_header: str = "X-Spam-Learn: ham"
     milter_headers: tuple[str, ...] = ("x-spamd-bar", "x-spam-level", "x-spam-status", "authentication-results")

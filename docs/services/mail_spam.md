@@ -249,7 +249,7 @@ role prefix is omitted). `null` keeps the corresponding optional role behavior.
 | `greylist_score` | `4` |
 | `rewrite_subject_score` | `8` |
 | `subject_prefix` | `"[SPAM]"` |
-| `dkim_signing_enabled` | `false` |
+| `dkim_signing_enabled` | unset (leave `local.d/dkim_signing.conf` alone). A boolean manages that file and refuses to replace an unmanaged copy. Rspamd's DKIM verification keeps its own configuration. |
 | `learn_spam_header` | `"X-Spam-Learn: spam"` |
 | `learn_ham_header` | `"X-Spam-Learn: ham"` |
 | `milter_headers` | `["x-spamd-bar", "x-spam-level", "x-spam-status", "authentication-results"]` |

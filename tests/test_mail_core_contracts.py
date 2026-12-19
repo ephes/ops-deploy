@@ -19,9 +19,11 @@ from ops_deploy.services.mail_spam import MailSpamConfig
 from ops_deploy.services.mail_spam.config import Composite, MonitoringProbe
 from ops_deploy.services.mail_spam.deploy import (
     COMPOSITES_MARKER,
+    DKIM_SIGNING_MARKER,
     LOCAL_FILES,
     NEURAL_MARKER,
     composites_conf_path,
+    dkim_signing_conf_path,
     neural_conf_is_foreign,
     neural_conf_path,
 )
@@ -51,11 +53,41 @@ def test_spam_probe_external_source_is_admitted() -> None:
 @pytest.mark.parametrize("enabled", [False, True])
 def test_dkim_signing_conf_is_managed_and_renders_the_setting(enabled: bool) -> None:
     secrets = SecretValues(SecretRef("mail-secrets.yml"), {})
-    assert "dkim_signing.conf" in LOCAL_FILES
-    assert MailSpamConfig().dkim_signing_enabled is False
+    assert "dkim_signing.conf" not in LOCAL_FILES
     config = MailSpamConfig(dkim_signing_enabled=enabled)
     body = render_role("local.d/dkim_signing.conf.j2", config, secrets)
     assert f"enabled = {str(enabled).lower()};" in body.splitlines()
+    assert "# " + DKIM_SIGNING_MARKER in body.splitlines()
+
+
+@pytest.mark.parametrize(
+    ("enabled", "found", "managed", "refused"),
+    [
+        (None, "foreign", False, False),
+        (False, None, True, False),
+        (False, "# " + DKIM_SIGNING_MARKER, True, False),
+        (False, "foreign", False, True),
+    ],
+)
+def test_dkim_signing_conf_respects_ownership(
+    enabled: bool | None, found: str | None, managed: bool, refused: bool
+) -> None:
+    path = "/etc/rspamd/local.d/dkim_signing.conf"
+    expected: list[str | None] = [path if managed else None]
+    paths: list[str | None] = []
+
+    @deploy("DKIM signing config")
+    def check() -> None:
+        paths.append(dkim_signing_conf_path(MailSpamConfig(dkim_signing_enabled=enabled)))
+
+    responses = {} if found is None else {path: f"__pyinfra_exists_{path}" if found == "foreign" else found}
+    run = run_deploy_fake(check, responses=responses)
+    if refused:
+        assert isinstance(run.error, DeployError)
+        assert paths == []
+    else:
+        assert run.error is None
+        assert paths == expected
 
 
 def test_neural_conf_renders_the_setting_and_the_marker() -> None:

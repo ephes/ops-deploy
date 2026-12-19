@@ -324,6 +324,21 @@ def test_nvme_series_follow_serial_after_controller_renumbering(tmp_path: Path) 
         assert ns["nvme_by_serial"]([*devices, {"serial": "SERIAL-B"}]) == {"SERIAL-A": by_serial["SERIAL-A"]}
 
 
+def test_nvme_index_keeps_serial_when_health_log_is_unreadable(tmp_path: Path) -> None:
+    ns = _nvme_exporter(
+        tmp_path,
+        {
+            "/dev/nvme0": {"serial_number": "SERIAL-A", "nvme_smart_health_information_log": _health_log()},
+            "/dev/nvme1": {"serial_number": "SERIAL-B"},
+        },
+    )
+    healthy, devices, _ = ns["probe_nvme"]()
+    assert not healthy
+    failing = ns["nvme_by_serial"](devices)["SERIAL-B"]
+    assert not failing["healthy"]
+    assert "no NVMe health log" in failing["error"]
+
+
 def test_nvme_probe_reports_each_controller_and_healthy_summary(tmp_path: Path) -> None:
     ns = _nvme_exporter(
         tmp_path,

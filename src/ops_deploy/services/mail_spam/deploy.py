@@ -45,7 +45,6 @@ LOCAL_FILES = (
     "actions.conf",
     "greylist.conf",
     "milter_headers.conf",
-    "dkim_signing.conf",
 )
 # A line of the generated local.d/neural.conf. A neural.conf without it was written by someone
 # else (its own rules, Redis servers or profiles): the deploy refuses rather than replace it.
@@ -54,6 +53,7 @@ NEURAL_MARKER = "Managed by ops-deploy: mail_spam neural_enabled"
 
 # The same for local.d/composites.conf, written only while ``composites`` is set.
 COMPOSITES_MARKER = "Managed by ops-deploy: mail_spam composites"
+DKIM_SIGNING_MARKER = "Managed by ops-deploy: mail_spam dkim_signing_enabled"
 
 
 def managed_conf_is_foreign(found: list[str] | None, marker: str) -> bool:
@@ -101,6 +101,12 @@ def composites_conf_path(cfg: MailSpamConfig) -> str | None:
     if cfg.composites is None:
         return None
     return _managed_conf_path(cfg, "composites.conf", COMPOSITES_MARKER, "composites")
+
+
+def dkim_signing_conf_path(cfg: MailSpamConfig) -> str | None:
+    if cfg.dkim_signing_enabled is None:
+        return None
+    return _managed_conf_path(cfg, "dkim_signing.conf", DKIM_SIGNING_MARKER, "dkim_signing_enabled")
 
 
 def controller_command(mode: str) -> str:
@@ -225,6 +231,7 @@ def deploy_mail_spam(cfg: MailSpamConfig, secrets: SecretValues) -> None:
         raise ValueError("Rspamd package repository requires the host distribution codename")
     neural = neural_conf_path(cfg)  # before any operation: a foreign neural.conf stops the deploy here
     composites = composites_conf_path(cfg)  # likewise a foreign composites.conf
+    dkim_signing = dkim_signing_conf_path(cfg)
     training = training_payload(cfg, secrets)
     # Likewise a broken training (its query, an empty source) before anything changes.
     training_due = training is not None and training_pending(cfg, training)
@@ -355,6 +362,8 @@ def deploy_mail_spam(cfg: MailSpamConfig, secrets: SecretValues) -> None:
         rspamd_inputs.append(put("local.d/neural.conf.j2", neural))
     if composites is not None:
         rspamd_inputs.append(put("local.d/composites.conf.j2", composites))
+    if dkim_signing is not None:
+        rspamd_inputs.append(put("local.d/dkim_signing.conf.j2", dkim_signing))
     if cfg.redis_enabled:
         rspamd_inputs += [
             put("local.d/redis.conf.j2", cfg.local_config_path + "/redis.conf", secret=True, mode="0640"),

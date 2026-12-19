@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Mail spam filtering applies an explicit `dkim_signing_enabled` setting
+  without replacing independently managed signing configuration.
+- The Tailscale metrics collector reads NVMe controller serials with
+  `smartctl -i` and exposes `storage.nvme_by_serial` alongside the existing
+  device-name index.
+
 - [Graphyard](services/graphyard.md#private-dashboard) can provision a
   monitoring Viewer and deploy a separate health dashboard behind a
   source allowlist. The Echoport runner optionally snapshots its account

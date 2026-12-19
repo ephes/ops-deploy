@@ -265,6 +265,9 @@ def parse_nvme_report(entry: dict[str, Any], stdout: str, stderr: str, returncod
         report = json.loads(stdout or "{}")
     except json.JSONDecodeError:
         report = {}
+    serial = report.get("serial_number") if isinstance(report, dict) else None
+    if isinstance(serial, str) and serial.strip():
+        entry["serial"] = serial.strip()
     log = report.get("nvme_smart_health_information_log") if isinstance(report, dict) else None
     if not isinstance(log, dict):
         # smartctl's exit status is a bit mask; bits 0-2 mean it could not read the device.
@@ -277,9 +280,6 @@ def parse_nvme_report(entry: dict[str, Any], stdout: str, stderr: str, returncod
         return
     entry.update(values)
     entry["temperature_c"] = entry.pop("temperature")
-    serial = report.get("serial_number")
-    if isinstance(serial, str) and serial.strip():
-        entry["serial"] = serial.strip()
     # Critical Warning covers spare below threshold, temperature, reliability,
     # read-only media and a failed volatile backup; media errors are counted apart.
     entry["healthy"] = values["critical_warning"] == 0 and values["media_errors"] == 0
