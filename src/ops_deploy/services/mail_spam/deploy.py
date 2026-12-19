@@ -45,6 +45,7 @@ LOCAL_FILES = (
     "actions.conf",
     "greylist.conf",
     "milter_headers.conf",
+    "dkim_signing.conf",
 )
 # A line of the generated local.d/neural.conf. A neural.conf without it was written by someone
 # else (its own rules, Redis servers or profiles): the deploy refuses rather than replace it.

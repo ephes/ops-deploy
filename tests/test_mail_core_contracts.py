@@ -48,6 +48,16 @@ def test_spam_probe_external_source_is_admitted() -> None:
     assert config.monitoring_probe is not None
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_dkim_signing_conf_is_managed_and_renders_the_setting(enabled: bool) -> None:
+    secrets = SecretValues(SecretRef("mail-secrets.yml"), {})
+    assert "dkim_signing.conf" in LOCAL_FILES
+    assert MailSpamConfig().dkim_signing_enabled is False
+    config = MailSpamConfig(dkim_signing_enabled=enabled)
+    body = render_role("local.d/dkim_signing.conf.j2", config, secrets)
+    assert f"enabled = {str(enabled).lower()};" in body.splitlines()
+
+
 def test_neural_conf_renders_the_setting_and_the_marker() -> None:
     secrets = SecretValues(SecretRef("mail-secrets.yml"), {"redis_password": ""})
     assert "neural.conf" not in LOCAL_FILES
