@@ -33,10 +33,14 @@ def command(action: str) -> str:
 
 
 def node_version(requested: str, installed: str | None) -> str:
-    """Preserve nvm's installed match, else freeze a concrete matching release."""
+    """Freeze a concrete release, with a security floor for Node 26."""
+    if installed and installed != requested and not installed.startswith(requested + "."):
+        raise DeployError("mastodon: nvm resolved a different numeric Node selector")
+    selected = installed or requested
+    # Mastodon 5.0's .nvmrc selects 26.13, which can resolve to CVE-2026-143945.
+    if selected.split(".", 1)[0] == "26" and tuple(map(int, selected.split("."))) < (26, 15, 1):
+        return "26.15.1"
     if installed:
-        if installed != requested and not installed.startswith(requested + "."):
-            raise DeployError("mastodon: nvm resolved a different numeric Node selector")
         return installed
     if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", requested):
         return requested

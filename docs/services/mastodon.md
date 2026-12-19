@@ -31,11 +31,13 @@ The returned `runtime_tool_commits` records the exact Git object fetched from it
 configured repository. Preserve that explicit input for apply and its repeat;
 an independent later invocation may resolve a newer master honestly. With update
 false, the installed checkout is retained. rbenv and configured nvm tag semantics
-follow the role. Existing matching Node is preserved; a missing partial-version
-match is resolved to a concrete release before rendering service paths. Numeric
-major/minor/patch selectors are supported; nvm aliases/LTS names are not part of
-this typed existing-install API. Old
-runtime directories are retained.
+follow the role. An existing matching Node is reused if it meets the security
+floor. A Node 26 selection below `26.15.1`, including Mastodon 5.0's `26.13`
+selector, deploys `26.15.1` for [CVE-2026-143945](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability).
+For other missing partial-version matches, the deployer resolves a concrete
+release before rendering service paths. The selected-release API takes numeric
+major/minor/patch selectors. nvm verifies the download against the Node.js
+release checksums during installation. Old runtime directories are retained.
 
 Git deployment fetches the configured ref as the service user, checks that it
 still resolves to the controller-selected commit, and performs a forced detached

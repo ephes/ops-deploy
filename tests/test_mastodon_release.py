@@ -5,7 +5,10 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
+
 from ops_deploy.services.mastodon import deploy_mastodon
+from ops_deploy.services.mastodon.release import node_version
 from ops_deploy.services.mastodon.render import render, render_env
 from ops_deploy.testing import run_deploy_fake
 from tests import fakehost
@@ -88,8 +91,6 @@ def test_numeric_node_resolution_uses_actual_index_not_a_guessed_patch() -> None
     from io import StringIO
     from unittest.mock import patch
 
-    from ops_deploy.services.mastodon.release import node_version
-
     index = json.dumps([{"version": value} for value in ("v24.17.1", "v24.17.4", "v24.18.0", "v22.12.3")])
     with patch("ops_deploy.services.mastodon.release.urlopen", return_value=StringIO(index)):
         assert node_version("24.17", None) == "24.17.4"
@@ -99,3 +100,19 @@ def test_numeric_node_resolution_uses_actual_index_not_a_guessed_patch() -> None
         "ops_deploy.services.mastodon.release.urlopen", side_effect=AssertionError("must reuse installed match")
     ):
         assert node_version("24.17", "24.17.0") == "24.17.0"
+
+
+@pytest.mark.parametrize(
+    ("selector", "installed", "expected"),
+    [
+        ("26.13", "26.13.1", "26.15.1"),
+        ("26.13", None, "26.15.1"),
+        ("26.15.0", None, "26.15.1"),
+        ("26", "26.15.0", "26.15.1"),
+        ("26.15.1", None, "26.15.1"),
+        ("26", "26.16.0", "26.16.0"),
+        ("24.19", "24.19.0", "24.19.0"),
+    ],
+)
+def test_mastodon_selects_a_fixed_node_26_release(selector: str, installed: str | None, expected: str) -> None:
+    assert node_version(selector, installed) == expected
