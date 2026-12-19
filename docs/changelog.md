@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- Mastodon deploys select Node `26.15.1` when `.nvmrc` or an override selects
-  a Node 26 release below that version, fixing CVE-2026-143945.
+- The Mastodon selected-release deploy selects Node `26.15.1` when `.nvmrc`
+  or an override resolves to a Node 26 release below that version, fixing
+  CVE-2026-143945.
 
 - Mail spam filtering applies an explicit `dkim_signing_enabled` setting
   without replacing independently managed signing configuration.

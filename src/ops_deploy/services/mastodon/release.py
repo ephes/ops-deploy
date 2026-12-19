@@ -37,23 +37,22 @@ def node_version(requested: str, installed: str | None) -> str:
     if installed and installed != requested and not installed.startswith(requested + "."):
         raise DeployError("mastodon: nvm resolved a different numeric Node selector")
     selected = installed or requested
+    if not installed and not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", requested):
+        with urlopen("https://nodejs.org/dist/index.json", timeout=30) as response:
+            versions = json.load(response)
+        candidates: list[str] = [
+            row["version"][1:]
+            for row in versions
+            if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", row["version"])
+            and row["version"].startswith("v" + requested + ".")
+        ]
+        if not candidates:
+            raise DeployError("mastodon: no concrete Node release matches the selected source")
+        selected = max(candidates, key=lambda value: tuple(map(int, value.split("."))))
     # Mastodon 5.0's .nvmrc selects 26.13, which can resolve to CVE-2026-143945.
     if selected.split(".", 1)[0] == "26" and tuple(map(int, selected.split("."))) < (26, 15, 1):
         return "26.15.1"
-    if installed:
-        return installed
-    if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", requested):
-        return requested
-    with urlopen("https://nodejs.org/dist/index.json", timeout=30) as response:
-        versions = json.load(response)
-    candidates: list[str] = [
-        row["version"][1:]
-        for row in versions
-        if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", row["version"]) and row["version"].startswith("v" + requested + ".")
-    ]
-    if not candidates:
-        raise DeployError("mastodon: no concrete Node release matches the selected source")
-    return max(candidates, key=lambda value: tuple(int(part) for part in value.split(".")))
+    return selected
 
 
 def _probe(action: str, payload: str) -> dict[str, Any]:
