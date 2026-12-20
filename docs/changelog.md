@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Voxhelm remote worker](services/voxhelm_remote_worker.md) now installs from
+  Git and verifies the installed commit. Replace `voxhelm_remote_worker_package_version`
+  with `voxhelm_remote_worker_package_commit` from Voxhelm main before deploying.
+
 - The Mastodon selected-release deploy selects Node `26.15.1` when `.nvmrc`
   or an override resolves to a Node 26 release below that version, fixing
   CVE-2026-143945.

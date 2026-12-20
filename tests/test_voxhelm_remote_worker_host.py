@@ -6,8 +6,12 @@ import grp
 import hashlib
 import importlib.util
 import io
+import json
 import os
+import platform
 import pwd
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -59,18 +63,18 @@ def worker(tmp_path: Path, **overrides: Any) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("enabled", "extras", "expected"),
     [
-        (False, ["diarization"], "voxhelm[diarization]==0.1.17"),
-        (True, ["diarization"], "voxhelm[diarization,cohere]==0.1.17"),
-        (True, ["cohere", "diarization"], "voxhelm[cohere,diarization]==0.1.17"),
-        (True, [], "voxhelm[cohere]==0.1.17"),
-        (False, [], "voxhelm==0.1.17"),
-        (False, ["diarization", "diarization"], "voxhelm[diarization,diarization]==0.1.17"),
+        (False, ["diarization"], "voxhelm[diarization]"),
+        (True, ["diarization"], "voxhelm[diarization,cohere]"),
+        (True, ["cohere", "diarization"], "voxhelm[cohere,diarization]"),
+        (True, [], "voxhelm[cohere]"),
+        (False, [], "voxhelm"),
+        (False, ["diarization", "diarization"], "voxhelm[diarization,diarization]"),
     ],
 )
 def test_package_spec_adds_the_cohere_extra_only_when_enabled(enabled: bool, extras: list[str], expected: str) -> None:
     host = load_host()
-    c = {"package_name": "voxhelm", "package_version": "0.1.17", "package_extras": extras, "cohere_enabled": enabled}
-    assert host.package_spec(c) == expected
+    c = {"package_name": "voxhelm", "package_commit": "a" * 40, "package_extras": extras, "cohere_enabled": enabled}
+    assert host.package_spec(c) == expected + " @ git+https://github.com/ephes/voxhelm@" + "a" * 40
 
 
 def test_cohere_model_is_current_when_disabled(tmp_path: Path) -> None:
@@ -176,3 +180,64 @@ def test_cohere_runtime_asks_the_installed_worker_interpreter(tmp_path: Path, mo
     assert not host.cohere_runtime(c)
     assert host.cohere_runtime({**c, "cohere_enabled": False})
     assert not host.cohere_runtime({**c, "binary_path": str(tmp_path / "missing")})
+
+
+def test_worker_identity_uses_installed_git_source(tmp_path: Path) -> None:
+    host = load_host()
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(tmp_path)], check=True)
+    python = tmp_path / "bin/python"
+    site = subprocess.check_output(
+        [python, "-c", "import sysconfig;print(sysconfig.get_path('purelib'))"], text=True
+    ).strip()
+    info = Path(site) / "voxhelm-0.1.18.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Name: voxhelm\nVersion: 0.1.18\n")
+    binary = tmp_path / "bin/voxhelm-remote-worker"
+    binary.touch()
+    c = worker(tmp_path, launchd_path=os.defpath)
+    assert not host.tool_version(c, binary, "voxhelm")[0]
+    source = {"url": "https://example.org/other", "vcs_info": {"vcs": "git", "commit_id": "a" * 40}}
+    metadata = info / "direct_url.json"
+    metadata.write_text(json.dumps(source))
+    assert not host.tool_version(c, binary, "voxhelm")[0]
+    source["url"] = "https://github.com/ephes/voxhelm"
+    metadata.write_text(json.dumps(source))
+    assert host.tool_version(c, binary, "voxhelm") == ("a" * 40, platform.python_version())
+
+
+def test_worker_reinstalls_on_commit_drift_and_checks_before_recording(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = load_host()
+    transcript = tmp_path / "install.log"
+    c = worker(
+        tmp_path,
+        package_commit="a" * 40,
+        python_version="3.14.10",
+        package_name="voxhelm",
+        package_extras=["diarization"],
+        force_install=False,
+        public_index_url="https://pypi.org/simple",
+        binary_path="worker",
+        install_transcript_path=str(transcript),
+        uv_bin="uv",
+    )
+    c["package_spec"] = host.package_spec(c)
+    transcript.write_text("package=" + c["package_spec"] + "\n")
+    installed = "b" * 40
+    monkeypatch.setattr(host, "tool_version", lambda *args: (installed, "3.14.10"))
+    calls: list[list[str]] = []
+
+    def run(argv: list[str], *args: Any, **kwargs: Any) -> Any:
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(host, "run", run)
+    monkeypatch.setattr(host, "put", lambda *args: pytest.fail("must not record a failed install"))
+    assert not host.runtime(c)
+    with pytest.raises(RuntimeError, match="Git commit"):
+        host.runtime(c, True)
+    assert calls[0][-1] == "voxhelm[diarization,cohere] @ git+https://github.com/ephes/voxhelm@" + "a" * 40
+    installed = "a" * 40
+    assert host.runtime(c, True)
+    assert len(calls) == 1

@@ -28,12 +28,10 @@ from tests import fakehost
 TOKEN = "owned-synthetic-worker-token-not-a-private-credential"
 
 
-COHERE_PIN = {"voxhelm_remote_worker_package_version": "0.1.17"}
-
-
 def worker_config(**overrides: Any) -> VoxhelmRemoteWorkerConfig:
     return VoxhelmRemoteWorkerConfig.model_validate(
         {
+            "voxhelm_remote_worker_package_commit": "a" * 40,
             "voxhelm_remote_worker_service_user": "fixture",
             "voxhelm_remote_worker_base_url": "http://127.0.0.1:28787",
             "voxhelm_remote_worker_artifact_s3_endpoint_url": "http://127.0.0.1:29000",
@@ -95,37 +93,33 @@ def test_worker_default_paths_and_caffeinate_template_are_original() -> None:
         {"voxhelm_remote_worker_model_cache_dir": "/tmp/../other"},
         {
             "voxhelm_remote_worker_cohere_enabled": True,
-            **COHERE_PIN,
             "voxhelm_remote_worker_cohere_model_source": "models/cohere",
         },
-        {"voxhelm_remote_worker_cohere_enabled": True, **COHERE_PIN, "voxhelm_remote_worker_cohere_artifacts": []},
-        {"voxhelm_remote_worker_cohere_enabled": True, **COHERE_PIN, "voxhelm_remote_worker_cohere_model_dir": ""},
-        {"voxhelm_remote_worker_cohere_enabled": True, **COHERE_PIN, "voxhelm_remote_worker_cohere_model_dir": "//"},
+        {"voxhelm_remote_worker_cohere_enabled": True, "voxhelm_remote_worker_cohere_artifacts": []},
+        {"voxhelm_remote_worker_cohere_enabled": True, "voxhelm_remote_worker_cohere_model_dir": ""},
+        {"voxhelm_remote_worker_cohere_enabled": True, "voxhelm_remote_worker_cohere_model_dir": "//"},
         {
             "voxhelm_remote_worker_cohere_enabled": True,
-            **COHERE_PIN,
             "voxhelm_remote_worker_cohere_model_source": "//models",
         },
         {
             "voxhelm_remote_worker_cohere_enabled": True,
-            **COHERE_PIN,
             "voxhelm_remote_worker_cohere_artifacts": [
                 item for item in DEFAULTS["voxhelm_cohere_artifacts"] if item["dest"] != "tokenizer.json"
             ],
         },
         {
             "voxhelm_remote_worker_cohere_enabled": True,
-            **COHERE_PIN,
             "voxhelm_remote_worker_cohere_artifacts": [
                 *DEFAULTS["voxhelm_cohere_artifacts"],
                 {**DEFAULTS["voxhelm_cohere_artifacts"][0], "dest": "Config.json"},
             ],
         },
         {"voxhelm_remote_worker_cohere_transcript_mode": "tidy"},
-        {"voxhelm_remote_worker_cohere_enabled": True},
-        {"voxhelm_remote_worker_cohere_enabled": True, "voxhelm_remote_worker_package_version": "0.1.16"},
-        {"voxhelm_remote_worker_cohere_enabled": True, "voxhelm_remote_worker_package_version": "0.1.17rc1"},
-        {"voxhelm_remote_worker_cohere_enabled": True, "voxhelm_remote_worker_package_version": "0.1.17.dev1"},
+        {"voxhelm_remote_worker_package_commit": ""},
+        {"voxhelm_remote_worker_package_commit": "main"},
+        {"voxhelm_remote_worker_package_commit": "a" * 39},
+        {"voxhelm_remote_worker_package_commit": "0.1.18"},
     ],
 )
 def test_worker_invalid_inputs_fail_before_connection(overrides: dict[str, Any]) -> None:
@@ -145,7 +139,6 @@ def test_worker_default_env_leaves_cohere_out() -> None:
 def test_worker_cohere_renders_the_downloaded_model_dir_and_mode() -> None:
     cfg = worker_config(
         voxhelm_remote_worker_cohere_enabled=True,
-        voxhelm_remote_worker_package_version="0.1.17",
         voxhelm_remote_worker_cohere_transcript_mode="clean",
     )
     env = worker_env(cfg)
@@ -161,7 +154,6 @@ def test_worker_cohere_model_source_is_used_in_place() -> None:
     source = "/opt/apps/voxhelm/site/var/models/cohere-transcribe-2.0-bf16-238024eb"
     cfg = worker_config(
         voxhelm_remote_worker_cohere_enabled=True,
-        voxhelm_remote_worker_package_version="0.1.17",
         voxhelm_remote_worker_cohere_model_source=source,
     )
     env = worker_env(cfg)

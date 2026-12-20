@@ -11,7 +11,6 @@ from typing import Any, Literal, Self
 
 from jinja2 import StrictUndefined, UndefinedError
 from jinja2.nativetypes import NativeEnvironment
-from packaging.version import InvalidVersion, Version
 from pydantic import Field, model_validator
 
 from ops_deploy.base import RoleConfig
@@ -75,7 +74,7 @@ class VoxhelmRemoteWorkerConfig(RoleConfig):
     voxhelm_remote_worker_python_version: str = Field(default=DEFAULTS["voxhelm_remote_worker_python_version"])
     voxhelm_remote_worker_public_index_url: str = Field(default=DEFAULTS["voxhelm_remote_worker_public_index_url"])
     voxhelm_remote_worker_package_name: str = Field(default=DEFAULTS["voxhelm_remote_worker_package_name"])
-    voxhelm_remote_worker_package_version: str = Field(default=DEFAULTS["voxhelm_remote_worker_package_version"])
+    voxhelm_remote_worker_package_commit: str = Field(default=DEFAULTS["voxhelm_remote_worker_package_commit"])
     voxhelm_remote_worker_package_extras: list[str] = Field(default=DEFAULTS["voxhelm_remote_worker_package_extras"])
     voxhelm_remote_worker_binary_path: str = Field(default=DEFAULTS["voxhelm_remote_worker_binary_path"])
     voxhelm_remote_worker_force_install: bool = Field(default=DEFAULTS["voxhelm_remote_worker_force_install"])
@@ -266,9 +265,9 @@ class VoxhelmRemoteWorkerConfig(RoleConfig):
             self.voxhelm_remote_worker_public_index_url != "https://pypi.org/simple"
             or self.voxhelm_remote_worker_package_name != "voxhelm"
         ):
-            raise ValueError("Remote worker must select the public PyPI voxhelm package")
-        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+(?:[A-Za-z0-9.-]+)?", self.voxhelm_remote_worker_package_version):
-            raise ValueError("Remote worker package version must be pinned")
+            raise ValueError("Remote worker requires voxhelm and the public dependency index")
+        if not re.fullmatch(r"[0-9a-f]{40}", self.voxhelm_remote_worker_package_commit):
+            raise ValueError("Remote worker requires a full voxhelm main commit")
         if not self.voxhelm_remote_worker_base_url or not self.voxhelm_remote_worker_id:
             raise ValueError("Remote worker requires its control-plane URL and identity")
         if self.voxhelm_remote_worker_log_level not in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
@@ -310,12 +309,6 @@ class VoxhelmRemoteWorkerConfig(RoleConfig):
                 raise ValueError(
                     "Cohere artifacts need unique names covering " + ", ".join(sorted(COHERE_REQUIRED_FILES))
                 )
-            try:
-                pinned = Version(self.voxhelm_remote_worker_package_version)
-            except InvalidVersion:
-                pinned = None
-            if pinned is None or pinned < Version("0.1.17"):
-                raise ValueError("Cohere needs voxhelm 0.1.17 or later, the first release with the cohere extra")
             # The model directory in use: the source, or the download target the
             # host script creates and hands to the service user.
             model_dir = self.voxhelm_remote_worker_cohere_model_source or self.voxhelm_remote_worker_cohere_model_dir

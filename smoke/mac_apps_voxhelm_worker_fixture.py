@@ -1,4 +1,4 @@
-"""Actual ARM Voxhelm remote worker: public PyPI/Parakeet/models, launchd, fault, repeat.
+"""Actual ARM Voxhelm remote worker: Git/Parakeet/models, launchd, fault, repeat.
 
 The worker polls an owned loopback control plane that never offers a job, so
 no audio is fetched and nothing is transcribed. Parakeet weights and whisper.cpp
@@ -157,7 +157,7 @@ def main() -> None:
             PREFIX + "log_dir": str(root / "logs"),
             PREFIX + "uv_bin": str(root / "tool-bin/uv"),
             PREFIX + "python_version": "3.14.8",
-            PREFIX + "package_version": "0.1.11",
+            PREFIX + "package_commit": "94859bf8fa804b32e7ee6f974ede9add9f3c5c76",
             # The diarization extra needs a private Hugging Face credential.
             PREFIX + "package_extras": [],
             PREFIX + "diarization_backend": "none",
@@ -244,7 +244,7 @@ def main() -> None:
             "capability_keys": calls[0]["capabilities"],
             "claims_answered_without_job": True,
         }
-        assert tool(cfg.voxhelm_remote_worker_binary_path, "voxhelm") == ["0.1.11", "3.14.8"]
+        assert tool(cfg.voxhelm_remote_worker_binary_path, "voxhelm") == ["0.1.18", "3.14.8"]
         parakeet_version = tool(cfg.voxhelm_remote_worker_parakeet_bin, "parakeet-mlx")
         assert parakeet_version[0] == "0.5.3"
         # A release pin: the managed interpreter installed from the pinned uv catalog.
@@ -258,7 +258,10 @@ def main() -> None:
         provenance = json.loads((root / "etc/.native-artifacts.json").read_text())
         assert provenance[str(cache / TINY[0])]["pin"] == TINY[1]
         transcript = Path(cfg.voxhelm_remote_worker_install_transcript_path).read_text()
-        assert "package=voxhelm==0.1.11\n" in transcript
+        assert (
+            f"package=voxhelm @ git+https://github.com/ephes/voxhelm@{cfg.voxhelm_remote_worker_package_commit}\n"
+            in transcript
+        )
         pid = job_pid("system/" + label)
         assert pid is not None
         table = command("/bin/ps", "-Aww", "-o", "pid=,ppid=,uid=,command=").stdout.splitlines()
@@ -289,7 +292,7 @@ def main() -> None:
         assert any("caffeinate" in line for line in held)
         assert {"PreventUserIdleSystemSleep", "PreventDiskIdle"} <= set(kinds)
         owned.report["runtime"] = {
-            "voxhelm": "0.1.11",
+            "voxhelm": "0.1.18",
             "python": "3.14.8",
             "parakeet_mlx": parakeet_version,
             "parakeet_weight_sha256_verified": True,

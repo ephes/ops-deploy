@@ -113,9 +113,12 @@ def prepare(c):
     return c
 
 
+VOXHELM_REPO = "https://github.com/ephes/voxhelm"
+
+
 def package_spec(c):
     extras = c["package_extras"] + (["cohere"] if c.get("cohere_enabled") and "cohere" not in c["package_extras"] else [])
-    return c["package_name"] + ("[" + ",".join(extras) + "]" if extras else "") + "==" + c["package_version"]
+    return c["package_name"] + ("[" + ",".join(extras) + "]" if extras else "") + " @ git+" + VOXHELM_REPO + "@" + c["package_commit"]
 
 
 def directories(c, apply=False):
@@ -155,14 +158,24 @@ def packages(c, apply=False):
 
 
 def tool_version(c, binary, package):
+    """Compare Voxhelm by installed Git revision, third-party tools by version."""
     path = Path(binary)
     if not path.is_file():
         return "", ""
     python = path.resolve().parent / "python"
     if not python.is_file():
         return "", ""
-    code = "import importlib.metadata,json,platform;print(json.dumps([importlib.metadata.version(" + repr(package) + "),platform.python_version()]))"
-    result = run([str(python), "-B", "-c", code], c, user=c["service_user"], check=False)
+    code = """
+import importlib.metadata, json, platform, sys
+dist = importlib.metadata.distribution(sys.argv[1])
+identity = dist.version
+if sys.argv[1] == "voxhelm":
+    source = json.loads(dist.read_text("direct_url.json") or "{}")
+    vcs = source.get("vcs_info", {})
+    identity = vcs.get("commit_id") if source.get("url") == sys.argv[2] and vcs.get("vcs") == "git" else ""
+print(json.dumps([identity, platform.python_version()]))
+"""
+    result = run([str(python), "-I", "-B", "-c", code, package, VOXHELM_REPO], c, user=c["service_user"], check=False)
     if result.returncode:
         return "", ""
     value = json.loads(result.stdout)
@@ -184,22 +197,24 @@ def cohere_runtime(c):
 
 
 def runtime(c, apply=False):
-    version, python = tool_version(c, c["binary_path"], "voxhelm")
+    commit, python = tool_version(c, c["binary_path"], "voxhelm")
     transcript = Path(c["install_transcript_path"])
     transcript_current = False
     if transcript.is_file():
         if transcript.stat().st_size > 4 * 1024 * 1024:
             raise RuntimeError("remote-worker install transcript is unexpectedly large")
-        transcript_current = "package=" + c["package_spec"] in transcript.read_text()
-    needed = c["force_install"] or version != c["package_version"] or python != c["python_version"] or not transcript_current
+        transcript_current = "package=" + c["package_spec"] in transcript.read_text().splitlines()
+    needed = c["force_install"] or commit != c["package_commit"] or python != c["python_version"] or not transcript_current
     if not needed:
         return True
     if not apply:
         return False
     argv = [c["uv_bin"], "tool", "install", *( ["--force"] if c["force_install"] else []), "--python", c["python_version"],
-            "--default-index", c["public_index_url"], "--no-sources", c["package_spec"]]
+            "--default-index", c["public_index_url"], "--no-sources", "--reinstall-package", "voxhelm", c["package_spec"]]
     # The package/index selection contains no private credentials or sources.
     result = run(argv, c, user=c["service_user"], extra={"UV_NO_SOURCES": "1"})
+    if tool_version(c, c["binary_path"], "voxhelm") != (c["package_commit"], c["python_version"]):
+        raise RuntimeError("installed worker does not match the requested Git commit and Python")
     text = "command=" + " ".join(argv) + "\nindex=" + c["public_index_url"] + "\npackage=" + c["package_spec"] + "\ninstall_needed=True\nstdout:\n" + result.stdout + "\nstderr:\n" + result.stderr
     put(c["install_transcript_path"], {"owner": "root", "group": c["service_group"], "mode": 0o640, "content": text})
     return True
