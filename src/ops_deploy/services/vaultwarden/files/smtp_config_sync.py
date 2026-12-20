@@ -1,4 +1,4 @@
-"""Sync Vaultwarden's SMTP settings into its data/config.json, as vaultwarden_deploy does.
+"""Sync Vaultwarden settings and check its local HTTP routes.
 
 Settings saved in the admin panel land in config.json and override the
 environment file, so the role merges its SMTP settings into that file when it
@@ -6,11 +6,18 @@ exists. The vaultwarden deploy runs this on the host as root with
 ``python3 -I -c <this source> check|apply`` and a JSON request on stdin::
 
     {"path": "...", "owner": "vaultwarden", "group": "vaultwarden",
-     "settings": {"smtp_host": "...", ...}}
+     "settings": {"smtp_host": "...", ...}, "remove": ["admin_token"]}
+
+``remove`` (optional) names keys that must not be in the file: the deploy
+sends ``admin_token`` and ``disable_admin_token`` while the panel is off.
+
+``inspect`` and ``verify`` take the listener, fallback domain, check attempts
+and forbidden keys from deploy.probe_request. They share the same strict
+file reader with the merge.
 
 ``check`` (read-only) prints ``absent`` (no config.json: nothing to sync),
-``current`` (every setting already has the requested value and type, and the
-file is owned by owner:group with mode 0600) or ``pending``. ``apply`` keeps
+``current`` (every setting already has the requested value and type, no
+removed key is present, and the file is owned by owner:group with mode 0600) or ``pending``. ``apply`` keeps
 every other key: when a setting differs it writes the merged object the way
 Ansible's ``to_nice_json`` does (sorted keys, indent 4, ASCII escapes, no
 final newline) through a temporary file renamed over config.json, owner:group
@@ -29,8 +36,11 @@ import json
 import os
 import pwd
 import stat
+import subprocess
 import sys
 import tempfile
+import time
+from urllib.parse import quote, urlsplit
 
 MODE = 0o600
 NEWLINE = chr(10)
@@ -109,14 +119,97 @@ def write(path, merged, uid, gid):
         raise
 
 
+# Vaultwarden 1.37.5, src/api/admin.rs, admin_disabled.
+DISABLED = b"The admin panel is disabled, please configure the 'ADMIN_TOKEN' variable to enable it"
+
+
+def probe_target(request):
+    fd = open_config(request["path"])
+    saved = {}
+    if fd is not None:
+        try:
+            saved = load(fd)
+        finally:
+            os.close(fd)
+
+    domain = saved.get("domain")
+    if domain is None:
+        domain = request["domain"]
+    try:
+        if not isinstance(domain, str) or chr(92) in domain or not domain.isprintable():
+            raise ValueError
+        url = urlsplit(domain)
+        if url.scheme not in ("http", "https") or not url.hostname or " " in url.netloc:
+            raise ValueError
+        # Accessing port also validates it. The listener always comes from the deploy.
+        _ = url.port
+        path = quote(url.path.rstrip("/"), safe="/%:@!$&'()*+,;=-._~")
+    except ValueError:
+        fail("invalid domain URL")
+    return request["listener"] + path, any(key in saved for key in request["remove"])
+
+
+def poll(url, attempts, body=None):
+    # Keep the response as bytes, including any final newline. No user curl
+    # settings, proxy, URL globbing or redirects. Never log the body or URL.
+    command = [
+        "curl",
+        "-q",
+        "-gs",
+        "--noproxy",
+        "*",
+        "--max-time",
+        "5" if body is None else "10",
+        "-w",
+        "%{http_code}",
+    ]
+    if body is None:
+        command.extend(["-o", os.devnull])
+    for attempt in range(attempts):
+        if attempt:
+            time.sleep(5)
+        try:
+            result = subprocess.run([*command, url], capture_output=True)
+        except FileNotFoundError:
+            # curl may not have been installed yet during first-deploy planning.
+            return False
+        if result.returncode == 0 and result.stdout == (body or b"") + b"200":
+            return True
+    return False
+
+
+def probe(request, planning):
+    base, overrides = probe_target(request)
+    if planning:
+        disabled = not overrides and poll(base + "/admin", 1, DISABLED)
+        print("disabled" if disabled else "open")
+        return
+    if overrides:
+        fail("admin overrides remain")
+    if request["health_attempts"] and not poll(base + "/alive", request["health_attempts"]):
+        fail("health check failed")
+    if request["admin_attempts"] and not poll(base + "/admin", request["admin_attempts"], DISABLED):
+        fail("admin panel did not return the disabled page")
+    if probe_target(request) != (base, False):
+        fail("domain path or admin overrides changed during verification")
+
+
 def main():
-    if len(sys.argv) != 2 or sys.argv[1] not in ("check", "apply"):
-        fail("usage: check|apply with the request on stdin")
+    if len(sys.argv) != 2 or sys.argv[1] not in ("check", "apply", "inspect", "verify"):
+        fail("usage: check|apply|inspect|verify with the request on stdin")
     action = sys.argv[1]
     request = json.loads(sys.stdin.read())
+    if action in ("inspect", "verify"):
+        probe(request, action == "inspect")
+        return
     path = request["path"]
     settings = request["settings"]
-    if not isinstance(settings, dict) or not settings:
+    remove = request.get("remove", [])
+    if not isinstance(settings, dict) or not isinstance(remove, list):
+        fail("the request is malformed")
+    if not all(isinstance(key, str) and key and key not in settings for key in remove):
+        fail("the request is malformed")
+    if not settings and not remove:
         fail("the request has no settings")
     fd = open_config(path)
     if fd is None:
@@ -128,6 +221,8 @@ def main():
         uid, gid = ids(request)
         merged = dict(current)
         merged.update(settings)
+        for key in remove:
+            merged.pop(key, None)
         content_ok = canonical(current) == canonical(merged)
         attributes_ok = info.st_uid == uid and info.st_gid == gid and stat.S_IMODE(info.st_mode) == MODE
         if action == "check":

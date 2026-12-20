@@ -98,7 +98,7 @@ and the Molecule helpers (`vaultwarden_skip_*`) do not exist.
    `files/smtp_config_sync.py` (stdin request, `python3 -I`). A read-only
    check while planning compares every setting by value and JSON type and
    the file's `vaultwarden:vaultwarden 0600`; only a difference runs the
-   merge. Every other key is kept. A rewrite writes the merged object as
+   merge. Unmanaged keys are kept. A rewrite writes the merged object as
    Ansible's `to_nice_json` does (sorted keys, indent 4, ASCII escapes, no
    final newline) to a temporary file renamed over `config.json`; an owner
    or mode difference alone is fixed in place. The file (which holds the
@@ -106,6 +106,13 @@ and the Molecule helpers (`vaultwarden_skip_*`) do not exist.
    printed. A symlink, another file type (a FIFO is opened without waiting
    for a writer), invalid JSON or a JSON value that is not an object fail
    the deploy.
+   With `admin_enabled: false`, the same step removes both `admin_token`
+   and `disable_admin_token` even without SMTP. Either saved override can
+   keep the panel open after removing `ADMIN_TOKEN` from the environment.
+   Re-enabling the panel requires a token in the secrets file.
+   During planning the deploy checks for these keys and probes `/admin`
+   if neither key is present. This catches an interrupted run that removed
+   the keys but never restarted the process.
 8. `/etc/systemd/system/vaultwarden.service.d/override.conf` (`0644`) with
    the role's hardening.
 9. The Traefik route `/etc/traefik/dynamic/vaultwarden.yml` (`0644`), when
@@ -118,12 +125,23 @@ and the Molecule helpers (`vaultwarden_skip_*`) do not exist.
 10. `service_rollout` of `vaultwarden.service`: systemd reloaded when the
     drop-in changed; enabled and started; restarted when a package was
     installed or the env file, config.json or drop-in changed (not right
-    after this run started it).
-11. The health check, when enabled.
+    after this run started it). When disabling the panel, saved overrides
+    or a missing disabled response also force a restart, even if the
+    service has just started.
+11. The host checks `/alive` when health checks are enabled. With
+    `admin_enabled: false` it also checks `/admin` even if health checks
+    are off. Both requests go directly to the configured Rocket listener
+    without a proxy, curl configuration or redirects. They share the path
+    parsed from the saved `domain` URL, excluding query, fragment and
+    trailing slashes. If the file or domain is absent, the deploy uses
+    the configured `domain`. An unreadable file or invalid URL aborts the
+    check. The saved URL and response bodies stay on the host.
 
-A config.json check that fails (rather than answering) does not stop
-planning: the merge runs, and the check runs again as a read-only operation
-that fails the deploy unless it then answers `current`.
+    Both endpoints must return HTTP 200. For `/admin` the complete body
+    must also match [Vaultwarden 1.37.5's disabled response](https://github.com/dani-garcia/vaultwarden/blob/1.37.5/src/api/admin.rs#L92-L96)
+    within 24 attempts, five seconds apart. Check that response when
+    upgrading Vaultwarden. The deploy fails if either saved admin key
+    remains or reappears, or the effective path changes during verification.
 
 ## Rendered files and the role
 

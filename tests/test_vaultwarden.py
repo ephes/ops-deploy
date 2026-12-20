@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import json
 import os
 import shlex
 import subprocess
@@ -21,7 +22,13 @@ from ops_deploy.services.vaultwarden import (
     render_env,
     render_route,
 )
-from ops_deploy.services.vaultwarden.deploy import smtp_command, smtp_request, sources_line
+from ops_deploy.services.vaultwarden.deploy import (
+    ADMIN_CONFIG_KEYS,
+    probe_request,
+    smtp_command,
+    smtp_request,
+    sources_line,
+)
 from ops_deploy.testing import FakeRun, run_deploy_fake
 from tests import fakehost
 
@@ -44,6 +51,8 @@ READ_ONLY = [
 ]
 # The config.json check runs ``smtp_config_sync.py check`` (a substring of the fact command).
 SMTP_CHECK = "' check )"
+# The admin panel probe (a substring of its fact command).
+ADMIN_CHECK = "' inspect )"
 
 
 @pytest.fixture
@@ -221,12 +230,13 @@ def test_absent_or_current_config_json_is_left_alone(cfg: VaultwardenConfig, sec
     assert not any(c.endswith(" apply") for c in run.executed_commands)
 
 
-def test_failed_config_json_probe_runs_the_sync_and_probes_again(cfg: VaultwardenConfig, secrets: SecretValues) -> None:
-    run = deploy(cfg, secrets, converged(cfg, secrets, **{SMTP_CHECK: ["", FAILED]}))
-
-    assert f"{P}Sync SMTP settings to config.json" in run.mutating_changed_ops
-    verify = run.op(f"{P}Probe again: vaultwarden config.json SMTP settings")
-    assert verify.read_only
+@pytest.mark.parametrize("check", [SMTP_CHECK, ADMIN_CHECK])
+def test_unreadable_config_aborts_planning(cfg: VaultwardenConfig, check: str) -> None:
+    secrets = values(cfg, admin_enabled="false", admin_token="")
+    responses = converged(cfg, secrets, **{ADMIN_CHECK: ["disabled"], check: ["", FAILED]})
+    run = run_deploy_fake(deploy_vaultwarden, cfg, secrets, responses=responses)
+    assert isinstance(run.error, DeployError)
+    assert not run.executed_commands
 
 
 def test_without_smtp_host_config_json_is_not_probed(secrets: SecretValues) -> None:
@@ -240,9 +250,67 @@ def test_without_smtp_host_config_json_is_not_probed(secrets: SecretValues) -> N
     assert SMTP_PASSWORD not in env
 
 
+def test_admin_panel_disabled_drops_the_admin_keys_from_config_json(cfg: VaultwardenConfig) -> None:
+    secrets = values(cfg, admin_enabled="false", admin_token="")
+    run = deploy(cfg, secrets, converged(cfg, secrets, **{SMTP_CHECK: ["pending"], ADMIN_CHECK: ["disabled"]}))
+
+    assert run.mutating_changed_ops == changed("Sync SMTP settings to config.json", "Restart vaultwarden.service")
+    apply = next(c for c in run.executed_commands if c.endswith(" apply"))
+    request = smtp_request(cfg, ADMIN_CONFIG_KEYS)
+    assert '"remove": ["admin_token", "disable_admin_token"]' in request
+    assert [stdin for command, stdin in run.stdin if command == apply] == [request]
+    assert run.op(f"{P}Wait for Vaultwarden to be ready").read_only
+    assert [data for cmd, data in run.stdin if cmd == smtp_command("verify")] == [probe_request(cfg, True)]
+    assert json.loads(probe_request(cfg, True))["admin_attempts"] == 24
+    assert_no_secret_leaks(run)
+
+
+def test_admin_check_stays_enabled_without_health_check(cfg: VaultwardenConfig) -> None:
+    cfg = cfg.model_copy(update={"healthcheck_enabled": False})
+    secrets = values(cfg, admin_enabled="false", admin_token="")
+    run = deploy(cfg, secrets, converged(cfg, secrets, **{ADMIN_CHECK: ["disabled"]}))
+    request = next(json.loads(data) for cmd, data in run.stdin if cmd == smtp_command("verify"))
+    assert request["health_attempts"] == 0
+    assert request["admin_attempts"] == 24
+
+
+def test_admin_panel_enabled_sends_no_removal_and_never_probes_admin(
+    cfg: VaultwardenConfig, secrets: SecretValues
+) -> None:
+    assert "remove" not in smtp_request(cfg)
+    run = deploy(cfg, secrets, converged(cfg, secrets))
+    assert not any(ADMIN_CHECK in c for c in run.fact_commands + run.executed_commands)
+
+
+def test_a_still_open_admin_panel_restarts_without_any_change(cfg: VaultwardenConfig) -> None:
+    # A run that removed the keys but failed before its restart leaves the old process.
+    secrets = values(cfg, admin_enabled="false", admin_token="")
+    run = deploy(cfg, secrets, converged(cfg, secrets, **{ADMIN_CHECK: ["open"]}))
+
+    assert run.mutating_changed_ops == changed("Restart vaultwarden.service")
+
+
+def test_a_closed_admin_panel_with_current_config_changes_nothing(cfg: VaultwardenConfig) -> None:
+    secrets = values(cfg, admin_enabled="false", admin_token="")
+    run = deploy(cfg, secrets, converged(cfg, secrets, **{ADMIN_CHECK: ["disabled"]}))
+
+    assert run.mutating_changed_ops == []
+
+
+def test_admin_panel_disabled_without_smtp_still_checks_config_json() -> None:
+    cfg = VaultwardenConfig(domain="https://vault.example.com", secrets=SecretRef("secrets/prod/vaultwarden.yml"))
+    secrets = values(cfg, admin_enabled="false", admin_token="")
+    run = deploy(cfg, secrets, converged(cfg, secrets, **{SMTP_CHECK: ["pending"], ADMIN_CHECK: ["disabled"]}))
+
+    apply = next(c for c in run.executed_commands if c.endswith(" apply"))
+    request = [stdin for command, stdin in run.stdin if command == apply]
+    assert request == [smtp_request(cfg, ADMIN_CONFIG_KEYS)]
+    assert '"settings": {}' in request[0]
+
+
 def test_admin_panel_disabled_needs_no_token(cfg: VaultwardenConfig) -> None:
     secrets = values(cfg, admin_enabled="false", admin_token="")
-    run = deploy(cfg, secrets, converged(cfg, secrets))
+    run = deploy(cfg, secrets, converged(cfg, secrets, **{ADMIN_CHECK: ["disabled"]}))
 
     env = render_env(cfg, secrets).reveal().decode()
     assert "# Admin panel disabled (vaultwarden_admin_enabled=False)" in env
@@ -271,7 +339,7 @@ def test_bad_secrets_fail_before_any_operation(cfg: VaultwardenConfig, changes: 
 def test_release_selects_the_repository_suite(
     cfg: VaultwardenConfig, secrets: SecretValues, release: str, suite: str
 ) -> None:
-    run = deploy(cfg, secrets, {**fakehost.UBUNTU, ". /etc/os-release": [release]})
+    run = deploy(cfg, secrets, {**fakehost.UBUNTU, SMTP_CHECK: ["absent"], ". /etc/os-release": [release]})
 
     assert run.upload(SOURCES).decode().endswith(f" {suite} main\n")
 
@@ -297,15 +365,17 @@ def test_traefik_and_health_check_can_be_turned_off(secrets: SecretValues) -> No
     run = deploy(cfg, secrets, {**fakehost.UBUNTU})
 
     assert ROUTE not in run.written_paths
-    assert not any("/alive" in c for c in run.executed_commands)
+    assert smtp_command("verify") not in run.executed_commands
 
 
 def test_health_check_polls_alive_on_the_rocket_port(cfg: VaultwardenConfig, secrets: SecretValues) -> None:
     run = deploy(cfg, secrets, converged(cfg, secrets))
 
-    check = next(c for c in run.executed_commands if "/alive" in c)
-    assert "http://127.0.0.1:8000/alive" in check
-    assert "seq 1 6" in check
+    request = next(json.loads(data) for cmd, data in run.stdin if cmd == smtp_command("verify"))
+    assert request["listener"] == "http://127.0.0.1:8000"
+    assert request["health_attempts"] == 6
+    assert request["admin_attempts"] == 0
+    assert not request["remove"]
 
 
 def test_port_preflight_allows_only_the_vaultwarden_unit(cfg: VaultwardenConfig, secrets: SecretValues) -> None:

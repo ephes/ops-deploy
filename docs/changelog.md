@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- [Vaultwarden](services/vaultwarden.md) now removes both saved admin
+  overrides when `admin_enabled: false`, restarts a still-open panel and
+  requires the exact disabled response from Vaultwarden 1.37.5. The health
+  and admin checks use the same path from the effective domain. Unreadable
+  configuration stops the deploy.
+
 - [Voxhelm remote worker](services/voxhelm_remote_worker.md) now installs from
   Git and verifies the installed commit. Replace `voxhelm_remote_worker_package_version`
   with `voxhelm_remote_worker_package_commit` from Voxhelm main before deploying.

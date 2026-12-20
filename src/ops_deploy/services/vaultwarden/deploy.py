@@ -12,14 +12,15 @@ is the role's ``vaultwarden_traefik_ip_allowlist``: a non-empty allowlist adds a
 
 When ``data/config.json`` exists (the admin panel saved settings, which then
 override the environment file), the role's SMTP settings are merged into it on
-the host by ``files/smtp_config_sync.py``: every other key is kept, the file
+the host by ``files/smtp_config_sync.py``. With the admin panel off, its two overrides
+are removed. All other keys are kept. The file
 never leaves the host, and it is rewritten only when a setting differs in
 value or JSON type, not when the bytes merely differ from the
 ``to_nice_json`` layout the retired role wrote. A rewrite uses that layout.
 
 Unlike the role, Traefik is never restarted (its file provider watches the
 directory), systemd is reloaded only when the drop-in changed, and Vaultwarden
-restarts only when a package was installed or a file it reads changed. Package
+restarts on package or configuration changes and to close a still open admin panel. Package
 version pins and the apt hold are not ported: the playbook pins nothing and
 leaves the hold unmanaged, so this deploy never touches either.
 """
@@ -30,7 +31,6 @@ import ipaddress
 import json
 import re
 import shlex
-from collections.abc import Mapping
 from functools import cache
 from io import StringIO
 from pathlib import Path, PurePosixPath
@@ -48,8 +48,8 @@ from ops_deploy.base._common import require_linux
 from ops_deploy.core.config import BaseServiceConfig, ServiceName, UnixUser
 from ops_deploy.core.secrets import SecretContent, SecretValues
 from ops_deploy.core.templates import template_loader
-from ops_deploy.helpers import http_check, mark_read_only, service_rollout
-from ops_deploy.helpers.probes import probe, stdin_arguments, verify_probe
+from ops_deploy.helpers import mark_read_only, service_rollout
+from ops_deploy.helpers.probes import probe, stdin_arguments
 from ops_deploy.helpers.traefik import DYNAMIC_DIR
 from ops_deploy.infra._common import codename, directory
 from ops_deploy.ops import secret_file
@@ -360,15 +360,22 @@ def smtp_settings(cfg: VaultwardenConfig) -> dict[str, Any]:
     return settings
 
 
-def smtp_request(cfg: VaultwardenConfig) -> str:
-    """The stdin of ``smtp_config_sync.py`` (non-secret settings; one JSON line)."""
+def smtp_request(cfg: VaultwardenConfig, remove: tuple[str, ...] = ()) -> str:
+    """The stdin of ``smtp_config_sync.py`` (non-secret settings; one JSON line).
 
-    request: Mapping[str, Any] = {
+    ``remove`` names config.json keys to drop (``ADMIN_CONFIG_KEYS`` while the
+    admin panel is off); the key is added to the request only when it is non-empty,
+    so the request of a deploy with the panel on is unchanged.
+    """
+
+    request: dict[str, Any] = {
         "path": str(CONFIG_JSON),
         "owner": cfg.user,
         "group": cfg.user,
-        "settings": smtp_settings(cfg),
+        "settings": smtp_settings(cfg) if cfg.smtp_host else {},
     }
+    if remove:
+        request["remove"] = list(remove)
     return json.dumps(request, sort_keys=True) + "\n"
 
 
@@ -376,7 +383,27 @@ def smtp_command(action: str) -> str:
     return shlex.join(["python3", "-I", "-c", SMTP_SYNC, action])
 
 
-# -- the role's task files ------------------------------------------------------------------
+# config.json keys that keep /admin open whatever the environment file says:
+# a saved token, and the switch that drops token authentication altogether.
+ADMIN_CONFIG_KEYS = ("admin_token", "disable_admin_token")
+
+
+def probe_request(cfg: VaultwardenConfig, admin_off: bool) -> str:
+    """The host resolves the saved domain and compares the response without disclosing either."""
+
+    return (
+        json.dumps(
+            {
+                "path": str(CONFIG_JSON),
+                "domain": cfg.domain,
+                "listener": f"http://{cfg.rocket_address}:{cfg.rocket_port}",
+                "health_attempts": cfg.healthcheck_timeout // 5 if cfg.healthcheck_enabled else 0,
+                "admin_attempts": 24 if admin_off else 0,
+                "remove": ADMIN_CONFIG_KEYS if admin_off else (),
+            }
+        )
+        + "\n"
+    )
 
 
 def preflight_addresses(cfg: VaultwardenConfig) -> tuple[str, ...] | None:
@@ -462,28 +489,31 @@ def _packages() -> OperationMeta:
     return install
 
 
-def _smtp_sync(cfg: VaultwardenConfig) -> OperationMeta | None:
+def _smtp_sync(cfg: VaultwardenConfig, remove: tuple[str, ...] = ()) -> OperationMeta | None:
     """configure.yml's config.json SMTP sync, when it exists and SMTP is configured.
 
+    With the admin panel off it also drops ``ADMIN_CONFIG_KEYS`` from
+    config.json (``remove``), with or without SMTP: a token the panel saved, or
+    ``disable_admin_token``, overrides the environment file and would keep
+    ``/admin`` open.
     A read-only check while planning decides; the merge runs on the host, so
     the file (which holds the admin token once the admin panel saved it) never
     reaches the controller.
     """
 
-    if not cfg.smtp_host:
+    if not cfg.smtp_host and not remove:
         return None
-    request = smtp_request(cfg)
+    request = smtp_request(cfg, remove)
     name = "vaultwarden config.json SMTP settings"
     state = probe(smtp_command("check"), name=name, stdin=request)
-    sync = server.shell(
+    if state not in ("absent", "current", "pending"):
+        raise DeployError("Cannot check Vaultwarden config.json")
+    return server.shell(
         name="Sync SMTP settings to config.json",
         commands=[smtp_command("apply")],
-        _if=lambda: state not in ("absent", "current"),
+        _if=lambda: state == "pending",
         **stdin_arguments(request),
     )
-    if state is None:
-        verify_probe(smtp_command("check"), name=name, expect="current", stdin=request)
-    return sync
 
 
 @deploy("Deploy Vaultwarden")
@@ -492,6 +522,15 @@ def deploy_vaultwarden(cfg: VaultwardenConfig, secrets: SecretValues) -> None:
     check_secrets(secrets)
     env_content = render_env(cfg, secrets)
     suite = repo_suite(codename())
+
+    admin_off = not admin_enabled(secrets)
+    admin_open = False
+    if admin_off:
+        # A previous run may have removed the keys but failed before restarting.
+        state = probe(smtp_command("inspect"), name="vaultwarden admin panel", stdin=probe_request(cfg, admin_off))
+        if state not in ("disabled", "open"):
+            raise DeployError("Cannot determine Vaultwarden admin panel state")
+        admin_open = state == "open"
 
     _port_preflight(cfg)
 
@@ -510,7 +549,7 @@ def deploy_vaultwarden(cfg: VaultwardenConfig, secrets: SecretValues) -> None:
         group=cfg.user,
         mode="0640",
     )
-    smtp = _smtp_sync(cfg)
+    smtp = _smtp_sync(cfg, ADMIN_CONFIG_KEYS if admin_off else ())
     files.directory(name=f"Ensure {DROPIN_DIR}", path=str(DROPIN_DIR), user="root", group="root", mode="0755")
     dropin = files.put(
         name="Deploy systemd override for security hardening",
@@ -530,13 +569,13 @@ def deploy_vaultwarden(cfg: VaultwardenConfig, secrets: SecretValues) -> None:
 
     # service.yml and the role's handlers.
     restart = [op for op in (install, env, smtp) if op is not None]
-    service_rollout(UNIT, units=[dropin], restart_when=restart)
+    service_rollout(UNIT, units=[dropin], restart_when=restart, always_restart=admin_open)
 
-    # health.yml
-    if cfg.healthcheck_enabled:
-        http_check(
-            f"http://{cfg.rocket_address}:{cfg.rocket_port}/alive",
-            retries=cfg.healthcheck_timeout // 5,
-            delay=5,
-            name="Wait for Vaultwarden to be ready",
+    if cfg.healthcheck_enabled or admin_off:
+        mark_read_only(
+            server.shell(
+                name="Wait for Vaultwarden to be ready",
+                commands=[smtp_command("verify")],
+                **stdin_arguments(probe_request(cfg, admin_off)),
+            )
         )

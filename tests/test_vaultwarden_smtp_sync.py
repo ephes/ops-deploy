@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from ops_deploy.services.vaultwarden import VaultwardenConfig
-from ops_deploy.services.vaultwarden.deploy import SMTP_SYNC, smtp_settings
+from ops_deploy.services.vaultwarden.deploy import ADMIN_CONFIG_KEYS, SMTP_SYNC, probe_request, smtp_settings
 
 OWNER = pwd.getpwuid(os.getuid()).pw_name
 GROUP = grp.getgrgid(os.getgid()).gr_name
@@ -42,13 +42,17 @@ SAVED: dict[str, Any] = {
 }
 
 
-def run(path: Path, action: str, settings: dict[str, Any] | None = None) -> subprocess.CompletedProcess[str]:
-    request = {
+def run(
+    path: Path, action: str, settings: dict[str, Any] | None = None, remove: Any = None
+) -> subprocess.CompletedProcess[str]:
+    request: dict[str, Any] = {
         "path": str(path),
         "owner": OWNER,
         "group": GROUP,
         "settings": SETTINGS if settings is None else settings,
     }
+    if remove is not None:
+        request["remove"] = remove
     return subprocess.run(
         [sys.executable, "-I", "-c", SMTP_SYNC, action],
         input=json.dumps(request) + "\n",
@@ -234,3 +238,173 @@ def test_unknown_owner_fails(config: Path) -> None:
     assert result.returncode == 1
     assert "owner ops-deploy-no-such-user does not exist" in result.stderr
     assert config.read_text() == json.dumps(SAVED)
+
+
+def test_a_removed_key_is_dropped_and_every_other_key_kept(config: Path) -> None:
+    write(config, nice_json({**SAVED, **SETTINGS}))
+
+    assert run(config, "check", remove=["admin_token"]).stdout == "pending\n"
+    result = run(config, "apply", remove=["admin_token"])
+
+    assert (result.returncode, result.stdout) == (0, "rewritten\n")
+    expected = {key: value for key, value in {**SAVED, **SETTINGS}.items() if key != "admin_token"}
+    assert config.read_text(encoding="utf-8") == nice_json(expected)
+    assert ADMIN_TOKEN not in result.stdout + result.stderr
+    assert run(config, "check", remove=["admin_token"]).stdout == "current\n"
+
+
+def test_removal_alone_needs_no_settings(config: Path) -> None:
+    write(config, nice_json(SAVED))
+
+    assert run(config, "apply", {}, remove=["admin_token"]).stdout == "rewritten\n"
+    assert "admin_token" not in json.loads(config.read_text())
+    assert json.loads(config.read_text())["smtp_host"] == SAVED["smtp_host"]
+    assert run(config, "check", {}, remove=["admin_token"]).stdout == "current\n"
+
+
+def test_a_missing_removed_key_is_current(config: Path) -> None:
+    saved = {key: value for key, value in {**SAVED, **SETTINGS}.items() if key != "admin_token"}
+    write(config, nice_json(saved))
+
+    assert run(config, "check", remove=["admin_token"]).stdout == "current\n"
+
+
+@pytest.mark.parametrize("remove", ["admin_token", [""], [1], ["smtp_host"]])
+def test_a_malformed_removal_fails_without_writing(config: Path, remove: Any) -> None:
+    text = nice_json(SAVED)
+    write(config, text)
+
+    result = run(config, "apply", remove=remove)
+
+    assert result.returncode == 1
+    assert "malformed" in result.stderr
+    assert config.read_text() == text
+
+
+def test_an_empty_request_still_fails(config: Path) -> None:
+    write(config, nice_json(SAVED))
+
+    result = run(config, "apply", {}, remove=[])
+
+    assert result.returncode == 1
+    assert "no settings" in result.stderr
+
+
+DISABLED = "The admin panel is disabled, please configure the 'ADMIN_TOKEN' variable to enable it"
+
+
+def probe(
+    config: Path, action: str = "verify", *, admin_off: bool = True, responses: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run the shipped probe with only a curl stub on PATH. No real listener or config."""
+    curl = config.parent / "curl"
+    curl.write_text("""#!/bin/sh
+[ "$1" = -q ] && [ "$2" = -gs ] && [ "$3" = --noproxy ] && [ "$4" = '*' ] || exit 1
+for url do :; done
+echo "$url" >> requests
+case "$url" in
+  */alive) printf %s "$HEALTH" ;;
+  */admin)
+    if [ -n "$SAVE" ]; then printf %s "$SAVE" > config.json; fi
+    printf %s "$PAGE$STATUS"
+    exit "$RC" ;;
+  *) exit 1 ;;
+esac
+""")
+    curl.chmod(0o755)
+    cfg = CFG.model_copy(update={"domain": "https://vault.example.com/default/"})
+    request = json.loads(probe_request(cfg, admin_off))
+    request.update(path=str(config), health_attempts=1, admin_attempts=int(admin_off))
+    return subprocess.run(
+        [sys.executable, "-I", "-c", SMTP_SYNC, action],
+        cwd=config.parent,
+        input=json.dumps(request),
+        env={
+            "PATH": str(config.parent),
+            "PAGE": DISABLED,
+            "STATUS": "200",
+            "RC": "0",
+            "HEALTH": "200",
+            **(responses or {}),
+        },
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("domain", "path"),
+    [
+        (None, "/default"),
+        ("HTTPS://vault.example.com:8443/saved/sub///?next=/other#frag", "/saved/sub"),
+        ("https://vault.example.com?next=/other", ""),
+        ("http://[::1]:8000/a%20b/", "/a%20b"),
+    ],
+)
+def test_probes_use_one_effective_path(config: Path, domain: str | None, path: str) -> None:
+    if domain:
+        config.write_text(json.dumps({"domain": domain, "smtp_password": ADMIN_TOKEN}))
+    assert probe(config, "inspect").stdout == "disabled\n"
+    assert probe(config).returncode == 0
+    assert probe(config, admin_off=False).returncode == 0
+    base = "http://127.0.0.1:8000" + path
+    assert (config.parent / "requests").read_text().splitlines() == [
+        base + "/admin",
+        base + "/alive",
+        base + "/admin",
+        base + "/alive",
+    ]
+
+
+@pytest.mark.parametrize("data", ["{", "[]", '{"domain":false}', '{"domain":""}', '{"domain":"https://host:bad/"}'])
+def test_bad_config_never_falls_back_to_another_path(config: Path, data: str) -> None:
+    config.write_text(data)
+    for action in ("inspect", "verify"):
+        result = probe(config, action)
+        assert result.returncode != 0
+        assert data not in result.stdout + result.stderr
+    assert not (config.parent / "requests").exists()
+
+
+def test_probe_refuses_symlink(config: Path) -> None:
+    config.symlink_to(config.parent / "missing")
+    assert probe(config).returncode != 0
+    assert not (config.parent / "requests").exists()
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"PAGE": "The admin panel is disabled"},
+        {"PAGE": "<html>" + DISABLED + "</html>"},
+        {"PAGE": DISABLED + "\n"},
+        {"STATUS": "302"},
+        {"STATUS": "404"},
+        {"RC": "18"},
+    ],
+)
+def test_only_the_complete_disabled_response_passes(config: Path, response: dict[str, str]) -> None:
+    assert probe(config, "inspect", responses=response).stdout == "open\n"
+    result = probe(config, responses=response)
+    assert result.returncode != 0
+    assert "The admin panel" not in result.stdout + result.stderr
+
+
+def test_bad_health_stops_before_admin(config: Path) -> None:
+    assert probe(config, responses={"HEALTH": "503"}).returncode != 0
+    assert (config.parent / "requests").read_text().endswith("/alive\n")
+
+
+@pytest.mark.parametrize("key", ADMIN_CONFIG_KEYS)
+def test_saved_override_blocks_success_even_if_the_running_panel_is_off(config: Path, key: str) -> None:
+    saved = json.dumps({key: ADMIN_TOKEN if key == "admin_token" else True})
+    write(config, saved)
+    assert probe(config, "inspect").stdout == "open\n"
+    assert probe(config).returncode != 0
+    assert run(config, "apply", {}, list(ADMIN_CONFIG_KEYS)).stdout == "rewritten\n"
+    assert probe(config).returncode == 0
+    result = probe(config, responses={"SAVE": saved})
+    assert result.returncode != 0
+    assert ADMIN_TOKEN not in result.stdout + result.stderr
