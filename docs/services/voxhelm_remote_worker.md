@@ -10,6 +10,13 @@ and set `voxhelm_remote_worker_package_commit` to the full SHA in the controller
 Use the same revision for the dry run and apply. To roll back, restore the previous
 reviewed commit. Select a revision with the extras the worker needs.
 
+For the first migration, record the previous deployment module revision and
+the **installed** PyPI version on each host. If reverting to the old setup
+is necessary, restore that module revision and its matching controller
+configuration together in a reviewed change, including the host's previous
+`voxhelm_remote_worker_package_version` and extras. The new module rejects
+the old input. Repeat the normal drain, dry run, deployment and health checks.
+
 The service account and home must already exist. The worker installs from Git
 with `uv tool install`. PyPI supplies third-party dependencies. The check compares
 the installed Git URL and commit in `direct_url.json`, Python and the transcript
