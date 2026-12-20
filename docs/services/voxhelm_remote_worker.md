@@ -15,7 +15,11 @@ the **installed** PyPI version on each host. If reverting to the old setup
 is necessary, restore that module revision and its matching controller
 configuration together in a reviewed change, including the host's previous
 `voxhelm_remote_worker_package_version` and extras. The new module rejects
-the old input. Repeat the normal drain, dry run, deployment and health checks.
+the old input. When the versions coincide, uv 0.13.15 keeps the Git build
+on a plain install. Set the old module's `voxhelm_remote_worker_force_install`
+for that one rollback, then clear it. Repeat the normal drain, dry run,
+deployment and health checks. Verify the restored version and absence of Git
+provenance in the installed distribution's `direct_url.json`.
 
 The service account and home must already exist. The worker installs from Git
 with `uv tool install`. PyPI supplies third-party dependencies. The check compares
