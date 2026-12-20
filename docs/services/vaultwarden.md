@@ -77,6 +77,8 @@ and the Molecule helpers (`vaultwarden_skip_*`) do not exist.
    listener on the Rocket port at a loopback or wildcard address, or at the
    configured `rocket_address` (any address when that is `0.0.0.0`), fails
    the deploy unless every process behind it runs in `vaultwarden.service`.
+   With the admin panel off this check also runs before the planning
+   probe, including during dry runs.
 3. `apt-transport-https`, `ca-certificates`, `curl` and `gnupg` (cache
    refreshed when older than an hour); `/etc/apt/keyrings` `0755`; the
    signing key `vaultwarden-deb-repo-keyring.gpg` downloaded once (an
@@ -98,7 +100,10 @@ and the Molecule helpers (`vaultwarden_skip_*`) do not exist.
    `files/smtp_config_sync.py` (stdin request, `python3 -I`). A read-only
    check while planning compares every setting by value and JSON type and
    the file's `vaultwarden:vaultwarden 0600`; only a difference runs the
-   merge. Unmanaged keys are kept. A rewrite writes the merged object as
+   merge. If the package user or group is missing, a readable restored
+   file is marked pending. The merge checks ownership after package
+   installation and fails if the account is still missing.
+   Unmanaged keys are kept. A rewrite writes the merged object as
    Ansible's `to_nice_json` does (sorted keys, indent 4, ASCII escapes, no
    final newline) to a temporary file renamed over `config.json`; an owner
    or mode difference alone is fixed in place. The file (which holds the

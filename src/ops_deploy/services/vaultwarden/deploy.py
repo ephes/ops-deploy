@@ -421,7 +421,7 @@ def preflight_addresses(cfg: VaultwardenConfig) -> tuple[str, ...] | None:
     return tuple(dict.fromkeys((*loopback, *own)))
 
 
-def _port_preflight(cfg: VaultwardenConfig) -> OperationMeta:
+def _port_preflight_command(cfg: VaultwardenConfig) -> str:
     """The playbook's port preflight: nothing but vaultwarden may listen on the Rocket port.
 
     Like ``common/preflight_ports.yml`` with ``bind: loopback`` and
@@ -447,9 +447,7 @@ def _port_preflight(cfg: VaultwardenConfig) -> OperationMeta:
         '[ "$bad" = 0 ] || echo "port in use: $local $users" >&2; '
         'done; [ "$bad" = 0 ]; }'
     )
-    return mark_read_only(
-        server.shell(name=f"Port preflight tcp/{cfg.rocket_port}", commands=[f"sh -c {shlex.quote(script)}"])
-    )
+    return f"sh -c {shlex.quote(script)}"
 
 
 def _repository(cfg: VaultwardenConfig, suite: str) -> None:
@@ -523,16 +521,20 @@ def deploy_vaultwarden(cfg: VaultwardenConfig, secrets: SecretValues) -> None:
     env_content = render_env(cfg, secrets)
     suite = repo_suite(codename())
 
+    preflight = _port_preflight_command(cfg)
     admin_off = not admin_enabled(secrets)
     admin_open = False
     if admin_off:
         # A previous run may have removed the keys but failed before restarting.
-        state = probe(smtp_command("inspect"), name="vaultwarden admin panel", stdin=probe_request(cfg, admin_off))
+        # Facts run before operations, including during a dry run. Check the
+        # listener here too, before sending the admin path to any process.
+        inspect = f"{preflight} && {smtp_command('inspect')}"
+        state = probe(inspect, name="vaultwarden admin panel", stdin=probe_request(cfg, admin_off))
         if state not in ("disabled", "open"):
             raise DeployError("Cannot determine Vaultwarden admin panel state")
         admin_open = state == "open"
 
-    _port_preflight(cfg)
+    mark_read_only(server.shell(name=f"Port preflight tcp/{cfg.rocket_port}", commands=[preflight]))
 
     # repository.yml, packages.yml
     _repository(cfg, suite)

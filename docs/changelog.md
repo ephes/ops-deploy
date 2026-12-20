@@ -6,7 +6,9 @@
   overrides when `admin_enabled: false`, restarts a still-open panel and
   requires the exact disabled response from Vaultwarden 1.37.5. The health
   and admin checks use the same path from the effective domain. Unreadable
-  configuration stops the deploy.
+  configuration stops the deploy. Planning checks port ownership before
+  probing and allows package installation to recreate a missing service
+  account for a restored configuration.
 
 - [Voxhelm remote worker](services/voxhelm_remote_worker.md) now installs from
   Git and verifies the installed commit. Replace `voxhelm_remote_worker_package_version`

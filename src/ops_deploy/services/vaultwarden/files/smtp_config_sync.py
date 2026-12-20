@@ -89,18 +89,6 @@ def load(fd):
     return data
 
 
-def ids(request):
-    try:
-        uid = pwd.getpwnam(request["owner"]).pw_uid
-    except KeyError:
-        fail("owner " + request["owner"] + " does not exist")
-    try:
-        gid = grp.getgrnam(request["group"]).gr_gid
-    except KeyError:
-        fail("group " + request["group"] + " does not exist")
-    return uid, gid
-
-
 def write(path, merged, uid, gid):
     fd, temp = tempfile.mkstemp(prefix=".config.json.ops-deploy-", dir=os.path.dirname(path))
     try:
@@ -218,7 +206,15 @@ def main():
     try:
         current = load(fd)
         info = os.fstat(fd)
-        uid, gid = ids(request)
+        try:
+            uid = pwd.getpwnam(request["owner"]).pw_uid
+            gid = grp.getgrnam(request["group"]).gr_gid
+        except KeyError:
+            # A restored config can predate the package that creates the account.
+            if action == "check":
+                print("pending")
+                return
+            fail("owner or group does not exist")
         merged = dict(current)
         merged.update(settings)
         for key in remove:

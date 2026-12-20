@@ -222,22 +222,35 @@ def test_check_prints_one_word_and_never_the_content(config: Path) -> None:
     assert result.stderr == ""
 
 
-def test_unknown_owner_fails(config: Path) -> None:
-    write(config, json.dumps(SAVED))
-    request = {"path": str(config), "owner": "ops-deploy-no-such-user", "group": GROUP, "settings": SETTINGS}
+@pytest.mark.parametrize("missing", ["owner", "group"])
+def test_missing_package_account_defers_only_the_ownership_check(config: Path, missing: str) -> None:
+    write(config, nice_json(SAVED))
+    request = {
+        "path": str(config),
+        "owner": OWNER,
+        "group": GROUP,
+        "settings": SETTINGS,
+        missing: "ops-deploy-no-such-account",
+    }
 
-    result = subprocess.run(
-        [sys.executable, "-I", "-c", SMTP_SYNC, "apply"],
-        input=json.dumps(request),
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
+    def sync(action: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-I", "-c", SMTP_SYNC, action],
+            input=json.dumps(request),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
 
+    check = sync("check")
+    assert (check.returncode, check.stdout) == (0, "pending\n")
+    result = sync("apply")
     assert result.returncode == 1
-    assert "owner ops-deploy-no-such-user does not exist" in result.stderr
-    assert config.read_text() == json.dumps(SAVED)
+    assert "owner or group does not exist" in result.stderr
+    assert config.read_text() == nice_json(SAVED)
+    config.write_text("{")
+    assert sync("check").returncode == 1
 
 
 def test_a_removed_key_is_dropped_and_every_other_key_kept(config: Path) -> None:

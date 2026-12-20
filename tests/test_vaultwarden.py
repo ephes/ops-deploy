@@ -14,7 +14,7 @@ import yaml
 from pyinfra.api import DeployError
 
 from ops_deploy.core import ConfigValidationError, SecretRef, SecretValues
-from ops_deploy.helpers.probes import FAILED
+from ops_deploy.helpers.probes import FAILED, probe_command
 from ops_deploy.services.vaultwarden import (
     VaultwardenConfig,
     deploy_vaultwarden,
@@ -248,6 +248,26 @@ def test_without_smtp_host_config_json_is_not_probed(secrets: SecretValues) -> N
     env = render_env(cfg, secrets).reveal().decode()
     assert "SMTP_HOST=" not in env.replace("# SMTP_HOST=", "")
     assert SMTP_PASSWORD not in env
+
+
+def test_admin_planning_checks_the_port_before_contacting_the_listener(cfg: VaultwardenConfig, tmp_path: Path) -> None:
+    secrets = values(cfg, admin_enabled="false", admin_token="")
+    run = deploy(cfg, secrets, converged(cfg, secrets, **{ADMIN_CHECK: ["disabled"]}))
+    preflight = run.executed_commands[0]
+    assert "sport = :8000" in preflight
+    inspect = probe_command(f"{preflight} && {smtp_command('inspect')}")
+    assert inspect in run.fact_commands
+
+    # A foreign listener must stop the planning command before the probe runs.
+    for name, body in (("ss", "echo 'LISTEN 0 4096 127.0.0.1:8000 0.0.0.0:*'"), ("python3", "echo contacted")):
+        stub = tmp_path / name
+        stub.write_text(f"#!/bin/sh\n{body}\n")
+        stub.chmod(0o755)
+    result = subprocess.run(
+        ["sh", "-c", inspect], env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip() == FAILED
+    assert "port in use" in result.stderr
 
 
 def test_admin_panel_disabled_drops_the_admin_keys_from_config_json(cfg: VaultwardenConfig) -> None:
