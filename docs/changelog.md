@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Pin uv 0.14.0 for the shared installer, Home Assistant, Paperless and
+  MeTube. The new cache can reuse existing entries. macOS now uses system
+  certificates by default. New Rust toolchain installs use rustup 1.29.4.
+- Pin ApexCharts card 3.2.0 and GPS Timeline 0.1.3. The latter requires
+  Home Assistant 2026.11 or later and limits manual purge to administrators.
+  Keep the missing entity ID fix for the new archive.
+- Pin RustFS 1.1.0 and its matching integration test image. Check erasure
+  set widths before upgrading a multi-pool installation. The supported
+  single-disk layout is unaffected by the new startup check.
+
 - [Vaultwarden](services/vaultwarden.md) now removes both saved admin
   overrides when `admin_enabled: false`, restarts a still-open panel and
   requires the exact disabled response from Vaultwarden 1.37.5. The health

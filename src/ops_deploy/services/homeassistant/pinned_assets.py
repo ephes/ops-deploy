@@ -72,10 +72,10 @@ class _PinnedConfig(RoleConfig):
 # A config entry value that is None (``entry.data.get(key, "")`` returns None,
 # not "") made every entity registry update raise AttributeError in
 # _find_entry_for_entity on 0.1.0-beta.3 (obs-2026-12-03-2). Upstream fixed
-# __init__.py in 0.1.0; 0.1.2's services._find_entry still reads
+# __init__.py in 0.1.0; 0.1.3's services._find_entry still reads
 # ``entry.data.get(CONF_ENTITY_ID, "").lower()``, so that line keeps the fix.
 GPS_TIMELINE_PATCHES: dict[str, tuple[tuple[str, str, str, int], ...]] = {
-    "c653ea1a55f73844ad65b1a1d0ec207ac7681607fc99d088bc40889dcea4e18a": (
+    "1b0347e53e4be580019341d3a2e0af43db27639baac8b1b9caa263c875f09da8": (
         (
             "services.py",
             'entry.data.get(CONF_ENTITY_ID, "").lower()',
@@ -94,8 +94,8 @@ def gps_timeline_patches(sha256: str) -> list[dict[str, Any]]:
 
 
 class GpsTimelineConfig(_PinnedConfig):
-    version: PinVersion = "0.1.2"
-    sha256: Sha256 = "c653ea1a55f73844ad65b1a1d0ec207ac7681607fc99d088bc40889dcea4e18a"
+    version: PinVersion = "0.1.3"
+    sha256: Sha256 = "1b0347e53e4be580019341d3a2e0af43db27639baac8b1b9caa263c875f09da8"
 
     def url(self) -> str:
         if self.download_url is not None:
@@ -114,8 +114,8 @@ class TimelineCardConfig(_PinnedConfig):
 
 
 class ApexchartsCardConfig(_PinnedConfig):
-    version: PinVersion = "3.0.0"
-    sha256: Sha256 = "7687b46472c2daccac20b3570a3b37e685b642f4caa0f4b4e8b5ee3cefa1e00c"
+    version: PinVersion = "3.2.0"
+    sha256: Sha256 = "9ecb31ae74bc6d91e0e0457574c920c9aacae019d3ad215935e3d4fa8d2c44d9"
 
     def url(self) -> str:
         if self.download_url is not None:

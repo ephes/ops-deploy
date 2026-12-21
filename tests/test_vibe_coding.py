@@ -175,7 +175,11 @@ def test_defaults_are_the_roles() -> None:
         "@mariozechner/pi-coding-agent",
     )
     assert (config.node_major_version, config.neovim_version, config.lazygit_version) == ("22", "0.13.0", "0.68.0")
-    assert (config.rustup_version, config.zellij_version) == ("1.29.3", "0.46.1")
+    assert (config.rustup_version, config.zellij_version) == ("1.29.4", "0.46.1")
+    assert config.rustup_checksums == {
+        "x86_64": "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13",
+        "aarch64": "62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125",
+    }
     assert config.dotfiles is None
 
 
@@ -413,7 +417,7 @@ def test_fresh_host_plan(tmp_path: Path) -> None:
         "Vibe coding | Install Node.js",
         "Vibe coding | Install Neovim 0.13.0 into /opt",
         "Vibe coding | Install lazygit 0.68.0",
-        "Vibe coding | Install rustup 1.29.3 for vibe",
+        "Vibe coding | Install rustup 1.29.4 for vibe",
         "Vibe coding | Ensure rust-analyzer is installed",
         "Vibe coding | Install or update npm tools (system-wide copies removed)",
         "Vibe coding | Install zellij 0.46.1",

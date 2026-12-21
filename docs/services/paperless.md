@@ -221,7 +221,7 @@ environment is also tested. These local checks do not qualify systemd, database,
 scanner or application behavior on Linux. The runtime remains pinned to the
 declared 3.4.2 release and Python 3.14.
 
-Paperless's uv dependency pins uv 0.13.15 with its checksums through
+Paperless's uv dependency pins uv 0.14.0 with its checksums through
 `PaperlessUvConfig`; the independent shared `UvInstallConfig` default
 selects the same release. Callers may supply that dependency's original version,
 checksum, owner/group, update/force and deprecated compatibility-link settings.

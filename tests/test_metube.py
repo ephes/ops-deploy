@@ -214,8 +214,8 @@ def test_pipeline_failure_stops_live_configuration_and_rollout(tmp_path: Path) -
     (tmp_path / "uv.lock").write_text("version = 1\n")
     responses = {
         "apply stage": {"success": False, "stderr": "owned staged build failure"},
-        "/usr/local/bin/uv --version": ["uv 0.13.15 (x86_64-unknown-linux-gnu)"],
-        "/usr/local/bin/uvx --version": ["uvx 0.13.15 (x86_64-unknown-linux-gnu)"],
+        "/usr/local/bin/uv --version": ["uv 0.14.0 (x86_64-unknown-linux-gnu)"],
+        "/usr/local/bin/uvx --version": ["uvx 0.14.0 (x86_64-unknown-linux-gnu)"],
         "node --version": ["v24.22.1"],
         **fakehost.file("/usr/local/bin/uv", "binary", mode="-rwxr-xr-x"),
         **fakehost.file("/usr/local/bin/uvx", "binary", mode="-rwxr-xr-x"),
@@ -350,8 +350,8 @@ def test_explicit_metube_uv_pin_keeps_its_matching_checksums(tmp_path: Path) -> 
         run = run_deploy_fake(deploy_metube, MetubeConfig(extra_groups=()), AUTH, responses=responses)
     assert run.succeeded, run.error
     install = next(command for command in run.executed_commands if "release.tar.gz" in command)
-    assert "/download/0.13.15/uv-x86_64-unknown-linux-gnu.tar.gz" in install
-    assert "0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab" in install
+    assert "/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz" in install
+    assert "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9" in install
     assert "/download/0.13.4/" not in install
 
 

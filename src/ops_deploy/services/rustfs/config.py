@@ -21,13 +21,13 @@ ObjectKey = Annotated[str, Field(min_length=1, max_length=512, pattern=r"^[^\x00
 HostPort = Annotated[str, Field(pattern=r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?:[0-9]{1,5}$")]
 Hours = Annotated[float, Field(gt=0, le=8760)]
 
-# Official GitHub release 1.0.7 (2026-11-26, tag commit 03c8a1733d57, the
-# provenance's source sha), no open advisory at pin time. 1.0.7 refuses to
-# start with a root access key under 3 or a root secret under 8 bytes. The archive digests
+# Official GitHub release 1.1.0 (2026-12-18). The tag commit matches the
+# provenance source. This deploy manages a single disk, so the new check
+# for unequal erasure set widths across pools does not apply. Archive digests
 # are the release's SHA256SUMS, provenance subjects and GitHub asset digests;
 # the binary digest is the single archive member.
-RUSTFS_VERSION = "1.0.7"
-RUSTFS_COMMIT = "03c8a1733d57a6ffc3095f63f765d396f5d04a3a"
+RUSTFS_VERSION = "1.1.0"
+RUSTFS_COMMIT = "6fcef9a75995e4e97ac5c65b07c06ab853b0b8af"
 # MinIO keeps 9001/9002 on loopback until its retirement.
 MINIO_PORTS = frozenset({9001, 9002})
 
@@ -45,14 +45,14 @@ class RustfsArtifact:
 
 RUSTFS_ARTIFACTS = {
     "x86_64": RustfsArtifact(
-        "rustfs-linux-x86_64-musl-v1.0.7.zip",
-        "c90a40ba8cdc1468c71029a4d65fdd13449720183d3a8e00bc61ab09fcd448a5",
-        "8943cca5bea1735dc924b52b3cdb5f4f62499dba092f0b74f43e80f5c395fba3",
+        "rustfs-linux-x86_64-musl-v1.1.0.zip",
+        "13774255d281bd54e0b8d44c63dc9e6923b64fe347eedfd23a2177733a108018",
+        "22306d0f838c6eba208fc9f9b959d456fa0ae9f1a2cda1186bf1ffac744fe8dd",
     ),
     "aarch64": RustfsArtifact(
-        "rustfs-linux-aarch64-musl-v1.0.7.zip",
-        "e2c6d45105dd05df2f35547fbebfacf40dfba6ec4f8c31b86e30934faea79e76",
-        "554839c3d963eb44a7c20390d859dabcdae3659a3aa6bf3881a833dfdc96e7a7",
+        "rustfs-linux-aarch64-musl-v1.1.0.zip",
+        "5677ac0ffcfbdf25a43242194afbe9d0f5f36a3f9d834deb75f3571b60cde1c5",
+        "8ac269b450fa8a40b08c313a4ceeca61f4a60bfe176ac7049b4da37f1fa50601",
     ),
 }
 BINARY_SHA256 = frozenset(artifact.binary_sha256 for artifact in RUSTFS_ARTIFACTS.values())

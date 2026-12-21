@@ -44,7 +44,7 @@ steps and the public normal deployment entry point. Ordinary private original
 context binding and full application/lifecycle qualification remain open.
 No physical no-op or application acceptance follows from template/input tests.
 
-The prepared UV component pins uv 0.13.15 with complete Linux and Darwin
+The prepared UV component pins uv 0.14.0 with complete Linux and Darwin
 checksum defaults, the same release as the shared installer's Linux defaults. Its nested `uv` settings represent the resolved original include:
 HA version/path/update/force settings are distinct from generic checksum/owner/
 group settings. The original `homeassistant_uv_install_user` is inert in the
@@ -1087,9 +1087,9 @@ dashboard configuration is not part of the deploy:
 
 | | Pin | sha256 | Installed as |
 |---|---|---|---|
-| GPS Timeline | tag `0.1.2` (commit `19787def0d47d083b3451a9d2b6318c5655c1ed1`), `https://github.com/iamyacin/gps-timeline/archive/refs/tags/0.1.2.tar.gz` | `c653ea1a55f73844ad65b1a1d0ec207ac7681607fc99d088bc40889dcea4e18a` | `config/custom_components/gps_timeline/` (only that subtree of the archive), archive kept in `site/downloads/` |
+| GPS Timeline | tag `0.1.3` (commit `ec10e5a5379d221b470d560229b04eaae3e1fd38`), `https://github.com/iamyacin/gps-timeline/archive/refs/tags/0.1.3.tar.gz` | `1b0347e53e4be580019341d3a2e0af43db27639baac8b1b9caa263c875f09da8` | `config/custom_components/gps_timeline/` (only that subtree of the archive), archive kept in `site/downloads/` |
 | Location Timeline Card | release `v2.0.6`, `https://github.com/iamyacin/timeline_card/releases/download/v2.0.6/timeline_card.js` (3,111,406 bytes) | `e955e967be35e6bc24a5473d79f973ff4f62f33585f7a8d235135659fa287ab0` | `config/www/timeline_card.js` |
-| ApexCharts card | release `v3.0.0`, `https://github.com/RomRider/apexcharts-card/releases/download/v3.0.0/apexcharts-card.js` (2,491,119 bytes) | `7687b46472c2daccac20b3570a3b37e685b642f4caa0f4b4e8b5ee3cefa1e00c` | `config/www/apexcharts-card.js` |
+| ApexCharts card | release `v3.2.0`, `https://github.com/RomRider/apexcharts-card/releases/download/v3.2.0/apexcharts-card.js` (1,791,770 bytes) | `9ecb31ae74bc6d91e0e0457574c920c9aacae019d3ad215935e3d4fa8d2c44d9` | `config/www/apexcharts-card.js` |
 
 A small helper (`files/pinned_assets.py`, run with the system Python) does the
 work on the host:
@@ -1114,14 +1114,14 @@ work on the host:
   optional places/activity entity is unset store `None`, and
   `entry.data.get(key, "").lower()` then raised `AttributeError` on every
   entity registry update (`_find_entry_for_entity`), so a renamed entity was
-  not followed. Upstream fixed `__init__.py` in 0.1.0; for `0.1.2` the fix
+  not followed. Upstream fixed `__init__.py` in 0.1.0; for `0.1.3` the fix
   reads `(entry.data.get(CONF_ENTITY_ID) or "").lower()` only in
   `services.py` (`_find_entry`). On a version bump the fix falls away with
   the old sha256, so check upstream again.
 - The cards are `timeline_card.js` and `apexcharts-card.js` (owner `homeassistant`, 0644) in `www/`
   (owner `homeassistant`, 0755). The file name stays the same across upgrades;
   the dashboard resource carries the version (`/local/timeline_card.js?v=2.0.6`,
-  `/local/apexcharts-card.js?v=3.0.0`); resources are registered in the UI
+  `/local/apexcharts-card.js?v=3.2.0`); resources are registered in the UI
   (or its websocket API), not by the deploy.
 - Home Assistant restarts (through the normal pending restart) only when the
   integration or the card changed. It serves `/local` only when `www/` existed

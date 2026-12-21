@@ -9,20 +9,19 @@ noncurrent-version expiry and a replication monitor are optional declarations
 
 ## Pinned release
 
-RustFS **1.0.7** (GitHub release of 2026-11-26, tag commit `03c8a1733d57`),
-the latest stable release when pinned, with no published advisory affecting
-it. 1.0.7 replaced 1.0.6 (pinned 2026-11-15, after 1.0.4 of 2026-11-03,
-whose replica idle load the 1.0.5/1.0.6 scanner fixes address). 1.0.7 is
-a bug-fix release (scanner checkpoints and progress, heal, batch delete,
-STS) without configuration or disk migration; it refuses to start when
-the root access key is shorter than 3 bytes or the root secret shorter
-than 8 bytes.
+[RustFS 1.1.0](https://github.com/rustfs/rustfs/releases/tag/1.1.0)
+(2026-12-18, tag commit `6fcef9a75995`) replaces 1.0.7. The new startup
+check rejects pools with different erasure set widths. This deploy uses
+one pool with one disk. Upgrade a replica first and check readiness and
+replication before changing the primary. Upstream reports bulk delete
+timeouts in large clusters. Check individual results before retrying.
+
 The deploy picks the artifact for the host's `uname -m`:
 
 | Arch | Release archive | Archive sha256 | `rustfs` sha256 |
 |---|---|---|---|
-| x86_64 | `rustfs-linux-x86_64-musl-v1.0.7.zip` | `c90a40ba…48a5` | `8943cca5…fba3` |
-| aarch64 | `rustfs-linux-aarch64-musl-v1.0.7.zip` | `e2c6d451…9e76` | `554839c3…e7a7` |
+| x86_64 | `rustfs-linux-x86_64-musl-v1.1.0.zip` | `13774255…8018` | `22306d0f…e8dd` |
+| aarch64 | `rustfs-linux-aarch64-musl-v1.1.0.zip` | `5677ac0f…e1c5` | `8ac269b4…0601` |
 
 Full digests live in `config.py` (`RUSTFS_ARTIFACTS`); the archive digests are
 the release's `SHA256SUMS` and provenance subjects. A matching installed

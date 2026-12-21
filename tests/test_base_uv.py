@@ -11,14 +11,14 @@ from tests import fakehost
 from tests.fakehost import LINUX
 
 X86 = {**LINUX, "uname -m": ["x86_64"], **fakehost.directory("/usr/local/bin")}
-SHA_X86 = "0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab"
+SHA_X86 = "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
 LEGACY = "legacy uv 0.13.4 bytes"
 
 
 def installed(
-    version: str | None = "0.13.15",
+    version: str | None = "0.14.0",
     *,
-    uvx: str | None = "0.13.15",
+    uvx: str | None = "0.14.0",
     user: str = "root",
     mode: str = "-rwxr-xr-x",
 ) -> dict[str, Any]:
@@ -49,13 +49,13 @@ def legacy_sha() -> str:
 def test_installs_verified_pair_when_missing() -> None:
     command = install_command(run_deploy_fake(deploy_uv_install, UvInstallConfig(), responses=X86))
 
-    assert "https://github.com/astral-sh/uv/releases/download/0.13.15/uv-x86_64-unknown-linux-gnu.tar.gz" in command
+    assert "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz" in command
     assert f"echo {SHA_X86}'  '\"$tmp/release.tar.gz\" | sha256sum -c --quiet -" in command
     # Checksum first, then each binary staged and renamed into place, then both versions checked.
     assert command.index("sha256sum") < command.index("install -o root -g root -m 0755")
     for name in ("uv", "uvx"):
         assert f"&& mv -f /usr/local/bin/.{name}.ops-deploy-new /usr/local/bin/{name}" in command
-        assert f'test "$(/usr/local/bin/{name} --version | cut -d " " -f 2)" = 0.13.15' in command
+        assert f'test "$(/usr/local/bin/{name} --version | cut -d " " -f 2)" = 0.14.0' in command
 
 
 def test_same_pair_changes_nothing() -> None:
@@ -90,7 +90,7 @@ def test_other_version_is_replaced_unless_updates_are_off() -> None:
 @pytest.mark.parametrize("update_existing", [True, False])
 def test_a_consistent_newer_pair_is_kept_not_downgraded(update_existing: bool) -> None:
     # an older pin on a host whose shared uv is newer: keep the newer pair.
-    responses = {**X86, **installed("0.13.16", uvx="0.13.16")}
+    responses = {**X86, **installed("0.14.1", uvx="0.14.1")}
 
     run = run_deploy_fake(deploy_uv_install, UvInstallConfig(update_existing=update_existing), responses=responses)
 
@@ -100,14 +100,14 @@ def test_a_consistent_newer_pair_is_kept_not_downgraded(update_existing: bool) -
 
 @pytest.mark.parametrize(
     ("uv", "uvx", "force"),
-    [("0.13.15", "0.13.16", False), ("0.13.16", None, False), ("0.13.16", "0.13.16", True)],
+    [("0.14.0", "0.14.1", False), ("0.14.1", None, False), ("0.14.1", "0.14.1", True)],
 )
 def test_refuses_a_reinstall_that_would_downgrade(uv: str, uvx: str | None, force: bool) -> None:
     run = run_deploy_fake(
         deploy_uv_install, UvInstallConfig(force_reinstall=force), responses={**X86, **installed(uv, uvx=uvx)}
     )
 
-    assert "newer than the pinned 0.13.15 and the pair needs a reinstall; refusing to downgrade" in str(run.error)
+    assert "newer than the pinned 0.14.0 and the pair needs a reinstall; refusing to downgrade" in str(run.error)
     assert run.executed_commands == []
 
 

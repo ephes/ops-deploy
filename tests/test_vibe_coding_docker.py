@@ -245,7 +245,7 @@ def test_fresh_host_converges_and_repeats_without_changes(box: Box, dotfiles: Do
         "Vibe coding | Install Node.js",
         "Vibe coding | Install Neovim 0.13.0 into /opt",
         "Vibe coding | Install lazygit 0.68.0",
-        "Vibe coding | Install rustup 1.29.3 for vibe",
+        "Vibe coding | Install rustup 1.29.4 for vibe",
         "Vibe coding | Install or update npm tools (system-wide copies removed)",
         "Vibe coding | Install zellij 0.46.1",
         "Vibe coding | Install /etc/ssh/sshd_config after sshd -t and reload ssh",

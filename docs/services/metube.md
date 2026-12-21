@@ -25,11 +25,11 @@ records any pending restart (environment) or daemon-reload and restart (unit)
 in the configuration directory. A retry checks the queue again, even if both
 files already match. Pending markers are cleared only after HTTP health passes. The route reuses a matching bcrypt hash and Traefik's watched provider.
 
-The current supported runtime selection uses checksum-pinned uv 0.13.15. Python
+The current supported runtime selection uses checksum-pinned uv 0.14.0. Python
 is selected explicitly (default 3.15.3) without leading zeros. A release pin
 missing from the `metube` user's uv store is installed from the pinned uv
 catalog (`ensure_python`) before staging, also a release that uv
-0.13.15 could download itself (a fresh install or a rollback fetches that
+0.14.0 could download itself (a fresh install or a rollback fetches that
 catalog from GitHub). The stage and live syncs then use it, and a live venv on
 another Python is replaced by the live sync. Existing Node.js 24 releases meeting
 24.15.0 are retained; missing/wrong-major/older Node installs use the role's
@@ -90,6 +90,6 @@ must survive every pass. It never downloads real media.
 
 ## Explicit uv selection
 
-The staged MeTube API selects `uv_version=0.13.15` and
+The staged MeTube API selects `uv_version=0.14.0` and
 matching Linux checksums. It passes these explicitly to the uv installer;
-the shared installer's default (also `0.13.15` today) does not change this selected toolchain.
+the shared installer's default (also `0.14.0` today) does not change this selected toolchain.

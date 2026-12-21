@@ -1,7 +1,7 @@
-"""``RustfsAdminProvisioner`` against a real RustFS 1.0.7 server in an owned Docker container.
+"""``RustfsAdminProvisioner`` against a real RustFS 1.1.0 server in an owned Docker container.
 
 Skipped unless ``ECHOPORT_RUSTFS_DOCKER=1`` (``just test-echoport-rustfs``).
-Starts the pinned ``rustfs/rustfs`` 1.0.7 image (by digest) on a random
+Starts the pinned ``rustfs/rustfs`` 1.1.0 image (by digest) on a random
 loopback port, writes the environment file the RustFS deploy would write, and
 runs every command of the provisioner as the deploy would (the shell commands
 the fake-connector tests only compare as strings). It checks what they cannot:
@@ -35,7 +35,7 @@ pytestmark = pytest.mark.skipif(
     os.environ.get("ECHOPORT_RUSTFS_DOCKER") != "1", reason="set ECHOPORT_RUSTFS_DOCKER=1 to start a RustFS container"
 )
 
-IMAGE = "rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c"  # 1.0.7
+IMAGE = "rustfs/rustfs@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620"  # 1.1.0
 PREFIX = "s3-echoport-per-target-store"
 ROOT_ACCESS = "fixture-root"
 BUCKET = "backups"

@@ -39,8 +39,8 @@ ZELLIJ_BINARY_CHECKSUMS = {
     "aarch64": "4f22fb5f9afe44af77f512ef19b531359158136c82098419f6281d1e13692c36",
 }
 RUSTUP_CHECKSUMS = {
-    "x86_64": "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55",
-    "aarch64": "9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282",
+    "x86_64": "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13",
+    "aarch64": "62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125",
 }
 
 
@@ -96,7 +96,7 @@ class VibeCodingConfig(BaseServiceConfig):
     neovim_version: Version = "0.13.0"
     lazygit_version: Version = "0.68.0"
     install_rust: bool = True
-    rustup_version: Version = "1.29.3"
+    rustup_version: Version = "1.29.4"
     # None: ``<home>/.npm-global``.
     npm_prefix: PurePosixPath | None = None
     npm_tools: tuple[NpmPackage, ...] = NPM_TOOLS

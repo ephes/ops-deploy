@@ -37,7 +37,7 @@ The role's variables without the `vibe_coding_` prefix, with its defaults.
 | `shell_basics` | `ShellBasicsConfig()` | shell_basics' own settings (host vars); the include's five variables are applied on top |
 | `install_node`, `node_major_version` | `True`, `22` | NodeSource |
 | `neovim_version`, `lazygit_version` | `0.13.0`, `0.68.0` | with the role's checksums per architecture |
-| `install_rust`, `rustup_version` | `True`, `1.29.3` | |
+| `install_rust`, `rustup_version` | `True`, `1.29.4` | Only for a missing rustup installation |
 | `npm_prefix` | `<home>/.npm-global` | |
 | `npm_tools` | the role's four tools | package names only; non-empty needs `install_node` (the role's assert) |
 | `zellij_install`, `zellij_version` | `True`, `0.46.1` | archive and binary checksums |
