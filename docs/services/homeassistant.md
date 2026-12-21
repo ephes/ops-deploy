@@ -1114,7 +1114,7 @@ work on the host:
   optional places/activity entity is unset store `None`, and
   `entry.data.get(key, "").lower()` then raised `AttributeError` on every
   entity registry update (`_find_entry_for_entity`), so a renamed entity was
-  not followed. Upstream fixed `__init__.py` in 0.1.0; for `0.1.3` the fix
+  not followed. Upstream fixed `__init__.py` in 0.1.0; for `0.1.2` and `0.1.3` the fix
   reads `(entry.data.get(CONF_ENTITY_ID) or "").lower()` only in
   `services.py` (`_find_entry`). On a version bump the fix falls away with
   the old sha256, so check upstream again.
@@ -1128,7 +1128,7 @@ work on the host:
   at startup; the first install's restart covers that.
 
 The integration is configured in the UI (config flow, no YAML and no pip
-requirements; it needs Home Assistant 2026.9.0 or newer). Nothing here writes
+requirements; it needs Home Assistant 2026.11.0 or newer). Nothing here writes
 `configuration.yaml`, `automations.yaml` or `scripts.yaml`, `overwrite_config`
 stays off, and the recorder keeps its 10 days. The integration's data, the
 SQLite (WAL) database `config/gps_timeline/gps_timeline.db`, is never deleted

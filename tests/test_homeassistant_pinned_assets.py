@@ -411,6 +411,8 @@ def make_patchable_archive(path: Path) -> str:
 def test_pinned_archive_carries_the_none_fix() -> None:
     patches = gps_timeline_patches(GpsTimelineConfig().sha256)
     assert {p["file"] for p in patches} == {"services.py"}
+    previous_sha = "c653ea1a55f73844ad65b1a1d0ec207ac7681607fc99d088bc40889dcea4e18a"
+    assert gps_timeline_patches(previous_sha) == patches
     assert gps_timeline_patches("a" * 64) == []
     payload = json.loads(
         gps_timeline_payload(HomeAssistantRuntimeConfig(), GpsTimelineConfig(), "check").get_secret_value()

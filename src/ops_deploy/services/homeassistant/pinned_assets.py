@@ -72,17 +72,16 @@ class _PinnedConfig(RoleConfig):
 # A config entry value that is None (``entry.data.get(key, "")`` returns None,
 # not "") made every entity registry update raise AttributeError in
 # _find_entry_for_entity on 0.1.0-beta.3 (obs-2026-12-03-2). Upstream fixed
-# __init__.py in 0.1.0; 0.1.3's services._find_entry still reads
-# ``entry.data.get(CONF_ENTITY_ID, "").lower()``, so that line keeps the fix.
+# __init__.py in 0.1.0. Both 0.1.2 and 0.1.3 need the services.py fix.
+_GPS_ENTITY_FIX = (
+    "services.py",
+    'entry.data.get(CONF_ENTITY_ID, "").lower()',
+    '(entry.data.get(CONF_ENTITY_ID) or "").lower()',
+    1,
+)
 GPS_TIMELINE_PATCHES: dict[str, tuple[tuple[str, str, str, int], ...]] = {
-    "1b0347e53e4be580019341d3a2e0af43db27639baac8b1b9caa263c875f09da8": (
-        (
-            "services.py",
-            'entry.data.get(CONF_ENTITY_ID, "").lower()',
-            '(entry.data.get(CONF_ENTITY_ID) or "").lower()',
-            1,
-        ),
-    ),
+    "c653ea1a55f73844ad65b1a1d0ec207ac7681607fc99d088bc40889dcea4e18a": (_GPS_ENTITY_FIX,),
+    "1b0347e53e4be580019341d3a2e0af43db27639baac8b1b9caa263c875f09da8": (_GPS_ENTITY_FIX,),
 }
 
 
