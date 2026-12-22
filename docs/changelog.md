@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- [django_site](services/django_site.md#sentry-and-the-migration-probe): the
+  read-only migration probe of deploys and dry runs reports nothing to Sentry
+  any more. A dry run during another deploy of the same site could load a
+  package while it was being replaced and send a false alarm. The site's
+  services and the management commands of a real deploy report as before. No
+  file on the host changes.
 - [django_site](services/django_site.md#scheduled-management-commands): new
   `timers` run management commands on a schedule (a oneshot unit and its
   timer per command). A timer that leaves the config is removed by the next

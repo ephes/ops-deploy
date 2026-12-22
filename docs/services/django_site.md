@@ -366,7 +366,8 @@ right after the migrations (heis's content reconcilers), the default
 6. `.ops-deploy-restart-<unit>` is written when `.env`, the launcher or the
    unit will change, or one is left over. Then `.env` through `secret_file`.
 7. `migrate` when the source or the dependencies changed or a read-only
-   `migrate --check` finds unapplied migrations; `collectstatic` when the
+   `migrate --check` finds unapplied migrations (it reports nothing to
+   [Sentry](#sentry-and-the-migration-probe)); `collectstatic` when the
    source or the dependencies changed or the manifest is missing; the step
    groups; `ensure_superuser` when the account is missing, inactive, not
    staff/superuser, has another email, or the admin secrets changed since the
@@ -448,7 +449,8 @@ converged deploy reads it and changes nothing.
 - `tests/test_remote_shell_execution.py`: the management command reads `.env`
   values with quotes, backslashes, `$` and backticks, through bash and fish;
   the launcher passes them and the gunicorn arguments unchanged; the marker
-  fact lists only markers.
+  fact lists only markers; the migration probe has no Sentry address,
+  `migrate` keeps it.
 - `tests/smoke/test_django_site_smoke.py` (`just smoke`, needs `HEIS_SOURCE`
   or `PROJECTS_ROOT`): heis in the staging shape, deployed from nothing; the
   next runs (same tree, fresh clone) change nothing; a code change restarts
@@ -741,6 +743,22 @@ and the standard object-storage references cannot opt out of required values.
 `EnvEntry(omit_empty=True)` omits that env line when resolved empty; the default
 retains it. Optional/default resolution belongs in the private control plane;
 this module adds no object-storage provider or lifecycle behavior.
+
+### Sentry and the migration probe
+
+While planning, a deploy or a dry run asks the site with `manage.py migrate
+--check --plan` whether migrations are missing. When another deploy of the
+site replaces the packages at that moment, the probe can fail on a missing
+module, although the site itself is fine. The probe therefore runs with
+`SENTRY_DSN` and `DJANGO_SENTRY_DSN` empty, set after `.env` is loaded, and
+its errors stay in the deploy's output ("probe failed"). Empty, not unset:
+django-environ would fill an unset variable from `.env` again. The site's
+settings must start with an empty address (`sentry_sdk.init(dsn="")` sends
+nothing). A site that reads its address from another variable needs that name
+in `services/django_site/django.py` too.
+
+Everything else keeps the address: the web and worker units, timers,
+`migrate` and the other management commands of a real deploy.
 
 ### Scheduled management commands
 

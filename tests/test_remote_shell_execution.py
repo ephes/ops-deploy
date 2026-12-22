@@ -42,7 +42,7 @@ from ops_deploy.services.chesslab.deploy import _users_probe as _chesslab_users_
 from ops_deploy.services.django_site import DjangoSiteConfig
 from ops_deploy.services.django_site import deploy as django_site_deploy
 from ops_deploy.services.django_site.deploy import markers_command
-from ops_deploy.services.django_site.django import manage_script, site_shell
+from ops_deploy.services.django_site.django import manage_script, migrations_probe, site_shell
 from ops_deploy.services.django_site.render import render as render_django_site
 from ops_deploy.services.django_site.render import render_env as django_site_env
 from ops_deploy.services.weeknotes_home import WeeknotesHomeConfig
@@ -461,6 +461,40 @@ def test_django_site_manage_command_loads_tricky_env_values(
     assert result.returncode == 0, result.stderr
     seen = json.loads(result.stdout)
     assert seen == {"argv": ["migrate"], "cwd": str(cfg.app_path), "secret": TRICKY_ENV, "cache": str(cfg.cache_dir)}
+
+
+@pytest.mark.parametrize("login_shell", LOGIN_SHELLS)
+def test_django_site_migration_probe_has_no_sentry_address(tmp_path: Path, fake_runuser: str, login_shell: str) -> None:
+    """A probe that hits a half-installed package fails without a Sentry address; ``migrate`` itself keeps it."""
+
+    cfg = _django_site(tmp_path)
+    Path(cfg.venv_bin).mkdir(parents=True)
+    Path(cfg.venv_bin / "python").symlink_to(sys.executable)
+    address = "https://key@sentry.invalid/1"
+    Path(cfg.env_path).write_text(f"SENTRY_DSN='{address}'\nDJANGO_SENTRY_DSN='{address}'\n")
+    seen = tmp_path / "seen.json"
+    # Like django-environ's read_env: a variable that is not set comes from .env again.
+    Path(cfg.app_path / "manage.py").write_text(
+        "import json, os, shlex\n"
+        f"for line in open({str(cfg.env_path)!r}):\n"
+        "    key, _, value = line.partition('=')\n"
+        "    os.environ.setdefault(key, shlex.split(value)[0])\n"
+        f"with open({str(seen)!r}, 'w') as out:\n"
+        "    json.dump({key: os.environ[key] for key in ('SENTRY_DSN', 'DJANGO_SENTRY_DSN')}, out)\n"
+        "import a_module_uv_is_just_replacing\n"
+    )
+    Path(cfg.db_path).touch()
+
+    probed = run_remote(probe_command(migrations_probe(cfg)), login_shell, fake_runuser)
+
+    assert probe_output(probed.stdout) is None
+    assert "ModuleNotFoundError" in probed.stderr
+    assert json.loads(seen.read_text()) == {"SENTRY_DSN": "", "DJANGO_SENTRY_DSN": ""}
+
+    migrated = run_remote(site_shell(cfg, manage_script(cfg, "migrate")), login_shell, fake_runuser)
+
+    assert migrated.returncode != 0
+    assert json.loads(seen.read_text()) == {"SENTRY_DSN": address, "DJANGO_SENTRY_DSN": address}
 
 
 def test_django_site_launcher_starts_gunicorn_with_the_env_and_arguments(tmp_path: Path) -> None:

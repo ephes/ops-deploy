@@ -68,6 +68,10 @@ SET_BOOTSTRAP_PASSWORD = (
     "u.set_password(os.environ['BOOTSTRAP_ADMIN_PASSWORD']); u.save()"
 )
 
+# Every name under which a site's settings read their Sentry address. Set to
+# empty, not unset: django-environ fills an unset variable from ``.env`` again.
+_NO_SENTRY = "export SENTRY_DSN= DJANGO_SENTRY_DSN="
+
 _READ_ENV = 'while IFS= read -r line && [ -n "$line" ]; do export "$line"; done'
 
 
@@ -82,10 +86,15 @@ def site_shell(cfg: DjangoSiteConfig, script: str, cwd: PurePosixPath | None = N
     return f"cd {shlex.quote(str(cwd or cfg.app_path))} && {shell}"
 
 
-def manage_script(cfg: DjangoSiteConfig, *command: str, stdin_env: bool = False, then: str = "") -> str:
+def manage_script(
+    cfg: DjangoSiteConfig, *command: str, stdin_env: bool = False, then: str = "", probe: bool = False
+) -> str:
     """``set -a; . .env; set +a; python manage.py ...`` with the site's settings module.
 
     ``then``: a command run after a successful ``manage.py`` (instead of ``exec``).
+    ``probe``: a read-only planning probe, which reports nothing to Sentry. It
+    may run while another deploy replaces the packages, and its failure is the
+    deploy's to report (:mod:`ops_deploy.helpers.probes`).
     """
 
     lines = [
@@ -94,6 +103,8 @@ def manage_script(cfg: DjangoSiteConfig, *command: str, stdin_env: bool = False,
         "set +a",
         f"export DJANGO_SETTINGS_MODULE={shlex.quote(cfg.app.settings_module)}",
     ]
+    if probe:
+        lines.append(_NO_SENTRY)
     if stdin_env:
         lines.append(_READ_ENV)
     run = shlex.join([str(cfg.venv_bin / "python"), "manage.py", *command])
@@ -128,7 +139,7 @@ def stdin_env(env: dict[str, str]) -> SecretContent:
 def migrations_probe(cfg: DjangoSiteConfig) -> str:
     """``migrate --check`` (read-only), only against an existing database (Django would create one)."""
 
-    plan = site_shell(cfg, manage_script(cfg, "migrate", "--check", "--plan"))
+    plan = site_shell(cfg, manage_script(cfg, "migrate", "--check", "--plan", probe=True))
     needed = (*([cfg.db_path] if isinstance(cfg.database, SqliteDb) else []), cfg.env_path, cfg.venv_bin / "python")
     return when_present(needed, migrations_state(plan), otherwise="pending")
 
