@@ -8,7 +8,8 @@
   status, size, client and user agent. Every site's route file gets routers
   without an access log for password reset links and signed values, before only
   sites with `route.unlogged_path_prefixes`. That option now also works on
-  Wagtail routes and with a frontend. The next deploy of a site rewrites
+  Wagtail routes and with a frontend; `frontend.router` can no longer be
+  `unlogged` or `unlogged-secure`. The next deploy of a site rewrites
   `gunicorn.sh` and the route and restarts the site once.
 - [FastDeploy](services/fastdeploy.md#restarts-and-running-deployments): a
   restart no longer ends running backups and restores (`KillMode=process`).

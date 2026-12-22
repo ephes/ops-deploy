@@ -306,7 +306,7 @@ media roots, never the home) are created as the user, `0750`.
 |---|---|---|
 | `unit`, `port` | required | the frontend's unit and port (both differ from the site's) |
 | `app_dir` | required | the Next.js app in the site; `server.js` is in `<app_dir>/.next/standalone/<app_dir>` |
-| `router` | `next` | the routers' middle name; not `secure` (that would collide with the site's `<fqdn>-secure-router`) |
+| `router` | `next` | the routers' middle name; not `secure`, `unlogged` or `unlogged-secure` (names of the site's own routers) |
 | `path_prefixes` | required | routed to the frontend; segments without a trailing slash |
 | `build_env` | `()` | `EnvLiteral(key, value)`s baked into the build after `NODE_ENV=production`; the stamp |
 | `runtime_env` | `()` | exported by `next.sh` |
