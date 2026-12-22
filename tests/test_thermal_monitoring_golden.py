@@ -18,6 +18,10 @@ header deadline); operations, commands and the other uploads remained identical.
 On 2026-11-18 the same eight stdin hashes were refreshed when the host script's
 ``DEFAULT_URL`` moved from the ops-library to the ops-deploy releases;
 operations, commands and uploads remained identical.
+On 2026-12-22 only the commands carrying the shared Nyxmon check script
+(``json_metrics_check.py``) were refreshed: it keeps maintenance windows since
+2026-12-17 and is part of the command text. Operations, uploads and stdin payloads
+remained identical.
 """
 
 from __future__ import annotations
