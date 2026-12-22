@@ -9,7 +9,7 @@ checks what the fake tests cannot: replicated objects, overwrites, deletes and
 existing objects, paginated counts, the status files, replicator rotation, the
 refusal of foreign lifecycle rules and that no credential reaches any output.
 Loopback targets need ``RUSTFS_REPLICATION_ALLOW_LOOPBACK_TARGET`` on the
-source; production replicates to the replica's Tailnet name and never sets it.
+source; production replicates to a private address and never sets it.
 """
 
 from __future__ import annotations
@@ -60,6 +60,31 @@ def free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
+
+
+def relay(port: int, seen: bytearray) -> int:
+    """A loopback port that passes every connection on to ``port`` and records what came in."""
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def pump(source: socket.socket, sink: socket.socket, record: bool) -> None:
+        try:
+            while data := source.recv(65536):
+                if record:
+                    seen.extend(data)
+                sink.sendall(data)
+            sink.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+    def serve() -> None:
+        while True:
+            client, _ = listener.accept()
+            server = socket.create_connection(("127.0.0.1", port))
+            for args in ((client, server, True), (server, client, False)):
+                threading.Thread(target=pump, args=args, daemon=True).start()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return int(listener.getsockname()[1])
 
 
 def wait_ready(port: int) -> None:
@@ -316,6 +341,26 @@ def test_replication_and_monitor_round_trip(servers: dict[str, int], tmp_path: P
     assert helper("check", source, source_rotated) == {"pending": 0, "changed": False}
     src.request("PUT", "/backups/after-rotation", *src_root, body=b"z")
     wait_for(lambda: dst.request("GET", "/backups/after-rotation", *dst_root)[0] == 200, "replication after rotation")
+
+    # Another address of the same replica updates the source's targets in place: same ARN, same rule,
+    # and the objects take the new way.
+    seen = bytearray()
+    moved = f"127.0.0.1:{relay(servers['replica'], seen)}"
+    server = iam.Server({"endpoint": source.endpoint, "region": "us-east-1", "root_access": src_root[0],
+                         "root_secret": src_root[1]})  # fmt: skip
+    before = {job.bucket: server.targets(job.bucket) for job in JOBS}
+    source = source.model_copy(
+        update={"replications": tuple(item.model_copy(update={"endpoint": moved}) for item in source.replications)}
+    )
+    assert helper("check", source, source_rotated)["pending"] == 2
+    helper("apply", source, source_rotated)
+    assert helper("check", source, source_rotated) == {"pending": 0, "changed": False}
+    for bucket, (old,) in before.items():
+        (new,) = server.targets(bucket)
+        assert (new["arn"], new["endpoint"]) == (old["arn"], moved)
+    src.request("PUT", "/backups/after-move", *src_root, body=b"z")
+    wait_for(lambda: dst.request("GET", "/backups/after-move", *dst_root)[0] == 200, "replication after the move")
+    assert b"PUT /backups/after-move" in seen
 
     # A lifecycle rule this deployment does not own refuses instead of being replaced.
     foreign = (

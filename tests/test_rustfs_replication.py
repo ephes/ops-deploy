@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
+import yaml
 from pydantic import SecretStr, ValidationError
 
 from ops_deploy.services.rustfs import (
@@ -293,6 +294,17 @@ def test_peer_hosts_entry_names_ignore_case_and_allow_digit_labels() -> None:
     assert RustfsHostsEntry(address="100.64.0.12", name="Replica.Example").name == "replica.example"
 
 
+def test_peer_hosts_entries_may_pin_the_monitors_replica_name_too() -> None:
+    moved = tuple(
+        item.model_copy(update={"endpoint": "lan.example:443", "secure": True}) for item in SOURCE.replications
+    )
+    entries = ({"address": "100.64.0.10", "name": "replica.example"}, {"address": "192.0.2.10", "name": "lan.example"})
+    cfg = RustfsConfig(**{**SOURCE.model_dump(), "replications": moved, "peer_hosts_entries": entries})
+    assert cfg.monitor is not None
+    assert cfg.monitor.replica_endpoint == "http://replica.example:9020"
+    assert [entry.name for entry in cfg.peer_hosts_entries] == ["replica.example", "lan.example"]
+
+
 @pytest.mark.parametrize(
     "entries",
     [
@@ -459,6 +471,59 @@ def test_foreign_or_unknown_state_refuses(change: dict[Any, Any]) -> None:
     with pytest.raises(Exception, match=r"refusing|failed|malformed|ambiguous") as error:
         inspect({**converged(), **change})
     assert type(error.value).__name__ == "Refused"
+
+
+TARGETS = ("GET", "/rustfs/admin/v3/list-remote-targets", "bucket=backups")
+
+
+@pytest.mark.parametrize(
+    ("stored", "pending"),
+    [
+        # Another address or TLS setting of the managed rule's own target: updated in place, the rule stays.
+        ({"endpoint": "old.example:9020"}, ["target_address"]),
+        ({"secure": True}, ["target_address"]),
+        ({"endpoint": "old.example:9020", "credentials": {"accessKey": "old"}}, ["target_address"]),
+        # Not the managed rule's target, or another bucket: a new target and rule.
+        ({"endpoint": "old.example:9020", "arn": "arn:other"}, ["target", "replication"]),
+        ({"endpoint": "old.example:9020", "targetbucket": "elsewhere"}, ["target", "replication"]),
+    ],
+)
+def test_a_changed_target_address_keeps_the_target(stored: dict[str, Any], pending: list[str]) -> None:
+    assert inspect({**converged(), TARGETS: (200, json.dumps([{**target(), **stored}]).encode())}) == pending
+
+
+def test_an_unused_target_at_the_declared_address_refuses_instead_of_losing_the_rules_arn() -> None:
+    old = {**target(), "endpoint": "old.example:9020"}
+    unused = {**target(), "arn": "arn:unused"}
+    with pytest.raises(Exception, match="refusing to switch the rule"):
+        inspect({**converged(), TARGETS: (200, json.dumps([old, unused]).encode())})
+
+
+@pytest.mark.parametrize("action", ["target_address", "target_credentials"])
+def test_an_existing_target_is_updated_by_its_arn(action: str) -> None:
+    module = helper()
+    calls: list[tuple[Any, ...]] = []
+
+    class Server:
+        api = types.SimpleNamespace(region="us-east-1")
+
+        def ok(self, method: str, path: str, query: Any = (), body: bytes = b"", description: str = "") -> bytes:
+            calls.append((method, path, list(query), json.loads(body)))
+            return b""
+
+    item = {
+        "bucket": "backups",
+        "rule_id": "replica-backups",
+        "endpoint": "new.example:443",
+        "target_bucket": "backups",
+        "secure": True,
+        "arn": ARN,
+    }
+    module.apply(Server(), [(action, item)], {"access": "a", "secret": "s"})
+    ((method, path, query, body),) = calls
+    assert (method, path) == ("PUT", "/rustfs/admin/v3/set-remote-target")
+    assert query == [("bucket", "backups"), ("update", "true"), ("creds", "true")]
+    assert (body["arn"], body["endpoint"], body["secure"]) == (ARN, "new.example:443", True)
 
 
 def test_fresh_bucket_plans_everything_without_further_reads() -> None:
@@ -1677,6 +1742,57 @@ def test_traefik_route_can_point_at_a_remote_primary() -> None:
     assert '- url: "http://127.0.0.1:9020"' in local
     with pytest.raises(ValidationError, match="expose_via_traefik"):
         RustfsConfig(traefik_upstream="100.64.0.20:9020")
+
+
+PEER_ROUTE: dict[str, Any] = {
+    "expose_via_traefik": True,
+    "traefik_api_host": "objects.example.test",
+    "traefik_upstream": "100.64.0.20:9020",
+    "bind_host": "100.64.0.10",
+}
+
+
+def test_peer_route_reaches_this_server_for_its_clients_only() -> None:
+    plain = RustfsConfig(**PEER_ROUTE)
+    cfg = RustfsConfig(
+        **PEER_ROUTE, traefik_peer_host="replica.example.test", traefik_peer_clients=("192.0.2.7", "192.0.2.8")
+    )
+    before, after = (yaml.safe_load(render("traefik-rustfs.yml.j2", item))["http"] for item in (plain, cfg))
+    router = after["routers"].pop("rustfs-peer")
+    assert router == {
+        "rule": "Host(`replica.example.test`) && (ClientIP(`192.0.2.7`) || ClientIP(`192.0.2.8`))",
+        "entryPoints": ["web-secure"],
+        "middlewares": ["rustfs-api-headers"],
+        "service": "rustfs-peer",
+        "tls": {},
+    }
+    backend = after["services"].pop("rustfs-peer")
+    assert backend == {"loadBalancer": {"servers": [{"url": "http://100.64.0.10:9020"}]}}
+    assert after == before  # the clients' route is unchanged
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"traefik_peer_host": "replica.example.test"},
+        {"traefik_peer_clients": ("192.0.2.7",)},
+        {"traefik_peer_host": "replica.example.test", "traefik_peer_clients": ("192.0.2.0/24",)},
+        {"traefik_peer_host": "replica.example.test", "traefik_peer_clients": ("0.0.0.0",)},
+        {"traefik_peer_host": "replica.example.test", "traefik_peer_clients": ("255.255.255.255",)},
+        {"traefik_peer_host": "replica.example.test", "traefik_peer_clients": ("fe80::1%eth0",)},
+        {"traefik_peer_host": "replica.example.test", "traefik_peer_clients": ("192.0.2.7", "192.0.2.7")},
+        {"traefik_peer_host": "Objects.example.test", "traefik_peer_clients": ("192.0.2.7",)},
+        {
+            "traefik_peer_host": "replica.example.test",
+            "traefik_peer_clients": ("192.0.2.7",),
+            "expose_via_traefik": False,
+            "traefik_upstream": None,
+        },
+    ],
+)
+def test_incoherent_peer_route_refused(change: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        RustfsConfig(**{**PEER_ROUTE, **change})
 
 
 @pytest.fixture

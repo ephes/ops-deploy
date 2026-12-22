@@ -286,6 +286,26 @@ class Server:
             raise Refused("remote target inspection is ambiguous")
         return matches[0] if matches else None
 
+    def rule_target(self, replication, document):
+        """The target the managed rule names, at whatever address, or None.
+
+        A changed address keeps it: the source keys every object's replication
+        status and its open retries by ARN, so another target would orphan them.
+        """
+        rules = [] if document is None else document.findall("Rule")
+        if len(rules) != 1 or text(rules[0], "ID") != replication["rule_id"]:
+            return None
+        arn = (text(rules[0], "Destination/Bucket") or "").strip()
+        matches = [
+            item for item in self.targets(replication["bucket"])
+            if arn and item.get("arn") == arn
+            and item.get("type") == "replication"
+            and item.get("targetbucket") == replication["target_bucket"]
+        ]  # fmt: skip
+        if len(matches) > 1:
+            raise Refused("remote target inspection is ambiguous")
+        return matches[0] if matches else None
+
     def replication(self, bucket):
         status, data = self.call("GET", "/" + bucket, [("replication", "")])
         if self.missing(status, data, "ReplicationConfigurationNotFoundError"):
@@ -387,15 +407,21 @@ def inspect(server, payload):
     for replication in payload.get("replications", ()):
         fresh = any(action == "bucket" and item["name"] == replication["bucket"] for action, item in pending)
         target = None if fresh else server.target(replication)
-        if target is None:
-            pending.append(("target", replication))
-        elif (target.get("credentials") or {}).get("accessKey") != access:
-            pending.append(("target_credentials", replication))
         document = None if fresh else server.replication(replication["bucket"])
         if document is not None:
             ids = [text(rule, "ID") for rule in document.findall("Rule")]
             if ids != [replication["rule_id"]] or (text(document, "Role") or "").strip():
                 raise Refused("bucket has replication rules outside this deployment; refusing to replace them")
+        owned = server.rule_target(replication, document)
+        if target is not None and owned is not None and owned["arn"] != target["arn"]:
+            raise Refused("another remote target already has the declared address; refusing to switch the rule to it")
+        if target is None and owned is not None:
+            target = owned
+            pending.append(("target_address", {**replication, "arn": target["arn"]}))
+        elif target is not None and (target.get("credentials") or {}).get("accessKey") != access:
+            pending.append(("target_credentials", {**replication, "arn": target["arn"]}))
+        if target is None:
+            pending.append(("target", replication))
         if target is None or document is None or not replication_current(document, replication["rule_id"], target["arn"]):
             pending.append(("replication", replication))
     for policy in payload["policies"]:
@@ -445,7 +471,7 @@ def apply(server, pending, replication=None):
                                            body=body, headers={"content-md5": md5})
             if status != 200:
                 raise Refused("lifecycle write failed")
-        elif action in ("target", "target_credentials"):
+        elif action in ("target", "target_address", "target_credentials"):
             # The server checks the remote bucket (reachable, versioned) with
             # these credentials before it stores the target.
             target = {
@@ -454,11 +480,11 @@ def apply(server, pending, replication=None):
                 "credentials": {"accessKey": replication["access"], "secretKey": replication["secret"]},
             }  # fmt: skip
             query = [("bucket", item["bucket"])]
-            if action == "target_credentials":
-                current = server.target(item)
-                if current is None:
-                    raise Refused("remote target disappeared during apply")
-                target["arn"] = current["arn"]
+            if action != "target":
+                # Credentials, address and TLS of the existing target; its ARN,
+                # and with it the rule and every open entry, stays. A target
+                # that disappeared since the inspection makes the write fail.
+                target["arn"] = item["arn"]
                 query += [("update", "true"), ("creds", "true")]
             server.ok("PUT", ADMIN + "set-remote-target", query, json.dumps(target).encode(),
                       "remote target write failed (remote bucket absent, unversioned or credentials rejected)")

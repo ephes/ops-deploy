@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- [RustFS](services/rustfs.md#replication): a changed replication `endpoint` or
+  `secure` updates the managed rule's target in place, so its ARN and the open
+  entries stay. `traefik_peer_host` and `traefik_peer_clients` add an HTTPS
+  router to the replica for its source only. RustFS 1.1.0 refuses targets on
+  Tailscale addresses. `peer_hosts_entries` may also pin the monitor's
+  `replica_endpoint` name.
 - Pin uv 0.14.0 for the shared installer, Home Assistant, Paperless and
   MeTube. The new cache can reuse existing entries. macOS now uses system
   certificates by default. New Rust toolchain installs use rustup 1.29.4.

@@ -320,13 +320,19 @@ class RustfsConfig(RoleConfig):
     # The route's backend as host:port when RustFS runs elsewhere (the primary
     # on another host); None: this server (bind_host:api_port).
     traefik_upstream: HostPort | None = None
+    # A further HTTPS router to this server itself (bind_host:api_port, never
+    # traefik_upstream) for a replication source that must not or cannot use
+    # the bind address; only these client addresses get it.
+    traefik_peer_host: Hostname | None = None
+    traefik_peer_clients: tuple[str, ...] = ()
     internal_ip_ranges: tuple[str, ...] = DEFAULT_INTERNAL_IP_RANGES
     buckets: tuple[RustfsBucket, ...] = ()
     policies: tuple[RustfsPolicy, ...] = ()
     identities: tuple[RustfsIdentity, ...] = ()
     replications: tuple[RustfsReplication, ...] = ()
     monitor: RustfsReplicationMonitor | None = None
-    # /etc/hosts lines for the host names of replication endpoints
+    # /etc/hosts lines for the host names of replication endpoints and of the
+    # source monitor's replica_endpoint
     # (RustfsHostsEntry); appended when missing, refused when the address or
     # the name already has another line.
     peer_hosts_entries: tuple[RustfsHostsEntry, ...] = ()
@@ -360,6 +366,25 @@ class RustfsConfig(RoleConfig):
         if address.is_unspecified or address.is_multicast or str(address) != value:
             raise ValueError("bind_host must be one canonical unicast IPv4 address")
         return value
+
+    @field_validator("traefik_peer_clients")
+    @classmethod
+    def single_clients(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        import ipaddress
+
+        for value in values:
+            address = ipaddress.ip_address(value)
+            if (
+                address.is_unspecified
+                or address.is_multicast
+                or str(address) != value
+                or "%" in value  # an IPv6 scope is free text and no client address
+                or value == "255.255.255.255"
+            ):
+                raise ValueError("traefik_peer_clients must be canonical unicast addresses")
+        if len(set(values)) != len(values):
+            raise ValueError("traefik_peer_clients must be unique")
+        return values
 
     @field_validator("internal_ip_ranges")
     @classmethod
@@ -406,10 +431,21 @@ class RustfsConfig(RoleConfig):
         addresses = [entry.address for entry in self.peer_hosts_entries]
         if len(set(names)) != len(names) or len(set(addresses)) != len(addresses):
             raise ValueError("each peer hosts entry name and address may appear once")
-        if not set(names) <= {item.endpoint.rsplit(":", 1)[0].lower() for item in self.replications}:
+        peers = {item.endpoint.rsplit(":", 1)[0].lower() for item in self.replications}
+        if self.monitor is not None and self.monitor.replica_endpoint is not None:
+            peers.add(self.monitor.replica_endpoint.removeprefix("http://").rsplit(":", 1)[0].lower())
+        if not set(names) <= peers:
             raise ValueError("peer hosts entries are only for the host names of replication endpoints")
         if self.traefik_upstream is not None and not self.expose_via_traefik:
             raise ValueError("traefik_upstream needs expose_via_traefik")
+        if (self.traefik_peer_host is None) != (not self.traefik_peer_clients):
+            raise ValueError("traefik_peer_host and traefik_peer_clients belong together")
+        if self.traefik_peer_host is not None:
+            if not self.expose_via_traefik:
+                raise ValueError("traefik_peer_host needs expose_via_traefik")
+            public = {name.lower() for name in (self.traefik_api_host, *self.traefik_api_aliases)}
+            if self.traefik_peer_host.lower() in public:
+                raise ValueError("traefik_peer_host must differ from the API host and its aliases")
         if self.traefik_api_aliases:
             if not self.expose_via_traefik:
                 raise ValueError("traefik_api_aliases needs expose_via_traefik")

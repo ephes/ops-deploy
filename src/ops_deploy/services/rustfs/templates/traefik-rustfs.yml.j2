@@ -31,6 +31,23 @@ http:
       middlewares:
         - rustfs-https-redirect
       service: rustfs-api
+{% if cfg.traefik_peer_host %}
+
+    # This server itself, for its replication source only; no HTTP router.
+    rustfs-peer:
+      rule: "Host(`{{ cfg.traefik_peer_host }}`) && ({% for client in cfg.traefik_peer_clients %}ClientIP(`{{ client }}`){{ ' || ' if not loop.last else '' }}{% endfor %})"
+      entryPoints:
+        - web-secure
+      middlewares:
+        - rustfs-api-headers
+      service: rustfs-peer
+{% if cfg.traefik_cert_resolver %}
+      tls:
+        certResolver: {{ cfg.traefik_cert_resolver }}
+{% else %}
+      tls: {}
+{% endif %}
+{% endif %}
 
   middlewares:
     rustfs-https-redirect:
@@ -56,5 +73,12 @@ http:
 {% if cfg.traefik_upstream %}
           - url: "http://{{ cfg.traefik_upstream }}"
 {% else %}
+          - url: "http://{{ cfg.bind_host }}:{{ cfg.api_port }}"
+{% endif %}
+{% if cfg.traefik_peer_host %}
+
+    rustfs-peer:
+      loadBalancer:
+        servers:
           - url: "http://{{ cfg.bind_host }}:{{ cfg.api_port }}"
 {% endif %}

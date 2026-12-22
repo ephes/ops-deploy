@@ -98,7 +98,10 @@ so a running server never has its executable overwritten.
   same two routers (rule `(Host(api) || Host(alias) …) && (ClientIP …)`), so
   a neutral API name and an implementation-specific one reach the same
   backend under the same restriction; aliases must differ from the API host
-  and from each other.
+  and from each other. `traefik_peer_host` with `traefik_peer_clients` (single
+  addresses, no networks) adds one HTTPS-only router to this server itself
+  (`bind_host:api_port`, never `traefik_upstream`) for a replication source
+  that cannot use the bind address (see [Replication](#replication)).
 
 ## Buckets and IAM as code
 
@@ -159,11 +162,25 @@ target write checks the remote bucket.
   existing-object and replica-modification replication. A target whose
   stored access key differs is updated in place (`update=true&creds=true`);
   RustFS never returns a target's secret, so rotate the replicator by
-  changing its access key too. Another rule or role in the bucket's
-  replication document, or a lifecycle rule other than
-  `replicated-noncurrent-expiry`, refuses; nothing is replaced silently.
-- RustFS accepts private and Tailnet (100.64.0.0/10) target addresses and host
-  names; loopback targets need `RUSTFS_REPLICATION_ALLOW_LOOPBACK_TARGET`,
+  changing its access key too. A changed `endpoint` or `secure` also updates
+  the managed rule's target in place: its ARN stays, and with it the rule, the
+  objects' replication status and the open retries. RustFS checks the new
+  address before it stores it; on a refusal the old target stays. The new
+  address must lead to the same replica with its data: objects already marked
+  as replicated are not sent again to an empty server. If another, unused
+  target already has the declared address, the deploy refuses. Another rule or
+  role in the bucket's replication document, or a lifecycle rule other than
+  `replicated-noncurrent-expiry`, also refuses; nothing is replaced silently.
+- RustFS 1.1.0 checks every address a target's name resolves to: it accepts
+  public and private (RFC 1918, IPv6 ULA) ones and refuses shared addresses
+  (100.64.0.0/10, so Tailscale; 1.0.7 accepted them) with `replication target
+  is offline`. `RUSTFS_OUTBOUND_ALLOW_ORIGINS` does not apply to targets. A
+  replica that listens on a Tailscale address needs another way in, for example
+  `traefik_peer_host` on its host with `endpoint` `<peer host>:443` and
+  `secure`, pinned to the private address by a `peer_hosts_entries` line.
+  Traefik limits the reading of one request to 60 s by default
+  (`respondingTimeouts.readTimeout`), so one PUT or part must fit in it.
+  Loopback targets need `RUSTFS_REPLICATION_ALLOW_LOOPBACK_TARGET`,
   which only the local test sets.
 - `peer_hosts_entries` (`RustfsHostsEntry`: `address`, `name`) pins the host
   name of a replication endpoint in `/etc/hosts` before the targets are
@@ -175,8 +192,8 @@ target write checks the remote bucket.
   appends a missing line, leaves an identical one alone and refuses when the
   address or the name already has another line; it never rewrites or removes
   one; names compare without regard to case. Only names of declared
-  replication endpoints are accepted. The heartbeat writer's
-  `replica_endpoint` profits only when it uses the same host name.
+  replication endpoints and of the heartbeat writer's `replica_endpoint` are
+  accepted.
 - `noncurrent_expiry_days` writes the one-rule lifecycle document
   `replicated-noncurrent-expiry` (noncurrent versions expire after that many
   days, delete markers without versions are removed), on source and replica.
