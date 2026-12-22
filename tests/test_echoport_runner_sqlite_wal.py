@@ -1,10 +1,12 @@
-"""The runners that stop a remote unit and copy its SQLite files: a ``-wal`` that cannot be copied.
+"""The runners that stop a remote unit and copy its SQLite files: what SQLite keeps next to the database.
 
 ``<db>-wal`` holds committed transactions that are not in ``<db>`` yet. A copy
 without it opens cleanly and passes ``PRAGMA integrity_check``, but lacks those
 transactions, so the backup may skip the file only when scp says it is not
-there (a cleanly closed database). The fake host is the one of
-``test_echoport_runner_rollback_journal``.
+there (a cleanly closed database). The same holds for a hot ``<db>-journal``:
+without it the copy keeps the pages of a transaction that never committed. The
+fake host is the one of ``test_echoport_runner_rollback_journal``, which covers
+the marina template's journal in more detail.
 """
 
 from __future__ import annotations
@@ -21,7 +23,14 @@ from typing import Any
 import pytest
 
 from tests.echoport_runner_data import INPUTS
-from tests.test_echoport_runner_rollback_journal import REFUSED, FakeHost, _rows, _runner
+from tests.test_echoport_runner_rollback_journal import (
+    COMMITTED,
+    REFUSED,
+    FakeHost,
+    _crashed_database,
+    _rows,
+    _runner,
+)
 
 DATABASES = {
     "marina-staging-backup": "/home/marina/site/db.sqlite3",
@@ -93,16 +102,28 @@ def test_transactions_in_the_wal_are_backed_up(tmp_path: Path, host: FakeHost, r
     assert host.running
 
 
-def test_a_cleanly_closed_database_has_no_wal(tmp_path: Path, host: FakeHost, runner: Any, name: str) -> None:
+def test_a_transaction_that_never_committed_is_rolled_back(
+    tmp_path: Path, host: FakeHost, runner: Any, name: str
+) -> None:
+    _crashed_database(host.local(DATABASES[name]))
+
+    assert _backup(runner, name) == 0
+    assert f"scp-from {DATABASES[name]}-journal" in host.calls
+    assert _archived_rows(tmp_path, runner) == COMMITTED
+    assert host.running
+
+
+def test_a_cleanly_closed_database_has_no_sidecars(tmp_path: Path, host: FakeHost, runner: Any, name: str) -> None:
     _wal_database(host.local(DATABASES[name]), clean=True)
 
     assert _backup(runner, name) == 0
-    assert f"scp-from {DATABASES[name]}-wal" in host.calls
+    for suffix in ("-wal", "-shm", "-journal"):
+        assert f"scp-from {DATABASES[name]}{suffix}" in host.calls
     assert _archived_rows(tmp_path, runner) == ["checkpointed", "committed-in-wal"]
     assert host.running
 
 
-@pytest.mark.parametrize("suffix", ["-wal", "-shm"])
+@pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
 @pytest.mark.parametrize(
     ("returncode", "stderr"),
     [

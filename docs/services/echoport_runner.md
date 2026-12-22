@@ -138,15 +138,22 @@ or `-shm` counted as "not found". Now `_sqlite_sidecar_copy.py.j2` skips a
 file only when scp says that it does not exist (a cleanly closed database has
 none); the exact rule is the one for the rollback journal below. Otherwise
 the backup reports a failure that names the file, uploads nothing and starts
-the unit again. Re-register the affected runners after updating the
-ops-deploy pin. `tests/test_echoport_runner_sqlite_wal.py` covers both cases
-for both templates.
+the unit again. Both templates copy `<db>-journal` by the same rule (the next
+section; the Villa Kunterbunt template since 2026-12-22). Re-register the
+affected runners after updating the ops-deploy pin.
+`tests/test_echoport_runner_sqlite_wal.py` covers all three files for both
+templates.
 
-### A hot rollback journal in the marina template
+These two templates are the only ones that copy raw database files. The other
+SQLite runners run `sqlite3 .backup` on the live path, where SQLite itself
+finds the journal.
 
-Every runner on `marina_staging_backup.py.j2` (marina-staging,
-marina-production, durchreiche-production) backs up a database in SQLite's
-rollback-journal mode with the unit stopped. A writer that died in the middle
+### A hot rollback journal
+
+The runners on `marina_staging_backup.py.j2` (marina-staging,
+marina-production, durchreiche-production) and on
+`villakunterbunt_staging_backup.py.j2` back up a database that may be in
+SQLite's rollback-journal mode, with the unit stopped. A writer that died in the middle
 of a transaction leaves `<db>-journal`, and the database file may already
 hold that transaction's pages. After the copy of `<db>` (and `-wal`/`-shm`)
 the backup copies `<db>-journal` with `scp -f`, which the pinned guard
@@ -161,6 +168,14 @@ lookup error, a lost connection, or a journal that does not arrive fails the
 run (the unit is started again as before).
 `tests/test_echoport_runner_rollback_journal.py` runs the rendered script
 against a fake host with a database caught mid-transaction.
+
+The restore is not covered for Villa Kunterbunt: it removes `<db>-wal` and
+`<db>-shm`, the only sidecars the pinned guard lets it remove, and leaves a
+`<db>-journal` in place. SQLite would apply such a leftover to the restored
+database. Before a restore after a crash, make sure on the host that no
+`<db>-journal` exists. The marina restore refuses to switch the database
+while a sidecar remains.
+
 `render.render_runner(template, variables)` renders one as Ansible's
 `template` module did (`trim_blocks`, the final newline restored,
 `StrictUndefined`), reproducing its `to_json`, `bool` and

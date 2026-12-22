@@ -7,8 +7,9 @@ staging server. Staging has no backup tools, no MinIO access - it's just
 a dumb target.
 
 Architecture:
-- Backup: Stop service via SSH, copy DB + WAL + SHM from staging via SCP,
-          run sqlite3 .backup locally, verify integrity, upload to MinIO
+- Backup: Stop service via SSH, copy DB + WAL + SHM (and a hot rollback
+          journal) from staging via SCP, run sqlite3 .backup locally (which
+          rolls that journal back), verify integrity, upload to MinIO
 - Restore: Download from MinIO, verify checksum, copy to staging via SCP,
            atomic rename, fix ownership, restart service
 
@@ -526,7 +527,7 @@ def backup(
     1. Validate db_path and backup_files
     2. Validate paths (skip missing with info)
     3. Stop services for consistency
-    4. Copy database + WAL + SHM to macmini
+    4. Copy database + WAL + SHM (and a hot -journal) to macmini
     5. Run sqlite3 .backup locally
     6. Run PRAGMA integrity_check
     7. Copy backup_files via rsync
@@ -604,8 +605,9 @@ def backup(
 
         # Each may be missing (a cleanly closed database has none), but one that
         # is there and does not arrive fails the run: -wal holds committed
-        # transactions.
-        for suffix in ("-wal", "-shm"):
+        # transactions, and a hot -journal (a writer died mid-transaction)
+        # lets the local sqlite3 .backup below roll that transaction back.
+        for suffix in ("-wal", "-shm", "-journal"):
             sidecar_error = copy_sqlite_sidecar(remote_host, remote_user, db_path, suffix, work_dir)
             if sidecar_error:
                 emit_step("copy_database", "failure", sidecar_error)

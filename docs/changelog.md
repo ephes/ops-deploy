@@ -11,6 +11,11 @@
   `s3` was ignored, so a recording without storage settings in its request
   failed on a local path and never reached the bucket. The next deploy
   restarts `livekit-egress`, which ends running recordings.
+- Echoport runner on `villakunterbunt_staging_backup.py.j2`: the backup now
+  also copies a [hot rollback journal](services/echoport_runner.md#a-hot-rollback-journal)
+  (`<db>-journal`), as the marina template does. Before, a backup after a crash
+  in the middle of a transaction could hold that transaction's pages and still
+  count as successful. Re-register the runner after updating the pin.
 - Echoport runners on `marina_staging_backup.py.j2` and
   `villakunterbunt_staging_backup.py.j2`: a `-wal` or `-shm` file that cannot
   be copied now [fails the backup](services/echoport_runner.md#sqlite-files-copied-from-a-remote-host).
