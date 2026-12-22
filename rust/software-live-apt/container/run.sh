@@ -16,6 +16,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 case "$ID $VERSION_ID" in
     "ubuntu 24.04") glibc_max=2.39 libapt=libapt-pkg.so.6.0 ;;
     "debian 13") glibc_max=2.41 libapt=libapt-pkg.so.7.0 ;;
+    "ubuntu 26.04") glibc_max=2.43 libapt=libapt-pkg.so.7.0 ;;
     *)
         echo "run.sh: $ID $VERSION_ID is not a software-live-apt variant" >&2
         exit 1

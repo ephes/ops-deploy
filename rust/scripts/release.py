@@ -89,6 +89,7 @@ RUSTUP = {
 CA_CERTIFICATES_MINIMUM = {
     "ubuntu 22.04": "20260816ubuntu0.22.04.1",
     "ubuntu 24.04": "20260816ubuntu0.24.04.1",
+    "ubuntu 26.04": "20260816ubuntu0.26.04.1",
     "debian 13": "20250419+deb13u1",
 }
 BLOCKED_ROOTS = (
@@ -388,7 +389,8 @@ RUN curl --proto '=https' --tlsv1.2 -sSfL -o /tmp/rustup-init {url} \\
     && /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain none \\
     && rm /tmp/rustup-init
 COPY source.tar /tmp/source.tar
-RUN mkdir /work && tar -C /work -xf /tmp/source.tar && rm /tmp/source.tar
+# Python and not tar: 26.04's tar extracts with openat2, which Rosetta lacks.
+RUN mkdir /work && python3 -I -m tarfile -e /tmp/source.tar /work && rm /tmp/source.tar
 WORKDIR /work/rust
 # The pinned toolchain is also the default (cargo outside the workspace, as
 # in the script tests), then the locked dependencies.

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- [software-live](services/software_live.md#rust-release-rollback-and-shadow) can run on
+  Ubuntu 26.04: the source version 0.1.4 (not published yet) has a third release
+  variant `ubuntu26.04`, and the deploy recognises the system. 0.1.4 also takes in the
+  unreleased move from chrono to jiff (reports change only for a leap second or a date
+  after the year 9999) and newer crates. The APT helper of the `ubuntu24.04` archive does
+  not start on 26.04, which has only `libapt-pkg.so.7.0`: follow
+  [Host release upgrades](services/software_live.md#host-release-upgrades).
 - [LiveKit](services/livekit.md#rotating-the-api-key): `accept_previous_key`
   lets the server accept the previous API key next to the new one while its
   clients move. Off by default; the files then stay as they are. `compose_app`

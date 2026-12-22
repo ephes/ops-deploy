@@ -112,7 +112,7 @@ Slice S5 (parity harness, PLAN.md 6.2):
   `software-live-apt/container/setup-world.sh` — including each program on
   the other's caches and state files and the software_estate reader on the
   Rust projections. `parity/compare.py` holds the P1/P2 rules.
-- It runs as root in throwaway `ubuntu:24.04` and `debian:13` containers
+- It runs as root in throwaway `ubuntu:24.04`, `debian:13` and `ubuntu:26.04` containers
   as part of `just rust-check-apt` (Docker).
 - Found and fixed: the endpoint takes at most 99 header lines (as Python's
   `http.client`) and refuses every request head over 64 KiB with 431
@@ -220,21 +220,23 @@ Slice S3f (`collect`, `src/collect.rs`, `src/usage.rs`):
 
 The release `software-live-v<version>` (the version of this crate and of
 `software-live-apt`, which must be equal; `just rust-release software-live`,
-then `just rust-release-publish software-live`) publishes two archives on
+then `just rust-release-publish software-live`) publishes one archive per variant on
 `https://github.com/ephes/ops-deploy/releases` (PLAN.md 7.1, 7.2; settings in
 [`release.json`](release.json), the format in `../README.md` "Releases"):
 
 ```text
 software-live-<version>-x86_64-unknown-linux-gnu-ubuntu24.04.tar.gz  (+ .sha256)
 software-live-<version>-x86_64-unknown-linux-gnu-debian13.tar.gz     (+ .sha256)
+software-live-<version>-x86_64-unknown-linux-gnu-ubuntu26.04.tar.gz  (+ .sha256, from 0.1.4)
 ```
 
 each with exactly `software-live`, `software-live-apt`, `LICENSE` (MIT)
 and `LICENSE.GPL-3.0`. `software-live` is one build in the `ubuntu:22.04`
-image (glibc ceiling 2.35), the same file in both archives (the variant
+image (glibc ceiling 2.35), the same file in every archive (the variant
 jobs check its sha256 before packing it); `software-live-apt` is built and
-tested inside `ubuntu:24.04` (glibc ≤ 2.39, `libapt-pkg.so.6.0`) or
-`debian:13` (glibc ≤ 2.41, `libapt-pkg.so.7.0`). Every binary's `--version`
+tested inside `ubuntu:24.04` (glibc ≤ 2.39, `libapt-pkg.so.6.0`),
+`debian:13` (glibc ≤ 2.41) or `ubuntu:26.04` (glibc ≤ 2.43; both
+`libapt-pkg.so.7.0`). Every binary's `--version`
 must name the tag's version and commit; the helper also runs `observe` in
 its image. Releases up to 0.1.2 were built by ops-library's
 `rust-release.yml` and published here again byte for byte (`rust/HISTORY.md`).
@@ -289,7 +291,7 @@ software-live/
   parity/shadow_compare.py    a host's production vs shadow observation, read-only over ssh (S9; test_shadow_compare.py)
   parity/fakeproc.c           the fake server binaries
   parity/container-run.sh     build both release binaries and run the harness in a variant image
-  parity/docker-parity.sh     the same in Docker for both variants
+  parity/docker-parity.sh     the same in Docker for every variant
 ```
 
 Slice S9 (shadow comparison, PLAN.md 6.3, 8.1):
@@ -335,7 +337,7 @@ write `rust/target/`):
 
 ```bash
 just rust-check      # workspace checks and fixture drift
-just rust-check-apt  # APT helper and parity harness in both Docker variants
+just rust-check-apt  # APT helper and parity harness in every Docker variant
 uv run --python 3.14 --no-project python -I rust/software-live/fixtures/generate.py  # regenerate fixtures
 uv run --python 3.12 --no-project python -I -m unittest discover -s rust/software-live/parity -p 'test_*.py'
                                          # the comparators (compare.py, shadow_compare.py)

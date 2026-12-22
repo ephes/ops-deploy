@@ -290,6 +290,7 @@ class ScriptsTest(unittest.TestCase):
             {
                 "ubuntu 22.04": "20260816ubuntu0.22.04.1",
                 "ubuntu 24.04": "20260816ubuntu0.24.04.1",
+                "ubuntu 26.04": "20260816ubuntu0.26.04.1",
                 "debian 13": "20250419+deb13u1",
             },
         )
@@ -452,15 +453,15 @@ class BuildTest(unittest.TestCase):
         commit = self.repo.head()
         self.assertEqual(self.docker.calls[0], ("preflight",))
         images = [call[1] for call in self.docker.calls if call[0] == "pinned"]
-        self.assertEqual(images, [release.RUNNER_IMAGE, "ubuntu:24.04", "debian:13"])
+        self.assertEqual(images, [release.RUNNER_IMAGE, "ubuntu:24.04", "debian:13", "ubuntu:26.04"])
         platforms = [call[2] for call in self.docker.calls if call[0] == "build_image"]
-        self.assertEqual(platforms, ["linux/arm64", "linux/amd64", "linux/amd64", "linux/amd64"])
+        self.assertEqual(platforms, ["linux/arm64"] + ["linux/amd64"] * 4)
         # The workspace checks run natively; every release binary is built and
         # smoke-tested as linux/amd64.
-        self.assertEqual([job["platform"] for job in self.docker.jobs], ["linux/arm64"] + ["linux/amd64"] * 3)
-        self.assertEqual(len({job["image"] for job in self.docker.jobs}), 4)
+        self.assertEqual([job["platform"] for job in self.docker.jobs], ["linux/arm64"] + ["linux/amd64"] * 4)
+        self.assertEqual(len({job["image"] for job in self.docker.jobs}), 5)
         names = [job["name"].removeprefix("release-software-live-").rsplit("-", 1)[0] for job in self.docker.jobs]
-        self.assertEqual(names, ["prepare", "shared", "ubuntu24.04", "debian13"])
+        self.assertEqual(names, ["prepare", "shared", "ubuntu24.04", "debian13", "ubuntu26.04"])
         shared = self.docker.jobs[1]
         self.assertEqual(shared["env"]["BUILD_ARGS"], "-p software-live")
         sums = {"software-live": hashlib.sha256(b"software-live binary").hexdigest()}
@@ -479,13 +480,14 @@ class BuildTest(unittest.TestCase):
             [
                 f"software-live-0.1.3-{checks.TARGET}-debian13.tar.gz",
                 f"software-live-0.1.3-{checks.TARGET}-ubuntu24.04.tar.gz",
+                f"software-live-0.1.3-{checks.TARGET}-ubuntu26.04.tar.gz",
             ],
         )
         notes = (out / "notes.md").read_text()
         self.assertIn(f"built from {commit}", notes)
         self.assertIn("rustc 1.99.1", notes)
         removed = [call[1] for call in self.docker.calls if call[0] == "remove_image"]
-        self.assertEqual(len(removed), 4)
+        self.assertEqual(len(removed), 5)
 
     def test_compare_released_build_is_marked(self) -> None:
         out = self.build(compare=True, taken={("software-live", "0.1.3")})
@@ -524,7 +526,7 @@ class PublishTest(unittest.TestCase):
         created = self.github.created[0]
         self.assertEqual(created["title"], "software-live 0.1.3")
         self.assertFalse(created["prerelease"])
-        self.assertEqual(len(self.github.releases["software-live-v0.1.3"]), 4)
+        self.assertEqual(len(self.github.releases["software-live-v0.1.3"]), 6)
         self.publish()
         self.assertEqual(len(self.github.created), 1)
         self.assertEqual(self.github.uploaded, [])

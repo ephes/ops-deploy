@@ -147,7 +147,7 @@ rust-parity-metrics-httpd:
     uv run --python 3.12 --no-project python -I -m unittest discover -s parity -p 'test_*.py'
     uv run --python 3.13 --no-project python -I -m unittest discover -s parity -p 'test_*.py'
 
-# software-live-apt and the software-live parity harness in ubuntu:24.04 and debian:13 containers (Docker)
+# software-live-apt and the software-live parity harness in ubuntu:24.04, debian:13 and ubuntu:26.04 containers (Docker)
 rust-check-apt *variants:
     rust/software-live-apt/container/docker-check.sh {{variants}}
     rust/software-live/parity/docker-parity.sh {{variants}}

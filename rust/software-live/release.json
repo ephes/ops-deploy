@@ -39,6 +39,24 @@
         {"source": "rust/LICENSE", "name": "LICENSE"},
         {"source": "rust/software-live-apt/LICENSE.GPL-3.0", "name": "LICENSE.GPL-3.0"}
       ]
+    },
+    {
+      "name": "ubuntu26.04",
+      "image": "ubuntu:26.04",
+      "packages": ["g++", "libapt-pkg-dev", "python3-apt"],
+      "build": ["software-live-apt"],
+      "binaries": [
+        {
+          "name": "software-live-apt",
+          "glibc_max": "2.43",
+          "extra_needed": ["libapt-pkg.so.7.0", "libstdc++.so.6"],
+          "extra_smoke": [["observe", "--max-age", "172800", "--now", "4102444800"]]
+        }
+      ],
+      "files": [
+        {"source": "rust/LICENSE", "name": "LICENSE"},
+        {"source": "rust/software-live-apt/LICENSE.GPL-3.0", "name": "LICENSE.GPL-3.0"}
+      ]
     }
   ]
 }

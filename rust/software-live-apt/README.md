@@ -48,11 +48,11 @@ timeout (60 s) or more than 4 MiB of output is `unknown` there.
 The crate is excluded from `just rust-check`
 (`[workspace.metadata.ci] exclude` in `../Cargo.toml`): it builds only where
 `libapt-pkg-dev` and a C++ compiler are installed, and each variant links
-its own libapt-pkg (`ubuntu24.04`: `libapt-pkg.so.6.0`, `debian13`:
-`libapt-pkg.so.7.0`). Run the checks in Docker:
+its own libapt-pkg (`ubuntu24.04`: `libapt-pkg.so.6.0`; `debian13` and
+`ubuntu26.04`: `libapt-pkg.so.7.0`). Run the checks in Docker:
 
 ```bash
-just rust-check-apt           # both variants
+just rust-check-apt           # all variants
 just rust-check-apt debian13  # one variant
 ```
 
@@ -61,7 +61,7 @@ The recipe runs `container/deps.sh` (packages, pinned rustup) and
 
 1. `cargo clippy -D warnings` and `cargo test` of this crate (the unit tests
    include version comparison against python-apt over the image's cache);
-2. the release build, its GLIBC ceiling (2.39 / 2.41) and `NEEDED`
+2. the release build, its GLIBC ceiling (2.39 / 2.41 / 2.43) and `NEEDED`
    allowlist (glibc, libgcc_s, the variant's libapt-pkg, libstdc++) with
    `scripts/release_checks.py glibc-floor`, and `--version`;
 3. `container/setup-world.sh`: the fake APT world of PLAN.md 13.1 (fake

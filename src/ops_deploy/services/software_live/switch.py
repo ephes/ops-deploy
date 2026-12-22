@@ -78,7 +78,7 @@ def release_inputs(cfg: SoftwareLiveConfig) -> tuple[str, str, str]:
     raw = probe("cat -- " + shlex.quote(str(cfg.os_release_path)), name="Read software-live release variant")
     variant = software_live_variant(raw)
     checksum = cfg.rust_sha256.get(variant, "")
-    if variant not in ("ubuntu24.04", "debian13") or not VERSION_RE.fullmatch(cfg.rust_version):
+    if not variant or not VERSION_RE.fullmatch(cfg.rust_version):
         raise DeployError("Rust software-live requires a released OS variant and valid release version")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", checksum) and cfg.rust_local_archive is None:
         raise DeployError("Rust software-live requires the variant archive checksum or local archive")

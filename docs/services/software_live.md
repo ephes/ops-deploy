@@ -69,7 +69,10 @@ private playbook's literal port 9110 even if the role endpoint port is overridde
 
 ## Rust release, rollback and shadow
 
-Set `rust_version` and `rust_sha256` keyed by `ubuntu24.04` and/or `debian13`. The released archive contains `software-live`, `software-live-apt`, `LICENSE`
+Set `rust_version` and `rust_sha256` keyed by the variants of your hosts:
+`ubuntu24.04`, `ubuntu26.04` (from release 0.1.4 on) or `debian13`; for a host that
+moves from one to another see [Host release upgrades](#host-release-upgrades). The
+released archive contains `software-live`, `software-live-apt`, `LICENSE`
 and `LICENSE.GPL-3.0`; it is downloaded from the ops-deploy release
 `software-live-v<version>` (`rust_release_url` overrides the URL; the source and
 release build are in `rust/`, see [Rust binaries](../rust.md)). A controller-local archive is also supported. Release installation,
@@ -97,6 +100,27 @@ The comparison reads production immediately before and after the shadow request.
 responses must carry exactly two metadata fields: a finite numeric `age_seconds` and a
 positive integer `max_age_seconds`. Only the measured age may differ between the shadow
 and the matching production observation.
+
+### Host release upgrades
+
+A release is installed by version alone (`releases/<version>`), and an installed
+version is never replaced by another archive. `software-live-apt` links the
+distribution's `libapt-pkg`, so the archive of the old system does not work after the
+upgrade: `software-live` still runs, but its APT data fails. Therefore:
+
+1. Before the upgrade, pin a version whose archive exists for the new system, with the
+   checksums of both variants, and do **not** deploy this version to the host yet. If
+   `releases/<version>/.archive-sha256` already exists there, use a newer release.
+2. Upgrade the host, then deploy. It installs the new variant's archive beside the old
+   release.
+3. Roll back only to a version that was installed after the upgrade.
+   `releases/.pins/software-live.previous` still names the last one from before it, and
+   a deploy of that version is refused because the installed archive is the old
+   system's. Until a second release exists for the new system there is no working
+   rollback; repair forward.
+
+If only one usable version exists and the host already has it, remove its directory by
+hand after the upgrade, with the software-live units stopped, and deploy again.
 
 ## Check registration and removal
 

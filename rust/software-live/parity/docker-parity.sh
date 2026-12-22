@@ -1,6 +1,6 @@
 #!/bin/bash
 # Local run of the software-live parity harness (PLAN.md 6.2, 6.4): for each
-# variant (default: both), a throwaway container of its image with a copy
+# variant (default: all), a throwaway container of its image with a copy
 # of rust/ (without rust/target), software-live-apt's
 # container/deps.sh, then parity/container-run.sh. Needs Docker; on an arm64
 # Docker VM the images are the arm64 builds of the same releases (CI runs
@@ -8,7 +8,7 @@
 # <prefix>-<arch>-rustup and <prefix>-<arch>-cargo. SOFTWARE_LIVE_APT_PLATFORM=linux/amd64 runs the
 # x86_64 images (Rosetta, rust/README.md).
 #
-#   parity/docker-parity.sh [ubuntu24.04] [debian13] [-- run_parity.py arguments]
+#   parity/docker-parity.sh [ubuntu24.04] [debian13] [ubuntu26.04] [-- run_parity.py arguments]
 #
 # SOFTWARE_LIVE_PARITY_NAME sets the prefix of the container and volume
 # names (default software-live-parity).
@@ -30,15 +30,16 @@ while [ $# -gt 0 ]; do
     shift
 done
 if [ ${#variants[@]} -eq 0 ]; then
-    variants=(ubuntu24.04 debian13)
+    variants=(ubuntu24.04 debian13 ubuntu26.04)
 fi
 
 for variant in "${variants[@]}"; do
     case "$variant" in
         ubuntu24.04) image=ubuntu:24.04 ;;
         debian13) image=debian:13 ;;
+        ubuntu26.04) image=ubuntu:26.04 ;;
         *)
-            echo "docker-parity.sh: unknown variant $variant (ubuntu24.04, debian13)" >&2
+            echo "docker-parity.sh: unknown variant $variant (ubuntu24.04, debian13, ubuntu26.04)" >&2
             exit 2
             ;;
     esac

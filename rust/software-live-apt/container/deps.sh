@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build and test dependencies of software-live-apt inside a variant image
-# (ubuntu:24.04, debian:13; software-live PLAN.md 7.1, 7.4): libapt-pkg-dev
+# (ubuntu:24.04, debian:13, ubuntu:26.04; software-live PLAN.md 7.1, 7.4): libapt-pkg-dev
 # and a C++ compiler for rust-apt, python3-apt for the python-apt oracle,
 # apt-utils (apt-ftparchive) for the fake repositories, binutils for the
 # NEEDED/GLIBC check, and rustup (pinned release, sha256 checked; the

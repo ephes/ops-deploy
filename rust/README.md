@@ -10,8 +10,8 @@ and migration of each binary:
 | --- | --- | --- | --- |
 | `metrics-httpd` | [`metrics-httpd/PLAN.md`](metrics-httpd/PLAN.md), [`TESTMAP.md`](metrics-httpd/TESTMAP.md) | 0.1.0 to 0.1.2: all five modes (`json-file`, `script`, `apt-state`, `static`, `logyard-health`), `--check-config`, the process-level parity harness and the shadow comparer | ops-control pins 0.1.2 (`metrics_httpd_rust_version`), but the fleet default `metrics_httpd_impl` is `python`, so the endpoint units run the Python scripts. Only staging runs the binary, as `rust`, for two units (`os_apt_maintenance_endpoint_impl`, `tailscale_metrics_endpoint_impl`); fractal, production and macmini are later cutovers |
 | `echoport-command-guard` | [`echoport-command-guard/PLAN.md`](echoport-command-guard/PLAN.md), [`TESTMAP.md`](echoport-command-guard/TESTMAP.md) | 0.1.0 (parity port, never installed), 0.2.0 (hardening H1), 0.3.0 (adds the `ALTER SCHEMA public OWNER` form of `psql` that the staging refresh runs) | ops-control pins 0.3.0 (`echoport_remote_command_guard_rust_version`); `just pin-deploy-backup-key` installs and checks it on every pinned host. Which guard decides is `echoport_remote_command_guard_impl`: `shadow` on staging (the Rust guard logs its decision, the Python guard decides), `python` on production and marina, and the default `python` on the other pinned hosts. No host runs it as `rust` |
-| `software-live` | [`software-live/PLAN.md`](software-live/PLAN.md), [`software-live/README.md`](software-live/README.md) | 0.1.0 to 0.1.3 (0.1.3: the Traefik patch window) | ops-control pins 0.1.3 (`software_live_rust_version`) for all four hosts of `just deploy-software-live` (fractal, macmini, production, staging), each with `software_live_impl: rust`; the Python collector is retired (S12) |
-| `software-live-apt` (no tag of its own; ships in the `software-live` archives) | [`software-live/PLAN.md`](software-live/PLAN.md) 5.2, [`software-live-apt/README.md`](software-live-apt/README.md) | with `software-live` | with `software-live`: the APT helper (GPL-3.0-or-later), built and tested per distribution variant in containers (ubuntu24.04, debian13) |
+| `software-live` | [`software-live/PLAN.md`](software-live/PLAN.md), [`software-live/README.md`](software-live/README.md) | 0.1.0 to 0.1.3 (0.1.3: the Traefik patch window); the source is at 0.1.4, unpublished (variant `ubuntu26.04`, jiff instead of chrono) | ops-control pins 0.1.3 (`software_live_rust_version`) for all four hosts of `just deploy-software-live` (fractal, macmini, production, staging), each with `software_live_impl: rust`; the Python collector is retired (S12) |
+| `software-live-apt` (no tag of its own; ships in the `software-live` archives) | [`software-live/PLAN.md`](software-live/PLAN.md) 5.2, [`software-live-apt/README.md`](software-live-apt/README.md) | with `software-live` | with `software-live`: the APT helper (GPL-3.0-or-later), built and tested per distribution variant in containers (ubuntu24.04, debian13, ubuntu26.04) |
 
 The release tags are in this repository (`git tag -l '*-v*'`; the eight
 releases built in ops-library are recorded in [`releases.json`](releases.json)).
@@ -191,14 +191,16 @@ The guard's `gen_fixtures.py record` step imported ops-library's
 `tests/test_echoport_remote_command_guard.py`, which did not move: the
 recorded corpus is frozen with the oracle and `record` says so.
 
-`just rust-check-apt [ubuntu24.04] [debian13]` runs the checks from the former
+`just rust-check-apt [ubuntu24.04] [debian13] [ubuntu26.04]` runs the checks from the former
 `software-live-apt` job: per variant a throwaway container of the image with
 a copy of `rust/` (`software-live-apt/container/docker-check.sh`: clippy,
 tests, release build with its GLIBC ceiling and `NEEDED` allowlist, the
 python-apt comparison on a fake APT world), then the software-live parity
 harness (`software-live/parity/docker-parity.sh`). The containers run on the
 Docker engine's own platform (arm64 on a Mac);
-`SOFTWARE_LIVE_APT_PLATFORM=linux/amd64` runs the x86_64 images.
+`SOFTWARE_LIVE_APT_PLATFORM=linux/amd64` runs the x86_64 images (not
+`ubuntu26.04` under Rosetta, whose `tar` needs a system call Rosetta lacks;
+`release.py` avoids it).
 
 ## Releases
 
@@ -266,7 +268,7 @@ colima ssh -- sudo sh -c 'printf "%s" ":rosetta:M::\\x7fELF\\x02\\x01\\x01\\x00\
    python3` and the variant's packages; in the same APT step
    `ca-certificates` must be at least the USN-8944-1 version
    (`20260816ubuntu0.22.04.1` on ubuntu 22.04, `20260816ubuntu0.24.04.1` on
-   24.04) or the DSA-6572-1 version (`20250419+deb13u1` on debian 13), and the
+   24.04, `20260816ubuntu0.26.04.1` on 26.04) or the DSA-6572-1 version (`20250419+deb13u1` on debian 13), and the
    CA bundle must hold neither root of the 2026-10-21 incident among the CAs
    OpenSSL loads from it, `TRUSTED CERTIFICATE` blocks included (as the hosted
    release jobs' `ci_rustup.py` required; any other base image is refused),
@@ -337,7 +339,7 @@ one becomes its own build job and archive
 `<crate>-<version>-x86_64-unknown-linux-gnu-<variant>.tar.gz`. Binaries that
 every variant shares go into `shared`: they are built once in `ubuntu:22.04` and
 packed into every variant's archive. `software-live/release.json` (one
-`software-live` build with the glibc floor 2.35 in both archives, the helper
+`software-live` build with the glibc floor 2.35 in every archive, the helper
 per distribution; software-live PLAN.md 7.1, 7.2):
 
 ```json
@@ -369,14 +371,15 @@ per distribution; software-live PLAN.md 7.1, 7.2):
 }
 ```
 
-(abridged: the second variant `debian13` is the same with `debian:13`, the
-ceiling 2.41 and `libapt-pkg.so.7.0`.)
+(abridged: the variants `debian13` and `ubuntu26.04` are the same with
+`debian:13` and `ubuntu:26.04`, the ceilings 2.41 and 2.43 and
+`libapt-pkg.so.7.0`.)
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `shared` | none | `build` (members, not CI-excluded) and `binaries` (as below) built once on the runner and packed into every variant's archive; both keys required |
 | `name` | none (allowed only for a single variant) | archive suffix, `[a-z0-9][a-z0-9._-]*`, unique |
-| `image` | the runner | container image (`ubuntu:22.04`, `ubuntu:24.04` or `debian:13`, the bases with a `ca-certificates` minimum in `release.py`: the job installs `binutils ca-certificates curl gcc git libc6-dev python3`, checks the CA bundle, installs rustup 1.29.2 sha256-checked, then the pinned toolchain) |
+| `image` | the runner | container image (`ubuntu:22.04`, `ubuntu:24.04`, `ubuntu:26.04` or `debian:13`, the bases with a `ca-certificates` minimum in `release.py`: the job installs `binutils ca-certificates curl gcc git libc6-dev python3`, checks the CA bundle, installs rustup 1.29.2 sha256-checked, then the pinned toolchain) |
 | `packages` | `[]` | extra apt packages; only with `image` |
 | `build` | `[<crate>]`, `[]` when `shared` builds the crate | workspace members to build (must include the crate unless `shared` builds it; never a `shared` member); a CI-excluded member is allowed only with an `image` and is linted and tested inside it |
 | `binaries` | `[{"name": <crate>}]`, `[]` when `shared` builds the crate | archive binaries (mode 0755), each a binary of a `build` member; together with the `shared` binaries they must include `<crate>` |

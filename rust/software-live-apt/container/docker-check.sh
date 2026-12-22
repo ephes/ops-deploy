@@ -1,6 +1,6 @@
 #!/bin/bash
 # Local run of the `software-live-apt` CI job (software-live PLAN.md 7.4):
-# for each variant (default: both), a throwaway container of its image with
+# for each variant (default: all), a throwaway container of its image with
 # a copy of rust/ (without rust/target), container/deps.sh, then
 # container/run.sh. Needs Docker; on an arm64 Docker VM the images are the
 # arm64 builds of the same releases (CI runs x86_64). Toolchains and the
@@ -8,7 +8,7 @@
 # and <prefix>-<arch>-cargo. SOFTWARE_LIVE_APT_PLATFORM=linux/amd64 runs the
 # x86_64 images (Rosetta, rust/README.md).
 #
-#   container/docker-check.sh [ubuntu24.04] [debian13]
+#   container/docker-check.sh [ubuntu24.04] [debian13] [ubuntu26.04]
 #
 # SOFTWARE_LIVE_APT_CHECK_NAME sets the prefix of the container and volume
 # names (default software-live-apt-check).
@@ -22,15 +22,16 @@ platform=${SOFTWARE_LIVE_APT_PLATFORM:-$(docker version -f '{{.Server.Os}}/{{.Se
 arch=${platform#*/}
 variants=("$@")
 if [ ${#variants[@]} -eq 0 ]; then
-    variants=(ubuntu24.04 debian13)
+    variants=(ubuntu24.04 debian13 ubuntu26.04)
 fi
 
 for variant in "${variants[@]}"; do
     case "$variant" in
         ubuntu24.04) image=ubuntu:24.04 ;;
         debian13) image=debian:13 ;;
+        ubuntu26.04) image=ubuntu:26.04 ;;
         *)
-            echo "docker-check.sh: unknown variant $variant (ubuntu24.04, debian13)" >&2
+            echo "docker-check.sh: unknown variant $variant (ubuntu24.04, debian13, ubuntu26.04)" >&2
             exit 2
             ;;
     esac

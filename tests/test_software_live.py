@@ -271,3 +271,29 @@ def test_explicit_removal_also_removes_production_data() -> None:
     )
     assert result.succeeded
     assert any("Remove software observation state" in op for op in result.mutating_changed_ops)
+
+
+def test_ubuntu_2604_installs_its_own_release_variant() -> None:
+    cfg = config(rust_version="0.1.4", rust_sha256={"ubuntu24.04": SHA, "ubuntu26.04": "b" * 64})
+    responses = converged(cfg)
+    responses["cat -- /etc/os-release"] = ["ID=ubuntu", 'VERSION_ID="26.04"']
+    # A version this host never had: no directory and no recorded checksum.
+    installed = f"{RELEASES}/0.1.4"
+    for key in (*fakehost.directory(installed), *fakehost.file(f"{installed}/.archive-sha256", "")):
+        del responses[key]
+    result = run_deploy_fake(deploy_software_live, cfg, SECRETS, responses=responses)
+    assert result.succeeded, result.error
+    commands = "\n".join(result.executed_commands)
+    assert "software-live-0.1.4-x86_64-unknown-linux-gnu-ubuntu26.04.tar.gz" in commands
+    assert "b" * 64 in commands
+    assert "unknown-linux-gnu-ubuntu24.04" not in commands
+    assert SHA not in commands
+
+
+def test_ubuntu_2604_without_its_checksum_is_refused_before_any_operation() -> None:
+    cfg = config()
+    responses = converged(cfg)
+    responses["cat -- /etc/os-release"] = ["ID=ubuntu", 'VERSION_ID="26.04"']
+    result = run_deploy_fake(deploy_software_live, cfg, SECRETS, responses=responses)
+    assert "requires the variant archive checksum" in str(result.error)
+    assert changed(result) == []

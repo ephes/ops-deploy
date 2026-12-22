@@ -28,7 +28,11 @@ import re
 from typing import Any
 
 # The release variants of PLAN.md 7.2: (os-release ID, VERSION_ID) -> suffix.
-VARIANTS = {("ubuntu", "24.04"): "ubuntu24.04", ("debian", "13"): "debian13"}
+VARIANTS = {
+    ("ubuntu", "24.04"): "ubuntu24.04",
+    ("ubuntu", "26.04"): "ubuntu26.04",
+    ("debian", "13"): "debian13",
+}
 
 # The version grammar of rust_release_binary (plugins/filter/rust_release.py),
 # repeated here because Ansible loads every filter file on its own.
@@ -66,7 +70,7 @@ def _version_ok(value: Any) -> bool:
 
 
 def software_live_variant(os_release: Any) -> str:
-    """The release variant (``ubuntu24.04``, ``debian13``) of an os-release
+    """The release variant (``ubuntu24.04``, ``ubuntu26.04``, ``debian13``) of an os-release
     text, or ``""`` for any other system or an unreadable file.
 
     The text is read with the os-release rules: ``NAME=VALUE`` lines, the value

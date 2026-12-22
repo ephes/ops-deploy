@@ -624,6 +624,7 @@ class SharedBuildTest(unittest.TestCase):
         expected = {
             "ubuntu24.04": ("ubuntu:24.04", "2.39", "libapt-pkg.so.6.0"),
             "debian13": ("debian:13", "2.41", "libapt-pkg.so.7.0"),
+            "ubuntu26.04": ("ubuntu:26.04", "2.43", "libapt-pkg.so.7.0"),
         }
         self.assertEqual([entry["variant"] for entry in entries], list(expected))
         for entry in entries:
@@ -788,7 +789,7 @@ class SharedBuildTest(unittest.TestCase):
 
     def entry_and_dirs(self) -> tuple[dict, Path, Path, dict[str, str]]:
         settings = json.loads(SOFTWARE_LIVE_RELEASE.read_text(encoding="utf-8"))
-        _, (ubuntu, _) = self.plan(settings)
+        _, (ubuntu, *_) = self.plan(settings)
         own = self.repo.root / "rust" / "target" / TARGET / "release"
         own.mkdir(parents=True)
         shared_dir = self.repo.root / "shared-bin"

@@ -2,7 +2,7 @@
 # The fake APT world of software-live PLAN.md 13.1 and 13.6, for comparing
 # software-live-apt with python-apt (container/compare.py). It changes the
 # container's APT configuration and installs fake packages: run it as root
-# in a throwaway ubuntu:24.04 or debian:13 container only, never on a host.
+# in a throwaway ubuntu:24.04, ubuntu:26.04 or debian:13 container only, never on a host.
 #
 # - /etc/apt/apt.conf.d/docker-clean is removed: the hosts have no
 #   Dir::Cache override, so the cache files behave as on the hosts (13.3
@@ -50,6 +50,11 @@ rm -f /etc/apt/apt.conf.d/docker-clean
 rm -rf "$world"
 mkdir -p "$world/debs"
 dpkg --add-architecture "$foreign"
+# Since 26.04 archive.ubuntu.com serves arm64, but not armhf.
+ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+if [ "$native" = arm64 ] && grep -qs '//archive\.ubuntu\.com' "$ubuntu_sources"; then
+    sed -i "/^Types:/a Architectures: $native" "$ubuntu_sources"
+fi
 
 # A minimal binary package: deb <name> <version> <arch>
 deb() {

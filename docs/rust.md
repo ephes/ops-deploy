@@ -29,7 +29,7 @@ this page is the short version for ops-deploy work.
 | Recipe | What it runs |
 |---|---|
 | `just rust-check` | fmt, clippy, tests (the workspace, then metrics-httpd alone), cargo-deny, the lock and cargo-deny check of the guard's fuzz crate, the `rust-apt` isolation check, the `rust/scripts` tests, the fixture drift checks (the guard and software-live against their frozen oracles, metrics-httpd against the endpoint scripts ops-deploy installs today) and the metrics-httpd parity harness |
-| `just rust-check-apt [ubuntu24.04] [debian13]` | `software-live-apt` and the software-live parity harness in containers of both distributions (Docker) |
+| `just rust-check-apt [ubuntu24.04] [debian13] [ubuntu26.04]` | `software-live-apt` and the software-live parity harness in containers of these distributions (default: all; Docker) |
 
 They need rustup's `cargo` first in `PATH` (the toolchain of
 `rust/rust-toolchain.toml`), cargo-deny 0.20.2, uv with Pythons 3.12 to 3.14,
