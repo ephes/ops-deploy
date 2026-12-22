@@ -138,12 +138,12 @@ naming an index such as `authtoken_token_key` contains too.
 
 ### Directories in a marina backup
 
-A runner on `marina_staging_backup.py.j2` (marina-staging, marina-production,
-nina-staging) requires every configured directory. If one is missing or its
-check over SSH fails, the backup fails before the unit is stopped. Until
-2026-12-22 the runner left the directory out and reported success with a
-database-only archive. A target without directories (durchreiche-production)
-stays database-only.
+A runner on `marina_staging_backup.py.j2` requires every directory its Echoport
+target names (marina-production, nina-staging). If one is missing or its check
+over SSH fails, the backup fails before the unit is stopped. Until 2026-12-22
+the runner left the directory out and reported success with a database-only
+archive. A target that names no directory (marina-staging,
+durchreiche-production) stays database-only.
 
 ### Member names in an archive
 
