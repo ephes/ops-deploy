@@ -4,7 +4,8 @@ The goldens under ``tests/golden/fastdeploy`` were recorded when these
 renders still equalled the retired fastdeploy_deploy role's output;
 identical bytes mean the next deploy rewrites nothing and restarts nothing
 (see tests/goldens.py). The unit goldens were re-recorded once, when the unit
-gained its hardening settings (docs/services/fastdeploy.md, "Unit hardening").
+gained its hardening settings (docs/services/fastdeploy.md, "Unit hardening"),
+and once more for ``KillMode=process`` ("Restarts and running deployments").
 """
 
 from pathlib import Path
@@ -56,6 +57,7 @@ CASES: dict[str, dict[str, Any]] = {
     },
     "custom-site": {
         "restart_on_failure": False,
+        "deployment_max_runtime_seconds": 3900,
         "app_port": 10000,
         "site_path": "/srv/fd/site",
         "user": "fd",

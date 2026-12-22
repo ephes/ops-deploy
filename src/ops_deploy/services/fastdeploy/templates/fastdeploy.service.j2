@@ -17,6 +17,10 @@ RestartSec={{ cfg.restart_sec }}
 {%- else -%}
 Restart=no
 {%- endif %}
+# A stop or restart ends only the API. Deploy tasks and their scripts live in
+# this unit's control group; they finish their backup or restore and report it
+# to the restarted API (FastDeploy docs/deployment.md).
+KillMode=process
 
 # Security settings (simplified for compatibility)
 # NoNewPrivileges disabled to allow subprocess to use sudo -u deploy

@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import re
+import shlex
 import shutil
 import subprocess
 from collections.abc import Sequence
@@ -53,10 +55,12 @@ SALT = b"fixture-salt-16b"
 _HASH = hash_password(SECRET_VALUES["basic_auth_password"])
 
 READ_ONLY = [
+    "Deploy fastdeploy | Check that no FastDeploy deployment is open",
     "Deploy fastdeploy | Verify FastDeploy certifi/pip trust",
     "Deploy fastdeploy | Wait for port 127.0.0.1:9999",
     "Deploy fastdeploy | Check FastDeploy auth with a minted token",
 ]
+OPEN_CHECK = "Deploy fastdeploy | Check that no FastDeploy deployment is open"
 ALWAYS = ["Deploy fastdeploy | Restart fastdeploy.service"]
 
 
@@ -187,12 +191,13 @@ def test_second_run_only_restarts(cfg: FastdeployConfig, secrets: SecretValues) 
     run = deploy(cfg, secrets, converged(cfg, secrets))
 
     assert run.mutating_changed_ops == ALWAYS
-    # The trust check follows the dependency step, before the restart.
-    assert run.changed_ops == [READ_ONLY[0], *ALWAYS, *READ_ONLY[1:]]
+    # The open-deployment check comes first; the trust check follows the dependency step, before the restart.
+    assert run.changed_ops == [*READ_ONLY[:2], *ALWAYS, *READ_ONLY[2:]]
     assert run.uploads == []
     # Only the read-only auth check reads stdin.
     assert [command for command, _ in run.stdin] == [run.executed_commands[-1]]
-    assert not any("npm" in c or "uv sync" in c or "psql" in c for c in run.executed_commands)
+    # Only the open-deployment check asks the database.
+    assert not any("npm" in c or "uv sync" in c or "psql" in c for c in run.executed_commands[1:])
 
 
 def test_code_change_syncs_deps_and_services_but_does_not_build(cfg: FastdeployConfig, secrets: SecretValues) -> None:
@@ -383,6 +388,118 @@ def test_unit_hardening_leaves_sudo_and_writes_to_runners(cfg: FastdeployConfig)
     assert settings["RestrictAddressFamilies"] == "AF_UNIX AF_INET AF_INET6 AF_NETLINK"
 
 
+def test_a_restart_ends_only_the_api(cfg: FastdeployConfig) -> None:
+    # Deploy tasks and their scripts share the unit's control group (tests/smoke
+    # restarts the service under a running script).
+    unit = render(TEMPLATE_PACKAGE, "fastdeploy.service.j2", cfg=cfg)
+    service = unit.split("[Service]\n")[1].split("[Install]")[0]
+
+    assert "KillMode=process" in service.splitlines()
+
+
+@pytest.mark.parametrize("shell", [False, True])
+def test_the_runtime_limit_is_rendered_only_when_set(
+    cfg: FastdeployConfig, secrets: SecretValues, *, shell: bool
+) -> None:
+    limited = cfg.model_copy(update={"deployment_max_runtime_seconds": 3900})
+    value = '"3900"' if shell else "3900"
+
+    assert "DEPLOYMENT_MAX_RUNTIME" not in render_env(cfg, secrets, shell=shell).reveal().decode()
+    env = render_env(limited, secrets, shell=shell).reveal().decode()
+    assert f"DEPLOYMENT_MAX_RUNTIME_SECONDS={value}" in env.splitlines()
+
+
+def open_check(cfg: FastdeployConfig, secrets: SecretValues) -> str:
+    """The script of the open-deployment check, the deploy's first command."""
+
+    command = deploy(cfg, secrets, converged(cfg, secrets)).executed_commands[0]
+    assert "finished is null" in command
+    return command
+
+
+def test_open_deployments_are_checked_before_anything_changes(cfg: FastdeployConfig, secrets: SecretValues) -> None:
+    for responses in (None, converged(cfg, secrets)):
+        run = deploy(cfg, secrets, responses)
+
+        assert run.ops[0].name == OPEN_CHECK
+        assert run.ops[0].read_only
+
+
+def test_a_refused_check_stops_the_deploy(cfg: FastdeployConfig, secrets: SecretValues) -> None:
+    rsync = RecordingRsyncRunner(responses={"--dry-run": ITEMIZED_CHANGE})
+    # The new database password must not reach PostgreSQL either.
+    old = converged(cfg, values(cfg, postgres_password="previous-password"))
+    responses: dict[Any, Any] = {re.compile("finished is null"): {"success": False}, **old}
+
+    run = run_deploy_fake(deploy_fastdeploy, cfg, secrets, rsync=rsync, responses=responses)
+
+    assert not run.succeeded
+    assert len(run.executed_commands) == 1
+    assert run.stdin == []
+    assert run.uploads == []
+    assert all("--dry-run" in call for call in rsync.calls)
+
+
+def test_the_override_skips_the_check(cfg: FastdeployConfig, secrets: SecretValues) -> None:
+    cfg = cfg.model_copy(update={"allow_open_deployments": True})
+    run = deploy(cfg, secrets, converged(cfg, secrets))
+
+    assert OPEN_CHECK not in run.changed_ops
+    assert not any("finished is null" in command for command in run.executed_commands)
+    assert run.mutating_changed_ops == ALWAYS
+
+
+@pytest.mark.parametrize(
+    ("unit", "answers", "code", "message"),
+    [
+        # First deploy: no PostgreSQL to ask, then no database, then no table yet.
+        (False, None, 0, ""),
+        (True, {"pg_database": ""}, 0, ""),
+        (True, {"pg_database": "1", "to_regclass": "f"}, 0, ""),
+        (True, {"pg_database": "1", "to_regclass": "t", "finished is null": ""}, 0, ""),
+        (True, {"pg_database": "1", "to_regclass": "t", "finished is null": "7 12"}, 1, "open deployments: 7 12;"),
+        # A removal that stopped halfway: the unit is gone, the database is not.
+        (False, {"pg_database": "1", "to_regclass": "t", "finished is null": "7"}, 1, "open deployments: 7;"),
+        # An error is not an answer.
+        (True, {}, 1, "cannot check for open deployments"),
+        (True, {"pg_database": "1"}, 1, "cannot check for open deployments"),
+        (True, {"pg_database": "1", "to_regclass": "t"}, 1, "cannot check for open deployments"),
+    ],
+)
+def test_the_open_deployment_check_reads_the_database(
+    cfg: FastdeployConfig,
+    secrets: SecretValues,
+    tmp_path: Path,
+    unit: bool,
+    answers: dict[str, str] | None,
+    code: int,
+    message: str,
+) -> None:
+    # A stand-in for runuser answers the psql queries; a query without an answer fails.
+    unit_file = tmp_path / "fastdeploy.service"
+    if unit:
+        unit_file.touch()
+    cases = "".join(f"*{shlex.quote(key)}*) echo {shlex.quote(text)};; " for key, text in (answers or {}).items())
+    runuser = tmp_path / "bin" / "runuser"
+    runuser.parent.mkdir()
+    runuser.write_text(f'#!/bin/sh\ncase "$*" in {cases}*) exit 2;; esac\n')
+    runuser.chmod(0o755)
+    command = open_check(cfg, secrets)
+    assert UNIT in command
+
+    done = subprocess.run(
+        ["sh", "-c", command.replace(UNIT, str(unit_file))],
+        env={"PATH": f"{runuser.parent}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert done.returncode == code
+    assert message in done.stderr
+    assert ("allow_open_deployments" in done.stderr) is (code == 1)
+
+
 def test_database_and_schema_owners_are_fixed(cfg: FastdeployConfig, secrets: SecretValues) -> None:
     state = postgres_state(secrets["postgres_password"], owner="postgres")
     responses = {**converged(cfg, secrets), state_command("fastdeploy", "fastdeploy", "postgres"): state}
@@ -449,6 +566,14 @@ def test_unit_change_reloads_systemd(cfg: FastdeployConfig, secrets: SecretValue
         "Deploy fastdeploy | Reload systemd for fastdeploy.service",
         *ALWAYS,
     ]
+
+
+def test_systemd_reloads_right_after_the_unit_is_written(cfg: FastdeployConfig, secrets: SecretValues) -> None:
+    # A step that fails between them would leave the next run without a reload.
+    names = [op.name for op in deploy(cfg, secrets, converged(cfg, secrets, **{UNIT: "[Unit]\n"})).ops]
+
+    written = names.index("Deploy fastdeploy | Install systemd unit fastdeploy.service")
+    assert names[written + 1] == "Deploy fastdeploy | Reload systemd for fastdeploy.service"
 
 
 def test_retired_wildcard_sudoers_rule_is_removed(cfg: FastdeployConfig, secrets: SecretValues) -> None:
@@ -591,6 +716,9 @@ def test_source_must_be_a_fastdeploy_checkout(tmp_path: Path) -> None:
         {"legacy_service_tokens_accepted_until": "2026-02-30T00:00:00+00:00"},
         {"legacy_service_tokens_accepted_until": "2026-10-31"},
         {"service_token_max_expire_days": 0},
+        {"deployment_max_runtime_seconds": 0},
+        # Beyond the deployment token's lifetime FastDeploy refuses to start.
+        {"deployment_max_runtime_seconds": 26070},
         {"legacy_token_users": ("bad name",)},
         {"forwarded_allow_ips": ()},
         {"forwarded_allow_ips": ("*",)},

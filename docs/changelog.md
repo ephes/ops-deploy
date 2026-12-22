@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- [FastDeploy](services/fastdeploy.md#restarts-and-running-deployments): a
+  restart no longer ends running backups and restores (`KillMode=process`).
+  The deploy refuses while a deployment is open, unless
+  `allow_open_deployments` is set. New optional
+  `deployment_max_runtime_seconds` (`DEPLOYMENT_MAX_RUNTIME_SECONDS`). The
+  restart of the first deploy after this change already uses the new unit.
 - [software-live](services/software_live.md#rust-release-rollback-and-shadow) can run on
   Ubuntu 26.04: the source version 0.1.4 (not published yet) has a third release
   variant `ubuntu26.04`, and the deploy recognises the system. 0.1.4 also takes in the

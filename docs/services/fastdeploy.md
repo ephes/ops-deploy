@@ -53,6 +53,8 @@ Defaults follow the role's `defaults/main.yml`.
 | `postgres_database`, `postgres_user`, `postgres_host`, `postgres_port` | `fastdeploy`, `fastdeploy`, `localhost`, `5432` | host only `localhost` or `127.0.0.1`, port only `5432`: the deploy manages the local cluster |
 | `legacy_service_tokens_accepted_until` | `""` | ISO 8601 with offset; empty: not rendered |
 | `service_token_max_expire_days`, `service_token_retention_days` | `None` | positive days; `None`: not rendered |
+| `deployment_max_runtime_seconds` | `None` | `DEPLOYMENT_MAX_RUNTIME_SECONDS`, how long one backup or restore may take; at most 26069; `None`: not rendered, FastDeploy's default of 1800 s applies. See [below](#runtime-limit) |
+| `allow_open_deployments` | `false` | `true` deploys although deployments are open. See [below](#restarts-and-running-deployments) |
 | `legacy_token_users` | `()` | temporary users for legacy service tokens |
 | `service_token_admin_users`, `service_token_admin_initial_user` | `()`, `false` | `SERVICE_TOKEN_ADMIN_USERS`; the flag puts the secret `initial_user_name` first; empty: not rendered (API token issuance gets 403) |
 | `restore_policies` | `{}` | `RESTORE_POLICIES`: FastDeploy service name to `{bucket, prefixes}` (each prefix ends in `/`); empty: not rendered (every restore gets 422) |
@@ -97,9 +99,56 @@ own (`.git`, `.venv`, ...) nothing the host keeps in the site tree is deleted.
 Unlike the role's `synchronize` (no `--delete`), files removed from the source
 are removed from the host.
 
+## Restarts and running deployments
+
+FastDeploy starts every backup and restore as a process of its own, which
+reports its steps to the API over HTTP. These processes stay in the control
+group of `fastdeploy.service`. The unit therefore sets `KillMode=process`: a
+stop or restart, also one that comes from PostgreSQL (`Requires=`), ends only
+the API. A running script goes on, and its reports are repeated until the
+restarted API answers (4 attempts per step over about 21 s, 6 for the end of
+the deployment). systemd logs the remaining processes on the next start; they
+hold neither the port nor a lock the new API needs. If the API stays away
+longer, the script still finishes, but its deployment is recorded as failed or
+stays open.
+
+The setting applies from the first restart after systemd has read the new
+unit. A change of `KillMode=` in the unit file is loaded before the restart of
+the same deploy.
+
+The deploy itself refuses to start while a deployment is open. Its first
+operation reads the unfinished rows of FastDeploy's `deployment` table and
+fails with their ids, before the deploy has changed anything. A host without
+the database or the table (first deploy) passes. A database that cannot be
+read fails the check, unless the unit is missing too. The check does not run
+in a dry run.
+
+A deployment whose process was killed stays open for good. After making sure
+that nothing runs any more, deploy with `allow_open_deployments=True` (in
+ops-control `FASTDEPLOY_ALLOW_OPEN_DEPLOYMENTS=1`). A deployment that starts
+between the check and the restart is protected by `KillMode=process` alone.
+
+The [restore of FastDeploy itself](#backup-restore-and-removal) has no such
+check and replaces the database under a script that still runs: the script ends
+its work, but its deployment is gone or stale afterwards. The removal asks
+only the processes of `fastdeploy` and `deploy` to end, so a runner that has
+switched to root goes on. Start either only when no deployment runs.
+
+### Runtime limit
+
+After `deployment_max_runtime_seconds` FastDeploy records a deployment as
+failed; a script that runs as another user goes on. Set it above the longest
+Echoport target timeout. FastDeploy refuses to start when the limit plus
+2731 s (its allowance for the final reports) exceeds the lifetime of the
+deployment token, 480 minutes, so the config refuses more than 26069 s. A
+killed deployment blocks its service for the limit plus 2731 s. Lower the
+limit only while no deployment is open.
+
 ## What the deploy does
 
 1. Checks secrets and renders both env files (fails before any operation).
+   Then the [open-deployment check](#restarts-and-running-deployments), the
+   first operation on the host.
 2. `postgres_database`: `postgresql` enabled and running, login role
    `fastdeploy` with the password, database `fastdeploy` and its `public`
    schema owned by it.
@@ -142,8 +191,8 @@ are removed from the host.
 8. Initial user and legacy token users that do not exist yet
    (`commands.py createuser`, the role's `ensure_token_user.py`);
    `commands.py syncservices` if the source or the dependencies changed.
-9. Unit file, Traefik route (dual router, basic auth, `/` redirected to
-   `/static/index.html`), then `service_rollout(always_restart=True)`.
+9. Traefik route (dual router, basic auth, `/` redirected to
+   `/static/index.html`), unit file, then `service_rollout(always_restart=True)`.
    Traefik is not restarted: its file provider watches
    `/etc/traefik/dynamic` and loads a changed route itself (the role since
    ops-library 2.31.47; it used to restart Traefik on every run).
@@ -215,7 +264,7 @@ The `.env` and `.env.shell` files are **byte-identical** to the retired
 role's output, so hosts the role set up were taken over without rewriting
 them; `tests/test_fastdeploy_golden.py` keeps them so (goldens recorded while
 they equalled the role's, `tests/golden/fastdeploy`). The unit file was too
-until the hardening above was added; its goldens now hold that version. The
+until the hardening and `KillMode=process` were added; its goldens now hold that version. The
 Traefik route differs in comments only (see
 [helpers](../concepts/helpers.md#parity-differences-from-the-ansible-roles)).
 
@@ -356,7 +405,9 @@ role: the database is dropped with `dropdb`. The former role used
   (only the restart), code change (sync, `uv sync`, `syncservices`, no build),
   frontend and build-URL changes (build), old Node.js, secret and database
   password rotation, a venv with dev packages and an unchanged source (synced
-  with `--no-dev`), a failed dependency probe, the unit's hardening settings,
+  with `--no-dev`), a failed dependency probe, the unit's hardening settings
+  and `KillMode=process`, the open-deployment check (first operation, its
+  answers through a real `sh`, the override), the runtime limit,
   role without login or with a non-SCRAM password, wrong
   owners, missing initial and legacy users, unit drift, the retired wildcard
   sudoers rule removed and no sudoers rule installed, basic-auth rotation
@@ -371,7 +422,10 @@ role: the database is dropped with `dropdb`. The former role used
   registered service and runner survive, a pre-seeded retired wildcard rule is
   removed and FastDeploy cannot run a registered `deploy.sh` without that
   service's own rule, Traefik answers 401 without auth, no secret outside its
-  files (including the PostgreSQL logs). Last, a basic-auth rotation is
+  files (including the PostgreSQL logs). A registered script that runs while
+  the service is stopped and started again ends, reports its last step and
+  leaves only the new API in the control group; a deploy during that time
+  refuses. Last, a basic-auth rotation is
   served by Traefik within seconds without a Traefik restart (same PID).
 - `tests/test_fastdeploy_lifecycle.py` (fake connector): the password only
   on stdin, backup and restore settings (the safety backup's overrides, the

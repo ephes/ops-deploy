@@ -8,6 +8,7 @@ deploy installs Node.js from NodeSource like the role.
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import shlex
@@ -191,6 +192,103 @@ def test_no_secret_on_disk_outside_its_files(smoke_host: SmokeHost, deployed: De
             input=f"{value}\n",
         )
         assert found.stdout.strip() == "", key
+
+
+# A registered runner that waits for GO between its two steps, so the test decides when it ends.
+SLOW = "smoke-restart"
+SLOW_SCRIPT = f"/usr/local/libexec/fastdeploy/{SLOW}/backup.py"
+SLOW_GO = f"/var/tmp/{SLOW}.go"
+SLOW_RUNNER = f"""#!/usr/bin/python3
+import json, os, time
+def step(name):
+    print(json.dumps({{"name": name, "state": "success"}}), flush=True)
+step("before")
+while not os.path.exists("{SLOW_GO}"):
+    time.sleep(0.2)
+step("after")
+"""
+
+
+def _query(smoke_host: SmokeHost, sql: str) -> str:
+    return smoke_host.out(f"runuser -u postgres -- psql -XAtq -d fastdeploy -c {shlex.quote(sql)}")
+
+
+def _wait(smoke_host: SmokeHost, condition: str, seconds: int) -> None:
+    smoke_host.run(f"for i in $(seq 1 {seconds}); do {condition} && exit 0; sleep 1; done; exit 1")
+
+
+def test_a_running_script_survives_a_restart_and_reports(smoke_host: SmokeHost, deployed: Deployed) -> None:
+    config = json.dumps(
+        {
+            "name": SLOW,
+            "description": "smoke",
+            "steps": [{"name": "before"}, {"name": "after"}],
+            "deploy_script": SLOW_SCRIPT,
+        }
+    )
+    manage = (
+        f"cd {SITE} && runuser -u fastdeploy -- sh -c "
+        "'set -a; . ./.env.shell; set +a; exec .venv/bin/python commands.py \"$@\"' sh"
+    )
+    listening = "curl -s -o /dev/null http://127.0.0.1:9999/docs"
+    smoke_host.run(
+        f"rm -f {SLOW_GO}; install -d {SITE}/services/{SLOW} $(dirname {SLOW_SCRIPT}) && "
+        f"printf %s {shlex.quote(config)} > {SITE}/services/{SLOW}/config.json && "
+        f"printf %s {shlex.quote(SLOW_RUNNER)} > {SLOW_SCRIPT} && chmod 755 {SLOW_SCRIPT} && "
+        f"echo 'fastdeploy ALL=(deploy) NOPASSWD: {SLOW_SCRIPT} --config *' > /etc/sudoers.d/fastdeploy_{SLOW} && "
+        # The deploy task reports to API_URL, whose name does not resolve in the VM.
+        f"cp -p {SITE}/.env /root/fastdeploy.env && "
+        f"sed -i 's|^API_URL=.*|API_URL=http://127.0.0.1:9999|' {SITE}/.env && systemctl restart fastdeploy"
+    )
+    try:
+        _wait(smoke_host, listening, 30)
+        smoke_host.run(f"{manage} syncservices")
+        # The token stays inside the remote shell and off every command line.
+        started = smoke_host.out(
+            f"token=$({manage} issueservicetoken --service {SLOW} --user smoke-admin --days 1 2>/dev/null) && "
+            'printf \'header = "Authorization: Bearer %s"\\n\' "$token" | '
+            "curl -sS -f -K - -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:9999/deployments/"
+        )
+        deployment = int(json.loads(started)["id"])
+        reported = f"from step where deployment_id = {deployment} and state = 'success'"
+        step_seen = f'runuser -u postgres -- psql -XAtq -d fastdeploy -c "select count(*) {reported}" | grep -qx 1'
+        _wait(smoke_host, step_seen, 30)
+
+        # A deploy refuses while the script runs and leaves the API alone.
+        pid = smoke_host.out("systemctl show --property=MainPID --value fastdeploy")
+        refused = run_deploy_ssh(
+            deploy_fastdeploy,
+            deployed.cfg,
+            deployed.secrets,
+            host_name=smoke_host.name,
+            host_data=smoke_host.host_data,
+        )
+        assert not refused.succeeded
+        # Its first operation fails; none after it runs.
+        assert refused.ops[0].name == "Deploy fastdeploy | Check that no FastDeploy deployment is open"
+        assert refused.changed_ops == []
+        assert smoke_host.out("systemctl show --property=MainPID --value fastdeploy") == pid
+
+        # The script outlives the stop, ends while the API is down, and its reports reach the new API.
+        smoke_host.run(
+            f"systemctl stop fastdeploy && pgrep -f {SLOW_SCRIPT} >/dev/null && touch {SLOW_GO} && sleep 2 && "
+            f"! {listening} && systemctl start fastdeploy"
+        )
+        finished = f"select finished is not null from deployment where id = {deployment}"
+        _wait(
+            smoke_host, f'[ "$(runuser -u postgres -- psql -XAtq -d fastdeploy -c {shlex.quote(finished)})" = t ]', 60
+        )
+        steps = _query(smoke_host, f"select name || '=' || state from step where deployment_id = {deployment}")
+        assert sorted(steps.splitlines()) == ["after=success", "before=success"]
+        # Nothing but the new API is left in the unit's control group.
+        _wait(smoke_host, '[ "$(wc -l < /sys/fs/cgroup/system.slice/fastdeploy.service/cgroup.procs)" = 1 ]', 15)
+        assert smoke_host.out("systemctl is-active fastdeploy") == "active"
+    finally:
+        smoke_host.run(
+            f"touch {SLOW_GO}; cp -p /root/fastdeploy.env {SITE}/.env; systemctl restart fastdeploy; "
+            f"rm -rf /root/fastdeploy.env {SITE}/services/{SLOW} $(dirname {SLOW_SCRIPT}) "
+            f"/etc/sudoers.d/fastdeploy_{SLOW}; {manage} syncservices; rm -f {SLOW_GO}"
+        )
 
 
 def test_route_change_is_loaded_without_a_traefik_restart(smoke_host: SmokeHost, deployed: Deployed) -> None:

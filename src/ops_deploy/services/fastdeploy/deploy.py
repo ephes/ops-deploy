@@ -165,6 +165,13 @@ class FastdeployConfig(BaseServiceConfig):
     # RESTORE_POLICIES, keyed by FastDeploy service name. Empty: not rendered,
     # FastDeploy refuses every restore (422).
     restore_policies: dict[RestoreService, RestorePolicy] = Field(default_factory=dict)
+    # DEPLOYMENT_MAX_RUNTIME_SECONDS: how long one backup or restore may take; keep
+    # it above the longest Echoport target timeout. None: not rendered,
+    # FastDeploy's default (1800 s) applies. FastDeploy refuses to start when
+    # this plus 2731 s exceeds the deployment token's lifetime (480 min).
+    deployment_max_runtime_seconds: int | None = Field(default=None, ge=1, le=480 * 60 - 2731)
+    # Deploy (and restart FastDeploy) although deployments are open.
+    allow_open_deployments: bool = False
     # Temporary bridge for legacy service tokens: FastDeploy users without a usable password.
     legacy_token_users: tuple[TokenUser, ...] = ()
     create_initial_user: bool = True
@@ -368,6 +375,36 @@ def _users_probe(cfg: FastdeployConfig) -> str:
         f't=$( {psql(cfg.postgres_database, table)} ) || exit 1; [ "$t" = t ] || exit 0; '
         f"{psql(cfg.postgres_database, names)}"
     )
+
+
+def _no_open_deployments(cfg: FastdeployConfig) -> OperationMeta:
+    """Refuse the deploy while FastDeploy runs a backup or restore; read-only.
+
+    Runs on the host as the first operation, not while planning, so the answer
+    is fresh and nothing was changed yet. No database or no table (first
+    deploy) means none is open. A database that cannot be read refuses too,
+    unless the unit is missing (PostgreSQL may not run yet).
+    """
+
+    def psql(database: str, sql: str) -> str:
+        port = str(cfg.postgres_port)
+        return shlex.join(["runuser", "-u", "postgres", "--", "psql", "-XAtq", "-p", port, "-d", database, "-c", sql])
+
+    database = f"select 1 from pg_database where datname = '{cfg.postgres_database}'"
+    table = "select to_regclass('public.deployment') is not null"
+    # Deployment ids only: the context of a deployment may be private.
+    opened = "select string_agg(id::text, ' ' order by id) from deployment where finished is null"
+    unit = shlex.quote(f"/etc/systemd/system/{cfg.service_name}.service")
+    hint = "set allow_open_deployments to deploy anyway"
+    failed = f"{{ test -e {unit} || exit 0; echo 'cannot check for open deployments; {hint}' >&2; exit 1; }}"
+    script = (
+        f'cd / && db=$( {psql("postgres", database)} ) || {failed}; [ "$db" = 1 ] || exit 0; '
+        f't=$( {psql(cfg.postgres_database, table)} ) || {failed}; [ "$t" = t ] || exit 0; '
+        f"ids=$( {psql(cfg.postgres_database, opened)} ) || {failed}; "
+        f'[ -z "$ids" ] || {{ echo "FastDeploy has open deployments: $ids; wait until they finish, or {hint}" >&2; '
+        "exit 1; }"
+    )
+    return mark_read_only(server.shell(name="Check that no FastDeploy deployment is open", commands=[script]))
 
 
 def _digest(name: str) -> str:
@@ -575,6 +612,10 @@ def deploy_fastdeploy(
     env_content, shell_env = render_env(cfg, secrets, shell=False), render_env(cfg, secrets, shell=True)
     route = traefik_config(cfg, secrets)
 
+    # Before everything else: a password rotation, for one, must not reach the
+    # database when the deploy then stops before it writes the env files.
+    if not cfg.allow_open_deployments:
+        _no_open_deployments(cfg)
     postgres_database(cfg.postgres_database, owner=cfg.postgres_user, password=SecretStr(secrets["postgres_password"]))
     _accounts(cfg)
     # A stale certifi/pip lock fails here, before any operation.
@@ -618,10 +659,13 @@ def deploy_fastdeploy(
     _frontend(cfg)
     _initialize(cfg, secrets, [code, deps])
 
-    unit = systemd_unit(cfg.service_name, render(TEMPLATE_PACKAGE, "fastdeploy.service.j2", cfg=cfg))
     # Traefik's file provider watches the dynamic directory; like the role
     # (ops-library 2.31.47), no Traefik restart.
     traefik_route(route, restart="none")
+    # Directly before the rollout reloads systemd: were a step between them to
+    # fail, the next run would find the unit file unchanged, not reload, and
+    # restart with the old KillMode=, which ends running deployments.
+    unit = systemd_unit(cfg.service_name, render(TEMPLATE_PACKAGE, "fastdeploy.service.j2", cfg=cfg))
     # Every deploy is a rollout: the restart is unconditional, as in the role.
     service_rollout(cfg.service_name, units=[unit], always_restart=True)
     if cfg.rollout_validation:
