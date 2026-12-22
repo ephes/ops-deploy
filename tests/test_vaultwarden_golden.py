@@ -1,10 +1,12 @@
 """vaultwarden's environment file, drop-in and route are the bytes hosts have.
 
 The goldens were recorded when these renders equalled the vaultwarden_deploy
-role's. Identical bytes mean a deploy rewrites none of them and so does not
-restart Vaultwarden.
+role's; since then only the route changed (the routers without an access log).
+Identical bytes mean a deploy rewrites none of them and so does not restart
+Vaultwarden.
 """
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -103,3 +105,43 @@ def test_route_points_at_rocket(case: str) -> None:
     assert route["routers"]["vaultwarden"]["entryPoints"] == [cfg.traefik_entrypoint]
     url = route["services"]["vaultwarden"]["loadBalancer"]["servers"][0]["url"]
     assert url == f"http://{cfg.rocket_address}:{cfg.rocket_port}"
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_requests_with_a_token_use_the_same_router_without_an_access_log(case: str) -> None:
+    cfg, _ = make(*CASES[case])
+    routers = yaml.safe_load(render_route(cfg))["http"]["routers"]
+
+    assert set(routers) == {"vaultwarden", "vaultwarden-unlogged", "vaultwarden-http", "vaultwarden-http-unlogged"}
+    for name in ("vaultwarden", "vaultwarden-http"):
+        logged, unlogged = routers[name], dict(routers[f"{name}-unlogged"])
+        rule = unlogged.pop("rule")
+        assert unlogged.pop("observability") == {"accessLogs": False}
+        assert "observability" not in logged
+        # Same middlewares (the allowlist too), service, entry point and TLS.
+        assert unlogged == {key: value for key, value in logged.items() if key != "rule"}
+        # Without a priority Traefik takes the longer rule first.
+        assert "priority" not in logged
+        assert len(rule) > len(logged["rule"])
+        assert rule.startswith(f"{logged['rule']} && PathRegexp(`")
+
+
+def test_only_the_paths_that_take_a_token_leave_the_access_log() -> None:
+    cfg, _ = make(*CASES["playbook"])
+    rule = yaml.safe_load(render_route(cfg))["http"]["routers"]["vaultwarden-unlogged"]["rule"]
+    path = re.search(r"PathRegexp\(`([^`]+)`\)", rule)
+    assert path is not None
+    queries = re.findall(r"QueryRegexp\(`([^`]+)`, `\.`\)", rule)
+
+    assert queries == ["access_token", "token", "t"]
+    for covered in (
+        "/notifications/hub",
+        "/notifications/anonymous-hub",
+        "/attachments/cipher/file",
+        "/api/sends/send/file",
+        "/sub/path/notifications/hub",
+    ):
+        assert re.search(path[1], covered), covered
+    # A made-up ?t= must not hide a login or the admin panel.
+    for logged in ("/identity/connect/token", "/admin", "/api/accounts/prelogin", "/alive", "/"):
+        assert not re.search(path[1], logged), logged

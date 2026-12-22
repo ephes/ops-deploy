@@ -57,7 +57,13 @@ from ops_deploy.infra.traefik_backup import (
     deploy_traefik_backup,
     deploy_traefik_restore,
 )
-from ops_deploy.infra.traefik_deploy import FileCertificate, TraefikDeployConfig, deploy_traefik
+from ops_deploy.infra.traefik_deploy import (
+    FileCertificate,
+    TraefikDeployConfig,
+    TraefikLogFilesConfig,
+    deploy_traefik,
+    deploy_traefik_log_files,
+)
 from ops_deploy.infra.traefik_probes import (
     ProbeBaseline,
     ProbeCommands,
@@ -126,6 +132,7 @@ __all__ = [
     "TraefikBackupConfig",
     "TraefikDeployConfig",
     "TraefikHealthProbesConfig",
+    "TraefikLogFilesConfig",
     "TraefikRemoveConfig",
     "TraefikRestoreConfig",
     "UsbDrive",
@@ -166,6 +173,7 @@ __all__ = [
     "deploy_traefik",
     "deploy_traefik_backup",
     "deploy_traefik_health_probes",
+    "deploy_traefik_log_files",
     "deploy_traefik_remove",
     "deploy_traefik_restore",
     "deploy_usb_replication",

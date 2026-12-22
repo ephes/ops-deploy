@@ -165,6 +165,14 @@ class TraefikDeployConfig(RoleConfig):
         return self.acme_storage or f"{self.acme_path}/acme.json"
 
 
+class TraefikLogFilesConfig(RoleConfig):
+    """The log settings alone, for a Traefik whose files no deploy here writes."""
+
+    log_dir: AbsolutePath = "/var/log/traefik"
+    log_group: GroupName = "adm"
+    logrotate_days: int = Field(default=7, ge=1)
+
+
 def _alias(cfg: TraefikDeployConfig, entrypoint: Entrypoint) -> str:
     policy = cfg.alias_policy.get(entrypoint)
     return f'    http.aliasHeadersStrategy = "{policy}"\n' if policy else ""
@@ -251,7 +259,7 @@ def render_unit(cfg: TraefikDeployConfig) -> str:
     )
 
 
-def render_logrotate(cfg: TraefikDeployConfig) -> str:
+def render_logrotate(cfg: TraefikDeployConfig | TraefikLogFilesConfig) -> str:
     """The role's ``/etc/logrotate.d/traefik`` content (``traefik.logrotate.j2``)."""
 
     rotation = (
@@ -325,7 +333,7 @@ def refuse_transaction_managed(required: bool, what: str) -> None:
 LOG_FILES = ("access.log", "traefik.log")
 
 
-def log_files_find(cfg: TraefikDeployConfig, action: str) -> str:
+def log_files_find(cfg: TraefikDeployConfig | TraefikLogFilesConfig, action: str) -> str:
     """``find`` over all of Traefik's log files (``access.log*``,
     ``traefik.log*``: current, ``.1``, ``.N.gz`` and ``dateext`` archives)
     whose owner, group or mode is not root, ``log_group``, 0640, followed by
@@ -338,10 +346,12 @@ def log_files_find(cfg: TraefikDeployConfig, action: str) -> str:
     )
 
 
-def restrict_log_files(cfg: TraefikDeployConfig) -> list[OperationMeta]:
+def restrict_log_files(
+    cfg: TraefikDeployConfig | TraefikLogFilesConfig, create: tuple[str, ...] = LOG_FILES
+) -> list[OperationMeta]:
     """Give every Traefik log file mode 0640, owner root, group ``log_group``.
 
-    The current ``access.log`` and ``traefik.log`` are created so when missing:
+    The current files named in ``create`` are created so when missing:
     Traefik opens an existing file as it is, and only creates a missing one
     (then 0644 under systemd's umask). logrotate's ``create`` covers each new
     access log; ``copytruncate`` and renaming keep a file's mode, so archives
@@ -364,7 +374,7 @@ def restrict_log_files(cfg: TraefikDeployConfig) -> list[OperationMeta]:
             group=cfg.log_group,
             mode=LOG_FILE_MODE,
         )
-        for name in LOG_FILES
+        for name in create
     ]
     if stale:
         changes.append(
@@ -513,3 +523,18 @@ def deploy_traefik(cfg: TraefikDeployConfig) -> None:
     )
     wait_port(cfg.http_port, name=f"Wait for Traefik on port {cfg.http_port}")
     mark_read_only(server.shell(name="Check Traefik is active", commands=["systemctl is-active --quiet traefik"]))
+
+
+@deploy("Traefik log files")
+def deploy_traefik_log_files(cfg: TraefikLogFilesConfig) -> None:
+    """Log rotation and log file modes alone; Traefik is neither read nor restarted.
+
+    For a host whose static config and unit are kept by hand, so that
+    :func:`deploy_traefik` and ``deploy_traefik_routine`` do not fit it. Only
+    ``access.log`` is created when missing: such a Traefik may log its own
+    lines to the journal.
+    """
+
+    require_linux("traefik_log_files")
+    _put("Configure Traefik log rotation", render_logrotate(cfg), LOGROTATE_PATH)
+    restrict_log_files(cfg, create=("access.log",))

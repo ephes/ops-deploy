@@ -1,6 +1,6 @@
 # Managed by Ansible - Traefik configuration for Vaultwarden
 #
-# One router. Live sync (/notifications/hub) is served by Vaultwarden on the
+# One service. Live sync (/notifications/hub) is served by Vaultwarden on the
 # main Rocket port, so it needs no separate router or service; a dedicated
 # WebSocket router pointing at the old standalone listener sent live sync to a
 # port nothing listens on and answered 502.
@@ -17,6 +17,21 @@ http:
       service: vaultwarden
       tls: {}
 
+    # The same router without access log lines, for requests with a token in
+    # the query (live sync, login with a device, attachment and Send
+    # downloads). The longer rule wins over the main router's; everything
+    # else, such as logins and /admin, stays in the log.
+    vaultwarden-unlogged:
+      rule: "Host(`vault.example.com`) && PathRegexp(`/(notifications|attachments|api/sends)/`) && (QueryRegexp(`access_token`, `.`) || QueryRegexp(`token`, `.`) || QueryRegexp(`t`, `.`))"
+      entryPoints:
+        - web-secure
+      middlewares:
+        - vaultwarden-headers
+      service: vaultwarden
+      observability:
+        accessLogs: false
+      tls: {}
+
     # HTTP to HTTPS redirect
     vaultwarden-http:
       rule: "Host(`vault.example.com`)"
@@ -25,6 +40,16 @@ http:
       middlewares:
         - vaultwarden-redirect
       service: vaultwarden
+
+    vaultwarden-http-unlogged:
+      rule: "Host(`vault.example.com`) && PathRegexp(`/(notifications|attachments|api/sends)/`) && (QueryRegexp(`access_token`, `.`) || QueryRegexp(`token`, `.`) || QueryRegexp(`t`, `.`))"
+      entryPoints:
+        - web
+      middlewares:
+        - vaultwarden-redirect
+      service: vaultwarden
+      observability:
+        accessLogs: false
 
   middlewares:
     vaultwarden-headers:

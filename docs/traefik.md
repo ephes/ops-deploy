@@ -910,6 +910,21 @@ Differences from the role, on purpose:
 - The static config and certificate list are validated before anything is
   written, and certificate files must exist on the host.
 
+## deploy_traefik_log_files
+
+`deploy_traefik_log_files(cfg)`; `TraefikLogFilesConfig` fields: `log_dir`
+(`/var/log/traefik`), `log_group` (`adm`) and `logrotate_days` (`7`), as in
+[deploy_traefik](#deploy_traefik).
+
+For a host whose static config and unit are kept by hand, so that
+`deploy_traefik` does not fit it. It writes the same
+`/etc/logrotate.d/traefik` and gives every log file mode `0640`, owner `root`,
+group `log_group`
+([log file modes](#files-carried-over-from-the-former-roles)). It creates only
+a missing `access.log`, no `traefik.log`. It reads and changes nothing else of
+Traefik, signals and restarts nothing, and therefore also runs on
+transaction-managed hosts.
+
 ## deploy_traefik_backup
 
 `deploy_traefik_backup(cfg)`; `TraefikBackupConfig` fields: `root`

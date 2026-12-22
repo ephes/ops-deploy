@@ -123,8 +123,9 @@ and the Molecule helpers (`vaultwarden_skip_*`) do not exist.
 9. The Traefik route `/etc/traefik/dynamic/vaultwarden.yml` (`0644`), when
    `traefik_enabled`. With `traefik_ip_allowlist` the router carries the
    `vaultwarden-ipallowlist` middleware; the HTTP router only redirects to
-   it. The maintenance freeze (`vaultwarden_maintenance`) writes its own file
-   with a priority-100000 router and is not affected. A client that reaches
+   it. Requests with a token in the query leave no line in Traefik's access
+   log ([below](#requests-kept-out-of-the-access-log)). The maintenance freeze
+   (`vaultwarden_maintenance`) writes its own file with a priority-100000 router and is not affected. A client that reaches
    the host over a public address (a LAN client using the public IPv6 address,
    or hairpin NAT through the WAN address) is outside a LAN/tailnet list.
 10. `service_rollout` of `vaultwarden.service`: systemd reloaded when the
@@ -148,6 +149,26 @@ and the Molecule helpers (`vaultwarden_skip_*`) do not exist.
     upgrading Vaultwarden. The deploy fails if either saved admin key
     remains or reappears, or the effective path changes during verification.
 
+## Requests kept out of the access log
+
+Clients send some tokens in the query. Two routers, `vaultwarden-unlogged` and
+`vaultwarden-http-unlogged`, take these requests. They are copies of the two
+normal routers (same allowlist, headers, service and TLS) with
+`observability.accessLogs: false` (Traefik 3.3+):
+
+| Path below | Query | Used for |
+|---|---|---|
+| `/notifications/` | `access_token`, `token` | live sync, login with a device |
+| `/attachments/` | `token` | attachment downloads |
+| `/api/sends/` | `t` | file downloads of a Send |
+
+The rule needs one of these paths and one of these query parameters with a
+value, so a login or `/admin` with a made-up `?t=x` is still logged. A failed
+request of this kind is also missing in Traefik's log (and in Logyard, which
+ships it): look in Vaultwarden's own log, which shortens the token of the live
+sync. A live-sync connection that was open when the routers were added is still
+logged once, when it closes.
+
 ## Rendered files and the role
 
 The deploy ships the role's templates (ops-library `540ede2b`, 2.56.0; the
@@ -161,6 +182,7 @@ deploy does.
 
 Differences:
 
+- The route has two more routers, [without an access log](#requests-kept-out-of-the-access-log).
 - Traefik is never restarted (the former role's handler restarted it after a route
   change; its file provider watches the directory). systemd is reloaded only
   for a changed drop-in, and Vaultwarden is restarted after the files are

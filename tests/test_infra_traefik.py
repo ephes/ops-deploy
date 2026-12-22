@@ -8,7 +8,14 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from ops_deploy.infra import FileCertificate, TraefikDeployConfig, deploy_traefik, traefik_deploy
+from ops_deploy.infra import (
+    FileCertificate,
+    TraefikDeployConfig,
+    TraefikLogFilesConfig,
+    deploy_traefik,
+    deploy_traefik_log_files,
+    traefik_deploy,
+)
 from ops_deploy.infra.traefik_deploy import (
     render_certificates,
     render_logrotate,
@@ -147,6 +154,59 @@ def test_missing_log_group_is_refused_before_any_change() -> None:
 def test_log_group_must_be_a_group_name() -> None:
     with pytest.raises(ValueError, match="log_group"):
         CFG.model_validate({**CFG.model_dump(), "log_group": "adm; rm -rf /"})
+
+
+def log_files_host(**extra: Any) -> dict[str, Any]:
+    """A hand-managed Traefik: no traefik.log, its own lines go to the journal."""
+
+    return {
+        **LINUX,
+        **fakehost.directory("/etc/logrotate.d"),
+        **fakehost.file(LOGROTATE, render_logrotate(TraefikLogFilesConfig())),
+        "getent group adm": ["adm:x:4:syslog,vector"],
+        **fakehost.stat(ACCESS_LOG, group="adm", mode="-rw-r-----"),
+        **extra,
+    }
+
+
+def test_log_files_alone_touch_neither_traefik_nor_its_configuration() -> None:
+    cfg = TraefikLogFilesConfig()
+    old = render_logrotate(cfg).replace("create 0640 root adm", "create 0644 root root")
+    result = run_deploy_fake(
+        deploy_traefik_log_files,
+        cfg,
+        responses=log_files_host(
+            **fakehost.file(LOGROTATE, old),
+            **fakehost.stat(ACCESS_LOG, mode="-rw-r--r--"),
+            **{LOG_FIND: [ACCESS_LOG, f"{ACCESS_LOG}.2.gz"]},
+        ),
+    )
+
+    assert result.succeeded, result.error
+    # No traefik.log is created on a host whose Traefik does not write one.
+    assert result.mutating_changed_ops == [
+        "Traefik log files | Configure Traefik log rotation",
+        "Traefik log files | Ensure Traefik log file access.log",
+        "Traefik log files | Restrict Traefik log files to root and adm",
+    ]
+    assert result.upload(LOGROTATE).decode() == render_logrotate(CFG)
+    assert not any("systemctl" in command or "/etc/traefik" in command for command in result.executed_commands)
+
+
+def test_log_files_alone_converge() -> None:
+    result = run_deploy_fake(deploy_traefik_log_files, TraefikLogFilesConfig(), responses=log_files_host())
+
+    assert result.succeeded, result.error
+    assert result.changed_ops == []
+
+
+def test_log_files_alone_need_the_log_group() -> None:
+    result = run_deploy_fake(
+        deploy_traefik_log_files, TraefikLogFilesConfig(), responses=log_files_host(**{"getent group adm": []})
+    )
+
+    assert "log group adm does not exist" in str(result.error)
+    assert result.executed_commands == []
 
 
 def test_changed_static_config_is_written_then_traefik_restarts() -> None:

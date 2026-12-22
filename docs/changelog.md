@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- [Vaultwarden](services/vaultwarden.md#requests-kept-out-of-the-access-log):
+  Traefik's access log no longer gets the tokens that clients send in the
+  query: live sync (`access_token`), login with a device, attachment and Send
+  downloads. Two more routers without access log lines take these requests,
+  with the same service and middlewares. The next deploy writes only the route
+  file; nothing restarts.
+- New [deploy_traefik_log_files](traefik.md#deploy_traefik_log_files): log
+  rotation and the 0640 log file modes alone, for a host whose Traefik
+  configuration is kept by hand.
 - [django_site](services/django_site.md#paths-kept-out-of-the-access-log): links
   that carry a secret no longer reach a log. gunicorn's access lines have no
   request path, query or referer any more; they stay one per request, with
