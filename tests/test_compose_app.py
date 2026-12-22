@@ -803,6 +803,41 @@ def test_a_secret_keyed_mapping_renders_the_secret_as_key(cfg: ComposeAppConfig,
     assert {"client_username", "client_password"} <= set(with_config.required_secret_keys)
 
 
+def test_a_secret_mapping_renders_every_entry_in_order(cfg: ComposeAppConfig, secrets: SecretValues) -> None:
+    from ops_deploy.services.compose_app.render import check_secrets, render_config
+
+    # Keys nothing else in the fixture refers to: only the mapping can require them.
+    pairs = {
+        "new_key": "KEYnew",
+        "new_secret": "fixture-new-0123",
+        "old_key": "KEYold",
+        "old_secret": "fixture-old-0123",
+    }
+    entries = [{"secret_key": {"secret": f"{age}_key"}, "value": {"secret": f"{age}_secret"}} for age in ("new", "old")]
+    config = ConfigFile(path=f"{DATA}/keys.yml", format="yaml", data={"keys": {"secret_entries": entries}})
+    with_config = cfg.model_copy(update={"config_files": (config,)})
+
+    def with_values(**changes: str) -> SecretValues:
+        return SecretValues(secrets.ref, {**secrets, **pairs, **changes})
+
+    text, private = render_config(config, with_values())
+    assert private
+    assert list(yaml.safe_load(text)["keys"].items()) == [
+        ("KEYnew", "fixture-new-0123"),
+        ("KEYold", "fixture-old-0123"),
+    ]
+    assert set(pairs) <= set(with_config.required_secret_keys)
+    check_secrets(with_config, with_values())
+    for bad in ("", "CHANGEME", "two\nlines"):
+        for key in ("old_key", "old_secret"):
+            with pytest.raises((KeyError, ValueError), match=key):
+                check_secrets(with_config, with_values(**{key: bad}))
+    # The same key twice would silently drop an entry.
+    with pytest.raises(ValueError, match="secret old_key repeats") as raised:
+        render_config(config, with_values(old_key="KEYnew"))
+    assert "KEYnew" not in str(raised.value)
+
+
 def test_a_mapping_with_a_secret_key_among_others_stays_a_mapping(secrets: SecretValues) -> None:
     from ops_deploy.services.compose_app.render import render_config
 

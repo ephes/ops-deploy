@@ -24,7 +24,7 @@ import re
 from collections.abc import Callable
 from io import StringIO
 from pathlib import PurePath, PurePosixPath
-from typing import Annotated, Any, ClassVar, Self, cast
+from typing import Annotated, Any, Self, cast
 
 from pydantic import Field, ValidationInfo, field_validator, model_validator
 from pyinfra.api import DeployError, deploy
@@ -49,6 +49,7 @@ from ops_deploy.services.compose_app import (
     RequiredPath,
     Secret,
     SecretKeyed,
+    SecretMapping,
     deploy_compose_app,
 )
 from ops_deploy.services.compose_app.config import ComposeProject, ImageRef, PlainPath
@@ -85,14 +86,6 @@ class LivekitConfig(BaseServiceConfig):
     ``livekit_traefik_enabled: false``; an existing route file is left alone).
     """
 
-    required_secret_keys: ClassVar[tuple[str, ...]] = (
-        "api_key",
-        "api_secret",
-        "redis_password",
-        "s3_access_key",
-        "s3_secret_key",
-    )
-
     service_name: ServiceName = "livekit"
     # The containers run as root (the server) and as the image's ``egress`` user.
     user: UnixUser = "root"
@@ -128,6 +121,10 @@ class LivekitConfig(BaseServiceConfig):
     # this host confined to the media ports). ``None`` leaves TURN off.
     turn_domain: Hostname | None = None
     turn_tls_port: Port = 5349
+    # The overlap of a key rotation: the server also accepts the pair
+    # ``previous_api_key``/``previous_api_secret``. Egress and the webhook
+    # signature already use ``api_key``.
+    accept_previous_key: bool = False
     # Optional prepared per-container CA stores, retaining pinned application images.
     ca_store_root: PlainPath | None = None
     egress_chrome_policy_path: PlainPath | None = None
@@ -192,6 +189,13 @@ class LivekitConfig(BaseServiceConfig):
         return self
 
     @property
+    def required_secret_keys(self) -> tuple[str, ...]:  # type: ignore[override]
+        """The secrets a run needs: the previous pair too with ``accept_previous_key``."""
+
+        previous = ("previous_api_key", "previous_api_secret") if self.accept_previous_key else ()
+        return ("api_key", "api_secret", *previous, "redis_password", "s3_access_key", "s3_secret_key")
+
+    @property
     def server_config_path(self) -> PurePosixPath:
         return self.config_dir / "livekit.yaml"
 
@@ -200,8 +204,16 @@ class LivekitConfig(BaseServiceConfig):
         return self.config_dir / "egress.yaml"
 
     def server_config(self) -> dict[str, Any]:
-        """``livekit.yaml``: the role's template as data, plus ``turn`` with ``turn_domain``."""
+        """``livekit.yaml``: the role's template as data, plus ``turn`` and the previous key when set."""
 
+        keys: SecretKeyed | SecretMapping = SecretKeyed(
+            secret_key=Secret(secret="api_key"), value=Secret(secret="api_secret")
+        )
+        if self.accept_previous_key:
+            previous = SecretKeyed(
+                secret_key=Secret(secret="previous_api_key"), value=Secret(secret="previous_api_secret")
+            )
+            keys = SecretMapping(secret_entries=(keys, previous))
         config: dict[str, Any] = {
             "port": self.http_port,
             "rtc": {
@@ -212,7 +224,7 @@ class LivekitConfig(BaseServiceConfig):
                 "node_ip": self.node_ip,
             },
             "redis": {"address": self.redis_address, "password": Secret(secret="redis_password")},
-            "keys": SecretKeyed(secret_key=Secret(secret="api_key"), value=Secret(secret="api_secret")),
+            "keys": keys,
             "webhook": {"api_key": Secret(secret="api_key"), "urls": [self.webhook_url]},
             "logging": {"level": "info"},
         }
@@ -484,6 +496,8 @@ def check_livekit_secrets(cfg: LivekitConfig, secrets: SecretValues) -> None:
     for key in cfg.required_secret_keys:
         if not secrets[key].strip():
             raise ValueError(f"secret {key} must be set")
+    if cfg.accept_previous_key and secrets["previous_api_key"] == secrets["api_key"]:
+        raise ValueError("secret previous_api_key must differ from api_key")
 
 
 def deploy_livekit(cfg: LivekitConfig, secrets: SecretValues) -> None:

@@ -36,6 +36,7 @@ The operations are named `Deploy livekit | ...` (the Compose app) and
 | `site_path`, `config_dir` | `/opt/livekit`, `/etc/livekit` | `livekit_site_dir`, `livekit_config_dir` |
 | `http_port`, `rtc_tcp_port` | `7880`, `7881` | `livekit_http_port`, `livekit_rtc_tcp_port` |
 | `rtc_port_range_start`, `rtc_port_range_end` | `50000`, `50100` (UDP) | the same names |
+| `accept_previous_key` | `False` | none; see [Rotating the API key](#rotating-the-api-key) |
 | `redis_address` | `127.0.0.1:6379` | fixed in the role's templates |
 | `s3_endpoint`, `s3_bucket` | `http://127.0.0.1:9001`, `recorder` | `livekit_s3_endpoint`, `livekit_s3_bucket` |
 | `healthcheck_timeout` | `60` (seconds of the HTTP check) | `livekit_healthcheck_timeout` |
@@ -43,7 +44,8 @@ The operations are named `Deploy livekit | ...` (the Compose app) and
 
 Secrets (`required_secret_keys`): `api_key`, `api_secret`, `redis_password`,
 `s3_access_key`, `s3_secret_key`. Each must be set and not `CHANGEME`
-(the role's asserts); the run stops, naming the key only, before any
+(the role's asserts), and so must `previous_api_key` and
+`previous_api_secret` with `accept_previous_key`; the run stops, naming the key only, before any
 operation. Unlike the role, an empty Redis password is refused instead of
 leaving `redis.password` out.
 
@@ -55,7 +57,7 @@ the digests its containers run, so the switch from the role changes no image.
 | File | Owner, mode | Content |
 |---|---|---|
 | `/opt/livekit/docker-compose.yml` | root `0644` | compose_app's render: project `livekit`, containers `livekit-server` and `livekit-egress`, `network_mode: host` (WebRTC media reaches the NIC; Redis and S3 listen on host loopback), Egress with `SYS_ADMIN` and `shm_size: 1g`, each config file bind-mounted read-only (long syntax, `create_host_path: false`), `restart: unless-stopped`, no published ports |
-| `/etc/livekit/livekit.yaml` | root `0600` | the role's values: `port`, `rtc` (TCP port, UDP range, `use_external_ip: false`, `node_ip`), `redis`, `keys: {<api_key>: <api_secret>}` (a `SecretKeyed` mapping), `webhook`, `logging`; with `turn_domain` also `turn` |
+| `/etc/livekit/livekit.yaml` | root `0600` | the role's values: `port`, `rtc` (TCP port, UDP range, `use_external_ip: false`, `node_ip`), `redis`, `keys: {<api_key>: <api_secret>}` (a `SecretKeyed` mapping; with `accept_previous_key` a second pair), `webhook`, `logging`; with `turn_domain` also `turn` |
 | `/etc/livekit/egress.yaml` | root `0640` | the role's values: `redis`, `api_key`, `api_secret`, `ws_url`, `storage.s3` (region `us-east-1`, `force_path_style`; see [Where recordings go](#where-recordings-go)), `logging`; the Egress image's user has primary group root (gid 0), so group read is enough |
 | `/etc/systemd/system/livekit.service` | root `0644` | compose_app's unit (`ExecReload` = `up -d --remove-orphans`, `-p livekit`) |
 | `/etc/traefik/dynamic/livekit.yml` | root `0644` | the role's template byte for byte (header included): router `livekit` on `web-secure` with `tls: {}`, middleware `livekit-headers` (`X-Forwarded-Proto: https`, `X-Forwarded-Host`), service `livekit` at `http://127.0.0.1:<http_port>`; with `turn_domain` also the TCP router `livekit-turn` |
@@ -102,6 +104,26 @@ when the route changed. The port never runs `systemctl restart`, and an
 unchanged config never recreates or restarts a container (tests:
 `tests/test_livekit.py`). A restart or recreation of `livekit-server` ends
 running calls; one of `livekit-egress` ends running recordings.
+
+## Rotating the API key
+
+LiveKit accepts several keys at once, so its clients can move one after the
+other. With `accept_previous_key` the deploy also needs the secrets
+`previous_api_key` and `previous_api_secret` and writes both pairs to `keys`
+(a `SecretMapping`, the new pair first).
+
+1. Put the new pair in `api_key`/`api_secret` and the old one in
+   `previous_api_key`/`previous_api_secret`, set `accept_previous_key` and
+   deploy. The server accepts both; Egress and the webhook signature use the
+   new pair. This restarts both containers.
+2. Give the new pair to every other client (applications that sign tokens or
+   verify webhooks). Until then an application that knows the old pair only
+   rejects the webhooks.
+3. Remove the previous pair and the flag and deploy again. This restarts
+   `livekit-server` only. The old key is refused from then on, and so are
+   tokens signed with it.
+
+Both restarts end running calls, the first also running recordings.
 
 ## The switch from the role
 

@@ -14,6 +14,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 import pytest
+import yaml
 
 from ops_deploy.core import ConfigValidationError, SecretValues
 from ops_deploy.services.compose_app.render import render_compose
@@ -33,6 +34,7 @@ from tests.livekit_fixtures import (
     SERVER_YAML,
     STATE,
     TURN_DOMAIN,
+    configs,
     converged,
     livekit_config,
     reservation,
@@ -115,7 +117,7 @@ def test_the_compose_app_keeps_the_roles_names_privileges_and_mounts(cfg: Liveki
     ]
     assert app.stop == "down"
     assert app.route is None  # the role's own route, written by deploy_livekit
-    assert set(app.required_secret_keys) == set(LivekitConfig.required_secret_keys)
+    assert set(app.required_secret_keys) == set(cfg.required_secret_keys)
     assert [(c.url, c.retries) for c in app.checks.http] == [("http://127.0.0.1:7880/", 60)]
 
 
@@ -241,6 +243,55 @@ def test_a_rotated_api_secret_restarts_both(cfg: LivekitConfig, secrets: SecretV
     run = deploy(cfg, rotated, converged(cfg, secrets))
 
     assert run.mutating_changed_ops == [PENDING, WRITE_SERVER, WRITE_EGRESS, RELOAD, RESTART_BOTH, STAMP]
+
+
+PREVIOUS = {"previous_api_key": "APIfixturePrevious0", "previous_api_secret": "fixture-previous-secret-0123456789"}
+
+
+def test_the_previous_key_is_accepted_only_during_a_rotation(cfg: LivekitConfig, secrets: SecretValues) -> None:
+    old = {"api_key": SECRET_VALUES["api_key"], "api_secret": SECRET_VALUES["api_secret"]}
+    new = {"api_key": "APIfixtureRotated0", "api_secret": "fixture-rotated-secret-0123456789"}
+    overlap_cfg = livekit_config(accept_previous_key=True)
+    overlap = values(cfg, **new, previous_api_key=old["api_key"], previous_api_secret=old["api_secret"])
+
+    # Step 1: the server takes both keys; Egress and the webhook use the new one.
+    texts = {path: yaml.safe_load(text) for path, text in configs(overlap_cfg, overlap).items()}
+    server, egress = texts[SERVER_YAML], texts[EGRESS_YAML]
+    assert list(server["keys"].items()) == [
+        (new["api_key"], new["api_secret"]),
+        (old["api_key"], old["api_secret"]),
+    ]
+    assert server["webhook"]["api_key"] == new["api_key"]
+    assert (egress["api_key"], egress["api_secret"]) == (new["api_key"], new["api_secret"])
+    assert set(overlap_cfg.required_secret_keys) == {*cfg.required_secret_keys, *PREVIOUS}
+    assert set(overlap_cfg.compose_app().required_secret_keys) == set(overlap_cfg.required_secret_keys)
+    first = deploy(overlap_cfg, overlap, converged(cfg, secrets))
+    assert first.mutating_changed_ops == [PENDING, WRITE_SERVER, WRITE_EGRESS, RELOAD, RESTART_BOTH, STAMP]
+    for value in (*old.values(), *new.values()):
+        assert value not in first.all_text()
+
+    # Step 2: without the previous pair only the server changes, and the old key is gone.
+    rotated = values(cfg, **new)
+    second = deploy(cfg, rotated, converged(overlap_cfg, overlap))
+    assert second.mutating_changed_ops == [PENDING, WRITE_SERVER, RELOAD, RESTART_SERVER, STAMP]
+    assert yaml.safe_load(configs(cfg, rotated)[SERVER_YAML])["keys"] == {new["api_key"]: new["api_secret"]}
+
+
+@pytest.mark.parametrize(
+    ("change", "key"),
+    [
+        ({"previous_api_key": ""}, "previous_api_key"),
+        ({"previous_api_secret": "  "}, "previous_api_secret"),
+        ({"previous_api_key": SECRET_VALUES["api_key"]}, "previous_api_key must differ"),
+    ],
+)
+def test_an_unusable_previous_key_stops_the_run(change: dict[str, str], key: str) -> None:
+    cfg = livekit_config(accept_previous_key=True)
+    secrets = values(cfg, **{**PREVIOUS, **change})
+    with pytest.raises((KeyError, ValueError), match=key) as raised:
+        run_deploy_fake(deploy_livekit, cfg, secrets, responses={})
+    for value in (*SECRET_VALUES.values(), *PREVIOUS.values()):
+        assert value not in str(raised.value)
 
 
 def test_an_image_bump_recreates_through_up_and_restarts_nothing(cfg: LivekitConfig, secrets: SecretValues) -> None:

@@ -34,6 +34,7 @@ from ops_deploy.services.compose_app.config import (
     SchemaRef,
     Secret,
     SecretKeyed,
+    SecretMapping,
     Sysctl,
 )
 from ops_deploy.services.compose_app.deploy import ComposeAppRemoveConfig, deploy_compose_app, remove_compose_app
@@ -67,6 +68,7 @@ __all__ = [
     "SchemaRef",
     "Secret",
     "SecretKeyed",
+    "SecretMapping",
     "Sysctl",
     "deploy_compose_app",
     "remove_compose_app",

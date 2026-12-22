@@ -32,6 +32,7 @@ from ops_deploy.services.compose_app.config import (
     HostSecret,
     Secret,
     SecretKeyed,
+    SecretMapping,
     pieces,
 )
 
@@ -100,6 +101,14 @@ def json_value(value: Any, secrets: SecretValues) -> Any:
         return int(text) if value.form == "int" else text
     if isinstance(value, SecretKeyed):
         return {resolve(value.secret_key, secrets): json_value(value.value, secrets)}
+    if isinstance(value, SecretMapping):
+        entries: dict[str, Any] = {}
+        for entry in value.secret_entries:
+            key = resolve(entry.secret_key, secrets)
+            if key in entries:
+                raise ValueError(f"secret {entry.secret_key.secret} repeats the key of another entry")
+            entries[key] = json_value(entry.value, secrets)
+        return entries
     if isinstance(value, dict):
         return {key: json_value(item, secrets) for key, item in value.items()}
     if isinstance(value, list):
@@ -236,6 +245,9 @@ def _secret_leaves(value: Any) -> Any:
     elif isinstance(value, SecretKeyed):
         yield value.secret_key
         yield from _secret_leaves(value.value)
+    elif isinstance(value, SecretMapping):
+        for entry in value.secret_entries:
+            yield from _secret_leaves(entry)
     elif isinstance(value, dict):
         for item in value.values():
             yield from _secret_leaves(item)

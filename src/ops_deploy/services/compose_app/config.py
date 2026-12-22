@@ -167,11 +167,22 @@ class SecretKeyed(Part):
     value: Annotated[Secret | str, Field(union_mode="left_to_right")]
 
 
+class SecretMapping(Part):
+    """A mapping of several :class:`SecretKeyed` entries: ``{"secret_entries": [...]}``, in their order.
+
+    For the overlap of a key rotation, such as LiveKit's ``keys`` with the new
+    and the previous API key. Entries whose keys resolve to the same value are
+    refused when the file is rendered.
+    """
+
+    secret_entries: tuple[SecretKeyed, ...] = Field(min_length=1)
+
+
 class ConfigFile(Part):
     """A file a service reads through a bind mount, rendered from data (``Secret`` leaves allowed).
 
     YAML files may also carry :class:`EnvRef` leaves (``{"env_var": "NAME"}``),
-    and both formats :class:`SecretKeyed` mappings.
+    and both formats :class:`SecretKeyed` and :class:`SecretMapping` mappings.
 
     Compose does not see a change in a mounted file, so the services in
     ``restarts`` are restarted when it changes.
@@ -201,17 +212,20 @@ def _config_value(value: Any) -> Any:
     """Plain JSON data, with ``{"secret": key[, "form": ...]}`` mappings read as :class:`Secret`.
 
     Only a mapping of exactly those keys is a reference (and ``{"secret_key":
-    ..., "value": ...}`` a :class:`SecretKeyed`): a config mapping that has a
-    ``secret`` key among others (Egress's ``s3.secret``) stays a mapping.
+    ..., "value": ...}`` a :class:`SecretKeyed`, ``{"secret_entries": ...}`` a
+    :class:`SecretMapping`): a config mapping that has a ``secret`` key among
+    others (Egress's ``s3.secret``) stays a mapping.
     """
 
-    if isinstance(value, (Secret, EnvRef, SecretKeyed, str, bool, int, float)) or value is None:
+    if isinstance(value, (Secret, EnvRef, SecretKeyed, SecretMapping, str, bool, int, float)) or value is None:
         return value
     if isinstance(value, dict):
         if "secret" in value and set(value) <= {"secret", "form"}:
             return Secret.model_validate(value)
         if set(value) == {"secret_key", "value"}:
             return SecretKeyed.model_validate(value)
+        if set(value) == {"secret_entries"}:
+            return SecretMapping.model_validate(value)
         if "env_var" in value:
             return EnvRef.model_validate(value)
         if not all(isinstance(key, str) for key in value):

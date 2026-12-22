@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [LiveKit](services/livekit.md#rotating-the-api-key): `accept_previous_key`
+  lets the server accept the previous API key next to the new one while its
+  clients move. Off by default; the files then stay as they are. `compose_app`
+  gains `SecretMapping`, a config-file mapping of several secret-keyed entries.
 - [nyxmon](services/nyxmon.md#recovery-notice): `notify_recovery` installs a
   timer that sends one Telegram message when a check that had alerted is ok
   again. `notify_delivery_retry_seconds` repeats an alert whose send failed.
