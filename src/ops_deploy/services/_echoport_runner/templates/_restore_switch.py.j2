@@ -134,15 +134,8 @@ class LocalSwitch(RestoreSwitch):
                 _discard_local(self.staged)
 
 
-def hold_safety_snapshot(snapshot_dir: Path, name: str) -> Path:
-    """Move a complete snapshot out of its run dir, before the restore changes anything.
+{% include '_hold_snapshot.py.j2' %}
 
-    The run dir is removed at the end in any case; the held snapshot only once
-    its data is back or no longer needed.
-    """
-    kept = snapshot_dir.parent.parent / f"{name}-recovery-{snapshot_dir.parent.name}"
-    snapshot_dir.rename(kept)
-    return kept
 
 
 def missing_paths(paths) -> list:

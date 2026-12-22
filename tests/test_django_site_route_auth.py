@@ -10,12 +10,16 @@ import yaml
 from ops_deploy.core import ConfigValidationError
 from ops_deploy.helpers.traefik import existing_hash
 from ops_deploy.services.django_site import DbWorker, RestoreScrub, Route, RouteAuth
-from ops_deploy.services.django_site.config import Checks, PostgresDb, UrlCheck
+from ops_deploy.services.django_site.config import Checks, DjangoSiteConfig, PostgresDb, UrlCheck
 from ops_deploy.services.django_site.deploy import (
     PLACEHOLDER_HASH,
     render_site_route,
+    restore_databases,
     restore_scrub_script,
     restore_scrub_sql,
+    restore_switch_back_sql,
+    restore_switch_sql,
+    restore_units,
     route_basic_auth,
 )
 from ops_deploy.services.django_site.render import render
@@ -167,6 +171,49 @@ def test_restore_scrub_unit_runs_fixed_sql_as_postgres(tmp_path: Path) -> None:
     assert "systemctl enable marina-restore-scrub" not in commands
 
 
+def test_restore_switch_units_rename_fixed_databases_as_postgres(tmp_path: Path) -> None:
+    cfg = config(tmp_path, restore_scrub=RestoreScrub(sql=SCRUB_SQL))
+    assert isinstance(cfg.database, PostgresDb)
+    live, new, kept = restore_databases(cfg)
+    assert (new, kept) == (f"{live}_restore", f"{live}_pre_restore")
+    units = restore_units(cfg)
+    assert set(units) == {"marina-restore-scrub", "marina-restore-switch", "marina-restore-switch-back"}
+    for unit, sql in (
+        ("marina-restore-switch", restore_switch_sql(cfg)),
+        ("marina-restore-switch-back", restore_switch_back_sql(cfg)),
+    ):
+        assert "Type=oneshot" in units[unit]
+        assert "User=postgres" in units[unit]
+        assert f"-v ON_ERROR_STOP=1 -p {cfg.database.port} -d postgres -f /etc/ops-deploy/{unit}.sql" in units[unit]
+        assert "[Install]" not in units[unit]
+        # Both renames in one transaction; nothing drops a database.
+        assert sql.count("RENAME TO") == 2
+        assert sql.index("BEGIN;\n") < sql.index("RENAME TO") < sql.rindex("COMMIT;")
+        assert "DROP" not in sql.upper()
+    # The site never starts them: a reboot or a deploy must not switch databases.
+    assert "restore-switch" not in render("unit.service.j2", cfg)
+    run = deploy(cfg, values(cfg, postgres_password="fixture-password"), facts())
+    names = [op.name for op in run.ops]
+    for unit in ("marina-restore-switch", "marina-restore-switch-back"):
+        assert f"Deploy marina | Write /etc/ops-deploy/{unit}.sql" in names
+        assert f"Deploy marina | Install systemd unit {unit}.service" in names
+    commands = "\n".join(run.executed_commands)
+    assert "systemctl start marina-restore-switch" not in commands
+    assert "systemctl enable marina-restore-switch" not in commands
+
+
+def test_restore_switch_names_must_fit_postgres(tmp_path: Path) -> None:
+    def named(length: int) -> DjangoSiteConfig:
+        cfg = config(tmp_path, restore_scrub=RestoreScrub(sql=SCRUB_SQL))
+        assert isinstance(cfg.database, PostgresDb)
+        database = cfg.database.model_copy(update={"name": "d" * length})
+        return DjangoSiteConfig.model_validate({**dict(cfg), "database": database})
+
+    assert all(len(name) <= 63 for name in restore_databases(named(51)))
+    with pytest.raises(ValueError, match="51 characters"):
+        named(52)
+
+
 def test_restore_scrub_requires_postgres_and_real_sql(tmp_path: Path) -> None:
     from tests.django_site_fixtures import site_config
     from tests.marina_fixtures import make_source
@@ -181,7 +228,7 @@ def test_restore_scrub_requires_postgres_and_real_sql(tmp_path: Path) -> None:
 def test_no_restore_scrub_unit_without_config(tmp_path: Path) -> None:
     cfg = config(tmp_path)
     run = deploy(cfg, values(cfg, postgres_password="fixture-password"), facts())
-    assert not any("restore-scrub" in op.name for op in run.ops)
+    assert not any("restore-" in op.name for op in run.ops)
     assert "Requires=" not in render("unit.service.j2", cfg)
 
 

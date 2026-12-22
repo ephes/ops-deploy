@@ -56,7 +56,8 @@ mutating operation.
 
 `templates/` holds the role's `templates/*.py.j2` with the includes
 `_action.py.j2`, `_backup_key.py.j2`, `_restore_scratch.py.j2`,
-`_restore_scratch_local.py.j2`, `_restore_switch.py.j2`, `_work_dir.py.j2`,
+`_restore_scratch_local.py.j2`, `_restore_switch.py.j2`, `_hold_snapshot.py.j2`,
+`_postgres_switch.py.j2`, `_staging_postgres_restore.py.j2`, `_work_dir.py.j2`,
 `_sqlite_backup.py.j2` and `_sqlite_sidecar_copy.py.j2`; ops-deploy is their source
 since ops-library was archived (2026-11-17), and later fixes (for example
 the FastDeploy restore recovery below) change them here only. The ones in
@@ -239,6 +240,74 @@ What differs per runner:
 a leftover journal, a copy that breaks off, a failing rename and a failing
 rollback.
 
+### Putting a restored PostgreSQL database in place (`_postgres_switch.py.j2`)
+
+The FastDeploy, Weeknotes and Paperless runners restore in this order:
+
+1. Create `<db>_restore_<UTC stamp>` and load the dump into it. The first
+   error ends the load (`pg_restore --exit-on-error`, `ON_ERROR_STOP`).
+2. Check it: every table in `public` is readable as the application's role,
+   and there is at least one row. Until here the service runs on the live
+   database, and a failure only drops the new one.
+3. Stop the service, then rename both databases in one transaction: the live
+   one to `<db>_pre_restore_<UTC stamp>`, the new one to `<db>`. Remaining
+   sessions are ended first.
+
+If a later step fails, the service stops and the same renames run backwards.
+When that fails as well, the service stays stopped, and the error in
+`ECHOPORT_RESULT` names the old database and the held safety snapshot. The
+snapshot holds files only; the old database is the database's copy.
+
+**After a successful restore the old database stays**, named in the runner's
+output. Drop it by hand when the restored service has proved itself; no
+backup or later restore does it. A restore needs free space for a second copy
+of the database.
+
+Paperless takes its safety snapshot while the service still runs, brings it
+up to date after the stop, and holds it as `<work dir>/paperless-recovery-<run>`
+until the restore or the rollback is complete.
+
+**On staging** (`_staging_postgres_restore.py.j2`, the four homepage and
+python-podcast runners) the names are fixed, because the restore runs every
+night: `<db>_restore` and `<db>_pre_restore`. One old database is kept; the
+next restore drops it right before its own switch. The runner's SSH key cannot
+rename a database. It starts `<site>-restore-switch.service`, which makes the
+check and the renames, and after a failure
+`<site>-restore-switch-back.service`; both come with
+[`restore_scrub`](django_site.md#restore-switch). The destination's command
+guard needs:
+
+- `restore_databases`: `<db>_restore` and `<db>_pre_restore`, not `<db>`
+  itself: nothing drops or creates the live database any more;
+- `units`: the two switch units and the scrub unit.
+
+Deploy the site and the guard policy before you register these runners. If a
+unit is missing, the restore ends before it changes anything. A lock in
+`/run/lock` allows one restore per site at a time, because two runners share
+the names; the second one fails and changes nothing.
+
+Private media (python-podcast, opt-in) is copied in place after the switch: if a
+later step fails, the old database goes back, the copied media stays. The
+command guard refuses this option, so it works only on a host without the guard.
+
+**The mail runners** do not rename:
+
+- PostfixAdmin shares its database with Postfix and Dovecot, which keep
+  running. The runner writes all rows in one transaction, so any error
+  leaves the old ones. The rollback also deletes the rows that only the
+  restore added.
+- SnappyMail has no database. Its archive must hold both data directories
+  before anything stops.
+- Both start nginx and PHP-FPM only on a complete state. After a failed
+  rollback (also when only its health check fails) both units stay stopped, which takes down every site of this nginx, and
+  the error names the held snapshot
+  (`<work dir>/postfixadmin-recovery-<run>`, `snappymail-recovery-<run>`).
+
+`tests/test_echoport_runner_postgres_restore.py` runs the rendered runners
+against a throwaway PostgreSQL cluster: broken and empty dumps, open sessions,
+failing switches, health checks and rollbacks. The commands for staging also
+pass the Python command guard there.
+
 `render.render_runner(template, variables)` renders one as Ansible's
 `template` module did (`trim_blocks`, the final newline restored,
 `StrictUndefined`), reproducing its `to_json`, `bool` and
@@ -378,8 +447,9 @@ each unit's `ActiveState` and `InactiveExitTimestampMonotonic` before taking
 the safety snapshot, and again after it: a writer that left `inactive`
 meanwhile (started, or failed after running) or started and stopped again
 stops the restore before any data changes. The snapshot must contain
-the services and runner directories, environment file and a nonempty PostgreSQL
-dump. A stop or snapshot failure before data changes brings previously active
+the services and runner directories and the environment file; the old database
+stays in PostgreSQL ([above](#putting-a-restored-postgresql-database-in-place-_postgres_switchpyj2)).
+A stop or snapshot failure before data changes brings previously active
 writers back. Rollback checks the stop and snapshot again before copying files.
 It restarts previously active writers only after files, ownership and database
 have been restored. An interrupt (Ctrl-C, SIGINT) before the first data change
@@ -395,8 +465,9 @@ encrypted work mount (created with the work directory's mount and owner
 checks, kept from the first data change until a restore or rollback is
 confirmed, also when the run is interrupted; an interrupted run usually emits no
 result, so take the path from its earlier `safety_snapshot` step); with `fastdeploy_echoport_backup_create_safety_snapshot` disabled
-there is none. Check each unit, finish restoring the files and database
-from that directory, then restart the writers and verify application health.
+there is none. Check each unit, finish restoring the files from that
+directory, rename the old database back (the result names it), then restart
+the writers and verify application health.
 Remove the retained directory after verification. Normal stale-run cleanup
 does not prune it. With `fastdeploy_echoport_backup_cleanup_safety_snapshot` disabled,
 successful restores and successful rollbacks also leave a snapshot. Its path is in the
@@ -860,19 +931,16 @@ into staging every night. With `<prefix>_restore_scrub_unit` set
 (`homepage_prod_db_backup_restore_scrub_unit`,
 `pp_prod_db_backup_restore_scrub_unit`; the django_site
 [restore scrub](django_site.md#restore-scrub) unit on the restore host) the
-restore runs `systemctl start <unit>` after `pg_restore` (and the opted-in
-private media) and before it starts the site again: step
-`scrub_restored_data`. A failed scrub fails the restore. From the drop
-attempt on (the hold is set just before `dropdb`, so a rejected drop
-counts), a restore that does not end with a successful scrub (failed drop,
-`pg_restore`, media or scrub) leaves the stopped units stopped
-(`start_service` failure) instead of the best-effort restart; a failure
-before that restarts them as before. The site's units also require the
-scrub unit, so any later start (a reboot, a deploy, a manual retry) scrubs
-first and stays down while the scrub fails. The destination's command guard
-must list the unit in its policy `units`. Empty (the default): no explicit
-scrub step and no hold; the `Requires=` on the site's units still applies
-when the site has `restore_scrub`. Coverage:
+restore runs `systemctl start <unit>` after the
+[switch](#putting-a-restored-postgresql-database-in-place-_postgres_switchpyj2)
+(and the opted-in private media) and before it starts the site again: step
+`scrub_restored_data`. A failed scrub fails the restore: the old database
+goes back and the site starts on it (step `rollback`). The site's units also
+require the scrub unit, so every start (this one, a reboot, a deploy, a
+manual retry) scrubs first and stays down while the scrub fails. The
+destination's command guard must list the unit in its policy `units`. Empty
+(the default): no explicit scrub step; the `Requires=` on the site's units
+still applies when the site has `restore_scrub`. Coverage:
 `tests/test_echoport_runner_restore_scrub.py`.
 
 ## Restore into a scratch destination (`_restore_scratch.py.j2`)

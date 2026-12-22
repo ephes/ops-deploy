@@ -170,8 +170,10 @@ def safe_error(exc: Exception) -> str:
     return str(exc)
 
 
-def run_cmd(args: list[str], check: bool = True, env: Optional[Dict[str, str]] = None) -> subprocess.CompletedProcess:
-    result = subprocess.run(args, capture_output=True, text=True, env=env)
+def run_cmd(
+    args: list[str], check: bool = True, env: Optional[Dict[str, str]] = None, stdin: str | None = None
+) -> subprocess.CompletedProcess:
+    result = subprocess.run(args, capture_output=True, text=True, env=env, input=stdin)
     if check and result.returncode != 0:
         raise subprocess.CalledProcessError(result.returncode, args, result.stdout, result.stderr)
     return result
@@ -563,25 +565,46 @@ def admin_upsert_sql(row: Dict[str, Any], target_columns: set[str]) -> str:
     )
 
 
-def restore_admin_rows(rows: list[Dict[str, Any]], creds: Dict[str, Any]) -> None:
+def restore_rows(
+    admin_rows: list[Dict[str, Any]],
+    domain_rows: list[Dict[str, Any]],
+    creds: Dict[str, Any],
+    remove_admins: list[tuple] = [],
+    remove_domain_admins: list[tuple] = [],
+) -> None:
+    """Restore all rows in one transaction: every row or, after any error, none.
+
+    The database is also Postfix's and Dovecot's and stays in use, so it cannot
+    be replaced by a new one under its name like those of the other services.
+    The rollback also removes the rows that only the restore added.
+    """
     target_columns = table_columns("admin", creds)
-    statements = [admin_upsert_sql(row, target_columns) for row in rows]
-    for sql in statements:
-        run_psql(sql, creds)
-
-
-def restore_domain_admin_rows(rows: list[Dict[str, Any]], creds: Dict[str, Any]) -> None:
-    for row in rows:
-        sql = (
+    statements = [
+        f"DELETE FROM domain_admins WHERE username = {sql_literal(username)} AND domain = {sql_literal(domain)};"
+        for username, domain in remove_domain_admins
+    ]
+    statements += [f"DELETE FROM admin WHERE username = {sql_literal(username)};" for (username,) in remove_admins]
+    statements += [admin_upsert_sql(row, target_columns) for row in admin_rows]
+    for row in domain_rows:
+        username, domain = sql_literal(row.get("username")), sql_literal(row.get("domain"))
+        statements.append(
             "INSERT INTO domain_admins (username, domain, active, created) "
-            f"SELECT {sql_literal(row.get('username'))}, {sql_literal(row.get('domain'))}, "
-            f"{sql_literal(row.get('active'))}, NOW() "
-            "WHERE NOT EXISTS ("
-            f"SELECT 1 FROM domain_admins WHERE username = {sql_literal(row.get('username'))} "
-            f"AND domain = {sql_literal(row.get('domain'))}"
-            ");"
+            f"SELECT {username}, {domain}, {sql_literal(row.get('active'))}, NOW() WHERE NOT EXISTS "
+            f"(SELECT 1 FROM domain_admins WHERE username = {username} AND domain = {domain});"
         )
-        run_psql(sql, creds)
+    # The rows hold password hashes: on stdin, not on the command line, and
+    # terse, because an error's detail would quote the row.
+    run_cmd(
+        ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=terse", "--single-transaction", "-q", "-f", "-"],
+        env=psql_env(creds),
+        stdin="\n".join(statements) + "\n",
+    )
+
+
+def rows_added(old: list[Dict[str, Any]], new: list[Dict[str, Any]], *keys: str) -> list[tuple]:
+    """The keys of the rows in `new` that `old` does not have."""
+    before = {tuple(row.get(key) for key in keys) for row in old}
+    return sorted({tuple(row.get(key) for key in keys) for row in new} - before)
 
 
 def db_smoke_check(creds: Dict[str, Any]) -> None:
@@ -623,7 +646,16 @@ def create_safety_snapshot(snapshot_dir: Path, creds: Dict[str, Any], php_servic
     write_json(db_out / "domain_admins.json", domain_rows)
 
 
-def restore_from_safety_snapshot(snapshot_dir: Path, creds: Dict[str, Any], php_service: str) -> None:
+{% include '_hold_snapshot.py.j2' %}
+
+
+def restore_from_safety_snapshot(
+    snapshot_dir: Path,
+    creds: Dict[str, Any],
+    php_service: str,
+    restored_admins: list[Dict[str, Any]],
+    restored_domain_admins: list[Dict[str, Any]],
+) -> None:
     config_in = snapshot_dir / "config"
     db_in = snapshot_dir / "db"
 
@@ -631,12 +663,14 @@ def restore_from_safety_snapshot(snapshot_dir: Path, creds: Dict[str, Any], php_
     if not admin_path.exists():
         raise RuntimeError("Safety snapshot missing admin.json")
     admin_rows = json.loads(admin_path.read_text())
-    restore_admin_rows(admin_rows, creds)
-
-    domain_path = db_in / "domain_admins.json"
-    if domain_path.exists():
-        domain_rows = json.loads(domain_path.read_text())
-        restore_domain_admin_rows(domain_rows, creds)
+    domain_rows = json.loads((db_in / "domain_admins.json").read_text())
+    restore_rows(
+        admin_rows,
+        domain_rows,
+        creds,
+        remove_admins=rows_added(admin_rows, restored_admins, "username"),
+        remove_domain_admins=rows_added(domain_rows, restored_domain_admins, "username", "domain"),
+    )
 
     if copy_file_optional(config_in / "config.local.php", Path(CONFIG_FILE)):
         run_cmd(["chown", CONFIG_OWNER, CONFIG_FILE])
@@ -857,6 +891,11 @@ def restore_flow(cenv: Dict) -> int:
 
     services_stopped = {"nginx": False, "php": False}
     destructive_started = False
+    # The services start only on complete data: the old or the restored one.
+    # Until then the held safety snapshot stays (also on KeyboardInterrupt).
+    old_state_in_place = True
+    admin_rows: list[Dict[str, Any]] = []
+    domain_rows: list[Dict[str, Any]] = []
 
     try:
         tarball_path = work_dir / "backup.tar.gz"
@@ -883,11 +922,6 @@ def restore_flow(cenv: Dict) -> int:
         _tables, restore_config_files = validate_archive(extract_dir, creds)
         emit_step("extract", "success", "Archive extracted and validated")
 
-        if CREATE_SAFETY_SNAPSHOT:
-            emit_step("safety_snapshot", "running", "Creating pre-restore safety snapshot")
-            create_safety_snapshot(safety_snapshot_dir, creds, php_service)
-            emit_step("safety_snapshot", "success", "Safety snapshot created")
-
         emit_step("stop_service", "running", "Stopping nginx/php-fpm")
         if service_is_active("nginx"):
             run_cmd(["systemctl", "stop", "nginx"])
@@ -895,17 +929,23 @@ def restore_flow(cenv: Dict) -> int:
         if service_is_active(php_service):
             run_cmd(["systemctl", "stop", php_service])
             services_stopped["php"] = True
-        destructive_started = True
         emit_step("stop_service", "success", "Service stop phase completed")
+
+        if CREATE_SAFETY_SNAPSHOT:
+            emit_step("safety_snapshot", "running", "Creating pre-restore safety snapshot")
+            create_safety_snapshot(safety_snapshot_dir, creds, php_service)
+            safety_snapshot_dir = hold_safety_snapshot(safety_snapshot_dir, "postfixadmin")
+            emit_step("safety_snapshot", "success", f"Safety snapshot created at {safety_snapshot_dir}")
 
         emit_step("restore_db", "running", "Restoring PostfixAdmin admin tables")
         admin_rows = json.loads((extract_dir / "db" / "admin.json").read_text())
         expected_admin_count = len(admin_rows)
-        restore_admin_rows(admin_rows, creds)
         domain_rows = json.loads((extract_dir / "db" / "domain_admins.json").read_text())
-        restore_domain_admin_rows(domain_rows, creds)
+        destructive_started = True
+        old_state_in_place = False
+        restore_rows(admin_rows, domain_rows, creds)
         db_smoke_check(creds)
-        emit_step("restore_db", "success", "Database rows restored")
+        emit_step("restore_db", "success", "Database rows restored in one transaction")
 
         emit_step("restore_config", "running", "Restoring config files")
         for name, dest, owner, mode, _required in config_parts(php_service):
@@ -942,6 +982,7 @@ def restore_flow(cenv: Dict) -> int:
             file_count=file_count,
         )
         finish_stdout("success", "Restore completed")
+        shutil.rmtree(safety_snapshot_dir, ignore_errors=True)
         return 0
     except Exception as exc:
         msg = safe_error(exc)
@@ -950,15 +991,18 @@ def restore_flow(cenv: Dict) -> int:
         if destructive_started and ROLLBACK_ON_FAILURE and CREATE_SAFETY_SNAPSHOT and safety_snapshot_dir.exists():
             emit_step("rollback", "running", "Restore failed; attempting rollback from safety snapshot")
             try:
-                run_cmd(["systemctl", "stop", "nginx"], check=False)
-                run_cmd(["systemctl", "stop", php_service], check=False)
-                restore_from_safety_snapshot(safety_snapshot_dir, creds, php_service)
+                services_stopped["nginx"] = True
+                services_stopped["php"] = True
+                run_cmd(["systemctl", "stop", "nginx"])
+                run_cmd(["systemctl", "stop", php_service])
+                restore_from_safety_snapshot(safety_snapshot_dir, creds, php_service, admin_rows, domain_rows)
                 run_cmd(["nginx", "-t"])
                 run_cmd(["systemctl", "start", php_service])
                 wait_service_active(php_service, START_TIMEOUT)
                 run_cmd(["systemctl", "start", "nginx"])
                 wait_service_active("nginx", START_TIMEOUT)
                 run_health_check()
+                old_state_in_place = True
                 emit_step("rollback", "success", "Rollback completed")
                 services_stopped["nginx"] = False
                 services_stopped["php"] = False
@@ -967,9 +1011,20 @@ def restore_flow(cenv: Dict) -> int:
                 rollback_error = safe_error(rollback_exc)
                 emit_step("rollback", "failure", rollback_error)
 
+        if not old_state_in_place:
+            units = ("nginx", php_service)
+            stuck = [unit for unit in units if run_cmd(["systemctl", "stop", unit], check=False).returncode != 0]
+            rollback_error = rollback_error or "rollback disabled"
+            rollback_error += (
+                f"; could not stop {' and '.join(stuck)}" if stuck else f"; nginx and {php_service} stay stopped"
+            )
+            if safety_snapshot_dir.exists():
+                rollback_error += f"; the old rows and config files are in {safety_snapshot_dir}"
+        else:
+            shutil.rmtree(safety_snapshot_dir, ignore_errors=True)
+
         for svc in ("php", "nginx"):
-            stopped = services_stopped[svc]
-            if not stopped:
+            if not old_state_in_place or not services_stopped[svc]:
                 continue
             try:
                 run_cmd(["systemctl", "start", "nginx" if svc == "nginx" else php_service], check=False)

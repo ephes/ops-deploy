@@ -1,0 +1,103 @@
+# ── Put a restored PostgreSQL database in place (shared: templates/_postgres_switch.py.j2) ──
+# The dump is loaded into a new database next to the live one and read there as
+# the application's role, while the service still runs. Two renames in one
+# transaction then put it in place; the old database is kept under another
+# name, never dropped, and put_back() returns exactly it.
+# Needs run_cmd() and build_postgres_command().
+
+# Every table must be readable by the owner; a database without any row is not
+# what a service left behind.
+RESTORED_ROWS_CHECK = """
+DO $check$
+DECLARE
+  t record;
+  n bigint;
+  total bigint := 0;
+BEGIN
+  FOR t IN SELECT schemaname, tablename FROM pg_catalog.pg_tables WHERE schemaname = 'public' LOOP
+    EXECUTE pg_catalog.format('SELECT count(*) FROM %I.%I', t.schemaname, t.tablename) INTO n;
+    total := total + n;
+  END LOOP;
+  IF total = 0 THEN
+    RAISE EXCEPTION 'the restored database holds no rows';
+  END IF;
+END
+$check$;
+"""
+
+
+class PostgresSwitch:
+    """The live database `live`, the new one `new` and the name the old one gets, `kept`."""
+
+    def __init__(self, live: str, owner: str):
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+        self.live, self.owner = live, owner
+        self.new = f"{live}_restore_{stamp}"
+        self.kept = f"{live}_pre_restore_{stamp}"
+        if len(self.kept.encode()) > 63:  # PostgreSQL would cut both names
+            raise ValueError(f"Database name too long for a restore: {live}")
+        self.had_old = True
+        self.created = False
+
+    @staticmethod
+    def _quoted(name: str) -> str:
+        return '"' + name.replace('"', '""') + '"'
+
+    @staticmethod
+    def _literal(value: str) -> str:
+        return "'" + value.replace("'", "''") + "'"
+
+    def _tool(self, args: list[str]) -> str:
+        result = run_cmd(build_postgres_command(args), check=False)
+        if result.returncode != 0:
+            raise RuntimeError(f"{args[0]} failed: {(result.stderr or result.stdout or '').strip() or 'unknown error'}")
+        return result.stdout.strip()
+
+    def _sql(self, statements: str, database: str = "postgres") -> str:
+        return self._tool(["psql", "-X", "-v", "ON_ERROR_STOP=1", "-qAt", "-d", database, "-c", statements])
+
+    def exists(self, name: str) -> bool:
+        return self._sql(f"SELECT 1 FROM pg_database WHERE datname = {self._literal(name)};") == "1"
+
+    def _rename(self, *pairs: tuple[str, str]) -> None:
+        """All renames or none. A rename needs a database without sessions."""
+        names = ", ".join(self._literal(old) for old, _ in pairs)
+        renames = " ".join(f"ALTER DATABASE {self._quoted(a)} RENAME TO {self._quoted(b)};" for a, b in pairs)
+        self._sql(
+            f"BEGIN; SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN ({names}); "
+            f"{renames} COMMIT;"
+        )
+
+    def load(self, load_into: Callable[[str], None]) -> None:
+        """Create the new database, fill it with `load_into(name)` and check it."""
+        try:
+            self._tool(["createdb", "--owner", self.owner, self.new])
+            self.created = True
+            load_into(self.new)
+            self._sql(f"SET ROLE {self._quoted(self.owner)}; {RESTORED_ROWS_CHECK}", self.new)
+        except BaseException:
+            self.discard_new()
+            raise
+
+    def switch(self) -> None:
+        self.had_old = self.exists(self.live)
+        old = [(self.live, self.kept)] if self.had_old else []
+        self._rename(*old, (self.new, self.live))
+
+    def put_back(self) -> None:
+        """Return the old database; also after a switch() that failed or whose outcome is unknown."""
+        if self.exists(self.kept):
+            self._rename((self.live, self.new), (self.kept, self.live))
+        elif not self.had_old:
+            raise RuntimeError(f"there was no database {self.live} before the restore")
+        elif not self.exists(self.live):
+            raise RuntimeError(f"neither {self.live} nor {self.kept} exists")
+
+    def discard_new(self) -> None:
+        """Drop the new database unless it is the live one (then its name is `live`)."""
+        if not self.created:
+            return
+        try:
+            self._tool(["dropdb", "--if-exists", "--force", self.new])
+        except Exception as exc:
+            print(f"Could not drop {self.new}: {exc}", file=sys.stderr)

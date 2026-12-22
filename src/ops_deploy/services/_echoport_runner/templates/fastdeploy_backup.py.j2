@@ -22,7 +22,7 @@ import tarfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Callable, Dict, Optional
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
@@ -299,7 +299,7 @@ def validate_config_paths() -> None:
 
 
 def ensure_binaries() -> None:
-    needed = [MC_PATH, "pg_dump", "pg_restore", "rsync", "tar", "systemctl"]
+    needed = [MC_PATH, "pg_dump", "pg_restore", "psql", "createdb", "dropdb", "rsync", "tar", "systemctl"]
     for binary in needed:
         if binary.startswith("/"):
             if not Path(binary).exists():
@@ -389,25 +389,25 @@ def run_pg_dump(out_path: Path) -> None:
     run_cmd(["chmod", "0644", str(out_path)])
 
 
-def restore_database_from_dump(dump_path: Path) -> None:
-    run_cmd(build_postgres_command(["dropdb", "--if-exists", DB_NAME]))
-    run_cmd(build_postgres_command(["createdb", "--owner", DB_USER, DB_NAME]))
-    cmd = build_postgres_command(
-        [
-            "pg_restore",
-            "--exit-on-error",
-            "--dbname",
-            DB_NAME,
-            "--no-owner",
-            "--role",
-            DB_USER,
-        ]
-    )
-    with open(dump_path, "rb") as dump_handle:
-        result = subprocess.run(cmd, stdin=dump_handle, stderr=subprocess.PIPE)
-    if result.returncode != 0:
-        error = result.stderr.decode(errors="replace").strip()
-        raise RuntimeError(f"pg_restore failed: {error or 'unknown error'}")
+{% include '_postgres_switch.py.j2' %}
+
+
+def load_new_database(dump_path: Path) -> PostgresSwitch:
+    """The dump in a new, checked database next to the live one."""
+
+    def pg_restore(database: str) -> None:
+        cmd = build_postgres_command(
+            ["pg_restore", "--exit-on-error", "--dbname", database, "--no-owner", "--role", DB_USER]
+        )
+        with open(dump_path, "rb") as dump_handle:
+            result = subprocess.run(cmd, stdin=dump_handle, stderr=subprocess.PIPE)
+        if result.returncode != 0:
+            error = result.stderr.decode(errors="replace").strip()
+            raise RuntimeError(f"pg_restore failed: {error or 'unknown error'}")
+
+    database = PostgresSwitch(DB_NAME, DB_USER)
+    database.load(pg_restore)
+    return database
 
 
 def count_services_snapshot() -> int:
@@ -702,10 +702,6 @@ def create_safety_snapshot(snapshot_dir: Path) -> Path:
     copy_file_optional(Path(TRAEFIK_CONFIG_PATH), snapshot_dir / "traefik" / "fastdeploy.yml")
     copy_sudoers_glob(snapshot_dir / "sudoers")
 
-    db_dir = snapshot_dir / "database"
-    db_dir.mkdir(parents=True, exist_ok=True)
-    run_pg_dump(db_dir / "fastdeploy.dump")
-
     return snapshot_dir
 
 
@@ -740,10 +736,8 @@ def validate_safety_snapshot(snapshot_dir: Path) -> None:
     for name in ("services", "deploy_runners"):
         if not (snapshot_dir / name).is_dir():
             raise ValueError(f"Missing safety snapshot directory: {name}")
-    for name in ("config/fastdeploy.env", "database/fastdeploy.dump"):
-        path = snapshot_dir / name
-        if not path.is_file() or (name.endswith(".dump") and path.stat().st_size == 0):
-            raise ValueError(f"Missing or incomplete safety snapshot file: {name}")
+    if not (snapshot_dir / "config/fastdeploy.env").is_file():
+        raise ValueError("Missing safety snapshot file: config/fastdeploy.env")
 
 
 def create_recovery_dir() -> Path:
@@ -793,16 +787,19 @@ def require_writers_still_stopped(states: dict[str, str], baseline: dict[str, tu
             raise RuntimeError(f"{service} started and stopped again during the safety snapshot")
 
 
-def stop_writers_after_interrupt() -> None:
+def stop_every_writer() -> str:
     """Best effort: every writer goes down, whatever stopping another one did."""
+    failed = []
     for service in WRITER_SERVICES:
         try:
             run_cmd(["systemctl", "stop", service])
-        except Exception as stop_exc:
-            print(f"Writer stop after interrupt failed: {service}: {stop_exc}", file=sys.stderr)
+        except Exception as exc:
+            print(f"Stopping {service} failed: {exc}", file=sys.stderr)
+            failed.append(service)
+    return f"not stopped: {', '.join(failed)}" if failed else "all services stopped"
 
 
-def run_rollback(snapshot_dir: Path, states: dict[str, str], restart: list[str]) -> str:
+def run_rollback(snapshot_dir: Path, switch: PostgresSwitch, states: dict[str, str], restart: list[str]) -> str:
     files = database = "untouched"
     try:
         stop_writers(states)
@@ -812,7 +809,7 @@ def run_rollback(snapshot_dir: Path, states: dict[str, str], restart: list[str])
         apply_permissions()
         files = "restored"
         database = "incomplete"
-        restore_database_from_dump(snapshot_dir / "database" / "fastdeploy.dump")
+        switch.put_back()
         database = "restored"
         start_writers(restart, states)
     except Exception as exc:
@@ -1003,6 +1000,7 @@ def restore(cenv: Dict) -> int:
     files_state = database_state = "untouched"
     states: dict[str, str] = {}
     restart = []
+    database = None
     destructive_phase_started = False
     # Set right before each regular return: anything else that leaves the run
     # (Ctrl-C/SIGINT anywhere, also during failure handling or rollback)
@@ -1062,6 +1060,9 @@ def restore(cenv: Dict) -> int:
         disk_space_precheck(tarball_path)
         emit_step("disk_precheck", "success", "Disk space check passed")
 
+        emit_step("restore_database", "running", "Loading the dump into a new database and checking it")
+        database = load_new_database(extract_dir / "database" / "fastdeploy.dump")
+
         emit_step("stop_writers", "running", "Stopping writer services")
         for service in WRITER_SERVICES:
             state = writer_state(service)
@@ -1094,11 +1095,12 @@ def restore(cenv: Dict) -> int:
         files_state = "restored"
         emit_step("restore_files", "success", "Filesystem data restored")
 
-        emit_step("restore_database", "running", "Restoring PostgreSQL database")
+        emit_step("restore_database", "running", "Switching to the new database")
         database_state = "incomplete"
-        restore_database_from_dump(extract_dir / "database" / "fastdeploy.dump")
+        database.switch()
         database_state = "restored"
-        emit_step("restore_database", "success", "Database restored")
+        old = f"old one kept as {database.kept}" if database.had_old else "there was no old one"
+        emit_step("restore_database", "success", f"Database switched, {old}")
 
         emit_step("set_permissions", "running", "Applying ownership and permissions")
         apply_permissions()
@@ -1143,12 +1145,12 @@ def restore(cenv: Dict) -> int:
                         f"files={files_state}; database={database_state}; writers={states}"
                     )
                 emit_step("rollback", "running", "Attempting rollback from safety snapshot")
-                outcome = run_rollback(safety_snapshot_dir, states, restart)
+                outcome = run_rollback(safety_snapshot_dir, database, states, restart)
                 keep_snapshot = not CLEANUP_SAFETY_SNAPSHOT
                 emit_step("rollback", "success", outcome)
                 message += f"; rollback completed: {outcome}"
             except Exception as rollback_exc:
-                message += f"; rollback failed: {rollback_exc}"
+                message += f"; rollback failed: {rollback_exc}; {stop_every_writer()}"
                 emit_step("rollback", "failure", str(rollback_exc))
         elif states:
             # Even a failed stop call may already have stopped the unit, and a
@@ -1160,7 +1162,10 @@ def restore(cenv: Dict) -> int:
                 message += f"; service recovery failed: {start_exc}"
             message += f"; files=untouched; database=untouched; writers={states}"
         if keep_snapshot:
-            message += f"; safety snapshot retained at {safety_snapshot_dir}"
+            message += (
+                f"; safety snapshot retained at {safety_snapshot_dir}"
+                f"; the old database is {database.kept} if that exists, else {database.live}"
+            )
 
         emit_result(success=False, error=message)
         finish_stdout("failure", f"Restore failed: {message}")
@@ -1175,13 +1180,15 @@ def restore(cenv: Dict) -> int:
             # and the snapshot stays.
             if destructive_phase_started:
                 keep_snapshot = safety_snapshot_dir is not None
-                stop_writers_after_interrupt()
+                stop_every_writer()
             elif states:
                 try:
                     start_writers(restart, states)
                 except Exception as start_exc:
                     print(f"Writer recovery after interrupt failed: {start_exc}", file=sys.stderr)
         emit_step("cleanup", "running", "Cleaning temporary files")
+        if database is not None:
+            database.discard_new()
         if safety_snapshot_dir is not None and not keep_snapshot:
             shutil.rmtree(safety_snapshot_dir, ignore_errors=True)
         shutil.rmtree(work_dir, ignore_errors=True)

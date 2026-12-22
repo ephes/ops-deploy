@@ -7,12 +7,35 @@ import shutil
 import stat
 import subprocess
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from tests.test_echoport_runner_fresh_install import CHECKSUM, RESTORE_ENV, load_runner
+
+
+class Database:
+    """The runner's PostgresSwitch, with the database contents as a string."""
+
+    live, kept, had_old = "fastdeploy", "fastdeploy_pre_restore_1", True
+
+    def __init__(self, restore: Restore, new: str) -> None:
+        self.restore, self.new, self.old = restore, new, restore.db
+
+    def switch(self) -> None:
+        if self.restore.fault == "interrupted switch":
+            raise KeyboardInterrupt
+        self.restore.db = self.new
+
+    def put_back(self) -> None:
+        if self.restore.fault == "db rename":
+            raise RuntimeError("rename interrupted")
+        self.restore.db = self.old
+
+    def discard_new(self) -> None:
+        pass
 
 
 class Restore:
@@ -44,8 +67,9 @@ class Restore:
         r.safe_extract_tarball = self.extract
         r.run_cmd = self.command
         r.rsync_dir = lambda src, dst, **kwargs: shutil.copytree(src, dst, dirs_exist_ok=True)
-        r.run_pg_dump = self.dump
-        r.restore_database_from_dump = self.import_db
+        copy = r.create_safety_snapshot
+        r.create_safety_snapshot = lambda path: self.copy(copy, path)
+        r.load_new_database = lambda path: Database(self, path.read_text())
         r.run_health_check = self.health
 
     def extract(self, archive: Path, stage: Path) -> None:
@@ -55,10 +79,11 @@ class Restore:
         (stage / "manifest.json").write_text("{}")
         (stage / "manifest.sha256").touch()
 
-    def dump(self, path: Path) -> None:
+    def copy(self, copy: Callable[[Path], Path], path: Path) -> Path:
         assert set(self.state.values()) == {"inactive"}
-        if self.fault != "missing initial dump":
-            path.write_text(self.db)
+        copy(path)
+        if self.fault == "incomplete snapshot":
+            (path / "config/fastdeploy.env").unlink()
         if self.fault == "reactivated writer":
             self.state["web"] = "active"  # started by systemd or an operator meanwhile
         if self.fault == "writer crashed during snapshot":
@@ -68,14 +93,7 @@ class Restore:
             self.command(["systemctl", "stop", "idle"])
         if self.fault == "interrupted snapshot":
             raise KeyboardInterrupt
-
-    def import_db(self, path: Path) -> None:
-        if self.fault == "interrupted import":
-            raise KeyboardInterrupt
-        if self.rollback and self.fault == "db import":
-            self.db = "partial import"
-            raise RuntimeError("import interrupted")
-        self.db = path.read_text()
+        return path
 
     def health(self) -> None:
         if self.fault == "interrupted health check":
@@ -83,8 +101,8 @@ class Restore:
         self.rollback = True
         if self.fault == "crashed writer":
             self.state["worker"] = "failed"
-        if self.fault == "missing rollback dump":
-            (self.snapshot / "database/fastdeploy.dump").unlink()
+        if self.fault == "missing rollback file":
+            (self.snapshot / "config/fastdeploy.env").unlink()
         raise RuntimeError("health check failed")
 
     @property
@@ -128,7 +146,7 @@ class Restore:
         return str(json.loads(result["message"].removeprefix("ECHOPORT_RESULT:"))["error"])
 
 
-@pytest.mark.parametrize("fault", ["rollback stop", "still active", "missing rollback dump", "db import"])
+@pytest.mark.parametrize("fault", ["rollback stop", "still active", "missing rollback file", "db rename"])
 def test_failed_rollback_retains_snapshot_and_reports_progress(tmp_path: Path, fault: str) -> None:
     restore = Restore(tmp_path, fault)
     error = restore.run()
@@ -138,13 +156,13 @@ def test_failed_rollback_retains_snapshot_and_reports_progress(tmp_path: Path, f
     assert not list(tmp_path.glob("fd-restore-*"))
     assert (restore.snapshot / "services/value").read_text() == "original"
     assert (restore.snapshot / "deploy_runners/value").read_text() == "original"
-    assert (restore.snapshot / "config/fastdeploy.env").read_text() == "original"
-    if fault != "missing rollback dump":
-        assert (restore.snapshot / "database/fastdeploy.dump").read_text() == "original"
-    if fault == "db import":
-        assert "import interrupted; files=restored; database=incomplete" in error
+    assert "the old database is fastdeploy_pre_restore_1 if that exists, else fastdeploy" in error
+    if fault != "missing rollback file":
+        assert (restore.snapshot / "config/fastdeploy.env").read_text() == "original"
+    if fault == "db rename":
+        assert "rename interrupted; files=restored; database=incomplete" in error
         assert restore.live.read_text() == "original"
-        assert restore.db == "partial import"
+        assert restore.db == "replacement"
         assert set(restore.state.values()) == {"inactive"}
     else:
         assert "files=untouched; database=untouched" in error
@@ -159,7 +177,7 @@ def test_failed_rollback_retains_snapshot_and_reports_progress(tmp_path: Path, f
     "fault",
     [
         "initial stop",
-        "missing initial dump",
+        "incomplete snapshot",
         "reactivated writer",
         "writer crashed during snapshot",
         "writer ran and stopped during snapshot",
@@ -191,11 +209,12 @@ def test_disabled_rollback_reports_writer_state(tmp_path: Path) -> None:
 
 
 def test_interrupted_restore_keeps_the_snapshot(tmp_path: Path) -> None:
-    restore = Restore(tmp_path, "interrupted import")
+    restore = Restore(tmp_path, "interrupted switch")
     with pytest.raises(KeyboardInterrupt):
         restore.runner.restore(dict(RESTORE_ENV))
-    assert (restore.snapshot / "database/fastdeploy.dump").read_text() == "original"
     assert (restore.snapshot / "services/value").read_text() == "original"
+    assert restore.db == "original"
+    assert set(restore.state.values()) == {"inactive"}
 
 
 def test_interrupt_before_any_data_change_restarts_writers(tmp_path: Path) -> None:
@@ -212,7 +231,7 @@ def test_interrupt_after_the_writers_restarted_stops_them(tmp_path: Path) -> Non
         restore.runner.restore(dict(RESTORE_ENV))
     assert set(restore.state.values()) == {"inactive"}
     assert restore.live.read_text() == restore.db == "replacement"
-    assert (restore.snapshot / "database/fastdeploy.dump").read_text() == "original"
+    assert (restore.snapshot / "config/fastdeploy.env").read_text() == "original"
 
 
 @pytest.mark.parametrize(
@@ -253,4 +272,4 @@ def test_interrupted_failure_handling_stops_the_writers_and_keeps_the_snapshot(
     with pytest.raises(KeyboardInterrupt):
         restore.runner.restore(dict(RESTORE_ENV))
     assert set(restore.state.values()) == {"inactive"}
-    assert (restore.snapshot / "database/fastdeploy.dump").read_text() == "original"
+    assert (restore.snapshot / "config/fastdeploy.env").read_text() == "original"

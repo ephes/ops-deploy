@@ -26,6 +26,22 @@
   Assistant: in `<site root>.pre-restore-databases-<stamp>/`, Heis: in its
   `restore-safety` directory) until an operator
   removes them. Re-register these runners after updating the pin.
+- Echoport runners: a restore loads a PostgreSQL dump into a new database,
+  checks it and then [switches by rename](services/echoport_runner.md#putting-a-restored-postgresql-database-in-place-_postgres_switchpyj2).
+  Before, the runners dropped or emptied the live database first, and the
+  staging runners could start the site on a half-loaded one. The old database
+  stays as `<db>_pre_restore_<stamp>` until an operator drops it (on staging:
+  `<db>_pre_restore`, until the next restore). Applies to FastDeploy,
+  Weeknotes, Paperless and the four homepage and python-podcast runners.
+- PostfixAdmin and SnappyMail runners: nginx and PHP-FPM stay stopped when a
+  failed restore cannot be rolled back; before, they started on the half
+  state. PostfixAdmin writes its rows in one transaction, and its rollback
+  removes rows the restore added.
+- [django_site](services/django_site.md#restore-switch): `restore_scrub` also
+  installs `<unit>-restore-switch.service` and
+  `<unit>-restore-switch-back.service`. Order after updating the pin: deploy
+  the site, allow both units and the databases `<db>_restore` and
+  `<db>_pre_restore` in the command guard's policy, re-register the runners.
 - [nyxmon](services/nyxmon.md#recovery-notice): `notify_recovery` installs a
   timer that sends one Telegram message when a check that had alerted is ok
   again. `notify_delivery_retry_seconds` repeats an alert whose send failed.

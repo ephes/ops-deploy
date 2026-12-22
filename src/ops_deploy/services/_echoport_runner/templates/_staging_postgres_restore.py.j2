@@ -1,0 +1,181 @@
+# ── Restore a site's PostgreSQL database on staging (shared: templates/_staging_postgres_restore.py.j2) ──
+# The dump is loaded into a new database while the site keeps running on the
+# old one. The host's unit <site>-restore-switch (django_site restore_scrub)
+# checks the new database and puts it in place with two renames in one
+# transaction; <site>-restore-switch-back undoes that. The deploy key can only
+# start these units, not rename a database itself. The previous database stays
+# as <db>_pre_restore until the next restore.
+# Needs ssh(), remote_unit_exists(), resolve_restore_units() and emit_step().
+NEW_DB = f"{DB_NAME}_restore"
+KEPT_DB = f"{DB_NAME}_pre_restore"
+SWITCH_UNIT = re.sub(r"\.service$", "", SERVICE_NAME) + "-restore-switch.service"
+SWITCH_BACK_UNIT = re.sub(r"\.service$", "", SERVICE_NAME) + "-restore-switch-back.service"
+
+
+# Two runners restore the same site (from production and from staging), with
+# the same database names: one at a time, on the host that runs both.
+RESTORE_LOCK_DIR = "/run/lock"
+
+
+@contextlib.contextmanager
+def restore_lock() -> Iterator[None]:
+    path = os.path.join(RESTORE_LOCK_DIR, f"echoport-staging-restore-{DB_NAME}.lock")
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError(f"another restore of {DB_NAME} on staging is running") from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def restore_error(exc: BaseException) -> str:
+    if isinstance(exc, subprocess.CalledProcessError):
+        return (exc.stderr or "").strip() or f"exit {exc.returncode}"
+    return str(exc) or type(exc).__name__
+
+
+def _restore_step(name: str, running: str, success: str, action: Callable[[], None]) -> None:
+    emit_step(name, "running", running)
+    try:
+        action()
+    except Exception as exc:
+        emit_step(name, "failure", restore_error(exc))
+        raise RuntimeError(f"{name}: {restore_error(exc)}") from exc
+    emit_step(name, "success", success)
+
+
+@restore_lock()
+def replace_staging_database(
+    host: str,
+    user: str,
+    remote_dump_path: str,
+    scrub_unit: str = "",
+    install_files: Optional[Callable[[], None]] = None,
+) -> None:
+    """Load the uploaded dump, switch to it and start the site; raise when that failed.
+
+    A failure before the stop leaves the site running. After it the old
+    database goes back and the site starts on it; when that is impossible, the
+    units stay stopped and the error says so.
+    """
+
+    def systemctl(action: str, unit: str) -> None:
+        ssh(host, user, f"systemctl {action} {shlex.quote(unit)}")
+
+    def dropdb(name: str) -> None:
+        ssh(host, user, f"sudo -u postgres dropdb --if-exists --force {shlex.quote(name)}")
+
+    def discard_new() -> None:
+        try:
+            dropdb(NEW_DB)
+        except Exception as exc:
+            print(f"[WARN] {NEW_DB} was not dropped: {restore_error(exc)}", file=sys.stderr)
+
+    def create() -> None:
+        for unit in (SWITCH_UNIT, SWITCH_BACK_UNIT):
+            if not remote_unit_exists(host, user, unit):
+                raise RuntimeError(f"{unit} is missing on {host}: deploy the site first")
+        dropdb(NEW_DB)  # left by an interrupted restore
+        ssh(host, user, f"sudo -u postgres createdb --owner={shlex.quote(DB_USER)} {shlex.quote(NEW_DB)}")
+        # createdb copies template1, whose public schema can still belong to
+        # postgres (clusters upgraded from PostgreSQL < 15), and pg_restore
+        # --no-owner skips the dump's ALTER SCHEMA ... OWNER. Hand the schema
+        # to the app role before restoring into it.
+        owner_sql = f'ALTER SCHEMA public OWNER TO "{DB_USER}"'
+        ssh(
+            host,
+            user,
+            f"sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d {shlex.quote(NEW_DB)} -c {shlex.quote(owner_sql)}",
+        )
+
+    def load() -> None:
+        ssh(
+            host,
+            user,
+            f"sudo -u postgres pg_restore --exit-on-error --dbname={shlex.quote(NEW_DB)} --no-owner "
+            f"--role={shlex.quote(DB_USER)} {shlex.quote(remote_dump_path)}",
+        )
+
+    try:
+        _restore_step("create_database", f"Creating {NEW_DB}", "New database created", create)
+        _restore_step("restore_database", f"Loading the dump into {NEW_DB}", "Dump loaded", load)
+        units = resolve_restore_units(host, user)
+    except BaseException:
+        discard_new()
+        raise
+
+    switched = False
+
+    def stop() -> None:
+        for unit in units:
+            systemctl("stop", unit)
+
+    def switch() -> None:
+        nonlocal switched
+        dropdb(KEPT_DB)  # the previous restore's; from here on it exists only after a switch
+        switched = True  # noted first: a failed call can hide a completed switch
+        systemctl("start", SWITCH_UNIT)
+
+    def start() -> None:
+        for unit in units:
+            systemctl("start", unit)
+
+    def post_check() -> None:
+        ssh(host, user, f"sudo -u postgres psql -d {shlex.quote(DB_NAME)} -c 'SELECT 1'")
+
+    try:
+        names = ", ".join(units)
+        # Everything that talks to the database is down before the switch.
+        _restore_step("stop_service", f"Stopping {names}", f"Stopped {names}", stop)
+        _restore_step(
+            "switch_database", f"Checking {NEW_DB} and switching", f"Switched; old database kept as {KEPT_DB}", switch
+        )
+        if install_files is not None:
+            _restore_step("restore_private_media", "Installing private media", "Private media restored", install_files)
+        if scrub_unit:
+            # Before anything serves the restored production data.
+            _restore_step(
+                "scrub_restored_data",
+                f"Starting {scrub_unit}",
+                "Restored data scrubbed",
+                lambda: systemctl("start", scrub_unit),
+            )
+        _restore_step("start_service", f"Starting {names}", f"Started {names}", start)
+        _restore_step("post_check", "Verifying database connectivity", "Database connectivity verified", post_check)
+    except BaseException as exc:
+        outcome = _return_to_old_database(units, systemctl, switched)
+        discard_new()
+        raise RuntimeError(f"{restore_error(exc)}; {outcome}") from exc
+
+
+def _return_to_old_database(units: list, systemctl: Callable[[str, str], None], switched: bool) -> str:
+    emit_step("rollback", "running", "Restore failed; returning to the old database")
+    try:
+        if switched:
+            for unit in units:
+                systemctl("stop", unit)
+            systemctl("start", SWITCH_BACK_UNIT)
+        for unit in units:
+            systemctl("start", unit)
+    except Exception as exc:
+        stopped, running = [], []
+        for unit in units:  # one failed stop must not leave the others running
+            try:
+                systemctl("stop", unit)
+                stopped.append(unit)
+            except Exception as stop_exc:
+                running.append(f"{unit} was not stopped: {restore_error(stop_exc)}")
+        # Without a switch, a KEPT_DB is the old copy of an earlier restore.
+        old = f"{KEPT_DB} if that exists, else {DB_NAME}" if switched else f"{DB_NAME}, unchanged"
+        message = "; ".join(
+            [f"rollback failed: {restore_error(exc)}", f"stopped: {', '.join(stopped) or 'nothing'}", *running]
+            + [f"the old database is {old}"]
+        )
+        emit_step("rollback", "failure", message)
+        return message
+    message = "old database in place, site started"
+    emit_step("rollback", "success", message)
+    return message

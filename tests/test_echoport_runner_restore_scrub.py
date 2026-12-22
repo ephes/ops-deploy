@@ -1,9 +1,10 @@
 """The production-DB runners scrub the restored data before the staging site starts.
 
-``RESTORE_SCRUB_UNIT`` (django_site ``restore_scrub``) is started after
-pg_restore and before the site; a failed scrub fails the restore. From the
-drop until the scrub succeeded a failing restore leaves the stopped units
-down. On the host the site's units also require the scrub unit, so every
+``RESTORE_SCRUB_UNIT`` (django_site ``restore_scrub``) is started after the
+switch to the restored database and before the site; a failed scrub fails the
+restore and the old database goes back before the site starts again
+(``test_echoport_runner_postgres_restore.py`` runs that against PostgreSQL).
+On the host the site's units also require the scrub unit, so every
 later start scrubs first (systemd; not simulated here). The scripts
 are rendered from the fixture's values
 (``tests/fixtures/echoport_runner/inputs.json``) with the remote commands
@@ -74,6 +75,7 @@ class Run:
         module.safe_extract_tarball = extract
         module.emit_step = lambda step, state, message="": self.steps.append((step, state))
         module.emit_result = lambda **kwargs: None
+        module.RESTORE_LOCK_DIR = str(base)
         module.finish_stdout = lambda *args, **kwargs: None
         self.module = module
 
@@ -86,40 +88,45 @@ class Run:
 
 
 @pytest.mark.parametrize("name", sorted(RUNNERS))
-def test_scrub_runs_after_pg_restore_and_before_the_site_starts(name: str, tmp_path: Path) -> None:
+def test_scrub_runs_after_the_switch_and_before_the_site_starts(name: str, tmp_path: Path) -> None:
     run = Run(name, tmp_path)
     assert run.restore() == 0
-    restore_index = next(i for i, c in enumerate(run.remote) if "pg_restore" in c)
+    switch_index = run.remote.index(f"systemctl start {run.service}-restore-switch.service")
     scrub_index = run.remote.index(f"systemctl start {run.scrub_unit}")
     start_index = next(i for i, c in enumerate(run.remote) if c.startswith(f"systemctl start {run.service}.service"))
-    assert restore_index < scrub_index < start_index
+    assert switch_index < scrub_index < start_index
     assert ("scrub_restored_data", "success") in run.steps
 
 
 @pytest.mark.parametrize("name", sorted(RUNNERS))
-def test_a_failing_scrub_leaves_the_site_stopped(name: str, tmp_path: Path) -> None:
+def test_a_failing_scrub_never_serves_the_restored_data(name: str, tmp_path: Path) -> None:
     run = Run(name, tmp_path)
     run.fail_on = {run.scrub_unit}
     assert run.restore() == 1
-    assert run.starts() == [run.scrub_unit]
+    assert run.starts()[:4] == [
+        f"{run.service}-restore-switch.service",
+        run.scrub_unit,
+        f"{run.service}-restore-switch-back.service",
+        f"{run.service}.service",
+    ]
     assert ("scrub_restored_data", "failure") in run.steps
-    assert ("start_service", "failure") in run.steps
+    assert ("rollback", "success") in run.steps
 
 
 @pytest.mark.parametrize("name", sorted(RUNNERS))
-def test_a_failing_pg_restore_leaves_the_site_stopped(name: str, tmp_path: Path) -> None:
+def test_a_failing_pg_restore_does_not_touch_the_site(name: str, tmp_path: Path) -> None:
     run = Run(name, tmp_path)
     run.fail_on = {"pg_restore"}
     assert run.restore() == 1
-    assert run.starts() == []
+    assert not any(c.startswith(("systemctl start", "systemctl stop")) for c in run.remote)
 
 
 @pytest.mark.parametrize("name", sorted(RUNNERS))
-def test_a_failure_before_the_drop_restarts_the_site(name: str, tmp_path: Path) -> None:
+def test_a_failure_before_the_switch_restarts_the_site(name: str, tmp_path: Path) -> None:
     run = Run(name, tmp_path)
     run.fail_on = {"systemctl stop " + run.service + "-db-worker"}  # stopping the second unit fails
     assert run.restore() == 1
-    assert run.starts() == [f"{run.service}.service"]
+    assert run.starts() == [f"{run.service}.service", f"{run.service}-db-worker"]
 
 
 @pytest.mark.parametrize("name", sorted(RUNNERS))

@@ -1,0 +1,26 @@
+# {{ managed }}
+{% if back %}
+# Undoes {{ cfg.restore_switch_unit }}.service: the old database goes back.
+{% else %}
+# Checks the restored database {{ new }} and puts it in place by rename.
+{% endif %}
+# Only the restore job starts it: the runners' SSH key may start this unit, not
+# rename a database.
+[Unit]
+{% if back %}
+Description=Return to the old database {{ cfg.database.name }} ({{ cfg.title }})
+After=postgresql.service {{ cfg.restore_switch_unit }}.service
+{% else %}
+Description=Switch to the restored database {{ cfg.database.name }} ({{ cfg.title }})
+After=postgresql.service
+{% endif %}
+
+[Service]
+Type=oneshot
+User=postgres
+Group=postgres
+ExecStart=/usr/bin/psql -X -q -v ON_ERROR_STOP=1 -p {{ cfg.database.port }} -d postgres -f {{ sql_path }}
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true

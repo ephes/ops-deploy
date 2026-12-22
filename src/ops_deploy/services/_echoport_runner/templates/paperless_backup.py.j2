@@ -21,7 +21,7 @@ import tarfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Callable, Dict, Optional
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
@@ -340,39 +340,31 @@ def run_pg_dump(out_path: Path) -> None:
     run_cmd(["chmod", "0644", str(out_path)])
 
 
-def restore_database_from_dump(dump_path: Path) -> None:
-    if not dump_path.exists():
-        raise FileNotFoundError(f"Database dump not found: {dump_path}")
-    # psql runs as the postgres user, which cannot traverse the root-only run
-    # dir on the work mount: the runner opens the dump and feeds it to psql on
-    # stdin (--file -). No copy of the dump is staged anywhere else. The dump
-    # is opened before the database is dropped, so an unreadable dump fails
-    # first.
-    with open(dump_path, "rb") as dump_handle:
-        run_cmd(build_postgres_command(["dropdb", "--if-exists", DB_NAME]))
-        create_cmd = ["createdb", DB_NAME]
-        if DB_OWNER:
-            create_cmd.extend(["--owner", DB_OWNER])
-        run_cmd(build_postgres_command(create_cmd))
-
-        restore_cmd = build_postgres_command(
-            [
-                "psql",
-                "--set",
-                "ON_ERROR_STOP=1",
-                "--dbname",
-                DB_NAME,
-                "--file",
-                "-",
-            ]
-        )
-        result = subprocess.run(restore_cmd, stdin=dump_handle, capture_output=True, text=True)
-    if result.returncode != 0:
-        err = (result.stderr or result.stdout or "").strip()
-        raise RuntimeError(f"psql restore failed: {err or 'unknown error'}")
+{% include '_postgres_switch.py.j2' %}
 
 
-def reconcile_database_ownership_and_privileges() -> None:
+def load_new_database(dump_path: Path) -> PostgresSwitch:
+    """The dump in a new, checked database next to the live one."""
+
+    def psql(database: str) -> None:
+        # psql runs as the postgres user, which cannot traverse the root-only
+        # run dir on the work mount: the runner opens the dump and feeds it to
+        # psql on stdin (--file -). No copy of the dump is staged elsewhere.
+        cmd = build_postgres_command(["psql", "--set", "ON_ERROR_STOP=1", "--dbname", database, "--file", "-"])
+        with open(dump_path, "rb") as dump_handle:
+            result = subprocess.run(cmd, stdin=dump_handle, capture_output=True, text=True)
+        if result.returncode != 0:
+            err = (result.stderr or result.stdout or "").strip()
+            raise RuntimeError(f"psql restore failed: {err or 'unknown error'}")
+        reconcile_database_ownership_and_privileges(database)
+        run_db_health_check(database)
+
+    database = PostgresSwitch(DB_NAME, DB_OWNER)
+    database.load(psql)
+    return database
+
+
+def reconcile_database_ownership_and_privileges(database: str) -> None:
     owner_literal = (DB_OWNER or "").replace("'", "''")
     if not owner_literal:
         raise RuntimeError("DB_OWNER must be set to reconcile restored database ownership")
@@ -445,7 +437,7 @@ END $$;
                 "--set",
                 "ON_ERROR_STOP=1",
                 "--dbname",
-                DB_NAME,
+                database,
                 "--command",
                 sql,
             ]
@@ -453,8 +445,8 @@ END $$;
     )
 
 
-def run_db_health_check() -> None:
-    cmd = build_db_owner_command(["psql", "--dbname", DB_NAME, "-tAc", DB_CHECK_QUERY])
+def run_db_health_check(database: str = DB_NAME) -> None:
+    cmd = build_db_owner_command(["psql", "--dbname", database, "-tAc", DB_CHECK_QUERY])
     result = run_cmd(cmd, check=False)
     if result.returncode != 0:
         err = (result.stderr or result.stdout or "").strip()
@@ -648,6 +640,18 @@ def stop_writers() -> None:
         run_cmd(["systemctl", "stop", service])
 
 
+def stop_every_writer() -> str:
+    """Best effort: every writer goes down, whatever stopping another one did."""
+    failed = []
+    for service in STOP_SERVICES:
+        try:
+            run_cmd(["systemctl", "stop", service])
+        except Exception as exc:
+            print(f"Stopping {service} failed: {exc}", file=sys.stderr)
+            failed.append(service)
+    return f"not stopped: {', '.join(failed)}" if failed else "all services stopped"
+
+
 def start_writers() -> None:
     for service in START_SERVICES:
         run_cmd(["systemctl", "start", service])
@@ -742,10 +746,6 @@ def create_safety_snapshot(snapshot_dir: Path) -> Path:
     copy_file_optional(Path(TRAEFIK_CONFIG_PATH), snapshot_dir / "traefik" / "paperless.yml")
     copy_file_optional(Path(SSH_CONFIG_PATH), snapshot_dir / "ssh" / "sftp-scanner.conf")
 
-    db_dir = snapshot_dir / "database"
-    db_dir.mkdir(parents=True, exist_ok=True)
-    run_pg_dump(db_dir / "paperless.sql")
-
     return snapshot_dir
 
 
@@ -806,13 +806,13 @@ def restore_files_from_stage(stage_dir: Path, components: Dict[str, bool]) -> No
     run_cmd(["systemctl", "daemon-reload"])
 
 
-def run_rollback(snapshot_dir: Path) -> str | None:
+{% include '_hold_snapshot.py.j2' %}
+
+
+def run_rollback(snapshot_dir: Path, database: PostgresSwitch) -> str | None:
+    """Files, then the database; the services start only on both."""
     try:
         stop_writers()
-    except Exception:
-        pass
-
-    try:
         restore_files_from_stage(
             snapshot_dir,
             {
@@ -821,10 +821,7 @@ def run_rollback(snapshot_dir: Path) -> str | None:
                 "logs": INCLUDE_LOGS,
             },
         )
-        dump = snapshot_dir / "database" / "paperless.sql"
-        if dump.exists():
-            restore_database_from_dump(dump)
-            reconcile_database_ownership_and_privileges()
+        database.put_back()
         apply_permissions()
         start_writers()
         assert_services_active()
@@ -1006,6 +1003,9 @@ def restore(cenv: Dict) -> int:
     extract_dir.mkdir(parents=True, exist_ok=True)
 
     safety_snapshot_dir = work_dir / "safety"
+    keep_snapshot = False
+    database = None
+    stop_started = False
     destructive_phase_started = False
 
     try:
@@ -1070,6 +1070,9 @@ def restore(cenv: Dict) -> int:
         disk_space_precheck(tarball_path)
         emit_step("disk_precheck", "success", "Disk space check passed")
 
+        emit_step("restore_database", "running", "Loading the dump into a new database and checking it")
+        database = load_new_database(extract_dir / "database" / "paperless.sql")
+
         emit_step("safety_snapshot", "running", "Creating pre-restore safety snapshot")
         if CREATE_SAFETY_SNAPSHOT:
             create_safety_snapshot(safety_snapshot_dir)
@@ -1078,18 +1081,29 @@ def restore(cenv: Dict) -> int:
             emit_step("safety_snapshot", "success", "Safety snapshot skipped")
 
         emit_step("stop_services", "running", "Stopping paperless services")
+        stop_started = True
         stop_writers()
-        destructive_phase_started = True
         emit_step("stop_services", "success", "Paperless services stopped")
 
+        if CREATE_SAFETY_SNAPSHOT:
+            # What the services wrote since the first copy: the old database
+            # is kept as it is now, so its files must be, too.
+            emit_step("safety_snapshot", "running", "Bringing the safety snapshot up to date")
+            create_safety_snapshot(safety_snapshot_dir)
+            safety_snapshot_dir = hold_safety_snapshot(safety_snapshot_dir, "paperless")
+            emit_step("safety_snapshot", "success", f"Safety snapshot complete at {safety_snapshot_dir}")
+
         emit_step("restore_files", "running", "Restoring filesystem data")
+        destructive_phase_started = True
+        # Kept until a restore or rollback is confirmed (also on KeyboardInterrupt).
+        keep_snapshot = True
         restore_files_from_stage(extract_dir, components)
         emit_step("restore_files", "success", "Filesystem data restored")
 
-        emit_step("restore_database", "running", "Restoring PostgreSQL database")
-        restore_database_from_dump(extract_dir / "database" / "paperless.sql")
-        reconcile_database_ownership_and_privileges()
-        emit_step("restore_database", "success", "Database restored and ownership reconciled")
+        emit_step("restore_database", "running", "Switching to the new database")
+        database.switch()
+        old = f"old one kept as {database.kept}" if database.had_old else "there was no old one"
+        emit_step("restore_database", "success", f"Database switched, {old}")
 
         emit_step("set_permissions", "running", "Applying ownership and permissions")
         apply_permissions()
@@ -1118,6 +1132,7 @@ def restore(cenv: Dict) -> int:
             file_count=files_restored,
         )
         finish_stdout("success", "Restore completed successfully")
+        keep_snapshot = not CLEANUP_SAFETY_SNAPSHOT
         return 0
 
     except Exception as exc:
@@ -1129,18 +1144,30 @@ def restore(cenv: Dict) -> int:
         rollback_error = None
         if destructive_phase_started and ROLLBACK_ON_FAILURE and CREATE_SAFETY_SNAPSHOT and safety_snapshot_dir.exists():
             emit_step("rollback", "running", "Attempting rollback from safety snapshot")
-            rollback_error = run_rollback(safety_snapshot_dir)
+            rollback_error = run_rollback(safety_snapshot_dir, database)
             if rollback_error:
                 emit_step("rollback", "failure", f"Rollback failed: {rollback_error}")
             else:
+                keep_snapshot = not CLEANUP_SAFETY_SNAPSHOT
                 emit_step("rollback", "success", "Rollback completed")
         elif destructive_phase_started:
-            emit_step("rollback", "failure", "Rollback skipped: no safety snapshot available")
+            rollback_error = "rollback disabled or no safety snapshot available"
+            emit_step("rollback", "failure", f"Rollback skipped: {rollback_error}")
         else:
             emit_step("rollback", "success", "Rollback not required")
+            if stop_started:
+                try:
+                    start_writers()  # nothing has changed yet
+                except Exception as start_exc:
+                    message = f"{message}; service start failed: {start_exc}"
 
         if rollback_error:
-            message = f"{message}; rollback failed: {rollback_error}"
+            message = (
+                f"{message}; rollback failed: {rollback_error}; {stop_every_writer()}"
+                f"; the old database is {database.kept} if that exists, else {database.live}"
+            )
+            if safety_snapshot_dir.exists():
+                message += f"; the old files are in {safety_snapshot_dir}"
 
         emit_result(success=False, error=message)
         finish_stdout("failure", f"Restore failed: {message}")
@@ -1148,7 +1175,9 @@ def restore(cenv: Dict) -> int:
 
     finally:
         emit_step("cleanup", "running", "Cleaning temporary files")
-        if CREATE_SAFETY_SNAPSHOT and CLEANUP_SAFETY_SNAPSHOT:
+        if database is not None:
+            database.discard_new()
+        if not keep_snapshot:
             shutil.rmtree(safety_snapshot_dir, ignore_errors=True)
         shutil.rmtree(work_dir, ignore_errors=True)
         emit_step("cleanup", "success", "Cleanup completed")

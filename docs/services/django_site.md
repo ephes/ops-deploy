@@ -277,7 +277,7 @@ reach the host only through `secret_file` (`.env`, the stamp) or stdin.
 | `frontend` | `None` | `NextStandalone`, below |
 | `route` | required | `Route`: `fqdn`, `name` (the route file; default the unit), `host_rule`, `tls_host_rule` (default `host_rule`), `cert_resolver` (`letsencrypt`), `cert_domains` (empty; see "Retrying a certificate order"), `backend` (`localhost`), `canonical_redirect_regex` and `canonical_redirect_replacement` (both or neither: a permanent `redirect-canonical-host` middleware on the HTTPS router, heis's), exactly one of `public_reason` (a public website) and `auth` (`RouteAuth`, Wagtail routes only: Basic Auth outside `internal_ip_ranges`), `unlogged_path_prefixes` (empty; see "Paths kept out of the access log") |
 | `checks` | `Checks()` | `port_retries` (30), `path` (`/`), `statuses` (200, 301, 302), `public` (`UrlCheck`s), `csrf_path` |
-| `restore_scrub` | `None` | `RestoreScrub(sql)`, PostgreSQL only: the oneshot `<unit>-restore-scrub.service` a restore job starts (below) |
+| `restore_scrub` | `None` | `RestoreScrub(sql)`, PostgreSQL only: the oneshot `<unit>-restore-scrub.service` a restore job starts, and its [switch units](#restore-switch) (below) |
 | `hardening` | `false` | `true` or `"strict"`: the systemd sandbox above |
 
 `.env` holds `DJANGO_SETTINGS_MODULE`, `DJANGO_SECRET_KEY`, `DJANGO_ADMIN_URL`
@@ -593,8 +593,8 @@ production-DB runners restore production into staging). The deploy writes
 `/etc/ops-deploy/<unit>-restore-scrub.sh` (`root:root 0644`) and the unit
 `<unit>-restore-scrub.service`, before the migrate step and the site's units:
 
-- `Type=oneshot`, `User`/`Group` the site's user, `ExecStart=/bin/sh
-  <script>`. The script runs `manage.py dbshell -- -X -q -v ON_ERROR_STOP=1
+- `Type=oneshot`, `User`/`Group` the site's user, and
+  `ExecStart=/bin/sh /etc/ops-deploy/<unit>-restore-scrub.sh`. The script runs `manage.py dbshell -- -X -q -v ON_ERROR_STOP=1
   --single-transaction -f <sql>` from the app directory: Django connects with
   the site's own role, host, port and database and hands the password to
   `psql` through `PGPASSWORD`, never on a command line.
@@ -621,6 +621,23 @@ The restore runners also start it explicitly after `pg_restore`
 restore with a clear step. Removing `restore_scrub` drops the `Requires=`
 lines and leaves the unit and SQL file in place (an inert oneshot).
 Coverage: `tests/test_django_site_route_auth.py`.
+
+### Restore switch
+
+With `restore_scrub` the deploy also writes two oneshots for the restore
+runners ([Echoport runners](echoport_runner.md#putting-a-restored-postgresql-database-in-place-_postgres_switchpyj2)),
+each with its SQL in `/etc/ops-deploy/<unit>.sql`. They run as `postgres`,
+because only a superuser or the owner with `CREATEDB` may rename a database:
+
+- `<unit>-restore-switch.service` checks `<db>_restore` as the site's role
+  (every table in `public` readable, at least one row). One transaction then
+  renames `<db>` to `<db>_pre_restore` and `<db>_restore` to `<db>`.
+- `<unit>-restore-switch-back.service` renames both back. Without a
+  `<db>_pre_restore` it does nothing.
+
+The database names are fixed in the SQL, nothing is dropped, and no unit of
+the site requires them: only the restore job starts them. The database name
+may have at most 51 characters.
 
 ### Existing environment aliases and controller caches
 

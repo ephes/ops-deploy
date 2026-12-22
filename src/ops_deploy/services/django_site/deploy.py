@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import re
 import shlex
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from io import StringIO
 from pathlib import PurePosixPath
 from typing import cast
@@ -170,8 +170,82 @@ def restore_scrub_sql(cfg: DjangoSiteConfig) -> str:
     ) + cfg.restore_scrub.sql
 
 
-def _restore_scrub(cfg: DjangoSiteConfig, unit_text: str) -> None:
-    """The SQL, the script and the oneshot unit the site's units require (never enabled or started here)."""
+def restore_databases(cfg: DjangoSiteConfig) -> tuple[str, str, str]:
+    """The live database, the one a restore loads and the name the old one gets.
+
+    The Echoport runners use the same names (``_staging_postgres_restore.py.j2``).
+    """
+
+    assert isinstance(cfg.database, PostgresDb)
+    name = cfg.database.name
+    return name, f"{name}_restore", f"{name}_pre_restore"
+
+
+def _rename_databases(*pairs: tuple[str, str]) -> str:
+    """Both renames or none; a rename needs a database without sessions."""
+
+    names = ", ".join(f"'{old}'" for old, _ in pairs)  # validated identifiers: no quotes to escape
+    renames = "".join(f'ALTER DATABASE "{old}" RENAME TO "{new}";\n' for old, new in pairs)
+    return (
+        "BEGIN;\n"
+        f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN ({names}) \\g /dev/null\n"
+        f"{renames}COMMIT;\n"
+    )
+
+
+def restore_switch_sql(cfg: DjangoSiteConfig) -> str:
+    """``<unit>-restore-switch.sql``: check the new database as the site's role, then rename both."""
+
+    assert isinstance(cfg.database, PostgresDb)
+    live, new, kept = restore_databases(cfg)
+    return (
+        f"-- {MANAGED}\n"
+        f'\\connect "{new}"\n'
+        f'SET ROLE "{cfg.database.user}";\n'
+        "DO $check$\n"
+        "DECLARE\n  t record;\n  n bigint;\n  total bigint := 0;\n"
+        "BEGIN\n"
+        "  FOR t IN SELECT schemaname, tablename FROM pg_catalog.pg_tables WHERE schemaname = 'public' LOOP\n"
+        "    EXECUTE pg_catalog.format('SELECT count(*) FROM %I.%I', t.schemaname, t.tablename) INTO n;\n"
+        "    total := total + n;\n"
+        "  END LOOP;\n"
+        "  IF total = 0 THEN\n"
+        "    RAISE EXCEPTION 'the restored database holds no rows';\n"
+        "  END IF;\n"
+        "END\n"
+        "$check$;\n"
+        "\\connect postgres\n"
+    ) + _rename_databases((live, kept), (new, live))
+
+
+def restore_switch_back_sql(cfg: DjangoSiteConfig) -> str:
+    """``<unit>-restore-switch-back.sql``: undo the switch; nothing to do when it did not happen.
+
+    The runner drops the kept database of the previous restore right before
+    the switch, so one that exists is the database this restore replaced.
+    """
+
+    live, new, kept = restore_databases(cfg)
+    return (
+        f"-- {MANAGED}\n"
+        f"SELECT EXISTS (SELECT FROM pg_database WHERE datname = '{kept}') AS switched \\gset\n"
+        "\\if :switched\n" + _rename_databases((live, new), (kept, live)) + "\\endif\n"
+    )
+
+
+def restore_units(cfg: DjangoSiteConfig) -> dict[str, str]:
+    """The rendered oneshots of ``restore_scrub`` by unit name."""
+
+    new = restore_databases(cfg)[1]
+    texts = {cfg.restore_scrub_unit: render("restore-scrub.service.j2", cfg)}
+    for unit, back in ((cfg.restore_switch_unit, False), (cfg.restore_switch_back_unit, True)):
+        path = cfg.restore_switch_sql_path(unit)
+        texts[unit] = render("restore-switch.service.j2", cfg, back=back, new=new, sql_path=path)
+    return texts
+
+
+def _restore_units(cfg: DjangoSiteConfig, unit_texts: Mapping[str, str]) -> None:
+    """The scrub's and the switch's files and oneshot units (never enabled or started here)."""
 
     files.directory(
         name="Ensure /etc/ops-deploy",
@@ -183,10 +257,12 @@ def _restore_scrub(cfg: DjangoSiteConfig, unit_text: str) -> None:
     for path, text in (
         (cfg.restore_scrub_sql_path, restore_scrub_sql(cfg)),
         (cfg.restore_scrub_script_path, restore_scrub_script(cfg)),
+        (cfg.restore_switch_sql_path(cfg.restore_switch_unit), restore_switch_sql(cfg)),
+        (cfg.restore_switch_sql_path(cfg.restore_switch_back_unit), restore_switch_back_sql(cfg)),
     ):
         files.put(name=f"Write {path}", src=StringIO(text), dest=str(path), user="root", group="root", mode="0644")
-    unit = systemd_unit(cfg.restore_scrub_unit, unit_text)
-    systemd.daemon_reload(name=f"Reload systemd for {cfg.restore_scrub_unit}", _if=any_changed(unit))
+    units = [systemd_unit(name, text) for name, text in unit_texts.items()]
+    systemd.daemon_reload(name=f"Reload systemd for {cfg.restore_scrub_unit}", _if=any_changed(*units))
 
 
 def state_dir(cfg: DjangoSiteConfig) -> PurePosixPath:
@@ -396,7 +472,7 @@ def _deploy(cfg: DjangoSiteConfig, secrets: SecretValues, rsync: RsyncRunner) ->
     unit_text = render("unit.service.j2", cfg)
     basic_auth = route_basic_auth(cfg, secrets)
     route_text = render_site_route(cfg, basic_auth, PLACEHOLDER_HASH if basic_auth else None)
-    scrub_unit_text = render("restore-scrub.service.j2", cfg) if cfg.restore_scrub else ""
+    restore_unit_texts = restore_units(cfg) if cfg.restore_scrub else {}
     worker_texts = [
         (w, render("worker.sh.j2", cfg, worker=w), render("worker.service.j2", cfg, worker=w)) for w in cfg.workers
     ]
@@ -558,7 +634,7 @@ def _deploy(cfg: DjangoSiteConfig, secrets: SecretValues, rsync: RsyncRunner) ->
         )
     if cfg.restore_scrub is not None:
         # Before the web and worker units, which require the scrub unit.
-        _restore_scrub(cfg, scrub_unit_text)
+        _restore_units(cfg, restore_unit_texts)
     migrations_check = migrations_probe(cfg)
     migrations = probe(migrations_check, name=f"{cfg.user} migrations")
     migrate = manage(

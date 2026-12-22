@@ -454,6 +454,10 @@ def create_safety_snapshot(snapshot_dir: Path, php_service: str) -> None:
     copy_file_optional(get_php_pool_file(php_service), config_out / "php-snappymail.conf")
 
 
+{% include '_hold_snapshot.py.j2' %}
+
+
+
 def restore_from_safety_snapshot(snapshot_dir: Path, php_service: str) -> None:
     snapshot_data = snapshot_dir / "data"
     if not (snapshot_data / "snappymail-data").exists():
@@ -583,6 +587,9 @@ def restore_flow(cenv: Dict) -> int:
     services_stopped = {"nginx": False, "php": False}
     destructive_started = False
     rollback_executed = False
+    # The services start only on complete data: the old or the restored one.
+    # Until then the held safety snapshot stays (also on KeyboardInterrupt).
+    old_state_in_place = True
     safety_snapshot_dir = work_dir / "safety"
 
     try:
@@ -607,6 +614,11 @@ def restore_flow(cenv: Dict) -> int:
         emit_step("extract", "running", "Extracting archive")
         safe_extract_tarball(tarball_path, extract_dir)
         verify_checksum_manifest(extract_dir, extract_dir / "manifest.sha256")
+        archived = extract_dir / "data"
+        if not (archived / "snappymail-data/_data_").is_dir():
+            raise RuntimeError("Backup archive incomplete, missing: data/snappymail-data/_data_")
+        if not (archived / "snappymail-app/index.php").is_file():
+            raise RuntimeError("Backup archive incomplete, missing: data/snappymail-app/index.php")
         emit_step("extract", "success", "Archive extracted and validated")
 
         emit_step("stop_service", "running", "Stopping nginx/php-fpm")
@@ -620,10 +632,12 @@ def restore_flow(cenv: Dict) -> int:
 
         emit_step("safety_snapshot", "running", "Creating pre-restore safety snapshot")
         create_safety_snapshot(safety_snapshot_dir, php_service)
-        emit_step("safety_snapshot", "success", "Safety snapshot created")
+        safety_snapshot_dir = hold_safety_snapshot(safety_snapshot_dir, "snappymail")
+        emit_step("safety_snapshot", "success", f"Safety snapshot created at {safety_snapshot_dir}")
 
         emit_step("restore_data", "running", "Restoring app/data directories")
         destructive_started = True
+        old_state_in_place = False
         rsync_dir(extract_dir / "data" / "snappymail-data", Path(DATA_DIR), delete=True)
         rsync_dir(extract_dir / "data" / "snappymail-app", Path(APP_DIR), delete=True, excludes=["data"])
         run_cmd(["chown", "-R", f"{APP_OWNER}:{APP_GROUP}", APP_DIR])
@@ -665,17 +679,18 @@ def restore_flow(cenv: Dict) -> int:
             file_count=file_count,
         )
         finish_stdout("success", "Restore completed")
+        shutil.rmtree(safety_snapshot_dir, ignore_errors=True)
         return 0
     except Exception as exc:
         msg = safe_error(exc)
         rollback_error = ""
-        if destructive_started and safety_snapshot_dir.exists():
+        if destructive_started:
             emit_step("rollback", "running", "Restore failed; attempting rollback from safety snapshot")
             try:
-                run_cmd(["systemctl", "stop", "nginx"], check=False)
-                run_cmd(["systemctl", "stop", php_service], check=False)
                 services_stopped["nginx"] = True
                 services_stopped["php"] = True
+                run_cmd(["systemctl", "stop", "nginx"])
+                run_cmd(["systemctl", "stop", php_service])
                 restore_from_safety_snapshot(safety_snapshot_dir, php_service)
                 run_cmd(["systemctl", "start", php_service])
                 wait_service_active(php_service, START_TIMEOUT)
@@ -684,7 +699,7 @@ def restore_flow(cenv: Dict) -> int:
                 wait_service_active("nginx", START_TIMEOUT)
                 services_stopped["nginx"] = False
                 run_health_check()
-                rollback_executed = True
+                old_state_in_place = rollback_executed = True
                 emit_step("rollback", "success", "Rollback completed")
             except Exception as rollback_exc:
                 rollback_error = safe_error(rollback_exc)
@@ -692,7 +707,14 @@ def restore_flow(cenv: Dict) -> int:
         else:
             emit_step("rollback", "success", "Rollback not required")
 
-        if not rollback_executed:
+        if not old_state_in_place:
+            units = ("nginx", php_service)
+            stuck = [unit for unit in units if run_cmd(["systemctl", "stop", unit], check=False).returncode != 0]
+            rollback_error += (
+                f"; could not stop {' and '.join(stuck)}" if stuck else f"; nginx and {php_service} stay stopped"
+            )
+            rollback_error += f"; the old data is in {safety_snapshot_dir}"
+        elif not rollback_executed:
             for svc, stopped in services_stopped.items():
                 if not stopped:
                     continue
@@ -705,6 +727,8 @@ def restore_flow(cenv: Dict) -> int:
             msg = f"{msg} (rollback executed)"
         if rollback_error:
             msg = f"{msg}; rollback failed: {rollback_error}"
+        if old_state_in_place:
+            shutil.rmtree(safety_snapshot_dir, ignore_errors=True)
         emit_step("error", "failure", msg)
         emit_result(False, error=msg)
         finish_stdout("failure", f"Restore failed: {msg}")

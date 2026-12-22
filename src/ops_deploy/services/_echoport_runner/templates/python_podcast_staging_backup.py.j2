@@ -10,10 +10,13 @@ Architecture:
 - Backup: SSH pg_dump on staging, SCP dump to macmini, verify with
           pg_restore --list, upload to MinIO (no service stop needed)
 - Restore: Download from MinIO, verify checksum, SCP dump to staging,
-           stop service, drop/recreate DB, pg_restore, start service
+           pg_restore into a new database, stop service, switch the
+           databases by rename, start service
 
 Deployed by ops-deploy (pyinfra) from ops-control.
 """
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -25,7 +28,7 @@ import sys
 import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Callable, Dict, Iterator, Optional
 
 # Ensure unbuffered output
 os.environ["PYTHONUNBUFFERED"] = "1"
@@ -61,8 +64,8 @@ SERVICE_NAME = "{{ pp_staging_backup_service_name | default('python-podcast') }}
 
 # Auxiliary units stopped for the duration of a restore, alongside SERVICE_NAME.
 # The Django Tasks db_worker polls its task table every few seconds, so leaving
-# it running while the database is dropped and recreated makes it crash with
-# "relation ... does not exist" and take a systemd restart to recover.
+# it running while the database is switched makes it crash and take a systemd
+# restart to recover.
 # SERVICE_NAME may be given with or without a .service suffix, so strip it
 # before deriving the worker unit name.
 # Units that do not exist on the restore host are skipped.
@@ -195,7 +198,7 @@ def remote_unit_exists(remote_host: str, remote_user: str, unit: str) -> bool:
     Only an explicit LoadState of "not-found" counts as absent. A failed probe
     raises instead of reporting absence: reading a transient SSH or systemctl
     error as "no such unit" would silently skip stopping a worker and let the
-    drop run while it still holds a connection - exactly the failure this
+    switch run while it still uses the database - exactly the failure this
     guard exists to prevent.
     """
     result = ssh(
@@ -528,6 +531,10 @@ def backup(
     return 1  # Should not reach here, but return failure as safety
 
 
+{% include '_staging_postgres_restore.py.j2' %}
+
+
+
 def restore(
     bucket: str,
     key: str,
@@ -541,23 +548,18 @@ def restore(
     2. Verify checksum (hard-fail on mismatch)
     3. Extract with safety validation
     4. SCP dump to staging
-    5. Stop service and auxiliary units (db_worker)
-    6. Drop/recreate database
-    7. pg_restore
-    8. Start service and auxiliary units
-    9. Post-check SQL connectivity
-    10. Cleanup
+    5. replace_staging_database(): new database, switch by rename, site start
+    6. Cleanup
 
     Returns 0 on success, 1 on failure.
     """
     dump_filename = "python-podcast.dump"
-    remote_dump_path = f"/tmp/echoport_pp_restore_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}.dump"
+    remote_dump_path = f"/tmp/echoport_pp_restore_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}.dump"
 
     # Fail closed before any other work: the run dir must be on WORK_MOUNT.
     work_dir = open_run_dir("pp-restore-", "Restore")
     if work_dir is None:
         return 1
-    stopped_services = []
     restore_success = False
     result_data = {}
 
@@ -647,85 +649,11 @@ def restore(
             finish_stdout("failure", "Dump upload failed")
             return 1
 
-        # Stop service and auxiliary units. Everything that talks to the database
-        # must be down before the drop, otherwise it crashes mid-restore.
-        restore_units = resolve_restore_units(REMOTE_HOST, REMOTE_USER)
-        emit_step("stop_service", "running", f"Stopping {', '.join(restore_units)}")
         try:
-            for unit in restore_units:
-                ssh(REMOTE_HOST, REMOTE_USER, f"systemctl stop {shlex.quote(unit)}")
-                stopped_services.append(unit)
-            emit_step("stop_service", "success", f"Stopped {', '.join(restore_units)}")
-        except subprocess.CalledProcessError as e:
-            emit_step("stop_service", "failure", f"Failed to stop service: {e.stderr}")
-            emit_result(success=False, error=f"Failed to stop service: {e.stderr}")
-            finish_stdout("failure", "Failed to stop service")
-            return 1
-
-        # Drop and recreate database
-        emit_step("drop_recreate_db", "running", f"Dropping and recreating database {DB_NAME}")
-        try:
-            ssh(
-                REMOTE_HOST,
-                REMOTE_USER,
-                f"sudo -u postgres dropdb --if-exists --force {shlex.quote(DB_NAME)}",
-            )
-            ssh(
-                REMOTE_HOST,
-                REMOTE_USER,
-                f"sudo -u postgres createdb --owner={shlex.quote(DB_USER)} {shlex.quote(DB_NAME)}",
-            )
-            emit_step("drop_recreate_db", "success", "Database recreated")
-        except subprocess.CalledProcessError as e:
-            emit_step("drop_recreate_db", "failure", f"Failed to drop/recreate database: {e.stderr}")
-            emit_result(success=False, error=f"Failed to drop/recreate database: {e.stderr}")
-            finish_stdout("failure", "Database drop/recreate failed")
-            return 1
-
-        # pg_restore (--exit-on-error: fail immediately on any error, safe since
-        # we're restoring into a freshly created database with no conflicts)
-        emit_step("restore_database", "running", "Restoring database from dump")
-        try:
-            ssh(
-                REMOTE_HOST,
-                REMOTE_USER,
-                f"sudo -u postgres pg_restore --exit-on-error --dbname={shlex.quote(DB_NAME)} --no-owner --role={shlex.quote(DB_USER)} {shlex.quote(remote_dump_path)}",
-            )
-            emit_step("restore_database", "success", "Database restored")
-        except subprocess.CalledProcessError as e:
-            emit_step("restore_database", "failure", f"pg_restore failed: {e.stderr}")
-            emit_result(success=False, error=f"pg_restore failed: {e.stderr}")
-            finish_stdout("failure", "Database restore failed")
-            return 1
-
-        # Start service and auxiliary units again, in the order they were stopped.
-        # Units are only dropped from stopped_services once actually started, so
-        # the finally block retries whatever is left behind.
-        emit_step("start_service", "running", f"Starting {', '.join(stopped_services)}")
-        try:
-            while stopped_services:
-                ssh(REMOTE_HOST, REMOTE_USER, f"systemctl start {shlex.quote(stopped_services[0])}")
-                stopped_services.pop(0)
-            emit_step("start_service", "success", f"Started {', '.join(restore_units)}")
-        except subprocess.CalledProcessError as e:
-            emit_step("start_service", "failure", f"Failed to start service: {e.stderr}")
-            emit_result(success=False, error=f"Restore succeeded but service start failed: {e.stderr}")
-            finish_stdout("failure", "Service start failed")
-            return 1
-
-        # Post-check: SQL connectivity
-        emit_step("post_check", "running", "Verifying database connectivity")
-        try:
-            ssh(
-                REMOTE_HOST,
-                REMOTE_USER,
-                f"sudo -u postgres psql -d {shlex.quote(DB_NAME)} -c 'SELECT 1'",
-            )
-            emit_step("post_check", "success", "Database connectivity verified")
-        except subprocess.CalledProcessError as e:
-            emit_step("post_check", "failure", f"Post-check failed: {e.stderr}")
-            emit_result(success=False, error=f"Post-check failed: {e.stderr}")
-            finish_stdout("failure", "Post-check failed")
+            replace_staging_database(REMOTE_HOST, REMOTE_USER, remote_dump_path)
+        except RuntimeError as e:
+            emit_result(success=False, error=str(e))
+            finish_stdout("failure", f"Restore failed: {e}")
             return 1
 
         restore_success = True
@@ -744,17 +672,6 @@ def restore(
         finish_stdout("failure", f"Unexpected error: {e}")
         return 1
     finally:
-        # Best-effort restart of anything still stopped
-        if stopped_services:
-            emit_step("start_service", "running", f"Best-effort restart of {', '.join(stopped_services)}")
-            for unit in list(stopped_services):
-                try:
-                    ssh(REMOTE_HOST, REMOTE_USER, f"systemctl start {shlex.quote(unit)}")
-                    stopped_services.remove(unit)
-                    emit_step("start_service", "success", f"Started {unit}")
-                except subprocess.CalledProcessError as e:
-                    emit_step("start_service", "failure", f"Failed to restart {unit}: {e.stderr}")
-
         # Clean up remote dump
         emit_step("cleanup", "running", "Cleaning up temporary files")
         cleanup_ok = True

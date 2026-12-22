@@ -12,6 +12,7 @@ filled Studio's table on 2026-11-16 and every later ``initdb`` failed at
   nothing attached, exactly a PostgreSQL header's size, and a creator PID that no
   longer exists. An unrecognised table (Linux's ``ipcs``, a changed format)
   removes nothing.
+- :func:`cluster` runs such a cluster for a test (skips without ``initdb``).
 - :func:`immediate_stop_on_signals` makes SIGTERM/SIGINT run
   ``pg_ctl stop -m immediate`` for the owned cluster and then hands the signal to
   the handler that was there before (pytest's KeyboardInterrupt for SIGINT, the
@@ -24,9 +25,12 @@ from __future__ import annotations
 
 import os
 import pwd
+import shutil
 import signal
+import socket
 import subprocess
 import sys
+import tempfile
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
@@ -34,6 +38,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType
 from typing import Any
+
+import pytest
 
 # sizeof(PGShmemHeader) on 64-bit macOS: the only SysV segment of a postmaster
 # with shared_memory_type=mmap. Segments of any other size are never touched.
@@ -211,3 +217,80 @@ def immediate_stop_on_signals(
         yield
     finally:
         restore()
+
+
+PG_BIN = next(
+    (
+        Path(p)
+        for p in ("/usr/lib/postgresql/17/bin", "/usr/lib/postgresql/16/bin", "/opt/homebrew/opt/postgresql@17/bin")
+        if Path(p, "initdb").exists()
+    ),
+    None,
+)
+
+
+@dataclass(frozen=True)
+class Cluster:
+    port: int
+    socket_dir: Path
+
+    @property
+    def env(self) -> dict[str, str]:
+        """The environment in which the client tools reach the cluster as superuser."""
+        return {"PGHOST": str(self.socket_dir), "PGPORT": str(self.port), "PGUSER": "postgres", "LC_ALL": "C"}
+
+    def sql(self, text: str, db: str = "postgres") -> str:
+        assert PG_BIN is not None
+        done = subprocess.run(
+            [PG_BIN / "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-d", db],
+            input=text,
+            capture_output=True,
+            text=True,
+            check=True,
+            env={**os.environ, **self.env},
+        )
+        return done.stdout
+
+
+@contextmanager
+def cluster(tmp_path: Path, password: str) -> Iterator[Cluster]:
+    if PG_BIN is None:
+        pytest.skip("needs PostgreSQL 16 or 17 (initdb, pg_ctl)")
+    data = tmp_path / "pg"
+    # Unix socket paths are limited to about 100 bytes: a short directory.
+    sock = Path(tempfile.mkdtemp(prefix="odpg-", dir="/tmp"))
+    pwfile = tmp_path / "pw"
+    pwfile.write_text(password + "\n")
+    # initdb and the macOS postmaster refuse to start without a valid locale
+    # ("invalid locale settings", "postmaster became multithreaded during
+    # startup"), so they must not depend on the caller's LANG/LC_*.
+    pg_env = {**os.environ, "LC_ALL": "C"}
+    # Killed earlier runs leave their 56-byte shared memory header behind; free
+    # only those (this user's, unattached, creator dead) before initdb needs a slot.
+    remove_orphaned_segments()
+    initdb: list[str | Path] = [PG_BIN / "initdb", "-D", data, "-U", "postgres", "-E", "UTF8", "--pwfile", pwfile]
+    initdb += ["--auth-local=trust", "--auth-host=scram-sha-256"]
+    # SIGTERM/SIGINT stop this cluster with `pg_ctl stop -m immediate` first.
+    with immediate_stop_on_signals(PG_BIN / "pg_ctl", data, env=pg_env):
+        subprocess.run(initdb, check=True, capture_output=True, env=pg_env)
+        # PostgreSQL cannot bind port 0: take a free port and start; another process
+        # (a parallel test worker) may grab it in between, so try a fresh one then.
+        for _ in range(3):
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+            options = f"-p {port} -k {sock} -c listen_addresses=localhost -c shared_memory_type=mmap -c fsync=off"
+            started = subprocess.run(
+                [PG_BIN / "pg_ctl", "-D", data, "-w", "-l", tmp_path / "pg.log", "-o", options, "start"],
+                capture_output=True,
+                env=pg_env,
+            )
+            if started.returncode == 0:
+                break
+        else:
+            started.check_returncode()
+        try:
+            yield Cluster(port, sock)
+        finally:
+            subprocess.run([PG_BIN / "pg_ctl", "-D", data, "-m", "fast", "stop"], capture_output=True, env=pg_env)
+            shutil.rmtree(sock, ignore_errors=True)

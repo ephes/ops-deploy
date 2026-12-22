@@ -427,6 +427,10 @@ class RestoreScrub(Part):
     leave transaction control to psql (no ``BEGIN``/``COMMIT``). The SQL is
     written to ``/etc/ops-deploy/<unit>-restore-scrub.sql``, the command to
     ``/etc/ops-deploy/<unit>-restore-scrub.sh``.
+
+    The site also gets the two oneshots the Echoport runners switch the
+    restored database with, ``<unit>-restore-switch.service`` and
+    ``<unit>-restore-switch-back.service``.
     """
 
     sql: Annotated[str, Field(min_length=1, max_length=20000)]
@@ -658,8 +662,11 @@ class DjangoSiteConfig(BaseServiceConfig):
             raise ValueError("unlogged_path_prefixes does not support a frontend")
         if self.route.auth is not None and (self.checks.public or self.checks.csrf_path):
             raise ValueError("public checks run without credentials and cannot pass Basic Auth (route.auth)")
-        if self.restore_scrub is not None and not isinstance(self.database, PostgresDb):
-            raise ValueError("restore_scrub requires a PostgreSQL database")
+        if self.restore_scrub is not None:
+            if not isinstance(self.database, PostgresDb):
+                raise ValueError("restore_scrub requires a PostgreSQL database")
+            if len(self.database.name) > 63 - len("_pre_restore"):
+                raise ValueError("restore_scrub needs a database name of at most 51 characters")
         for group in self.steps.extra:
             if group.when == "first" and not group.marker:
                 raise ValueError("first step groups require a stable marker")
@@ -693,10 +700,14 @@ class DjangoSiteConfig(BaseServiceConfig):
             self.unit_name,
             *([self.frontend.unit] if self.frontend else []),
             *(w.unit for w in self.workers),
-            *([self.restore_scrub_unit] if self.restore_scrub else []),
+            *(
+                [self.restore_scrub_unit, self.restore_switch_unit, self.restore_switch_back_unit]
+                if self.restore_scrub
+                else []
+            ),
         ]
         if len(units) != len(set(units)):
-            raise ValueError("worker, frontend, restore scrub and web units must differ")
+            raise ValueError("worker, frontend, restore and web units must differ")
         if any(w.unit in {"gunicorn", "next"} for w in self.workers):
             raise ValueError("worker launcher collides with a reserved launcher")
         uv_keys = [e.key for e in self.app.uv_env]
@@ -822,8 +833,23 @@ class DjangoSiteConfig(BaseServiceConfig):
         return f"{self.unit_name}-restore-scrub"
 
     @property
+    def restore_switch_unit(self) -> str:
+        """The oneshot that puts a restored database in place (``restore_scrub``)."""
+
+        return f"{self.unit_name}-restore-switch"
+
+    @property
+    def restore_switch_back_unit(self) -> str:
+        """The oneshot that returns the database the restore replaced."""
+
+        return f"{self.unit_name}-restore-switch-back"
+
+    @property
     def restore_scrub_sql_path(self) -> PurePosixPath:
         return PurePosixPath("/etc/ops-deploy") / f"{self.unit_name}-restore-scrub.sql"
+
+    def restore_switch_sql_path(self, unit: str) -> PurePosixPath:
+        return PurePosixPath("/etc/ops-deploy") / f"{unit}.sql"
 
     @property
     def restore_scrub_script_path(self) -> PurePosixPath:
