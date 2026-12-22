@@ -555,6 +555,27 @@ class DbWorker(Part):
     extra_args: tuple[ManageArg, ...] = ()
 
 
+class ManageTimer(Part):
+    """A management command run on a schedule: ``<unit>.timer`` starts the oneshot ``<unit>.service``.
+
+    The command runs as the site's user with the site's environment, never
+    during a deploy. A command that fails or exceeds ``timeout_sec`` leaves a
+    failed unit. ``Persistent=true``: a run missed while the host was down is
+    made up after the boot. A timer that leaves the config is removed from the
+    host by the next deploy.
+    """
+
+    unit: Annotated[str, Field(pattern=UNIT_PATTERN)]
+    # ``Description=<title> <description>``.
+    description: Label
+    argv: tuple[ManageArg, ...] = Field(min_length=1)
+    # systemd's calendar format, in the host's time zone: ``*-*-* 04:40:00``.
+    on_calendar: Annotated[str, Field(pattern=r"^[A-Za-z0-9*:/ ,.~-]{1,64}$")]
+    randomized_delay_sec: int = Field(default=0, ge=0)
+    # A oneshot has no start timeout by default, so a hanging command would never fail.
+    timeout_sec: int = Field(default=900, ge=1)
+
+
 # The prefixes Echoport accepts for a target's paths (its default
 # ``ECHOPORT_ALLOWED_PATH_PREFIXES``); checked here so a wrong path fails before any operation.
 ECHOPORT_PATH_PREFIXES = ("/home/", "/opt/", "/var/lib/", "/mnt/cryptdata/")
@@ -631,6 +652,7 @@ class DjangoSiteConfig(BaseServiceConfig):
     steps: Steps = Steps()
     admin: Annotated[EnsureSuperuser | BootstrapSuperuser, Field(discriminator="kind")] | None = None
     workers: tuple[DbWorker, ...] = ()
+    timers: tuple[ManageTimer, ...] = ()
     repair_cache_ownership: bool = False
     frontend: NextStandalone | None = None
     route: Route
@@ -694,18 +716,9 @@ class DjangoSiteConfig(BaseServiceConfig):
             ref.allow_empty for entry in self.env.extra if entry.key in storage_keys for ref in _secrets(entry.value)
         ):
             raise ValueError("object storage secret references must stay required")
-        units = [
-            self.unit_name,
-            *([self.frontend.unit] if self.frontend else []),
-            *(w.unit for w in self.workers),
-            *(
-                [self.restore_scrub_unit, self.restore_switch_unit, self.restore_switch_back_unit]
-                if self.restore_scrub
-                else []
-            ),
-        ]
+        units = self.service_units
         if len(units) != len(set(units)):
-            raise ValueError("worker, frontend, restore and web units must differ")
+            raise ValueError("worker, timer, frontend, restore and web units must differ")
         if any(w.unit in {"gunicorn", "next"} for w in self.workers):
             raise ValueError("worker launcher collides with a reserved launcher")
         uv_keys = [e.key for e in self.app.uv_env]
@@ -782,6 +795,19 @@ class DjangoSiteConfig(BaseServiceConfig):
         return self.unit or self.service_name.replace("_", "-")
 
     @property
+    def service_units(self) -> tuple[str, ...]:
+        """Every ``.service`` unit the deploy writes, without the suffix."""
+
+        restore = (self.restore_scrub_unit, self.restore_switch_unit, self.restore_switch_back_unit)
+        return (
+            self.unit_name,
+            *([self.frontend.unit] if self.frontend else []),
+            *(w.unit for w in self.workers),
+            *(t.unit for t in self.timers),
+            *(restore if self.restore_scrub else ()),
+        )
+
+    @property
     def group_name(self) -> str:
         return self.group or self.user
 
@@ -848,6 +874,9 @@ class DjangoSiteConfig(BaseServiceConfig):
 
     def restore_switch_sql_path(self, unit: str) -> PurePosixPath:
         return PurePosixPath("/etc/ops-deploy") / f"{unit}.sql"
+
+    def timer_script_path(self, timer: ManageTimer) -> PurePosixPath:
+        return PurePosixPath("/etc/ops-deploy") / f"{timer.unit}.sh"
 
     @property
     def restore_scrub_script_path(self) -> PurePosixPath:

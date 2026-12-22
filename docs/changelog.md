@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [django_site](services/django_site.md#scheduled-management-commands): new
+  `timers` run management commands on a schedule (a oneshot unit and its
+  timer per command). A timer that leaves the config is removed by the next
+  deploy. Sites without `timers` get no new files and no restart.
 - **Breaking:** the Python servers of the metrics endpoints are retired;
   [metrics-httpd](services/metrics_httpd.md) (Rust) is the only one. Applies
   to `metrics_endpoint`, `torrent_vpn_metrics_endpoint`,

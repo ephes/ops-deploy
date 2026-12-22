@@ -1,0 +1,14 @@
+# {{ managed }}
+{{ marker }}
+[Unit]
+Description=Schedule of {{ timer.unit }}.service
+
+[Timer]
+OnCalendar={{ timer.on_calendar }}
+{% if timer.randomized_delay_sec %}
+RandomizedDelaySec={{ timer.randomized_delay_sec }}
+{% endif %}
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -6,7 +6,7 @@
 # also starts it right after loading another environment's dump.
 [Unit]
 Description=Scrub restored data in {{ cfg.database.name }} ({{ cfg.title }})
-After=network.target postgresql.service
+After=network.target postgresql.service {{ cfg.restore_switch_unit }}.service {{ cfg.restore_switch_back_unit }}.service
 
 [Service]
 Type=oneshot

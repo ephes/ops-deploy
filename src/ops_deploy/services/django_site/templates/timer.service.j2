@@ -1,0 +1,32 @@
+# {{ managed }}
+[Unit]
+Description={{ cfg.title }} {{ timer.description }}
+After=network.target{{ ' postgresql.service' if cfg.database.kind == 'postgres' else '' }}
+{% if cfg.restore_scrub %}
+Requires={{ cfg.restore_scrub_unit }}.service
+After={{ cfg.restore_scrub_unit }}.service {{ cfg.restore_switch_unit }}.service {{ cfg.restore_switch_back_unit }}.service
+{% endif %}
+
+[Service]
+Type=oneshot
+User={{ cfg.user }}
+Group={{ cfg.group_name }}
+WorkingDirectory={{ cfg.app_path }}
+ExecStart=/bin/sh {{ cfg.timer_script_path(timer) }}
+TimeoutStartSec={{ timer.timeout_sec }}
+{% if cfg.hardening %}
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome={{ 'read-only' if cfg.hardening == 'strict' else 'false' }}
+ReadWritePaths={{ writable | join(' ') }}
+{% if cfg.hardening == 'strict' %}
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+{% endif %}
+{% endif %}

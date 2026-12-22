@@ -274,6 +274,7 @@ reach the host only through `secret_file` (`.env`, the stamp) or stdin.
 | `steps` | `Steps()` | `migrate_args` (none), `collectstatic_args` (`--noinput`), `restart_after_collectstatic`, `extra` (`StepGroup`s) |
 | `admin` | `None` | `EnsureSuperuser(command="ensure_superuser", username/email/password secrets)` or `BootstrapSuperuser(username="admin", email, password=Secret("bootstrap_admin_password"), marker)` |
 | `workers` | `()` | `DbWorker` unit/backend/id/queue/interval/args, sharing app env and gated rollout |
+| `timers` | `()` | `ManageTimer(unit, description, argv, on_calendar, randomized_delay_sec=0, timeout_sec=900)`: [scheduled management commands](#scheduled-management-commands) |
 | `repair_cache_ownership` | `false` | Repair cache entry owner/group recursively, preserving modes |
 | `frontend` | `None` | `NextStandalone`, below |
 | `route` | required | `Route`: `fqdn`, `name` (the route file; default the unit), `host_rule`, `tls_host_rule` (default `host_rule`), `cert_resolver` (`letsencrypt`), `cert_domains` (empty; see "Retrying a certificate order"), `backend` (`localhost`), `canonical_redirect_regex` and `canonical_redirect_replacement` (both or neither: a permanent `redirect-canonical-host` middleware on the HTTPS router, heis's), exactly one of `public_reason` (a public website) and `auth` (`RouteAuth`, Wagtail routes only: Basic Auth outside `internal_ip_ranges`), `unlogged_path_prefixes` (empty: only Django's own secret links; see "Paths kept out of the access log") |
@@ -659,6 +660,8 @@ because only a superuser or the owner with `CREATEDB` may rename a database:
 - `<unit>-restore-switch-back.service` renames both back. Without a
   `<db>_pre_restore` it does nothing.
 
+Before its SQL the switch stops the site's running [scheduled
+commands](#scheduled-management-commands); the switch back has no such step.
 The database names are fixed in the SQL, nothing is dropped, and no unit of
 the site requires them: only the restore job starts them. The database name
 may have at most 51 characters.
@@ -738,6 +741,43 @@ and the standard object-storage references cannot opt out of required values.
 `EnvEntry(omit_empty=True)` omits that env line when resolved empty; the default
 retains it. Optional/default resolution belongs in the private control plane;
 this module adds no object-storage provider or lifecycle behavior.
+
+### Scheduled management commands
+
+`timers` runs `manage.py` commands on a schedule, for example a daily cleanup:
+
+```python
+ManageTimer(
+    unit="mysite-newsletter-cleanup",
+    description="newsletter cleanup",
+    argv=("newsletter_cleanup",),
+    on_calendar="*-*-* 04:40:00",
+)
+```
+
+The deploy writes `/etc/ops-deploy/<unit>.sh` (`root:root 0644`), the oneshot
+`<unit>.service` and `<unit>.timer`, and enables and starts the timer. It
+never runs the command itself. The command runs as the site's user with
+`.env` loaded, in the same sandbox as the workers (`hardening`).
+
+- A command that exits non-zero, or runs longer than `timeout_sec`, leaves a
+  failed unit (`systemctl --failed`) and systemd's "Failed with result" line in
+  the journal. There is no retry; the next run is the next scheduled one.
+- `Persistent=true`: a run missed while the host was down is made up after the
+  boot. `on_calendar` is in the host's time zone.
+- On a site with `restore_scrub` the service requires the scrub, like the web
+  and worker units: each run scrubs the database first, and a failed scrub
+  stops the run. The [restore switch](#restore-switch) stops a run that is under
+  way; one that comes due during the switch waits for it and then scrubs, or,
+  while the switch is still stopping the previous run, is left out.
+- A timer that leaves the config is removed by the site's next deploy: timer,
+  service, script and the time of the last run. The `.timer` file carries the
+  site's name for that; a unit name that another site's timer has is refused. An
+  ops-deploy without `timers` does not know them, so take a timer out of the
+  config before going back to an older pin.
+
+Run one by hand with `systemctl start <unit>.service`.
+Coverage: `tests/test_django_site_timers.py`.
 
 ## Optional Echoport backups
 

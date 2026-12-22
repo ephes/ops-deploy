@@ -19,6 +19,13 @@ After=postgresql.service
 Type=oneshot
 User=postgres
 Group=postgres
+{% if not back %}
+{% for timer in cfg.timers %}
+# As root: a scheduled command must not go on in the database that arrives here
+# unscrubbed. One not installed yet (or any more) needs no stop.
+ExecStartPre=+/bin/sh -c 'systemctl stop {{ timer.unit }}.service || systemctl show -p LoadState {{ timer.unit }}.service | grep -qx LoadState=not-found'
+{% endfor %}
+{% endif %}
 ExecStart=/usr/bin/psql -X -q -v ON_ERROR_STOP=1 -p {{ cfg.database.port }} -d postgres -f {{ sql_path }}
 NoNewPrivileges=true
 PrivateTmp=true

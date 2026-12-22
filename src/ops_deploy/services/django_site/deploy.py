@@ -51,6 +51,7 @@ from ops_deploy.helpers import (
 from ops_deploy.helpers.checks import mark_read_only
 from ops_deploy.helpers.postgres import postgres_database
 from ops_deploy.helpers.probes import probe, verify_probe
+from ops_deploy.helpers.systemd import UNIT_DIR
 from ops_deploy.helpers.traefik import DYNAMIC_DIR, BasicAuth
 from ops_deploy.ops import secret_file, secret_stdin, sync_tree
 from ops_deploy.services._echoport import upsert_target
@@ -59,8 +60,10 @@ from ops_deploy.services._python_security import require_lock_floors, verify_tru
 from ops_deploy.services._traefik_routes import route_put
 from ops_deploy.services.django_site import frontend
 from ops_deploy.services.django_site.config import (
+    UNIT_PATTERN,
     DjangoSiteConfig,
     EnsureSuperuser,
+    ManageTimer,
     NextStandalone,
     PostgresDb,
     StepGroup,
@@ -122,12 +125,33 @@ def render_site_route(cfg: DjangoSiteConfig, basic_auth: BasicAuth | None, auth_
     )
 
 
+def _root_script(cfg: DjangoSiteConfig, *command: str) -> str:
+    """A ``manage.py`` command as a root-owned script below ``/etc/ops-deploy``, for a unit's ``/bin/sh``."""
+
+    return f"# {MANAGED}\ncd {shlex.quote(str(cfg.app_path))} || exit 1\n{manage_script(cfg, *command)}\n"
+
+
 def restore_scrub_script(cfg: DjangoSiteConfig) -> str:
     """``/etc/ops-deploy/<unit>-restore-scrub.sh``: the scrub SQL through ``manage.py dbshell``."""
 
     psql_args = ("-X", "-q", "-v", "ON_ERROR_STOP=1", "--single-transaction", "-f", str(cfg.restore_scrub_sql_path))
-    script = manage_script(cfg, "dbshell", "--", *psql_args)
-    return f"# {MANAGED}\ncd {shlex.quote(str(cfg.app_path))} || exit 1\n{script}\n"
+    return _root_script(cfg, "dbshell", "--", *psql_args)
+
+
+def timer_marker(service_name: str) -> str:
+    """The line that says which site a ``.timer`` file belongs to (see :func:`_retired_timers`)."""
+
+    return f"# django_site timer: {service_name}"
+
+
+def timer_files(cfg: DjangoSiteConfig, timer: ManageTimer) -> tuple[str, str, str]:
+    """The script, the service and the timer unit of one ``timers`` entry."""
+
+    return (
+        _root_script(cfg, *timer.argv),
+        render("timer.service.j2", cfg, timer=timer),
+        render("timer.timer.j2", cfg, timer=timer, marker=timer_marker(cfg.service_name)),
+    )
 
 
 def restore_scrub_sql(cfg: DjangoSiteConfig) -> str:
@@ -244,16 +268,47 @@ def restore_units(cfg: DjangoSiteConfig) -> dict[str, str]:
     return texts
 
 
+def _etc_dir() -> None:
+    files.directory(name="Ensure /etc/ops-deploy", path="/etc/ops-deploy", user="root", group="root", mode="0755")
+
+
+def _retired_timers(cfg: DjangoSiteConfig) -> None:
+    """Remove this site's timers that the config no longer has; refuse a name another site uses.
+
+    A ``.timer`` file names its site and is removed last, so a run that stopped
+    half-way finds it again.
+    """
+
+    owner_line = timer_marker("")
+    owners = {}
+    for line in fact(f"grep -H {shlex.quote('^' + owner_line)} {UNIT_DIR}/*.timer 2>/dev/null || true").splitlines():
+        path, _, owner = line.partition(f":{owner_line}")
+        owners[PurePosixPath(path).stem] = owner
+    configured = {t.unit for t in cfg.timers}
+    for unit in sorted(set(cfg.service_units) & owners.keys()):
+        if owners[unit] != cfg.service_name:
+            raise ValueError(f"{unit}.timer belongs to the site {owners[unit]}")
+    for unit in sorted(u for u, owner in owners.items() if owner == cfg.service_name and u not in configured):
+        if not re.fullmatch(UNIT_PATTERN, unit):
+            raise ValueError(f"{UNIT_DIR} has a timer of {cfg.service_name} with an unexpected name")
+        server.shell(
+            name=f"Remove {unit}.timer",
+            commands=[
+                f"systemctl disable --now {unit}.timer",
+                # The time of the last run: a timer that comes back must not make up for missed runs at once.
+                f"systemctl clean --what=state {unit}.timer",
+                f"systemctl stop {unit}.service 2>/dev/null || true",
+                f"systemctl reset-failed {unit}.service 2>/dev/null || true",
+                f"rm -f {UNIT_DIR}/{unit}.service /etc/ops-deploy/{unit}.sh",
+                f"rm -f {UNIT_DIR}/{unit}.timer",
+                "systemctl daemon-reload",
+            ],
+        )
+
+
 def _restore_units(cfg: DjangoSiteConfig, unit_texts: Mapping[str, str]) -> None:
     """The scrub's and the switch's files and oneshot units (never enabled or started here)."""
 
-    files.directory(
-        name="Ensure /etc/ops-deploy",
-        path=str(cfg.restore_scrub_sql_path.parent),
-        user="root",
-        group="root",
-        mode="0755",
-    )
     for path, text in (
         (cfg.restore_scrub_sql_path, restore_scrub_sql(cfg)),
         (cfg.restore_scrub_script_path, restore_scrub_script(cfg)),
@@ -476,6 +531,7 @@ def _deploy(cfg: DjangoSiteConfig, secrets: SecretValues, rsync: RsyncRunner) ->
     worker_texts = [
         (w, render("worker.sh.j2", cfg, worker=w), render("worker.service.j2", cfg, worker=w)) for w in cfg.workers
     ]
+    timer_texts = [(t, timer_files(cfg, t)) for t in cfg.timers]
     next_texts = (render("next.sh.j2", cfg), render("unit.service.j2", cfg, frontend_unit=True)) if front else ("", "")
     # A stale certifi/pip lock fails here, before any operation.
     require_lock_floors(cfg.source.path / cfg.app.app_dir, f"{name} source", root=cfg.source.path)
@@ -560,6 +616,20 @@ def _deploy(cfg: DjangoSiteConfig, secrets: SecretValues, rsync: RsyncRunner) ->
         _mark(cfg, f"Mark {w.unit} for a restart", RESTART.format(unit=w.unit), when=worker_owed(w.unit))
         for w in cfg.workers
     ]
+    timer_units: dict[str, list[OperationMeta]] = {t.unit: [] for t in cfg.timers}
+
+    def timer_owed(unit: str) -> Callable[[], bool]:
+        def needed() -> bool:
+            return RESTART.format(unit=unit) in left or any(o.will_change for o in timer_units[unit])
+
+        return needed
+
+    timer_marks = [
+        _mark(cfg, f"Mark {t.unit}.timer for a reload", RESTART.format(unit=t.unit), when=timer_owed(t.unit))
+        for t in cfg.timers
+    ]
+    # Before the units of this deploy: one of them may take over the name.
+    _retired_timers(cfg)
     regroup = _primary_group(cfg)
     unit_reads += regroup
     next_reads += regroup
@@ -632,6 +702,8 @@ def _deploy(cfg: DjangoSiteConfig, secrets: SecretValues, rsync: RsyncRunner) ->
             port=db.port,
             manage_service=False,
         )
+    if cfg.restore_scrub is not None or cfg.timers:
+        _etc_dir()
     if cfg.restore_scrub is not None:
         # Before the web and worker units, which require the scrub unit.
         _restore_units(cfg, restore_unit_texts)
@@ -747,6 +819,14 @@ def _deploy(cfg: DjangoSiteConfig, secrets: SecretValues, rsync: RsyncRunner) ->
         mark_read_only(
             server.shell(name=f"Check worker {worker.unit} stays active", commands=[shlex.join(["sh", "-c", health])])
         )
+    for (timer, (script, service, schedule)), mark in zip(timer_texts, timer_marks, strict=True):
+        # The command itself waits for its schedule.
+        timer_path = str(cfg.timer_script_path(timer))
+        files.put(
+            name=f"Write {timer_path}", src=StringIO(script), dest=timer_path, user="root", group="root", mode="0644"
+        )
+        timer_units[timer.unit] += [systemd_unit(timer.unit, service), systemd_unit(f"{timer.unit}.timer", schedule)]
+        service_rollout(f"{timer.unit}.timer", units=[*timer_units[timer.unit], mark])
     if front is not None and next_unit is not None and next_mark is not None and built is not None:
         service_rollout(
             front.unit,
@@ -789,7 +869,14 @@ def _deploy(cfg: DjangoSiteConfig, secrets: SecretValues, rsync: RsyncRunner) ->
     public_checks(cfg)
     # Only a deploy that came up healthy records its commit and clears its markers.
     record_source(cfg.site_path, cfg.source.commit, user=cfg.user, group=cfg.group_name)
-    marks = [*worker_marks, pending, restart_mark, *([next_mark] if next_mark else []), *([built] if built else [])]
+    marks = [
+        *worker_marks,
+        *timer_marks,
+        pending,
+        restart_mark,
+        *([next_mark] if next_mark else []),
+        *([built] if built else []),
+    ]
     server.shell(
         name="Clear the pending markers",
         commands=[
@@ -798,7 +885,7 @@ def _deploy(cfg: DjangoSiteConfig, secrets: SecretValues, rsync: RsyncRunner) ->
                     "rm -f",
                     _marker(cfg, PENDING),
                     _marker(cfg, restart_marker),
-                    *[_marker(cfg, RESTART.format(unit=w.unit)) for w in cfg.workers],
+                    *[_marker(cfg, RESTART.format(unit=u)) for u in (*worker_reads, *timer_units)],
                     *_next_marker(cfg),
                 ]
             )
