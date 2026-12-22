@@ -275,7 +275,7 @@ reach the host only through `secret_file` (`.env`, the stamp) or stdin.
 | `workers` | `()` | `DbWorker` unit/backend/id/queue/interval/args, sharing app env and gated rollout |
 | `repair_cache_ownership` | `false` | Repair cache entry owner/group recursively, preserving modes |
 | `frontend` | `None` | `NextStandalone`, below |
-| `route` | required | `Route`: `fqdn`, `name` (the route file; default the unit), `host_rule`, `tls_host_rule` (default `host_rule`), `cert_resolver` (`letsencrypt`), `cert_domains` (empty; see "Retrying a certificate order"), `backend` (`localhost`), `canonical_redirect_regex` and `canonical_redirect_replacement` (both or neither: a permanent `redirect-canonical-host` middleware on the HTTPS router, heis's), exactly one of `public_reason` (a public website) and `auth` (`RouteAuth`, Wagtail routes only: Basic Auth outside `internal_ip_ranges`), `unlogged_path_prefixes` (empty; see "Paths kept out of the access log") |
+| `route` | required | `Route`: `fqdn`, `name` (the route file; default the unit), `host_rule`, `tls_host_rule` (default `host_rule`), `cert_resolver` (`letsencrypt`), `cert_domains` (empty; see "Retrying a certificate order"), `backend` (`localhost`), `canonical_redirect_regex` and `canonical_redirect_replacement` (both or neither: a permanent `redirect-canonical-host` middleware on the HTTPS router, heis's), exactly one of `public_reason` (a public website) and `auth` (`RouteAuth`, Wagtail routes only: Basic Auth outside `internal_ip_ranges`), `unlogged_path_prefixes` (empty: only Django's own secret links; see "Paths kept out of the access log") |
 | `checks` | `Checks()` | `port_retries` (30), `path` (`/`), `statuses` (200, 301, 302), `public` (`UrlCheck`s), `csrf_path` |
 | `restore_scrub` | `None` | `RestoreScrub(sql)`, PostgreSQL only: the oneshot `<unit>-restore-scrub.service` a restore job starts, and its [switch units](#restore-switch) (below) |
 | `hardening` | `false` | `true` or `"strict"`: the systemd sandbox above |
@@ -512,7 +512,7 @@ There is one environment/launcher/unit format for all sites.
 |---|---|---|
 | Wagtail `.env`: double quotes/comments | Header and single quotes; same parsed keys/values; URL credentials encoded | Shared parser-safe format, reserved credential characters supported |
 | Wagtail unit: inline gunicorn, EnvironmentFile, RestartSec=10 | Shared launcher sourcing `.env`, RestartSec=5, shared description | One unit format, same bind/worker/timeout/WSGI arguments |
-| Wagtail gunicorn logging | Adds existing canonical stdout/stderr/access format | Consistent journal diagnostics |
+| Wagtail gunicorn logging | Adds existing canonical stdout/stderr/access format (without addresses, see "Paths kept out of the access log") | Consistent journal diagnostics |
 | Wagtail route | Header only differs; names, headers, redirects, TLS and extra middleware preserved | External references and security policy remain contracts |
 | noindex companion | Managed header changes | Same noindex response header |
 | `update_index` every deployment | Changes-only group plus pending marker | Converged deployment does no work |
@@ -531,27 +531,47 @@ pending-source resume).
 
 ### Paths kept out of the access log
 
-Traefik's access log (common log format) records every request path, and
-Vector ships `/var/log/traefik/access.log` to Logyard. A site whose links
-carry a secret in the path (mail login or invite tokens) lists the path
-prefixes above those secrets in `route.unlogged_path_prefixes`, plain paths
-like `PathPrefix` values (letters, digits, `_~-.`; no percent escape, since
-Traefik matches the decoded path; no trailing slash), for
-example `("/anmelden", "/beitreten")`. Each prefix becomes
-``PathRegexp(`(?s)^<prefix>/.`)`` (the dot of a prefix written `[.]`): every
-path below it, a line feed after the slash included, but not `<prefix>/`
-itself. The module writes the expression
-itself, so it needs no backslash and reads alike in Go's RE2 (Traefik) and
-Python's `re`; free regular expressions are not accepted, since Traefik
-refuses some that Python takes and would then drop both routers while the
-site's routers keep serving and logging those paths. The route file has two
-more routers, `<fqdn>-unlogged-router` and `<fqdn>-unlogged-secure-router`:
-rule ``(<host rule>) && (PathRegexp(...) || ...)``, the same entry points,
-middlewares, service and TLS as the site's routers, and
-`observability.accessLogs: false` (Traefik 3.3 or newer reads it from the
-file provider). Traefik prefers them by their longer rule, so a matching
-request leaves no access log line at all (not even its client address);
-every other path of the site is logged as before.
+Links that log someone in or let them set a password carry their secret in
+the path. Neither log of a site gets such an address:
+
+- **gunicorn** (the journal, and what copies it: rsyslog, Vector) writes
+  one line per request with client address, time, method, protocol, status,
+  size and user agent, but no request path, query or referer. Which path it
+  was is in Traefik's access log. An app that turns gunicorn's log off or
+  formats it itself is unaffected.
+- **Traefik's access log** (Vector ships `/var/log/traefik/access.log` to
+  Logyard) records every request path except those with a secret. Every
+  site's route file has a second set of routers, "unlogged", with
+  `observability.accessLogs: false` (Traefik 3.3 or newer reads it from the
+  file provider) and the same entry points, middlewares, service and TLS as
+  the site's own. A matching request leaves no access log line at all (not
+  even its client address); every other path is logged.
+
+The unlogged routers match
+
+- the secrets Django writes on every site, anywhere in the path
+  (`render.SECRET_PATH_PATTERNS`): password reset tokens of Django, Wagtail
+  and allauth, and time-stamped signed values (`django.core.signing`, for
+  example allauth's address confirmation);
+- everything below the prefixes in `route.unlogged_path_prefixes`, for a
+  site's own links (login or invite tokens). They are plain paths like
+  `PathPrefix` values (letters, digits, `_~-.`; no percent escape, since
+  Traefik matches the decoded path; no trailing slash), for example
+  `("/anmelden", "/beitreten")`. Each becomes
+  ``PathRegexp(`(?s)^<prefix>/.`)``: every path below it, but not
+  `<prefix>/` itself. Free regular expressions are not accepted: Traefik
+  refuses some that Python takes and would then drop the unlogged routers
+  while the site's routers keep logging those paths.
+
+| Route | Unlogged routers | What puts them first |
+|---|---|---|
+| classic | `<fqdn>-unlogged-router`, `<fqdn>-unlogged-secure-router` | the longer rule |
+| classic with a frontend | the same, to Django | priority 150: before Django's routers (100), after the frontend's (200) |
+| Wagtail | `<unit>-unlogged-secure`, `<unit>-unlogged-http` | the longer rule |
+| Wagtail with Basic Auth | also `<unit>-unlogged-int` | priorities 130 (internal) and 110 (Basic Auth); the logged ones have 120 and 100 |
+
+With a frontend, a secret below one of the frontend's own prefixes stays
+logged.
 
 What the routers cannot cover, and the host must keep that way: headers
 (referer, user agent) stay out of the access log only while the Traefik
@@ -559,9 +579,10 @@ service keeps its default `accessLog.fields.headers` (dropped); a
 redirection on the `web` entry point itself (`traefik_deploy`'s
 `http_redirect_to_https`, default on; an internal router that wins over every
 file router) answers plain-HTTP requests before these routers, and with
-`accessLog.addInternals` enabled it would log their path. Classic routes
-without a frontend only; the app keeps such paths out of its own logs
-itself.
+`accessLog.addInternals` enabled it would log their path. Django's own
+`django.request` warnings name the path of a request answered with 4xx
+(`Not Found: <path>`), so a view that answers an expired link with 404 still
+writes it to the journal; the app keeps such paths out itself.
 
 ### Basic Auth on a Wagtail route
 

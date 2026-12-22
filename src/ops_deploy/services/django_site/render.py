@@ -85,19 +85,27 @@ def next_rule(cfg: DjangoSiteConfig, host_rule: str) -> str:
     return f"{grouped} && ({paths})"
 
 
-def unlogged_rule(cfg: DjangoSiteConfig, host_rule: str) -> str:
-    """An unlogged router's rule: the site router's host rule and paths below the unlogged prefixes.
+# Secrets Django puts into a path on every site: the token of a password reset
+# link (Django, Wagtail ``<uid>/<token>``, allauth ``<uid>-<token>``: six
+# base36 digits of time, 32 hex digits) and a time-stamped signed value
+# (``django.core.signing``, as in allauth's address confirmation).
+SECRET_PATH_PATTERNS = ("[/-][0-9a-z]{6}-[0-9a-f]{32}", ":[0-9A-Za-z]{6}:[0-9A-Za-z_-]{43}")
 
-    Each prefix becomes ``PathRegexp(`(?s)^<prefix>/.`)``: the prefix, a slash and
-    at least one more character, a line feed included (``(?s)``; Traefik matches
-    the decoded path). A prefix holds only letters, digits and ``_~-.``
-    (``PathPrefix`` without ``%``); the dot is written ``[.]``, so the expression
-    needs no backslash and reads alike in Go's RE2 (Traefik) and Python's ``re``.
+
+def unlogged_rule(cfg: DjangoSiteConfig, host_rule: str) -> str:
+    """An unlogged router's rule: the site router's host rule and the paths that carry a secret.
+
+    These are ``SECRET_PATH_PATTERNS`` anywhere in the path, and everything
+    below the site's ``unlogged_path_prefixes``. Each prefix becomes
+    ``PathRegexp(`(?s)^<prefix>/.`)``: the prefix, a slash and at least one
+    more character, a line feed included (``(?s)``; Traefik matches the decoded
+    path). A prefix holds only letters, digits and ``_~-.`` (``PathPrefix``
+    without ``%``); the dot is written ``[.]``, so the expressions need no
+    backslash and read alike in Go's RE2 (Traefik) and Python's ``re``.
     """
 
-    if not cfg.route.unlogged_path_prefixes:
-        return ""
-    paths = " || ".join(f"PathRegexp(`(?s)^{p.replace('.', '[.]')}/.`)" for p in cfg.route.unlogged_path_prefixes)
+    prefixes = (f"(?s)^{p.replace('.', '[.]')}/." for p in cfg.route.unlogged_path_prefixes)
+    paths = " || ".join(f"PathRegexp(`{pattern}`)" for pattern in (*SECRET_PATH_PATTERNS, *prefixes))
     return f"({host_rule}) && ({paths})"
 
 

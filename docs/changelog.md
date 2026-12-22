@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- [django_site](services/django_site.md#paths-kept-out-of-the-access-log): links
+  that carry a secret no longer reach a log. gunicorn's access lines have no
+  request path, query or referer any more; they stay one per request, with
+  status, size, client and user agent. Every site's route file gets routers
+  without an access log for password reset links and signed values, before only
+  sites with `route.unlogged_path_prefixes`. That option now also works on
+  Wagtail routes and with a frontend. The next deploy of a site rewrites
+  `gunicorn.sh` and the route and restarts the site once.
 - [FastDeploy](services/fastdeploy.md#restarts-and-running-deployments): a
   restart no longer ends running backups and restores (`KillMode=process`).
   The deploy refuses while a deployment is open, unless

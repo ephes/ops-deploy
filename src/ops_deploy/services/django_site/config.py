@@ -478,18 +478,17 @@ class Route(Part):
     # required unless ``auth`` puts the site behind Basic Auth.
     public_reason: Label | None = None
     auth: RouteAuth | None = None
-    # Path prefixes whose deeper paths carry secrets (login or invite tokens):
-    # requests below one of them (``<prefix>/`` and at least one more character)
-    # go through two more routers, same middlewares, service and TLS, with
-    # Traefik's access log off (``observability.accessLogs: false``), so the path
-    # never reaches the access log or what ships it. ``<prefix>/`` itself stays
-    # logged. Traefik gives these routers precedence by their longer rule.
+    # Requests with a secret in the path go through routers of their own, same
+    # middlewares, service and TLS, with Traefik's access log off
+    # (``observability.accessLogs: false``), so the path never reaches the access
+    # log or what ships it. Password reset links and signed values are always
+    # covered (``render.SECRET_PATH_PATTERNS``); this adds path prefixes whose
+    # deeper paths carry secrets (login or invite tokens): ``<prefix>/`` and at
+    # least one more character. ``<prefix>/`` itself stays logged.
     unlogged_path_prefixes: tuple[PathPrefix, ...] = ()
 
     @model_validator(mode="after")
     def _redirect_is_complete(self) -> Self:
-        if self.unlogged_path_prefixes and self.wagtail:
-            raise ValueError("unlogged_path_prefixes requires a classic (non-Wagtail) route")
         # Traefik matches the decoded path, so an escape in the prefix would miss it.
         if any("%" in prefix for prefix in self.unlogged_path_prefixes):
             raise ValueError("unlogged_path_prefixes must not contain percent escapes")
@@ -658,8 +657,6 @@ class DjangoSiteConfig(BaseServiceConfig):
             raise ValueError("noindex middleware must be attached to the Wagtail route")
         if self.route.wagtail and self.frontend is not None:
             raise ValueError("Wagtail route does not support a frontend")
-        if self.route.unlogged_path_prefixes and self.frontend is not None:
-            raise ValueError("unlogged_path_prefixes does not support a frontend")
         if self.route.auth is not None and (self.checks.public or self.checks.csrf_path):
             raise ValueError("public checks run without credentials and cannot pass Basic Auth (route.auth)")
         if self.restore_scrub is not None:

@@ -85,6 +85,13 @@ def test_auth_route_is_a_dual_router(tmp_path: Path) -> None:
     assert external["middlewares"][0] == "marina-auth"
     assert internal["middlewares"] == external["middlewares"][1:]
     assert internal["service"] == external["service"] == "marina"
+    # The unlogged twins keep Basic Auth and the order: internal first, and each
+    # before the logged router of its kind.
+    unlogged_int, unlogged = routers["marina-unlogged-int"], routers["marina-unlogged-secure"]
+    assert unlogged_int["rule"].endswith(" && (ClientIP(`100.64.0.0/10`) || ClientIP(`fd7a:115c:a1e0::/48`))")
+    assert unlogged_int["priority"] > internal["priority"] > unlogged["priority"] > external["priority"]
+    assert unlogged_int["middlewares"] == internal["middlewares"]
+    assert unlogged["middlewares"] == external["middlewares"]
     auth = doc["http"]["middlewares"]["marina-auth"]["basicAuth"]
     assert auth["removeHeader"] is True
     assert auth["users"] == [f"admin:{PLACEHOLDER_HASH}"]
@@ -103,8 +110,8 @@ def test_public_route_is_unchanged_by_the_auth_support(tmp_path: Path) -> None:
     text = render("route.traefik.yml.j2", cfg)
     assert "# Public website, no Basic Auth: Public" in text
     routers = yaml.safe_load(text)["http"]["routers"]
-    assert set(routers) == {"marina-secure", "marina-http"}
-    assert "priority" not in routers["marina-secure"]
+    assert set(routers) == {"marina-secure", "marina-http", "marina-unlogged-secure", "marina-unlogged-http"}
+    assert not any("priority" in router for router in routers.values())
     assert "auth" not in text.split("middlewares:", 2)[1]
 
 

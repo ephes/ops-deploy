@@ -219,6 +219,8 @@ def test_route_sends_the_frontend_prefixes_to_the_frontend(cfg: DjangoSiteConfig
         f"{FQDN}-cms-secure-router",
         f"{FQDN}-router",
         f"{FQDN}-secure-router",
+        f"{FQDN}-unlogged-router",
+        f"{FQDN}-unlogged-secure-router",
     ]
     for name, service, priority, middlewares in (
         ("cms-router", "next", 200, ["redirect"]),
@@ -230,6 +232,13 @@ def test_route_sends_the_frontend_prefixes_to_the_frontend(cfg: DjangoSiteConfig
             100,
             [f"{FQDN}-edge-headers", "csrf", "sslHeaders", "gzip-compress", "redirect-www"],
         ),
+        ("unlogged-router", "django", 150, ["redirect", "csrf"]),
+        (
+            "unlogged-secure-router",
+            "django",
+            150,
+            [f"{FQDN}-edge-headers", "csrf", "sslHeaders", "gzip-compress", "redirect-www"],
+        ),
     ):
         router = routers[f"{FQDN}-{name}"]
         assert (router["service"], router["priority"], router["middlewares"]) == (
@@ -237,6 +246,10 @@ def test_route_sends_the_frontend_prefixes_to_the_frontend(cfg: DjangoSiteConfig
             priority,
             middlewares,
         ), name
+        if "unlogged" in name:
+            assert router["rule"].startswith(f"(Host(`{FQDN}`)) && (PathRegexp(")
+            assert router["observability"] == {"accessLogs": False}
+            continue
         assert router["rule"] == (f"Host(`{FQDN}`) && ({paths})" if "cms" in name else f"Host(`{FQDN}`)")
     assert route["services"] == {
         f"{FQDN}-django": {"loadBalancer": {"servers": [{"url": f"http://127.0.0.1:{DJANGO_PORT}"}]}},
@@ -643,14 +656,6 @@ def _front(**changes: Any) -> dict[str, Any]:
         _front(router="secure"),
         {"hardening": "loose"},
         {"route": {"fqdn": FQDN, "host_rule": f"Host(`{FQDN}`)", "public_reason": "x", "backend": "0.0.0.0"}},
-        {
-            "route": {
-                "fqdn": FQDN,
-                "host_rule": f"Host(`{FQDN}`)",
-                "public_reason": "x",
-                "unlogged_path_prefixes": ["/anmelden"],
-            }
-        },
     ],
 )
 def test_config_validation(tmp_path: Path, changes: dict[str, Any]) -> None:

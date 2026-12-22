@@ -493,7 +493,7 @@ def test_django_site_launcher_starts_gunicorn_with_the_env_and_arguments(tmp_pat
         "--error-logfile",
         "-",
         "--access-logformat",
-        '%({x-forwarded-for}i)s %(l)s %(u)s %(t)s "%(r)s" %(s)s %(b)s "%(f)s" "%(a)s"',
+        '%({x-forwarded-for}i)s %(l)s %(u)s %(t)s "%(m)s %(H)s" %(s)s %(b)s "%(a)s"',
         "-b",
         "127.0.0.1:10019",
         "-t",

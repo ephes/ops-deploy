@@ -27,7 +27,7 @@ from ops_deploy.services.django_site import (
     Steps,
     deploy_django_site,
 )
-from ops_deploy.services.django_site.render import MANAGED, render, render_env, unlogged_rule
+from ops_deploy.services.django_site.render import MANAGED, SECRET_PATH_PATTERNS, render, render_env, unlogged_rule
 from ops_deploy.testing import FakeRun, RecordingRsyncRunner, run_deploy_fake
 from tests import fakehost
 from tests.django_site_fixtures import (
@@ -209,7 +209,7 @@ def test_route_keeps_the_router_service_and_middleware_names(cfg: DjangoSiteConf
 def test_route_tls_rule_defaults_to_the_host_rule(cfg: DjangoSiteConfig) -> None:
     tls = cfg.model_copy(update={"route": cfg.route.model_copy(update={"tls_host_rule": f"Host(`{FQDN}`)"})})
 
-    assert render("route.traefik.yml.j2", cfg).count(cfg.route.host_rule) == 2
+    assert render("route.traefik.yml.j2", cfg).count(cfg.route.host_rule) == 4
     assert f'rule: "Host(`{FQDN}`)"\n' in render("route.traefik.yml.j2", tls)
 
 
@@ -652,7 +652,7 @@ def test_unlogged_paths_get_their_own_routers_without_access_log(cfg: DjangoSite
     text = render("route.traefik.yml.j2", cfg.model_copy(update={"route": route}))
     routers = yaml.safe_load(text)["http"]["routers"]
     plain, secure = routers[f"{FQDN}-unlogged-router"], routers[f"{FQDN}-unlogged-secure-router"]
-    paths = "PathRegexp(`(?s)^/anmelden/.`) || PathRegexp(`(?s)^/beitreten/.`)"
+    paths = " || ".join(f"PathRegexp(`{p}`)" for p in (*SECRET_PATH_PATTERNS, "(?s)^/anmelden/.", "(?s)^/beitreten/."))
 
     assert plain["rule"] == f"({cfg.route.host_rule}) && ({paths})"
     assert secure["rule"] == f"(Host(`{FQDN}`)) && ({paths})"
@@ -672,11 +672,11 @@ def test_an_unlogged_prefix_matches_only_paths_below_it(cfg: DjangoSiteConfig) -
     rule = unlogged_rule(cfg.model_copy(update={"route": route}), "Host(`h`)")
     patterns = re.findall(r"PathRegexp\(`([^`]*)`\)", rule)
 
-    assert patterns == ["(?s)^/a[.]b/.", "(?s)^/x_y-z~1/."]
+    assert patterns == [*SECRET_PATH_PATTERNS, "(?s)^/a[.]b/.", "(?s)^/x_y-z~1/."]
     assert "\\" not in rule
 
     def unlogged(path: str) -> bool:
-        return any(re.match(p, path) for p in patterns)
+        return any(re.search(p, path) for p in patterns)
 
     assert unlogged("/a.b/token/")
     assert unlogged("/a.b/bestaetigen/x:y/")
@@ -686,9 +686,54 @@ def test_an_unlogged_prefix_matches_only_paths_below_it(cfg: DjangoSiteConfig) -
         assert not unlogged(path), path
 
 
-def test_unlogged_routers_are_rendered_only_when_set(cfg: DjangoSiteConfig) -> None:
-    assert "unlogged" not in render("route.traefik.yml.j2", cfg)
-    assert "observability" not in render("route.traefik.yml.j2", cfg)
+# Made-up secrets in the shapes Django writes: reset links of Django, Wagtail
+# and allauth, and a time-stamped signed value.
+RESET = "d1k2m3-" + "0f" * 16
+SIGNED = "Imp1c3QtYS10ZXN0Ig:1vXyZ9:" + "aB3_-" * 8 + "xyz"
+SECRET_PATHS = (
+    f"/accounts/reset/MQ/{RESET}/",
+    f"/admin/password_reset/confirm/MQ/{RESET}/",
+    f"/accounts/password/reset/key/1-{RESET}/",
+    f"/accounts/password/reset/key/1-{RESET}",
+    f"/accounts/confirm-email/{SIGNED}/",
+)
+
+
+@pytest.mark.parametrize("wagtail", [False, True])
+def test_every_site_keeps_reset_links_out_of_the_access_log(cfg: DjangoSiteConfig, wagtail: bool) -> None:
+    route = cfg.route.model_copy(update={"wagtail": wagtail, "unlogged_path_prefixes": ("/invites",)})
+    text = render("route.traefik.yml.j2", cfg.model_copy(update={"route": route}))
+    routers = yaml.safe_load(text)["http"]["routers"]
+    unlogged = {name: r for name, r in routers.items() if "observability" in r}
+    logged = {name: r for name, r in routers.items() if "observability" not in r}
+
+    assert sorted(r["entryPoints"][0] for r in unlogged.values()) == ["web", "web-secure"]
+    assert len(logged) == len(unlogged)
+    for name, router in unlogged.items():
+        site = routers[name.replace("-unlogged", "")]
+        assert router["observability"] == {"accessLogs": False}
+        assert len(router["rule"]) > len(site["rule"])
+        for key in ("entryPoints", "middlewares", "service", "tls"):
+            assert router.get(key) == site.get(key), (name, key)
+        patterns = re.findall(r"PathRegexp\(`([^`]*)`\)", router["rule"])
+        for path in (*SECRET_PATHS, "/invites/x"):
+            assert any(re.search(p, path) for p in patterns), path
+        for path in (
+            "/",
+            "/accounts/password/reset/",
+            "/accounts/password/reset/key/1-set-password/",
+            "/static/css/project.0123456789ab.css",
+            "/media/images/cover-0123456789abcdef0123456789abcdef.jpg",
+            "/blog/2026-12-22-a-post-about-links/",
+        ):
+            assert not any(re.search(p, path) for p in patterns), path
+
+
+def test_the_launcher_logs_no_address(cfg: DjangoSiteConfig) -> None:
+    # gunicorn's atoms with an address: r (request line), U (path), q (query), f (referer).
+    line = next(x for x in render("gunicorn.sh.j2", cfg).splitlines() if "--access-logformat" in x)
+
+    assert set(re.findall(r"%\(([^)]*)\)s", line)) == {"{x-forwarded-for}i", "l", "u", "t", "m", "H", "s", "b", "a"}
 
 
 @pytest.mark.parametrize(
@@ -717,19 +762,6 @@ def test_unlogged_path_prefixes_are_plain_prefixes(prefix: str) -> None:
                 "host_rule": f"Host(`{FQDN}`)",
                 "public_reason": "x",
                 "unlogged_path_prefixes": [prefix],
-            }
-        )
-
-
-def test_unlogged_path_prefixes_need_a_classic_route() -> None:
-    with pytest.raises(ValueError, match="non-Wagtail"):
-        Route.model_validate(
-            {
-                "fqdn": FQDN,
-                "host_rule": f"Host(`{FQDN}`)",
-                "public_reason": "x",
-                "wagtail": True,
-                "unlogged_path_prefixes": list(UNLOGGED),
             }
         )
 
