@@ -1,5 +1,4 @@
 {% import "_edge.j2" as edge -%}
-{% set token_rule = "Host(`" ~ vaultwarden_hostname ~ "`) && PathRegexp(`/(notifications|attachments|api/sends)/`) && (QueryRegexp(`access_token`, `.`) || QueryRegexp(`token`, `.`) || QueryRegexp(`t`, `.`))" -%}
 {% macro tls() %}
 {% if vaultwarden_traefik_certresolver | default('') | length > 0 %}
       tls:
@@ -34,7 +33,7 @@ http:
     # downloads). The longer rule wins over the main router's; everything
     # else, such as logins and /admin, stays in the log.
     vaultwarden-unlogged:
-      rule: "{{ token_rule }}"
+      rule: "Host(`{{ vaultwarden_hostname }}`) && ({% for path in ('notifications', 'attachments', 'api/sends') %}PathPrefix(`{{ vaultwarden_path }}/{{ path }}/`){{ '' if loop.last else ' || ' }}{% endfor %}) && (QueryRegexp(`access_token`, `.`) || QueryRegexp(`token`, `.`) || QueryRegexp(`t`, `.`))"
       entryPoints:
         - {{ vaultwarden_traefik_entrypoint }}
       middlewares:
@@ -54,16 +53,6 @@ http:
       middlewares:
         - vaultwarden-redirect
       service: vaultwarden
-
-    vaultwarden-http-unlogged:
-      rule: "{{ token_rule }}"
-      entryPoints:
-        - web
-      middlewares:
-        - vaultwarden-redirect
-      service: vaultwarden
-      observability:
-        accessLogs: false
 
   middlewares:
 {% if vaultwarden_traefik_ip_allowlist | default([]) | length > 0 %}

@@ -5,7 +5,7 @@
 - [Vaultwarden](services/vaultwarden.md#requests-kept-out-of-the-access-log):
   Traefik's access log no longer gets the tokens that clients send in the
   query: live sync (`access_token`), login with a device, attachment and Send
-  downloads. Two more routers without access log lines take these requests,
+  downloads. One more router without access log lines takes these requests,
   with the same service and middlewares. The next deploy writes only the route
   file; nothing restarts.
 - New [deploy_traefik_log_files](traefik.md#deploy_traefik_log_files): log

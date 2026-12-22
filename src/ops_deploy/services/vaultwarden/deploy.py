@@ -4,9 +4,10 @@ Port of the ``vaultwarden_deploy`` Ansible role (deploy only) and of the port
 preflight in ops-control's ``deploy-vaultwarden.yml``. The packages come from
 the vendor's apt repository (signing key and ``vaultwarden.list`` as the role
 writes them) and own the binary, the unit and the ``vaultwarden`` user; this
-deploy writes ``/etc/vaultwarden.env``, the systemd drop-in and the Traefik
-route byte-identical to what the role wrote (``tests/test_vaultwarden_golden.py``),
-so a host the role set up is not rewritten or restarted. ``traefik_ip_allowlist``
+deploy writes ``/etc/vaultwarden.env`` and the systemd drop-in byte-identical to
+what the role wrote (``tests/test_vaultwarden_golden.py``), so a host the role
+set up is not restarted. The Traefik route has one more router than the role's:
+requests with a token in the query leave no access log line. ``traefik_ip_allowlist``
 is the role's ``vaultwarden_traefik_ip_allowlist``: a non-empty allowlist adds an
 ``ipAllowList`` middleware to the route.
 
@@ -35,6 +36,7 @@ from functools import cache
 from io import StringIO
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, ClassVar
+from urllib.parse import urlsplit
 
 import jinja2
 import yaml
@@ -91,6 +93,12 @@ def _yaml_word(value: str) -> bool:
     """A plain word that YAML reads back as the same string (not ``true``, ``1``, ``null``)."""
 
     return bool(_WORD.fullmatch(value)) and yaml.safe_load(value) == value
+
+
+def traefik_path(domain: str) -> str:
+    """The path Vaultwarden mounts its routes below: ``""`` or ``/sub/path``."""
+
+    return urlsplit(domain).path.rstrip("/")
 
 
 def traefik_hostname(domain: str) -> str:
@@ -270,6 +278,7 @@ def role_vars(cfg: VaultwardenConfig, **extra: Any) -> dict[str, Any]:
     variables: dict[str, Any] = {
         "vaultwarden_domain": cfg.domain,
         "vaultwarden_hostname": cfg.hostname,
+        "vaultwarden_path": traefik_path(cfg.domain),
         "vaultwarden_rocket_address": cfg.rocket_address,
         "vaultwarden_rocket_port": cfg.rocket_port,
         "vaultwarden_websocket_enabled": cfg.websocket_enabled,

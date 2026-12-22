@@ -151,10 +151,9 @@ and the Molecule helpers (`vaultwarden_skip_*`) do not exist.
 
 ## Requests kept out of the access log
 
-Clients send some tokens in the query. Two routers, `vaultwarden-unlogged` and
-`vaultwarden-http-unlogged`, take these requests. They are copies of the two
-normal routers (same allowlist, headers, service and TLS) with
-`observability.accessLogs: false` (Traefik 3.3+):
+Clients send some tokens in the query. The router `vaultwarden-unlogged` takes
+these requests. It is a copy of the main router (same allowlist, headers,
+service and TLS) with `observability.accessLogs: false` (Traefik 3.3+):
 
 | Path below | Query | Used for |
 |---|---|---|
@@ -162,12 +161,16 @@ normal routers (same allowlist, headers, service and TLS) with
 | `/attachments/` | `token` | attachment downloads |
 | `/api/sends/` | `t` | file downloads of a Send |
 
-The rule needs one of these paths and one of these query parameters with a
-value, so a login or `/admin` with a made-up `?t=x` is still logged. A failed
+The paths are below the path of `domain`. The rule needs one of these paths and
+one of these query parameters with a value, so a login or `/admin` with a made-up `?t=x` is still logged. A failed
 request of this kind is also missing in Traefik's log (and in Logyard, which
-ships it): look in Vaultwarden's own log, which shortens the token of the live
-sync. A live-sync connection that was open when the routers were added is still
-logged once, when it closes.
+ships it). Vaultwarden's own log has it, with the token of the live sync
+shortened, unless Traefik answered itself (allowlist, Vaultwarden down). A
+live-sync connection that was open when the router was added is still logged
+once, when it closes.
+
+Not covered: requests over plain HTTP, which Traefik only redirects (clients
+use the `https` URL), and routers with a higher priority from other files.
 
 ## Rendered files and the role
 
@@ -175,14 +178,14 @@ The deploy ships the role's templates (ops-library `540ede2b`, 2.56.0; the
 route's `traefik_ip_allowlist` blocks from da310974).
 `tests/test_vaultwarden_golden.py` compares `/etc/vaultwarden.env`, the
 drop-in and the route for three cases with `tests/golden/vaultwarden`,
-recorded when they were byte-identical with the role's renders, so a deploy
-rewrites none of them on a converged host.
+recorded when they were byte-identical with the role's renders; since then only
+the route changed. A converged host gets no change.
 `tests/test_vaultwarden_smtp_sync.py` runs the config.json script as the
 deploy does.
 
 Differences:
 
-- The route has two more routers, [without an access log](#requests-kept-out-of-the-access-log).
+- The route has one more router, [without an access log](#requests-kept-out-of-the-access-log).
 - Traefik is never restarted (the former role's handler restarted it after a route
   change; its file provider watches the directory). systemd is reloaded only
   for a changed drop-in, and Vaultwarden is restarted after the files are

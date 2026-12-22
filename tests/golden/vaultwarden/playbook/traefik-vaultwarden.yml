@@ -22,7 +22,7 @@ http:
     # downloads). The longer rule wins over the main router's; everything
     # else, such as logins and /admin, stays in the log.
     vaultwarden-unlogged:
-      rule: "Host(`vault.example.com`) && PathRegexp(`/(notifications|attachments|api/sends)/`) && (QueryRegexp(`access_token`, `.`) || QueryRegexp(`token`, `.`) || QueryRegexp(`t`, `.`))"
+      rule: "Host(`vault.example.com`) && (PathPrefix(`/notifications/`) || PathPrefix(`/attachments/`) || PathPrefix(`/api/sends/`)) && (QueryRegexp(`access_token`, `.`) || QueryRegexp(`token`, `.`) || QueryRegexp(`t`, `.`))"
       entryPoints:
         - web-secure
       middlewares:
@@ -40,16 +40,6 @@ http:
       middlewares:
         - vaultwarden-redirect
       service: vaultwarden
-
-    vaultwarden-http-unlogged:
-      rule: "Host(`vault.example.com`) && PathRegexp(`/(notifications|attachments|api/sends)/`) && (QueryRegexp(`access_token`, `.`) || QueryRegexp(`token`, `.`) || QueryRegexp(`t`, `.`))"
-      entryPoints:
-        - web
-      middlewares:
-        - vaultwarden-redirect
-      service: vaultwarden
-      observability:
-        accessLogs: false
 
   middlewares:
     vaultwarden-headers:
