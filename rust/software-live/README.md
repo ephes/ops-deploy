@@ -12,7 +12,8 @@ The Rust release runs in production on all four hosts since 2026-10-23
 macmini, staging and production: `software-live-v0.1.1` (S9b, see
 "Release") until 2026-11-10, then `software-live-v0.1.2`, the same code
 rebuilt with tokio 1.54.1 (RUSTSEC-2026-0384), and since 2026-11-18
-`software-live-v0.1.3` (the Traefik patch window). Since the Python retirement (S12, after the
+`software-live-v0.1.3` (the Traefik patch window). `software-live-v0.1.4` (2026-12-22)
+adds the variant `ubuntu26.04`. Since the Python retirement (S12, after the
 7-day soak that ended 2026-10-30) the base units run the release directly.
 The current pyinfra deploy converges those units. The Python program stays in this
 repository as the oracle of the fixtures and the parity harness; going back
@@ -250,6 +251,7 @@ no release installs itself.
 | 0.1.1 (S9b: the Traefik binary hashed once per run, SHA-256 from `ring`; reports unchanged) | `software-live-v0.1.1` (`2f6091e9`) | `ubuntu24.04`: `65be5aa98574b73f87e385610d4fa9ffebad99d4ecf64238991abeef5662fc10`; `debian13`: `502663e0d25bdb750996801c28bc6dfc8d5e5b5e7bc0910c89d2cb62d889aec4` | `software-live` 3,454,264 bytes (same file in both), `software-live-apt` 464,144 / 461,984 bytes; highest `GLIBC_2.34` |
 | 0.1.2 (0.1.1's code with tokio 1.54.1, RUSTSEC-2026-0384) | `software-live-v0.1.2` (`e317ef13`) | `ubuntu24.04`: `eeb142bafaf85f014b81bb4d3d906279aa2613e15323ef349bcfc084b3f6502b`; `debian13`: `5414228170380ef924fb5f8d0b8f239a63308fa8bb9c401d141986158cc0be9d` | `software-live` 3,454,896 bytes (same file in both), `software-live-apt` 464,144 / 461,984 bytes; highest `GLIBC_2.34` |
 | 0.1.3 (the Traefik patch window; first release built by `rust/scripts/release.py`) | `software-live-v0.1.3` (`298aafff`) | `ubuntu24.04`: `94576f2b3ed0d5504d5e7bb9075ba8097e9a99cc7e833b61c1d84706f38fab75`; `debian13`: `52203458cc4b2302638d01c5288d0ddc4741f523c29c011db188f9fa291bb1ea` | `software-live` 3,511,176 bytes (same file in both), `software-live-apt` 464,144 / 461,984 bytes; highest `GLIBC_2.34` |
+| 0.1.4 (variant `ubuntu26.04`; jiff instead of chrono, newer crates) | `software-live-v0.1.4` (`85f03474`) | `ubuntu24.04`: `c02f30689483792f09e1ce68a1314929acbaf8025f51344da85da4e2ba549662`; `debian13`: `bb0687c8d2cb43d987c2e4d9ad604cded4fa981e7e4795a6d668ec93d1b239f2`; `ubuntu26.04`: `501d6fc3a6de7847947b3ec2c3675166aae323a55036cab7bc3b46b894204f95` | `software-live` 3,709,216 bytes (same file in all), `software-live-apt` 467,680 / 465,504 / 466,624 bytes; highest `GLIBC_2.34` |
 
 ## Layout
 

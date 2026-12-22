@@ -19,7 +19,7 @@
   `deployment_max_runtime_seconds` (`DEPLOYMENT_MAX_RUNTIME_SECONDS`). The
   restart of the first deploy after this change already uses the new unit.
 - [software-live](services/software_live.md#rust-release-rollback-and-shadow) can run on
-  Ubuntu 26.04: the source version 0.1.4 (not published yet) has a third release
+  Ubuntu 26.04: release `software-live-v0.1.4` has a third release
   variant `ubuntu26.04`, and the deploy recognises the system. 0.1.4 also takes in the
   unreleased move from chrono to jiff (reports change only for a leap second or a date
   after the year 9999) and newer crates. The APT helper of the `ubuntu24.04` archive does
