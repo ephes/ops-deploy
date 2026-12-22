@@ -687,7 +687,7 @@ def test_an_unlogged_prefix_matches_only_paths_below_it(cfg: DjangoSiteConfig) -
 
 
 # Made-up secrets in the shapes Django writes: reset links of Django, Wagtail
-# and allauth, and a time-stamped signed value.
+# and allauth, and signed values with and without a time stamp.
 RESET = "d1k2m3-" + "0f" * 16
 SIGNED = "Imp1c3QtYS10ZXN0Ig:1vXyZ9:" + "aB3_-" * 8 + "xyz"
 SECRET_PATHS = (
@@ -696,6 +696,7 @@ SECRET_PATHS = (
     f"/accounts/password/reset/key/1-{RESET}/",
     f"/accounts/password/reset/key/1-{RESET}",
     f"/accounts/confirm-email/{SIGNED}/",
+    f"/unsubscribe/42:{SIGNED.rsplit(':', 1)[1]}/",
 )
 
 

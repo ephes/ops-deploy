@@ -654,6 +654,8 @@ def _front(**changes: Any) -> dict[str, Any]:
         _front(legacy_guard={"search": ("nextjs/../..",)}),
         _front(router="Cms"),
         _front(router="secure"),
+        _front(router="unlogged"),
+        _front(router="unlogged-secure"),
         {"hardening": "loose"},
         {"route": {"fqdn": FQDN, "host_rule": f"Host(`{FQDN}`)", "public_reason": "x", "backend": "0.0.0.0"}},
     ],

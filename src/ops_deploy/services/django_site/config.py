@@ -363,9 +363,10 @@ class NextStandalone(Part):
     @field_validator("router")
     @classmethod
     def _not_the_sites_router(cls, value: str) -> str:
-        # "<fqdn>-secure-router" is the site's HTTPS router.
-        if value == "secure":
-            raise ValueError("frontend.router must not be secure")
+        # "<fqdn>-secure-router", "<fqdn>-unlogged-router" and
+        # "<fqdn>-unlogged-secure-router" are the site's own.
+        if value in {"secure", "unlogged", "unlogged-secure"}:
+            raise ValueError(f"frontend.router must not be {value}")
         return value
 
     @property

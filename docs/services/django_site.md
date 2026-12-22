@@ -101,8 +101,9 @@ The set is the classic one (marina/heis) with these choices:
   the management commands get their environment from the same file through
   the same parser; the settings no longer have to read `.env` themselves.
   gunicorn becomes the unit's main process (signals and `MainPID` reach it
-  directly). The gunicorn arguments are the classic ones; the `%` access-log
-  format stays in the launcher, out of systemd's specifier expansion.
+  directly). The gunicorn arguments are the classic ones, except for the
+  access-log format, which leaves out addresses ("Paths kept out of the access
+  log" below); it stays in the launcher, out of systemd's specifier expansion.
 - **`app.accept_forwarder_headers: false` drops a client's `SCRIPT_NAME`.**
   gunicorn takes the `SCRIPT_NAME` request header as the mount prefix when
   the peer is in `forwarded_allow_ips` (default loopback, which is the local
@@ -192,7 +193,7 @@ command and stamp, and `.env` keys and values stay.
 |---|---|---|---|
 | all files | – | `# Managed by ops-deploy (django_site). ...` | marks the file as pyinfra's |
 | `.env` | `KEY='value'` in the playbook's order | the base keys first (`DJANGO_SETTINGS_MODULE`, `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS`, `DJANGO_CACHE_LOCATION`), then `env.extra` | one key order for every site; same keys and values (values with `'` are refused instead of escaped as `'\''`) |
-| `gunicorn.sh` | `set -a; source <site>/.env; set +a` | `set -a; . <site>/.env; set +a` | the canonical launcher (same arguments: `-w 3`, `-t 3600`, the access-log format) |
+| `gunicorn.sh` | `set -a; source <site>/.env; set +a` | `set -a; . <site>/.env; set +a` | the canonical launcher (same arguments: `-w 3`, `-t 3600`; since 2026-12-22 an access-log format without addresses) |
 | `gunicorn.sh` | `--access-logfile - --error-logfile - \`, `-b ... -t 3600 \` | one argument per line | as above |
 | Django unit | `Description=<user> Django/Wagtail web application` | `Description=<title> web application` | the canonical unit |
 | Django unit | `Environment="DJANGO_SETTINGS_MODULE=..."` | – | `.env` has it (same value) |
@@ -513,7 +514,7 @@ There is one environment/launcher/unit format for all sites.
 | Wagtail `.env`: double quotes/comments | Header and single quotes; same parsed keys/values; URL credentials encoded | Shared parser-safe format, reserved credential characters supported |
 | Wagtail unit: inline gunicorn, EnvironmentFile, RestartSec=10 | Shared launcher sourcing `.env`, RestartSec=5, shared description | One unit format, same bind/worker/timeout/WSGI arguments |
 | Wagtail gunicorn logging | Adds existing canonical stdout/stderr/access format (without addresses, see "Paths kept out of the access log") | Consistent journal diagnostics |
-| Wagtail route | Header only differs; names, headers, redirects, TLS and extra middleware preserved | External references and security policy remain contracts |
+| Wagtail route | Header, and since 2026-12-22 the unlogged routers; names, headers, redirects, TLS and extra middleware preserved | External references and security policy remain contracts |
 | noindex companion | Managed header changes | Same noindex response header |
 | `update_index` every deployment | Changes-only group plus pending marker | Converged deployment does no work |
 | bootstrap every deployment | First-success group plus pending/completion markers | Idempotent initialization with explicit resume |
@@ -551,8 +552,8 @@ The unlogged routers match
 
 - the secrets Django writes on every site, anywhere in the path
   (`render.SECRET_PATH_PATTERNS`): password reset tokens of Django, Wagtail
-  and allauth, and time-stamped signed values (`django.core.signing`, for
-  example allauth's address confirmation);
+  and allauth, and signed values (`django.core.signing`, for example
+  allauth's address confirmation);
 - everything below the prefixes in `route.unlogged_path_prefixes`, for a
   site's own links (login or invite tokens). They are plain paths like
   `PathPrefix` values (letters, digits, `_~-.`; no percent escape, since

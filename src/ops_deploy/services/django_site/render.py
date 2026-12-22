@@ -87,9 +87,9 @@ def next_rule(cfg: DjangoSiteConfig, host_rule: str) -> str:
 
 # Secrets Django puts into a path on every site: the token of a password reset
 # link (Django, Wagtail ``<uid>/<token>``, allauth ``<uid>-<token>``: six
-# base36 digits of time, 32 hex digits) and a time-stamped signed value
-# (``django.core.signing``, as in allauth's address confirmation).
-SECRET_PATH_PATTERNS = ("[/-][0-9a-z]{6}-[0-9a-f]{32}", ":[0-9A-Za-z]{6}:[0-9A-Za-z_-]{43}")
+# base36 digits of time, 32 hex digits) and the signature that ends a signed
+# value (``django.core.signing``, as in allauth's address confirmation).
+SECRET_PATH_PATTERNS = ("[/-][0-9a-z]{6}-[0-9a-f]{32}", ":[0-9A-Za-z_-]{43}")
 
 
 def unlogged_rule(cfg: DjangoSiteConfig, host_rule: str) -> str:
