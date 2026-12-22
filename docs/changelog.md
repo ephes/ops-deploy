@@ -6,7 +6,8 @@
   that carry a secret no longer reach a log. gunicorn's access lines have no
   request path, query or referer any more; they stay one per request, with
   status, size, client and user agent. Every site's route file gets routers
-  without an access log for password reset links and signed values, before only
+  without an access log for password reset links, signed values and `?token=`
+  links, before only
   sites with `route.unlogged_path_prefixes`. That option now also works on
   Wagtail routes and with a frontend; `frontend.router` can no longer be
   `unlogged` or `unlogged-secure`. The next deploy of a site rewrites

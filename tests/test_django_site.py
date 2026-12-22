@@ -27,7 +27,14 @@ from ops_deploy.services.django_site import (
     Steps,
     deploy_django_site,
 )
-from ops_deploy.services.django_site.render import MANAGED, SECRET_PATH_PATTERNS, render, render_env, unlogged_rule
+from ops_deploy.services.django_site.render import (
+    MANAGED,
+    SECRET_PATH_PATTERNS,
+    SECRET_QUERY,
+    render,
+    render_env,
+    unlogged_rule,
+)
 from ops_deploy.testing import FakeRun, RecordingRsyncRunner, run_deploy_fake
 from tests import fakehost
 from tests.django_site_fixtures import (
@@ -654,8 +661,8 @@ def test_unlogged_paths_get_their_own_routers_without_access_log(cfg: DjangoSite
     plain, secure = routers[f"{FQDN}-unlogged-router"], routers[f"{FQDN}-unlogged-secure-router"]
     paths = " || ".join(f"PathRegexp(`{p}`)" for p in (*SECRET_PATH_PATTERNS, "(?s)^/anmelden/.", "(?s)^/beitreten/."))
 
-    assert plain["rule"] == f"({cfg.route.host_rule}) && ({paths})"
-    assert secure["rule"] == f"(Host(`{FQDN}`)) && ({paths})"
+    assert plain["rule"] == f"({cfg.route.host_rule}) && ({paths} || {SECRET_QUERY})"
+    assert secure["rule"] == f"(Host(`{FQDN}`)) && ({paths} || {SECRET_QUERY})"
     for name, router in ((f"{FQDN}-router", plain), (f"{FQDN}-secure-router", secure)):
         site = routers[name]
         assert router["observability"] == {"accessLogs": False}
@@ -714,6 +721,7 @@ def test_every_site_keeps_reset_links_out_of_the_access_log(cfg: DjangoSiteConfi
         site = routers[name.replace("-unlogged", "")]
         assert router["observability"] == {"accessLogs": False}
         assert len(router["rule"]) > len(site["rule"])
+        assert router["rule"].endswith(" || QueryRegexp(`token`, `.`))")
         for key in ("entryPoints", "middlewares", "service", "tls"):
             assert router.get(key) == site.get(key), (name, key)
         patterns = re.findall(r"PathRegexp\(`([^`]*)`\)", router["rule"])

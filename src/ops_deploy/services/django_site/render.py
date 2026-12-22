@@ -92,10 +92,14 @@ def next_rule(cfg: DjangoSiteConfig, host_rule: str) -> str:
 SECRET_PATH_PATTERNS = ("[/-][0-9a-z]{6}-[0-9a-f]{32}", ":[0-9A-Za-z_-]{43}")
 
 
-def unlogged_rule(cfg: DjangoSiteConfig, host_rule: str) -> str:
-    """An unlogged router's rule: the site router's host rule and the paths that carry a secret.
+# A share link with its secret in the query (``?token=...``, as in django-resume).
+SECRET_QUERY = "QueryRegexp(`token`, `.`)"
 
-    These are ``SECRET_PATH_PATTERNS`` anywhere in the path, and everything
+
+def unlogged_rule(cfg: DjangoSiteConfig, host_rule: str) -> str:
+    """An unlogged router's rule: the site router's host rule and the addresses that carry a secret.
+
+    These are ``SECRET_PATH_PATTERNS`` anywhere in the path, ``SECRET_QUERY``, and everything
     below the site's ``unlogged_path_prefixes``. Each prefix becomes
     ``PathRegexp(`(?s)^<prefix>/.`)``: the prefix, a slash and at least one
     more character, a line feed included (``(?s)``; Traefik matches the decoded
@@ -106,7 +110,7 @@ def unlogged_rule(cfg: DjangoSiteConfig, host_rule: str) -> str:
 
     prefixes = (f"(?s)^{p.replace('.', '[.]')}/." for p in cfg.route.unlogged_path_prefixes)
     paths = " || ".join(f"PathRegexp(`{pattern}`)" for pattern in (*SECRET_PATH_PATTERNS, *prefixes))
-    return f"({host_rule}) && ({paths})"
+    return f"({host_rule}) && ({paths} || {SECRET_QUERY})"
 
 
 def check_secrets(cfg: DjangoSiteConfig, secrets: SecretValues) -> None:

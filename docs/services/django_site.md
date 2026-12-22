@@ -554,6 +554,8 @@ The unlogged routers match
   (`render.SECRET_PATH_PATTERNS`): password reset tokens of Django, Wagtail
   and allauth, and signed values (`django.core.signing`, for example
   allauth's address confirmation);
+- a `token` parameter in the query (`?token=...`, share links as in
+  django-resume);
 - everything below the prefixes in `route.unlogged_path_prefixes`, for a
   site's own links (login or invite tokens). They are plain paths like
   `PathPrefix` values (letters, digits, `_~-.`; no percent escape, since
