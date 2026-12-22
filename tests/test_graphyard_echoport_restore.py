@@ -47,7 +47,7 @@ class Restore:
         r.run_cmd = self.command
         r.create_safety_snapshot = self.snapshot
         r.run_influx_restore = self.influx
-        r.restore_sqlite_from_stage = lambda stage: self.writes.append(("sqlite", stage.name))
+        r.restore_sqlite_from_stage = lambda stage, *args: self.writes.append(("sqlite", stage.name))
         r.restore_config_from_stage = lambda stage: self.writes.append(("config", stage.name))
 
     def command(self, args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:

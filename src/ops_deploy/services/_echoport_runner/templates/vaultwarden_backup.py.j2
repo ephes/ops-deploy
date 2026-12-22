@@ -247,17 +247,7 @@ def sqlite_backup(source_db: str, backup_path: Path) -> None:
         raise RuntimeError(f"SQLite backup of {source_db} failed: {error}")
 
 
-def sqlite_integrity_check(path: str) -> None:
-    error = sqlite_integrity_error(path)
-    if error:
-        raise RuntimeError(f"SQLite {error} ({path})")
-
-
-def remove_sqlite_wal_shm(db_path: str) -> None:
-    for suffix in ("-wal", "-shm"):
-        candidate = Path(f"{db_path}{suffix}")
-        if candidate.exists():
-            candidate.unlink()
+{% include '_restore_switch.py.j2' %}
 
 
 def rsync_dir(src: Path, dst: Path, delete: bool = True) -> None:
@@ -487,7 +477,8 @@ def create_safety_snapshot(snapshot_dir: Path) -> None:
     config_out.mkdir(parents=True, exist_ok=True)
     system_out.mkdir(parents=True, exist_ok=True)
 
-    sqlite_backup(DB_PATH, data_out / "db.sqlite3")
+    # Not the database: the restore keeps its files as they are (LocalSwitch),
+    # also when they are damaged and no SQLite backup of them would succeed.
     rsync_dir(Path(ATTACHMENTS_DIR), data_out / "attachments", delete=True)
     rsync_dir(Path(SENDS_DIR), data_out / "sends", delete=True)
     copy_file_optional(Path(RSA_KEY_PATH), data_out / "rsa_key.pem")
@@ -497,17 +488,8 @@ def create_safety_snapshot(snapshot_dir: Path) -> None:
     copy_file_optional(Path(TRAEFIK_CONFIG), system_out / Path(TRAEFIK_CONFIG).name)
 
 
-def restore_from_safety_snapshot(snapshot_dir: Path) -> None:
-    db_backup = snapshot_dir / "data" / "db.sqlite3"
-    if not db_backup.exists():
-        raise RuntimeError("Safety snapshot missing database")
-
-    Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
-    remove_sqlite_wal_shm(DB_PATH)
-    shutil.copy2(db_backup, DB_PATH)
-    remove_sqlite_wal_shm(DB_PATH)
-    sqlite_integrity_check(DB_PATH)
-
+def restore_from_safety_snapshot(snapshot_dir: Path, absent: list) -> None:
+    remove_created(absent)
     rsync_dir(snapshot_dir / "data" / "attachments", Path(ATTACHMENTS_DIR), delete=True)
     rsync_dir(snapshot_dir / "data" / "sends", Path(SENDS_DIR), delete=True)
     copy_file_optional(snapshot_dir / "data" / "rsa_key.pem", Path(RSA_KEY_PATH))
@@ -634,7 +616,11 @@ def restore_flow(cenv: Dict) -> int:
     service_stopped = False
     destructive_started = False
     rollback_executed = False
+    previous_data_back = False
     safety_snapshot_dir = work_dir / "safety"
+    snapshot_needed = False
+    absent: list = []
+    database = LocalSwitch(DB_PATH, restore_stamp(), database=True)
 
     try:
         tarball_path = work_dir / "backup.tar.gz"
@@ -664,29 +650,30 @@ def restore_flow(cenv: Dict) -> int:
         verify_checksum_manifest(extract_dir, extract_dir / "manifest.sha256")
         emit_step("extract", "success", "Archive extracted and validated")
 
+        restored_db = extract_dir / "data" / "db.sqlite3"
+        if not restored_db.exists():
+            raise RuntimeError("Backup archive missing data/db.sqlite3")
+
+        emit_step("stop_service", "running", f"Stopping {SERVICE_NAME}")
+        service_stopped = True  # a failed stop can still take effect
+        stop_service()
+        emit_step("stop_service", "success", f"Stopped {SERVICE_NAME}")
+
+        # With the service stopped, so the files match the database that is kept.
         emit_step("safety_snapshot", "running", "Creating pre-restore safety snapshot")
-        if CREATE_SAFETY_SNAPSHOT and Path(DATA_DIR).exists():
+        if CREATE_SAFETY_SNAPSHOT:
             create_safety_snapshot(safety_snapshot_dir)
+            safety_snapshot_dir = hold_safety_snapshot(safety_snapshot_dir, "vaultwarden")
+            absent = missing_paths([ATTACHMENTS_DIR, SENDS_DIR, RSA_KEY_PATH, RSA_PUB_PATH,
+                                    CONFIG_FILE, SYSTEMD_OVERRIDE, TRAEFIK_CONFIG])
             emit_step("safety_snapshot", "success", "Safety snapshot created")
         else:
             emit_step("safety_snapshot", "success", "Safety snapshot skipped")
 
-        emit_step("stop_service", "running", f"Stopping {SERVICE_NAME}")
-        stop_service()
-        service_stopped = True
-        destructive_started = True
-        emit_step("stop_service", "success", f"Stopped {SERVICE_NAME}")
-
         emit_step("restore_db", "running", "Restoring SQLite database")
-        remove_sqlite_wal_shm(DB_PATH)
-        restored_db = extract_dir / "data" / "db.sqlite3"
-        if not restored_db.exists():
-            raise RuntimeError("Backup archive missing data/db.sqlite3")
-        Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(restored_db, DB_PATH)
-        remove_sqlite_wal_shm(DB_PATH)
-        sqlite_integrity_check(DB_PATH)
-        emit_step("restore_db", "success", "SQLite database restored")
+        destructive_started = snapshot_needed = True
+        database.install(restored_db)
+        emit_step("restore_db", "success", f"SQLite database restored; previous one kept as {database.kept}")
 
         emit_step("restore_data", "running", "Restoring attachments/sends and key files")
         rsync_dir(extract_dir / "data" / "attachments", Path(ATTACHMENTS_DIR), delete=True)
@@ -730,19 +717,26 @@ def restore_flow(cenv: Dict) -> int:
             file_count=file_count,
         )
         finish_stdout("success", "Restore completed")
+        snapshot_needed = False
         return 0
     except Exception as exc:
         rollback_error = None
         if destructive_started and ROLLBACK_ON_FAILURE and CREATE_SAFETY_SNAPSHOT and safety_snapshot_dir.exists():
             emit_step("rollback", "running", "Attempting rollback from safety snapshot")
             try:
-                run_cmd(["systemctl", "stop", SERVICE_NAME], check=False)
-                restore_from_safety_snapshot(safety_snapshot_dir)
+                stop_service()
+                database.put_back()
+                restore_from_safety_snapshot(safety_snapshot_dir, absent)
+                previous_data_back = True
+                if not database.in_place():
+                    # Vaultwarden would create an empty vault.
+                    raise RuntimeError("there was no database before the restore; left stopped")
                 start_service()
                 wait_service_active(90)
                 run_health_check()
                 service_stopped = False
                 rollback_executed = True
+                snapshot_needed = False
                 emit_step("rollback", "success", "Rollback completed")
             except Exception as rollback_exc:
                 rollback_error = str(rollback_exc)
@@ -750,23 +744,39 @@ def restore_flow(cenv: Dict) -> int:
         else:
             emit_step("rollback", "success", "Rollback skipped")
 
-        if service_stopped and not rollback_executed:
-            try:
-                start_service()
-            except Exception:
-                pass
-
         message = str(exc)
         if rollback_executed:
             message = f"{message} (rollback executed)"
-        elif rollback_error:
-            message = f"{message}; rollback failed: {rollback_error}"
+        elif previous_data_back:
+            message = f"{message}; previous data restored, but {SERVICE_NAME} is not running healthily: {rollback_error}"
+            if safety_snapshot_dir.exists():
+                message += f"; safety snapshot: {safety_snapshot_dir}"
+        elif destructive_started:
+            # Never run Vaultwarden on half-restored data.
+            message = f"{message}; rollback failed: {rollback_error or 'not available'}"
+            try:
+                stop_service()
+                message += f"; {SERVICE_NAME} left stopped"
+            except Exception as stop_exc:
+                message += f"; stopping {SERVICE_NAME} failed: {stop_exc}"
+            message += f", previous database: {database.kept} (or still in place)"
+            if safety_snapshot_dir.exists():
+                message += f", other files: {safety_snapshot_dir}"
+        elif service_stopped:
+            try:
+                if not database.in_place():
+                    raise RuntimeError("there was no database before the restore; left stopped")
+                start_service()
+            except Exception as start_exc:
+                message = f"{message}; starting {SERVICE_NAME} again failed: {start_exc}"
 
         emit_step("error", "failure", message)
         emit_result(False, error=message)
         finish_stdout("failure", f"Restore failed: {message}")
         return 1
     finally:
+        if not snapshot_needed:
+            shutil.rmtree(safety_snapshot_dir, ignore_errors=True)
         shutil.rmtree(work_dir, ignore_errors=True)
 
 

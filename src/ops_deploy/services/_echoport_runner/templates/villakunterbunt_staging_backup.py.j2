@@ -770,6 +770,35 @@ def backup(
     return 1  # Should not reach here, but return failure as safety
 
 
+{% include '_sqlite_backup.py.j2' %}
+
+
+{% include '_restore_switch.py.j2' %}
+
+
+def remote_switch(remote_host: str, remote_user: str, db_path: str, stamp: str) -> RestoreSwitch:
+    """RestoreSwitch for the database on the host, with commands the pinned guard allows.
+
+    The guard renames inside a data root onto free names only, and removes no
+    -journal: nothing is deleted, a failed restored database moves aside too.
+    """
+    def exists(path: str) -> bool:
+        result = ssh(remote_host, remote_user, f"test -e {shlex.quote(path)}", check=False)
+        # The guard's refusal also exits 1, but says so on stderr.
+        if result.returncode not in (0, 1) or (result.returncode == 1 and _unexplained_stderr(result.stderr)):
+            detail = _unexplained_stderr(result.stderr)[:200] or f"exit code {result.returncode}"
+            raise RuntimeError(f"cannot check {path}: {detail}")
+        return result.returncode == 0
+
+    def move(source: str, target: str) -> None:
+        ssh(remote_host, remote_user, f"mv {shlex.quote(source)} {shlex.quote(target)}")
+
+    return RestoreSwitch(
+        db_path, f"{db_path}.pre-restore-{stamp}",
+        exists=exists, move=move, discard=lambda path: move(path, f"{path}.failed-restore-{stamp}"),
+    )
+
+
 def restore(
     remote_host: str,
     remote_user: str,
@@ -791,9 +820,9 @@ def restore(
     4. Validate manifest
     5. Validate db_path and all restore paths
     6. Stop services
-    7. Remove WAL/SHM on staging
-    8. Copy database to temp file (atomic restore)
-    9. Atomic rename
+    7. Copy database to temp file and compare it with the verified archive copy
+    8. Move the old database aside together with its -wal, -shm and -journal
+    9. Atomic rename; on failure the old database files go back
     10. Restore backup_files directories
     11. Fix ownership
     12. Start services
@@ -803,6 +832,8 @@ def restore(
     # Create isolated temp directory for this run
     work_dir = Path(tempfile.mkdtemp(prefix="villa-kunterbunt-restore-", dir=TEMP_DIR if Path(TEMP_DIR).exists() else None))
     services_stopped = False
+    # False while the live database may be neither the old nor the restored one, or missing.
+    database_whole = True
     restore_success = False
     result_data = {}
 
@@ -867,6 +898,11 @@ def restore(
             emit_result(success=False, error=f"Missing database file: {db_filename}")
             finish_stdout("failure", "Invalid backup archive")
             return 1
+        # An empty file passes the integrity check.
+        error = ("is empty" if not db_backup_path.stat().st_size
+                 else sqlite_integrity_error(db_backup_path, immutable=True))
+        if error:
+            raise ValueError(f"Backup database {error}")
 
         emit_step("extract", "success", "Backup extracted")
 
@@ -885,6 +921,10 @@ def restore(
             finish_stdout("failure", "Path validation failed")
             return 1
 
+        switch = remote_switch(remote_host, remote_user, db_path, restore_stamp())
+        # Without an old database no failure may start the services.
+        database_whole = switch.in_place()
+
         # Stop services
         services_text = ", ".join(service_names)
         emit_step("stop_service", "running", f"Stopping {services_text}")
@@ -900,41 +940,49 @@ def restore(
             finish_stdout("failure", "Failed to stop services")
             return 1
 
-        # Remove WAL/SHM on staging (before restore)
-        emit_step("clean_wal", "running", "Cleaning WAL/SHM files")
-        try:
-            ssh(
-                remote_host,
-                remote_user,
-                f"rm -f {shlex.quote(db_path)}-wal {shlex.quote(db_path)}-shm",
-            )
-            emit_step("clean_wal", "success", "WAL/SHM files cleaned")
-        except subprocess.CalledProcessError as e:
-            emit_step("clean_wal", "failure", f"Failed to clean WAL/SHM: {e.stderr}")
-            emit_result(success=False, error=f"Failed to clean WAL/SHM: {e.stderr}")
-            finish_stdout("failure", "WAL cleanup failed")
-            return 1
-
-        # Copy database to temp file (atomic restore)
+        # Copy the database next to the live one and read it back.
         emit_step("copy_database", "running", "Copying database")
         temp_db_path = f"{db_path}.tmp"
         try:
             scp_to_remote(remote_host, remote_user, str(db_backup_path), temp_db_path)
-        except subprocess.CalledProcessError as e:
-            emit_step("copy_database", "failure", f"Failed to copy database: {e.stderr}")
-            emit_result(success=False, error=f"Failed to copy database: {e.stderr}")
+            readback = work_dir / "readback.sqlite3"
+            scp_from_remote(remote_host, remote_user, temp_db_path, str(readback))
+            if calculate_sha256(readback) != calculate_sha256(db_backup_path):
+                raise RuntimeError(f"{temp_db_path} differs from the archive")
+            emit_step("copy_database", "success", "Database copied and compared")
+        except (subprocess.CalledProcessError, RuntimeError) as e:
+            detail = e.stderr if isinstance(e, subprocess.CalledProcessError) else e
+            emit_step("copy_database", "failure", f"Failed to copy database: {detail}")
+            emit_result(success=False, error=f"Failed to copy database: {detail}")
             finish_stdout("failure", "Database copy failed")
             return 1
 
-        # Atomic rename
-        emit_step("finalize_database", "running", "Finalizing database")
+        # Keep the registered FastDeploy step name for compatibility.
+        emit_step("clean_wal", "running", "Moving the old database, WAL, SHM and journal aside")
+        failed_step = "clean_wal"
+        database_whole = False
         try:
+            switch.set_aside()
+            emit_step("clean_wal", "success", f"Old database files kept as {switch.kept}*")
+            failed_step = "finalize_database"
+            emit_step("finalize_database", "running", "Finalizing database")
             ssh(remote_host, remote_user, f"mv {shlex.quote(temp_db_path)} {shlex.quote(db_path)}")
+            database_whole = True
             emit_step("finalize_database", "success", "Database finalized")
-        except subprocess.CalledProcessError as e:
-            emit_step("finalize_database", "failure", f"Failed to finalize database: {e.stderr}")
-            emit_result(success=False, error=f"Failed to finalize database: {e.stderr}")
-            finish_stdout("failure", "Database finalization failed")
+        except (subprocess.CalledProcessError, RuntimeError) as e:
+            detail = e.stderr if isinstance(e, subprocess.CalledProcessError) else e
+            message = f"Failed to replace the database: {detail}"
+            try:
+                switch.put_back()
+                database_whole = switch.in_place()
+                message += ("; old database put back" if database_whole
+                            else "; there was no database before, services left stopped")
+            except (subprocess.CalledProcessError, RuntimeError) as undo_error:
+                detail = undo_error.stderr if isinstance(undo_error, subprocess.CalledProcessError) else undo_error
+                message += f"; old database NOT put back: {detail}; services left stopped, recover from {switch.kept}*"
+            emit_step(failed_step, "failure", message)
+            emit_result(success=False, error=message)
+            finish_stdout("failure", message)
             return 1
 
         # Restore backup_files directories (if any)
@@ -997,9 +1045,11 @@ def restore(
         finish_stdout("failure", f"Unexpected error: {e}")
         return 1
     finally:
-        # Always restart services before emitting final result
+        # Restart the services before emitting the final result, but only on a whole database
         restart_failed = False
-        if services_stopped:
+        if services_stopped and not database_whole:
+            emit_step("start_service", "failure", "Services left stopped: the database is not in place")
+        elif services_stopped:
             services_text = ", ".join(service_names)
             emit_step("start_service", "running", f"Starting {services_text}")
             try:
@@ -1023,9 +1073,6 @@ def restore(
             return 1
 
     return 1  # Should not reach here, but return failure as safety
-
-
-{% include '_sqlite_backup.py.j2' %}
 
 
 {% include '_restore_scratch.py.j2' %}

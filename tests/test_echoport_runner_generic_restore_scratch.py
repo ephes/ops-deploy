@@ -55,7 +55,7 @@ def scratch(tmp_path: Path) -> Any:
     runner.minio_object = Mock()
     runner.stop_service = Mock(side_effect=AssertionError("no service stop"))
     runner.start_service = Mock(side_effect=AssertionError("no service start"))
-    runner.restore_database = Mock(side_effect=AssertionError("no live restore"))
+    runner.install_restored = Mock(side_effect=AssertionError("no live restore"))
     runner.update_step = Mock()
     runner.finish_deployment = Mock()
     work = tmp_path / "work"

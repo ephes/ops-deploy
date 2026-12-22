@@ -287,11 +287,7 @@ def sqlite_integrity_check(db_path: str) -> None:
         raise RuntimeError(f"SQLite {error} ({db_path})")
 
 
-def remove_sqlite_wal_shm(db_path: str) -> None:
-    for suffix in ("-wal", "-shm"):
-        candidate = Path(f"{db_path}{suffix}")
-        if candidate.exists():
-            candidate.unlink()
+{% include '_restore_switch.py.j2' %}
 
 
 def rsync_dir(src_dir: Path, dst_dir: Path, delete: bool = True) -> None:
@@ -701,18 +697,20 @@ def restore_config_from_stage(stage_dir: Path) -> None:
     run_cmd(["systemctl", "daemon-reload"])
 
 
-def restore_sqlite_from_stage(stage_dir: Path) -> None:
+def restore_sqlite_from_stage(stage_dir: Path, label: str, database: LocalSwitch) -> None:
+    if label == "rollback":
+        # The snapshot's own copy of the database is for a manual recovery.
+        database.put_back()
+        sqlite_integrity_check(DB_PATH)
+        return
     db_src = stage_dir / "sqlite" / "db.sqlite3"
     if not db_src.exists():
         raise FileNotFoundError("SQLite backup missing from restore payload")
 
-    Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
-    remove_sqlite_wal_shm(DB_PATH)
-    shutil.copy2(db_src, DB_PATH)
-    remove_sqlite_wal_shm(DB_PATH)
+    database.install(db_src)
+    print(f"Previous SQLite database kept as {database.kept}", file=sys.stderr)
     set_owner(Path(DB_PATH), f"{GRAPHYARD_USER}:{GRAPHYARD_USER}")
     set_mode(Path(DB_PATH), "0640")
-    sqlite_integrity_check(DB_PATH)
 
 
 def graphyard_unit_states() -> dict[str, str]:
@@ -999,9 +997,10 @@ def restore_flow(cenv: Dict[str, str]) -> int:
         if graphyard_unit_activity() != stopped_states:
             raise RuntimeError("Graphyard services changed state during the safety snapshot")
 
+        database = LocalSwitch(DB_PATH, restore_stamp(), database=True)
         restore_component = {
             "influx": lambda stage, label: run_influx_restore(stage / "influx-backup", label),
-            "sqlite": lambda stage, label: restore_sqlite_from_stage(stage),
+            "sqlite": lambda stage, label: restore_sqlite_from_stage(stage, label, database),
             "config": lambda stage, label: restore_config_from_stage(stage),
         }
         for component, restore in restore_component.items():

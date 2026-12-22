@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import resource
 import shutil
 import signal
@@ -223,24 +224,28 @@ def test_dangling_route_aborts_snapshot_before_replacement(delve: Restore, tmp_p
     assert not delve.steps("restore_db")
 
 
-@pytest.mark.parametrize("failure", ["snapshot", "rollback-copy", "rollback-stop", "interrupt", "disabled"])
+@pytest.mark.parametrize("failure", ["snapshot", "rollback-switch", "rollback-stop", "interrupt", "disabled"])
 def test_failed_copy_or_stop_never_starts_unverified_data(
     delve: Restore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     r = delve.runner
-    copy = shutil.copy2
+    copy, rename = shutil.copy2, os.rename
 
     def copy_file(src: Path, dst: Path | str) -> object:
         if failure == "snapshot" and Path(src) == Path(r.CONFIG_FILE):
             raise OSError("snapshot copy failed")
-        if Path(dst) == Path(r.DB_PATH):
-            Path(dst).write_bytes(b"partial")
-            if failure == "interrupt":
-                raise KeyboardInterrupt
-            raise OSError("database copy failed")
         return copy(src, dst)
 
+    def fail_switch(src: str, dst: str) -> None:
+        # Neither the restored database nor, afterwards, the old one gets into place.
+        if Path(dst) == Path(r.DB_PATH):
+            if failure == "interrupt":
+                raise KeyboardInterrupt
+            raise OSError("database rename failed")
+        rename(src, dst)
+
     monkeypatch.setattr(shutil, "copy2", copy_file)
+    monkeypatch.setattr(os, "rename", fail_switch)
     if failure == "disabled":
         r.ROLLBACK_ON_FAILURE = False
     if failure == "rollback-stop":

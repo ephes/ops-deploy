@@ -84,8 +84,9 @@ ALLOWED_ROOTS_RAW = "{{ homeassistant_backup_allowed_roots | join(',') }}"
 # Timeline's long-term location history. Each is snapshotted with
 # sqlite_backup() into the staged config tree at the same path; the live file
 # and its -wal/-shm/-journal stay out of the config rsync. A restore puts them
-# back with the config directory as it is in the archive (rsync --delete drops
-# stale live sidecars; an older archive's copied -wal stays with its database).
+# back with the config directory as it is in the archive, after moving the live
+# file and its sidecars aside (an older archive's copied -wal stays with its
+# database).
 CONFIG_SQLITE_DATABASES = {{ homeassistant_backup_config_sqlite_databases | default(['gps_timeline/gps_timeline.db']) | to_json }}
 
 # Config exclusions for backup (DB files are backed up separately)
@@ -93,9 +94,11 @@ CONFIG_EXCLUDES = [
     "home-assistant_v2.db",
     "home-assistant_v2.db-wal",
     "home-assistant_v2.db-shm",
+    "home-assistant_v2.db-journal",
     "zigbee.db",
     "zigbee.db-wal",
     "zigbee.db-shm",
+    "zigbee.db-journal",
     "deps/",
     "__pycache__/",
     "tts/",
@@ -300,15 +303,6 @@ def sqlite_backup(source_db: str, backup_path: Path) -> None:
         raise RuntimeError(f"SQLite backup of {source_db} failed: {error}")
 
 
-def sqlite_integrity_check(db_path: str) -> None:
-    """Run PRAGMA integrity_check on an existing SQLite DB."""
-    if not Path(db_path).is_file():
-        raise FileNotFoundError(f"SQLite DB not found: {db_path}")
-    error = sqlite_integrity_error(db_path)
-    if error:
-        raise RuntimeError(f"SQLite {error} ({db_path})")
-
-
 def rsync_dir(src_dir: Path, dst_dir: Path, delete: bool = True, excludes: list[str] | None = None) -> None:
     """Rsync directory contents."""
     if not src_dir.exists():
@@ -335,13 +329,16 @@ def copy_file_optional(src: Path, dst: Path) -> bool:
 
 
 def remove_sqlite_wal_shm(db_path: str) -> None:
-    """Remove -wal and -shm files if present."""
+    """Remove -wal and -shm files of a staged copy, if present."""
     if not db_path:
         return
     for suffix in ("-wal", "-shm"):
         candidate = Path(f"{db_path}{suffix}")
         if candidate.exists():
             candidate.unlink()
+
+
+{% include '_restore_switch.py.j2' %}
 
 
 def service_exists(service_name: str) -> bool:
@@ -761,6 +758,25 @@ def run_health_check() -> None:
     )
 
 
+def remove_empty_tree(path: Path) -> None:
+    """Remove a directory tree that holds no files; leave it alone otherwise."""
+    for directory, _dirs, _files in os.walk(path, topdown=False):
+        try:
+            os.rmdir(directory)
+        except OSError as exc:
+            print(f"Not removed: {directory}: {exc}", file=sys.stderr)
+
+
+def stop_available_services(service_state: dict) -> None:
+    """Stop Home Assistant, Matter and OTBR; raises when one does not stop."""
+    if service_state["homeassistant_available"]:
+        stop_service(SERVICE_NAME)
+    if service_state["matter_available"]:
+        stop_service(MATTER_SERVICE_NAME)
+    if service_state["otbr_available"]:
+        stop_service(OTBR_SERVICE_NAME)
+
+
 def restore(cenv: Dict) -> int:
     """Run Home Assistant restore flow."""
     target = cenv.get("ECHOPORT_TARGET", "homeassistant")
@@ -796,7 +812,20 @@ def restore(cenv: Dict) -> int:
     services_stopped = {"homeassistant": False, "matter": False, "otbr": False}
     destructive_started = False
     rollback_executed = False
+    previous_data_back = False
+    rollback_error = "not available"
     restore_file_count = 0
+    # The old databases are kept outside the site: the config rsync below would
+    # delete them there, and later backups would copy them.
+    stamp = restore_stamp()
+    kept_databases = Path(f"{SITE_ROOT}.pre-restore-databases-{stamp}")
+    databases = {
+        path: LocalSwitch(path, stamp, database=True, kept_dir=kept_databases)
+        for path in (MAIN_DB_PATH, ZIGBEE_DB_PATH) if path
+    }
+    for rel in CONFIG_SQLITE_DATABASES:  # at the same relative path, names may repeat
+        path = str(Path(CONFIG_PATH) / rel)
+        databases.setdefault(path, LocalSwitch(path, stamp, database=True, kept_dir=kept_databases / Path(rel).parent))
 
     try:
         emit_step("init", "running", "Validating configuration")
@@ -843,6 +872,12 @@ def restore(cenv: Dict) -> int:
         zigbee_backup = extract_dir / zigbee_rel
         if zigbee_present and not zigbee_backup.exists():
             raise FileNotFoundError(f"zigbee DB backup missing in archive: {zigbee_rel}")
+        for rel in CONFIG_SQLITE_DATABASES:
+            # Installed by the config rsync, so checked here. Read-write: a -wal
+            # or -journal from an older archive is part of this extracted copy.
+            staged = extract_dir / "config" / rel
+            if staged.exists() and (error := sqlite_integrity_error(staged)):
+                raise RuntimeError(f"Archive database config/{rel}: {error}")
         components = manifest.get("components", {})
         restore_file_count = count_logical_components(zigbee_present, components if isinstance(components, dict) else {})
 
@@ -871,11 +906,23 @@ def restore(cenv: Dict) -> int:
         if service_state["otbr_available"]:
             stop_service(OTBR_SERVICE_NAME)
             services_stopped["otbr"] = True
+        if safety_snapshot_path:
+            # Taken while the services wrote: catch up, so that its databases
+            # and their -wal and -journal belong together.
+            rsync_dir(Path(SITE_ROOT), safety_snapshot_path, delete=True)
         destructive_started = True
         emit_step("stop_services", "success", "Services stopped")
 
         emit_step("restore_files", "running", "Restoring directory contents")
+        kept_databases.mkdir(mode=0o700)
+        for database in databases.values():
+            database.set_aside()
         rsync_dir(extract_dir / "config", Path(CONFIG_PATH), delete=True)
+        for path in (MAIN_DB_PATH, ZIGBEE_DB_PATH):
+            if path:
+                # Older archives hold a -journal of the live file in config/; it
+                # does not belong to the database copy installed below.
+                databases[path].clear()
         rsync_dir(extract_dir / "data", Path(DATA_PATH), delete=True)
 
         logs_backup = extract_dir / "logs"
@@ -898,22 +945,10 @@ def restore(cenv: Dict) -> int:
         emit_step("restore_files", "success", "Directories restored")
 
         emit_step("restore_databases", "running", "Restoring SQLite databases")
-        remove_sqlite_wal_shm(MAIN_DB_PATH)
-        remove_sqlite_wal_shm(ZIGBEE_DB_PATH)
-
-        Path(MAIN_DB_PATH).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(main_db_backup, MAIN_DB_PATH)
-        sqlite_integrity_check(MAIN_DB_PATH)
-
-        if zigbee_present and zigbee_backup.exists():
-            Path(ZIGBEE_DB_PATH).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(zigbee_backup, ZIGBEE_DB_PATH)
-            sqlite_integrity_check(ZIGBEE_DB_PATH)
-
-        # Intentional belt-and-suspenders cleanup after DB copy/integrity checks.
-        remove_sqlite_wal_shm(MAIN_DB_PATH)
-        remove_sqlite_wal_shm(ZIGBEE_DB_PATH)
-        emit_step("restore_databases", "success", "Databases restored and verified")
+        databases[MAIN_DB_PATH].install(main_db_backup)
+        if zigbee_present:
+            databases[ZIGBEE_DB_PATH].install(zigbee_backup)
+        emit_step("restore_databases", "success", f"Databases restored and verified; previous ones kept in {kept_databases}")
 
         emit_step("set_ownership", "running", f"Applying ownership {RESTORE_OWNER}")
         apply_ownership(Path(SITE_ROOT), RESTORE_OWNER)
@@ -963,14 +998,13 @@ def restore(cenv: Dict) -> int:
         if destructive_started and ROLLBACK_ON_FAILURE and safety_snapshot_path and safety_snapshot_path.exists():
             emit_step("rollback", "running", "Attempting rollback from safety snapshot")
             try:
-                if service_state["otbr_available"]:
-                    run_cmd(["systemctl", "stop", OTBR_SERVICE_NAME], check=False)
-                if service_state["matter_available"]:
-                    run_cmd(["systemctl", "stop", MATTER_SERVICE_NAME], check=False)
-                if service_exists(SERVICE_NAME):
-                    run_cmd(["systemctl", "stop", SERVICE_NAME], check=False)
+                stop_available_services(service_state)
+                for database in databases.values():
+                    database.put_back()
                 rsync_dir(safety_snapshot_path, Path(SITE_ROOT), delete=True)
                 apply_ownership(Path(SITE_ROOT), RESTORE_OWNER)
+                previous_data_back = True
+                remove_empty_tree(kept_databases)
                 if service_state["otbr_available"]:
                     start_service(OTBR_SERVICE_NAME)
                     wait_service_active(OTBR_SERVICE_NAME, START_TIMEOUT, START_POLL_INTERVAL)
@@ -983,22 +1017,35 @@ def restore(cenv: Dict) -> int:
                 rollback_executed = True
                 emit_step("rollback", "success", "Rollback completed")
             except Exception as rollback_exc:
+                rollback_error = str(rollback_exc)
                 emit_step("rollback", "failure", f"Rollback failed: {rollback_exc}")
         else:
             emit_step("rollback", "success", "Rollback skipped")
 
-        # Best-effort restart of stopped services if rollback didn't handle it.
-        try:
+        if rollback_executed:
+            suffix = " (rollback executed)"
+        elif previous_data_back:
+            suffix = f"; previous data restored, but the services are not healthy: {rollback_error}"
+        elif destructive_started:
+            # Never run the services on half-restored data.
+            suffix = f"; rollback failed: {rollback_error}"
+            try:
+                stop_available_services(service_state)
+                suffix += "; services left stopped"
+            except Exception as stop_exc:
+                suffix += f"; stopping the services failed: {stop_exc}"
+            suffix += f", previous databases: {kept_databases} (or still in place)"
+            suffix += f", safety snapshot: {safety_snapshot_path or 'none'}"
+        else:
+            suffix = ""
+            # Nothing was replaced: best-effort restart of what was stopped.
             if services_stopped["otbr"]:
                 run_cmd(["systemctl", "start", OTBR_SERVICE_NAME], check=False)
             if services_stopped["matter"]:
                 run_cmd(["systemctl", "start", MATTER_SERVICE_NAME], check=False)
             if services_stopped["homeassistant"]:
                 run_cmd(["systemctl", "start", SERVICE_NAME], check=False)
-        except Exception:
-            pass
 
-        suffix = " (rollback executed)" if rollback_executed else ""
         emit_result(success=False, error=f"{exc}{suffix}")
         finish_stdout("failure", f"Restore failed: {exc}{suffix}")
         return 1

@@ -42,9 +42,7 @@ def restore(tmp_path: Path) -> Any:
     runner.minio_object = Mock()
     runner.stop_service = Mock(return_value=True)
     runner.start_service = Mock(return_value=True)
-    runner.cleanup_sqlite_wal = Mock(wraps=runner.cleanup_sqlite_wal)
-    runner.restore_database = Mock(wraps=runner.restore_database)
-    runner.restore_files = Mock(wraps=runner.restore_files)
+    runner.install_restored = Mock(wraps=runner.install_restored)
     runner.emit_echoport_result = Mock()
     runner.open_run_dir = Mock(return_value=tmp_path / "scratch")
     archive = tmp_path / "source.tar.gz"
@@ -130,9 +128,7 @@ def test_invalid_archive_preserves_live_files(restore: Any, defect: str) -> None
     for operation in (
         runner.stop_service,
         runner.start_service,
-        runner.cleanup_sqlite_wal,
-        runner.restore_database,
-        runner.restore_files,
+        runner.install_restored,
     ):
         operation.assert_not_called()
     assert runner.emit_echoport_result.call_args.args == (False,)
@@ -152,7 +148,7 @@ def test_sqlite_must_confirm_the_staged_image(
         ["sqlite3", image.as_uri() + "?mode=ro&immutable=1", "PRAGMA integrity_check;"], capture_output=True, text=True
     )
     runner.stop_service.assert_not_called()
-    runner.cleanup_sqlite_wal.assert_not_called()
+    runner.install_restored.assert_not_called()
 
 
 @pytest.mark.parametrize("layout", ["database-and-file", "file-only", "legacy-no-manifest"])
@@ -169,7 +165,6 @@ def test_valid_archive_restores_registered_payload(restore: Any, layout: str) ->
     assert file.read_bytes() == b"archived settings"
     if layout == "file-only":
         assert db.read_bytes() == b"live:app.sqlite"
-        runner.cleanup_sqlite_wal.assert_not_called()
     else:
         with closing(sqlite3.connect(db)) as conn:
             assert conn.execute("select count(*) from restored").fetchone() == (0,)

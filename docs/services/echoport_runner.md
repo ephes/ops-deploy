@@ -56,8 +56,8 @@ mutating operation.
 
 `templates/` holds the role's `templates/*.py.j2` with the includes
 `_action.py.j2`, `_backup_key.py.j2`, `_restore_scratch.py.j2`,
-`_restore_scratch_local.py.j2`, `_work_dir.py.j2`, `_sqlite_backup.py.j2` and
-`_sqlite_sidecar_copy.py.j2`; ops-deploy is their source
+`_restore_scratch_local.py.j2`, `_restore_switch.py.j2`, `_work_dir.py.j2`,
+`_sqlite_backup.py.j2` and `_sqlite_sidecar_copy.py.j2`; ops-deploy is their source
 since ops-library was archived (2026-11-17), and later fixes (for example
 the FastDeploy restore recovery below) change them here only. The ones in
 `render.FORKED` had moved on before that: `unifi_backup.py.j2` and `minecraft_java_backup.py.j2`
@@ -169,12 +169,75 @@ run (the unit is started again as before).
 `tests/test_echoport_runner_rollback_journal.py` runs the rendered script
 against a fake host with a database caught mid-transaction.
 
-The restore is not covered for Villa Kunterbunt: it removes `<db>-wal` and
-`<db>-shm`, the only sidecars the pinned guard lets it remove, and leaves a
-`<db>-journal` in place. SQLite would apply such a leftover to the restored
-database. Before a restore after a crash, make sure on the host that no
-`<db>-journal` exists. The marina restore refuses to switch the database
-while a sidecar remains.
+A restore must not leave the old journal either: SQLite would apply it to the
+restored database. The next section describes how the runners move it aside;
+the marina restore refuses to switch the database while a sidecar remains.
+
+### Putting a restored database in place (`_restore_switch.py.j2`)
+
+The generic runner and those for Vaultwarden, Home Assistant, Delve,
+Graphyard and Echoport itself replace a SQLite database in this order, with
+the service stopped:
+
+1. Copy the archive's database next to the live one
+   (`<db>.restore-<UTC stamp>`) and check the copy: not empty, read-only
+   immutable `integrity_check`. Until here the live files are untouched.
+2. Rename the live database together with its `-wal`, `-shm` and `-journal`
+   to `<db>.pre-restore-<UTC stamp>[-wal|-shm|-journal]`. Nothing is deleted.
+3. Rename the copy into place.
+
+If a later step fails, exactly the old files go back under their names. When
+that fails as well, the service stays stopped, and the error in
+`ECHOPORT_RESULT` names the paths to recover from. A service is started only
+on a complete database. If there was none before the restore, the service
+stays stopped after a failure, too, instead of starting on an empty one.
+
+**After a successful restore the old files stay**, named in the runner's
+output. They need as much space as the database did. Remove them by hand when
+the restored service has proved itself; no backup or later restore does it.
+
+What differs per runner:
+
+- Generic: additional paths are switched and put back the same way, so a
+  failure later on (ownership, start) returns the database and all paths.
+  A directory that is itself a mount point cannot be renamed; its restore fails and the
+  previous data is put back.
+- Vaultwarden: the service stops before the safety snapshot, which holds
+  attachments, sends, keys and configuration only. A damaged live database
+  therefore no longer prevents a restore.
+- Vaultwarden and Echoport hold the snapshot outside the run directory, as
+  `<work dir>/vaultwarden-recovery-<run>` and `echoport-recovery-<run>`, from
+  before the first change until the restore or the rollback is complete. After
+  a failed rollback or an interruption it stays there. A rollback also removes
+  the files that only the restore created.
+- Home Assistant: the old databases (recorder, Zigbee and
+  `homeassistant_backup_config_sqlite_databases`) move to
+  `<site root>.pre-restore-databases-<UTC stamp>/` (mode 0700), beside the
+  site, because the config rsync deletes what the archive does not have. The
+  safety snapshot is brought up to date once the services are stopped. The
+  databases of `homeassistant_backup_config_sqlite_databases` come with the
+  config rsync, so the archive's copies are checked before the stop. Backups
+  no longer copy `home-assistant_v2.db-journal` and `zigbee.db-journal` of the
+  live files, and a restore ignores them in older archives.
+- Delve and Graphyard take their safety snapshot with SQLite's backup, so
+  they still refuse to restore over a damaged live database.
+- Villa Kunterbunt: the runner works over SSH with commands the pinned guard
+  already allows (`scp -f`/`-t` on `<db>.tmp`, `test -e`, and `mv` to a free name
+  in the same data root). It checks the archive's database, uploads it, reads
+  it back and compares the checksums, and only then moves the old files
+  aside. A restored database that has to go again moves to
+  `<db>.failed-restore-<UTC stamp>`. Media is copied in place: if that
+  fails, the services start on the restored database and the run fails.
+- Heis: the remote script moves the four files to
+  `/home/heis/restore-safety/<restore id>/db.sqlite3*` and back. If the
+  service does not stop for the rollback, nothing is moved; if the rollback
+  fails, the services stay stopped. In both cases the watchdog timer, which
+  would start them, is stopped.
+- GoToSocial: `-journal` moves aside with the database, `-wal` and `-shm`.
+
+`tests/test_echoport_runner_restore_switch.py` runs the rendered runners with
+a leftover journal, a copy that breaks off, a failing rename and a failing
+rollback.
 
 `render.render_runner(template, variables)` renders one as Ansible's
 `template` module did (`trim_blocks`, the final newline restored,
@@ -201,7 +264,10 @@ the restore. Backup and restore both refuse a registration with repeated archive
 names, or with an additional path that holds the database or one of its SQLite
 sidecars. A database image must be nonempty and pass
 SQLite's read-only, immutable integrity check. If verification fails, the
-runner leaves the service, live data and SQLite sidecars untouched.
+runner leaves the service, live data and SQLite sidecars untouched. After
+that the database and paths are
+[switched](#putting-a-restored-database-in-place-_restore_switchpyj2), and a
+failure puts all of them back.
 Files keep their archived mode, without setuid and setgid bits. Extraction
 needs a Python with tarfile extraction filters (3.12, or a patched 3.11).
 

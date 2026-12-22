@@ -37,6 +37,7 @@ INCLUDES = frozenset(
         "_work_dir.py.j2",
         "_sqlite_backup.py.j2",
         "_sqlite_sidecar_copy.py.j2",
+        "_restore_switch.py.j2",
         "_restore_scratch.py.j2",
         "_restore_scratch_local.py.j2",
     }

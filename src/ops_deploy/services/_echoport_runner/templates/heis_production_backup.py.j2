@@ -41,6 +41,8 @@ HEALTH_HOST = "{{ heis_production_backup_health_host }}"
 # SSH and subprocess bounds. The remote watchdog is a second line of defense
 # when the local runner itself is interrupted while the service is stopped.
 COMMAND_TIMEOUT_SECONDS = 900
+# Exit status of the remote restore script when its rollback failed, too.
+ROLLBACK_FAILED_STATUS = 70
 SSH_OPTS = (
     "-o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=30 "
     "-o ServerAliveInterval=15 -o ServerAliveCountMax=4"
@@ -1035,26 +1037,41 @@ def restore(
         site_dir=$(dirname "$site_db")
         app_user=${open_brace}owner%%:*{close_brace}
         install -d -m 0700 "$safety"
-        old_db_moved=0
+        old_db_aside=0
+        sidecars="-wal -shm -journal"
         old_media_moved=0
-        new_db_installed=0
         new_media_installed=0
         rollback_restore() {open_brace}
           failure_status=$?
           trap - ERR
           set +e
           rollback_failed=0
-          systemctl stop {' '.join(shlex.quote(name) for name in service_names)} || rollback_failed=1
-          test "$new_db_installed" != 1 || rm -f "$site_db" "$site_db-wal" "$site_db-shm" || rollback_failed=1
+          if ! systemctl stop {' '.join(shlex.quote(name) for name in service_names)}; then
+            # Never move files under a service that may still run.
+            systemctl stop {restore_watchdog_unit}.timer
+            echo "rollback not possible, services did not stop; old data in $safety" >&2
+            exit {ROLLBACK_FAILED_STATUS}
+          fi
+          # Once all old files were aside, what is there belongs to the new database.
+          test "$old_db_aside" != 1 || rm -f "$site_db" "$site_db-wal" "$site_db-shm" "$site_db-journal" || rollback_failed=1
           test "$new_media_installed" != 1 || rm -rf "$site_media" || rollback_failed=1
-          test "$old_db_moved" != 1 || mv "$safety/db.sqlite3" "$site_db" || rollback_failed=1
+          for suffix in "" $sidecars; do
+            test ! -e "$safety/db.sqlite3$suffix" || mv "$safety/db.sqlite3$suffix" "$site_db$suffix" || rollback_failed=1
+          done
           if test "$old_media_moved" = 1; then
             mv "$safety/media" "$site_media" || rollback_failed=1
           else
             install -d -m 0755 "$site_media" || rollback_failed=1
           fi
-          test ! -f "$site_db" || chown "$owner" "$site_db" || rollback_failed=1
+          # Without an old database the service would start on an empty one.
+          test -f "$site_db" && chown "$owner" "$site_db" || rollback_failed=1
           chown -R "$owner" "$site_media" || rollback_failed=1
+          if test "$rollback_failed" != 0; then
+            # Not on incomplete data: no start, neither here nor by the watchdog.
+            systemctl stop {restore_watchdog_unit}.timer
+            echo "rollback failed, services left stopped; old data in $safety" >&2
+            exit {ROLLBACK_FAILED_STATUS}
+          fi
           systemctl start {' '.join(shlex.quote(name) for name in service_names)} || rollback_failed=1
           for service in {' '.join(shlex.quote(name) for name in service_names)}; do
             systemctl is-active --quiet "$service" || rollback_failed=1
@@ -1066,10 +1083,12 @@ def restore(
           /bin/systemctl start {' '.join(shlex.quote(name) for name in service_names)}
         trap rollback_restore ERR
         systemctl stop {' '.join(shlex.quote(name) for name in service_names)}
-        rm -f "$site_db-wal" "$site_db-shm"
-        if test -f "$site_db"; then mv "$site_db" "$safety/db.sqlite3"; old_db_moved=1; fi
+        for suffix in "" $sidecars; do
+          if test -e "$site_db$suffix"; then mv "$site_db$suffix" "$safety/db.sqlite3$suffix"; fi
+        done
+        old_db_aside=1
         if test -d "$site_media"; then mv "$site_media" "$safety/media"; old_media_moved=1; fi
-        mv "$stage_db" "$site_db"; new_db_installed=1
+        mv "$stage_db" "$site_db"
         mv "$stage_media" "$site_media"; new_media_installed=1
         chown "$owner" "$site_db"
         chown -R "$owner" "$site_media"
@@ -1097,9 +1116,14 @@ def restore(
             recovery_proven = True
             emit_step("finalize_database", "success", "Restore verified; safety snapshot retained")
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-            emit_step("finalize_database", "failure", f"Restore rolled back: {e}")
-            emit_result(success=False, error=f"Restore rolled back: {e}")
-            finish_stdout("failure", "Restore failed and safety snapshot was restored")
+            if getattr(e, "returncode", None) == ROLLBACK_FAILED_STATUS:
+                message = (f"Restore and rollback failed, services not started again; old data in {remote_restore_safety}: "
+                           f"{(e.stderr or '').strip()[-300:]}")
+            else:
+                message = f"Restore rolled back: {e}"
+            emit_step("finalize_database", "failure", message)
+            emit_result(success=False, error=message)
+            finish_stdout("failure", message)
             return 1
 
         # Mark restore as successful - result will be emitted after service restart
@@ -1152,7 +1176,7 @@ def restore(
                 print(f"[WARN] Restore watchdog cleanup failed: {cleanup_error}", file=sys.stderr)
         else:
             print(
-                f"[WARN] Leaving {restore_watchdog_unit} armed because service recovery is unproven",
+                f"[WARN] Not cancelling {restore_watchdog_unit}: service recovery is unproven",
                 file=sys.stderr,
             )
 

@@ -488,7 +488,8 @@ def restore(bucket: str, key: str, expected_checksum: str) -> int:
         # completed rename, so the rollback decides per path by whether the saved
         # copy exists (rename is atomic), never by what SSH reported.
         for original, saved in ((DB_PATH, aside_db), (f"{DB_PATH}-wal", f"{aside_db}-wal"),
-                                (f"{DB_PATH}-shm", f"{aside_db}-shm"), (STORAGE_DIR, aside_storage)):
+                                (f"{DB_PATH}-shm", f"{aside_db}-shm"),
+                                (f"{DB_PATH}-journal", f"{aside_db}-journal"), (STORAGE_DIR, aside_storage)):
             if not remote_exists(original):
                 if original in (DB_PATH, STORAGE_DIR):
                     raise StepFailure("move_aside", f"{original} is missing")

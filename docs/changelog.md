@@ -6,6 +6,19 @@
   lets the server accept the previous API key next to the new one while its
   clients move. Off by default; the files then stay as they are. `compose_app`
   gains `SecretMapping`, a config-file mapping of several secret-keyed entries.
+- Echoport runners: a restore checks the new SQLite database next to the old
+  one and then [switches by rename](services/echoport_runner.md#putting-a-restored-database-in-place-_restore_switchpyj2).
+  Before, the generic runner overwrote the database and, when the copy broke
+  off, started the service on the damaged file without a copy of the old one.
+  A failed restore now puts the old data back; if that fails too, the service
+  stays stopped. Applies to the generic runner, Vaultwarden, Home Assistant,
+  Delve, Graphyard, Echoport, Villa Kunterbunt and Heis.
+- The same runners and GoToSocial move a leftover rollback journal
+  (`<db>-journal`) aside with the old database. Before, SQLite could apply it
+  to the restored one. The old files stay as `<db>.pre-restore-<stamp>*` (Home
+  Assistant: in `<site root>.pre-restore-databases-<stamp>/`, Heis: in its
+  `restore-safety` directory) until an operator
+  removes them. Re-register these runners after updating the pin.
 - [nyxmon](services/nyxmon.md#recovery-notice): `notify_recovery` installs a
   timer that sends one Telegram message when a check that had alerted is ok
   again. `notify_delivery_retry_seconds` repeats an alert whose send failed.

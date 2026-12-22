@@ -251,11 +251,7 @@ def sqlite_integrity_check(path: str) -> None:
         raise RuntimeError(f"SQLite {error} ({path})")
 
 
-def remove_sqlite_wal_shm(db_path: str) -> None:
-    for suffix in ("-wal", "-shm"):
-        candidate = Path(f"{db_path}{suffix}")
-        if candidate.exists():
-            candidate.unlink()
+{% include '_restore_switch.py.j2' %}
 
 
 def copy_file_optional(src: Path, dst: Path) -> bool:
@@ -527,15 +523,9 @@ def create_safety_snapshot(snapshot_dir: Path) -> None:
     (snapshot_dir / "absent-config.json").write_text(json.dumps(absent))
 
 
-def restore_from_safety_snapshot(snapshot_dir: Path, absent: set[str], created: dict) -> None:
-    db_backup = snapshot_dir / "data" / Path(DB_PATH).name
-    if not db_backup.exists():
-        raise RuntimeError("Safety snapshot missing database")
-
-    Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
-    remove_sqlite_wal_shm(DB_PATH)
-    shutil.copy2(db_backup, DB_PATH)
-    remove_sqlite_wal_shm(DB_PATH)
+def restore_from_safety_snapshot(snapshot_dir: Path, absent: set[str], created: dict, database: LocalSwitch) -> None:
+    # The snapshot's own copy of the database is for a manual recovery.
+    database.put_back()
     sqlite_integrity_check(DB_PATH)
 
     # One file that cannot be put back must not leave the others on the archive's state.
@@ -670,6 +660,7 @@ def restore_flow(cenv: Dict) -> int:
     absent_config = set()
     created_config = {}
     safety_snapshot_dir = None
+    database = LocalSwitch(DB_PATH, restore_stamp(), database=True)
     # The discovery collector writes to the same database; its timer may be
     # disabled or absent on a host.
     collector = SERVICE_NAME.removesuffix(".service") + "-discovery-collect"
@@ -776,11 +767,8 @@ def restore_flow(cenv: Dict) -> int:
                 raise RuntimeError(f"{exc}; " + "; ".join(resume_errors)) from exc
             raise
 
-        remove_sqlite_wal_shm(DB_PATH)
-        shutil.copy2(restored_db, DB_PATH)
-        remove_sqlite_wal_shm(DB_PATH)
-        sqlite_integrity_check(DB_PATH)
-        emit_step("restore_db", "success", "SQLite database restored")
+        database.install(restored_db)
+        emit_step("restore_db", "success", f"SQLite database restored; previous one kept as {database.kept}")
 
         emit_step("restore_config", "running", "Restoring config and system files")
         for path, relative, owner, mode in managed_config_files():
@@ -845,7 +833,7 @@ def restore_flow(cenv: Dict) -> int:
                 service_may_be_running = False
                 if ROLLBACK_ON_FAILURE and safety_snapshot_dir is not None:
                     emit_step("rollback", "running", "Restoring from safety snapshot")
-                    restore_from_safety_snapshot(safety_snapshot_dir, absent_config, created_config)
+                    restore_from_safety_snapshot(safety_snapshot_dir, absent_config, created_config, database)
                     if service_was_active:
                         service_may_be_running = True
                         start_service()
@@ -866,7 +854,8 @@ def restore_flow(cenv: Dict) -> int:
                 if safety_snapshot_dir is not None:
                     message += f" from {safety_snapshot_dir}"
                 else:
-                    message += " from a verified backup (no safety snapshot)"
+                    message += " (no safety snapshot)"
+                message += f"; previous database: {database.kept} (or still in place)"
                 emit_step("rollback", "failure", message)
 
         emit_step("error", "failure", message)

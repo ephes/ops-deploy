@@ -274,21 +274,7 @@ def sqlite_backup(source_db: str, backup_path: Path) -> None:
         raise RuntimeError(f"SQLite backup of {source_db} failed: {error}")
 
 
-def sqlite_integrity_check(db_path: str) -> None:
-    if not Path(db_path).is_file():
-        raise FileNotFoundError(f"SQLite DB not found: {db_path}")
-    error = sqlite_integrity_error(db_path)
-    if error:
-        raise RuntimeError(f"SQLite {error} ({db_path})")
-
-
-def remove_sqlite_wal_shm(db_path: str) -> None:
-    if not db_path:
-        return
-    for suffix in ("-wal", "-shm"):
-        candidate = Path(f"{db_path}{suffix}")
-        if candidate.exists():
-            candidate.unlink()
+{% include '_restore_switch.py.j2' %}
 
 
 # ── Cron operations ──────────────────────────────────────────────────────────
@@ -496,11 +482,7 @@ def read_config_file() -> Optional[Dict]:
 def create_safety_snapshot(snapshot_dir: Path) -> None:
     snapshot_dir.mkdir(parents=True, exist_ok=True)
 
-    # DB
-    db_dir = snapshot_dir / "database"
-    db_dir.mkdir(parents=True, exist_ok=True)
-    if Path(DB_PATH).is_file():
-        shutil.copy2(DB_PATH, db_dir / Path(DB_PATH).name)
+    # Not the database: the restore keeps its files as they are (LocalSwitch).
 
     # .env
     copy_file_optional(Path(ENV_FILE), snapshot_dir / "config" / "echoport.env")
@@ -517,19 +499,14 @@ def create_safety_snapshot(snapshot_dir: Path) -> None:
         (cron_dir / "echoport.crontab").write_text(crontab_content)
 
 
-def rollback_from_snapshot(snapshot_dir: Path) -> str | None:
+def rollback_from_snapshot(snapshot_dir: Path, database: LocalSwitch, absent: list) -> str | None:
     """Attempt rollback from safety snapshot. Returns error message or None."""
     try:
-        # Stop service (best effort)
-        run_cmd(["systemctl", "stop", SERVICE_NAME], check=False)
+        # Never put files back under a running service.
+        stop_service()
 
-        # Restore DB
-        db_backup = snapshot_dir / "database" / Path(DB_PATH).name
-        if db_backup.exists():
-            remove_sqlite_wal_shm(DB_PATH)
-            Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(db_backup, DB_PATH)
-            remove_sqlite_wal_shm(DB_PATH)
+        database.put_back()
+        remove_created(absent)
 
         # Restore .env
         env_backup = snapshot_dir / "config" / "echoport.env"
@@ -557,6 +534,10 @@ def rollback_from_snapshot(snapshot_dir: Path) -> str | None:
         cron_backup = snapshot_dir / "system" / "echoport.crontab"
         if cron_backup.exists():
             set_crontab(cron_backup.read_text())
+
+        if not database.in_place():
+            # Echoport would start on an empty database.
+            raise RuntimeError("there was no database before the restore")
 
         # Start service
         start_service()
@@ -756,9 +737,12 @@ def restore(cenv: Dict) -> int:
     extract_dir.mkdir(parents=True, exist_ok=True)
 
     safety_snapshot_dir = work_dir / "safety"
+    snapshot_needed = False
+    absent: list = []
     destructive_phase_started = False
     rollback_error: str | None = None
     pre_restore_crontab: str | None = None
+    database = LocalSwitch(DB_PATH, restore_stamp(), database=True)
 
     try:
         emit_step("init", "running", "Validating restore configuration")
@@ -819,6 +803,8 @@ def restore(cenv: Dict) -> int:
         emit_step("safety_snapshot", "running", "Creating pre-restore safety snapshot")
         if CREATE_SAFETY_SNAPSHOT:
             create_safety_snapshot(safety_snapshot_dir)
+            safety_snapshot_dir = hold_safety_snapshot(safety_snapshot_dir, "echoport")
+            absent = missing_paths([ENV_FILE, SYSTEMD_UNIT_PATH, TRAEFIK_CONFIG_PATH])
             emit_step("safety_snapshot", "success", "Safety snapshot created")
         else:
             emit_step("safety_snapshot", "success", "Safety snapshot skipped")
@@ -827,6 +813,7 @@ def restore(cenv: Dict) -> int:
         emit_step("disable_cron", "running", "Disabling Echoport managed cron entries")
         pre_restore_crontab = get_current_crontab()
         if pre_restore_crontab:
+            snapshot_needed = True  # it holds the crontab, too
             disabled = disable_managed_cron_entries(pre_restore_crontab)
             set_crontab(disabled)
             emit_step("disable_cron", "success", "Managed cron entries disabled")
@@ -836,7 +823,7 @@ def restore(cenv: Dict) -> int:
         # stop_service
         emit_step("stop_service", "running", f"Stopping {SERVICE_NAME}")
         stop_service()
-        destructive_phase_started = True
+        destructive_phase_started = snapshot_needed = True
         emit_step("stop_service", "success", f"Stopped {SERVICE_NAME}")
 
         # restore_files
@@ -873,12 +860,8 @@ def restore(cenv: Dict) -> int:
         db_rel = manifest.get("database", {}).get("filename", f"database/{Path(DB_PATH).name}")
         db_backup = extract_dir / db_rel
 
-        remove_sqlite_wal_shm(DB_PATH)
-        Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(db_backup, DB_PATH)
-        sqlite_integrity_check(DB_PATH)
-        remove_sqlite_wal_shm(DB_PATH)
-        emit_step("restore_database", "success", "Database restored and verified")
+        database.install(db_backup)
+        emit_step("restore_database", "success", f"Database restored and verified; previous one kept as {database.kept}")
 
         # set_ownership
         emit_step("set_ownership", "running", f"Applying ownership {RESTORE_OWNER}")
@@ -918,6 +901,7 @@ def restore(cenv: Dict) -> int:
             file_count=file_count,
         )
         finish_stdout("success", "Restore completed successfully")
+        snapshot_needed = False
         return 0
 
     except Exception as exc:
@@ -929,25 +913,42 @@ def restore(cenv: Dict) -> int:
         rollback_error = None
         if destructive_phase_started and ROLLBACK_ON_FAILURE and CREATE_SAFETY_SNAPSHOT and safety_snapshot_dir.exists():
             emit_step("rollback", "running", "Attempting rollback from safety snapshot")
-            rollback_error = rollback_from_snapshot(safety_snapshot_dir)
+            rollback_error = rollback_from_snapshot(safety_snapshot_dir, database, absent)
             if rollback_error:
                 emit_step("rollback", "failure", f"Rollback failed: {rollback_error}")
             else:
+                snapshot_needed = False
                 emit_step("rollback", "success", "Rollback completed")
         elif destructive_phase_started:
-            # Best-effort restart
-            emit_step("rollback", "failure", "Rollback skipped: no safety snapshot available")
-            run_cmd(["systemctl", "start", SERVICE_NAME], check=False)
-            if pre_restore_crontab:
-                try:
-                    set_crontab(pre_restore_crontab)
-                except Exception:
-                    pass
+            rollback_error = "no safety snapshot, or rollback disabled"
+            emit_step("rollback", "failure", f"Rollback skipped: {rollback_error}")
+        elif snapshot_needed:
+            # Only the crontab was changed; the failed stop can still take effect.
+            try:
+                set_crontab(pre_restore_crontab)
+                snapshot_needed = False
+                if database.in_place():
+                    start_service()
+                emit_step("rollback", "success", "Crontab restored, nothing else was changed")
+            except Exception as undo_exc:
+                message += f"; restoring crontab and service failed: {undo_exc}"
+                if snapshot_needed:
+                    message += f", crontab: {safety_snapshot_dir}"
+                emit_step("rollback", "failure", message)
         else:
             emit_step("rollback", "success", "Rollback not required")
 
         if rollback_error:
+            # Never run Echoport on half-restored data.
             message = f"{message}; rollback failed: {rollback_error}"
+            try:
+                stop_service()
+                message += f"; {SERVICE_NAME} left stopped"
+            except Exception as stop_exc:
+                message += f"; stopping {SERVICE_NAME} failed: {stop_exc}"
+            message += f", previous database: {database.kept} (or still in place)"
+            if safety_snapshot_dir.exists():
+                message += f", other files: {safety_snapshot_dir}"
 
         emit_result(success=False, error=message)
         finish_stdout("failure", f"Restore failed: {message}")
@@ -955,11 +956,8 @@ def restore(cenv: Dict) -> int:
 
     finally:
         emit_step("cleanup", "running", "Cleaning temporary files")
-        if CREATE_SAFETY_SNAPSHOT and CLEANUP_SAFETY_SNAPSHOT and not rollback_error:
+        if not snapshot_needed:
             shutil.rmtree(safety_snapshot_dir, ignore_errors=True)
-        elif rollback_error:
-            emit_step("cleanup", "success",
-                      f"Preserving safety snapshot at {safety_snapshot_dir} for manual recovery (rollback failed)")
         shutil.rmtree(work_dir, ignore_errors=True)
         emit_step("cleanup", "success", "Cleanup completed")
 

@@ -1,0 +1,156 @@
+# ── Put a restored database (or path) in place (shared: templates/_restore_switch.py.j2) ──
+# The service is stopped. The restored copy is written and checked next to its
+# target, everything SQLite keeps for the old database (`-wal`, `-shm` and a
+# rollback `-journal`, which SQLite would otherwise apply to the restored
+# file) moves aside together with it, and the copy is renamed into place. The
+# old files are renamed, never deleted: put_back() returns exactly them.
+# Needs _sqlite_backup.py.j2.
+import os
+import shutil
+from datetime import datetime, timezone
+from pathlib import Path
+
+SQLITE_FILES = ("", "-wal", "-shm", "-journal")
+
+
+def restore_stamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _exists_local(path: str) -> bool:
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True  # any other error (EIO, EACCES) is no proof of absence: raise
+
+
+def _rename_to_free_name(source: str, target: str) -> None:
+    if _exists_local(target):
+        raise FileExistsError(f"{target} already exists")
+    os.makedirs(os.path.dirname(target), exist_ok=True)  # a restored tree may lack it
+    os.rename(source, target)
+
+
+def _discard_local(path: str) -> None:
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    else:
+        os.unlink(path)
+
+
+class RestoreSwitch:
+    """The files of one live path, moved to `<kept>` names and, on failure, back again.
+
+    `exists`, `move` and `discard` work on the host that has the files.
+    """
+
+    def __init__(self, live, kept, suffixes=SQLITE_FILES, *, exists=_exists_local,
+                 move=_rename_to_free_name, discard=_discard_local):
+        self.live, self.kept, self.suffixes = str(live), str(kept), suffixes
+        self.exists, self.move, self.discard = exists, move, discard
+        self.aside: list = []  # suffixes whose file left its place, or was about to
+        self.complete = False  # everything the old state had is aside
+
+    def set_aside(self) -> None:
+        for suffix in self.suffixes:
+            if self.exists(self.live + suffix):
+                # Not this run's file: put_back() must not take it for the old state.
+                if self.exists(self.kept + suffix):
+                    raise FileExistsError(f"{self.kept + suffix} already exists")
+                # Noted first: a failed call can hide a completed rename.
+                self.aside.append(suffix)
+                self.move(self.live + suffix, self.kept + suffix)
+        self.complete = True
+
+    def clear(self) -> None:
+        """Remove what came to the live names after set_aside()."""
+        if not self.complete:
+            raise RuntimeError(f"{self.live} has not been moved aside")
+        for suffix in self.suffixes:
+            if self.exists(self.live + suffix):
+                self.discard(self.live + suffix)
+
+    def in_place(self) -> bool:
+        """Whether there is anything at the live path, e.g. a database to start on."""
+        return self.exists(self.live)
+
+    def put_back(self) -> None:
+        """Restore the old state; raises when that is not possible. Call it once."""
+        for suffix in self.suffixes:
+            live, kept = self.live + suffix, self.kept + suffix
+            if suffix in self.aside:
+                if not self.exists(kept):
+                    if self.complete:
+                        raise RuntimeError(f"{kept} is missing")
+                    continue  # its move failed: still in place
+                if self.exists(live):
+                    self.discard(live)
+                self.move(kept, live)
+            elif self.complete and self.exists(live):
+                self.discard(live)  # did not exist before the restore
+
+
+class LocalSwitch(RestoreSwitch):
+    """RestoreSwitch for a path on this host, with the copy that replaces it."""
+
+    def __init__(self, path, stamp: str, *, database: bool = False, kept_dir=None):
+        # SQLite, too, keeps the sidecars next to the file a symlink points to.
+        live = os.path.realpath(path)
+        kept = f"{live}.pre-restore-{stamp}"
+        if kept_dir is not None:
+            kept = os.path.join(str(kept_dir), os.path.basename(live))
+        super().__init__(live, kept, SQLITE_FILES if database else ("",))
+        self.database = database
+        self.staged = f"{live}.restore-{stamp}"
+
+    def install(self, source) -> None:
+        """Copy `source` next to the target, check it, then switch."""
+        os.makedirs(os.path.dirname(self.live), exist_ok=True)
+        if self.exists(self.staged):
+            raise FileExistsError(f"{self.staged} already exists")
+        try:
+            if os.path.isdir(source):
+                shutil.copytree(source, self.staged, symlinks=True)
+            else:
+                shutil.copy2(source, self.staged)
+                if os.path.isfile(self.live):
+                    owner = os.stat(self.live)
+                    os.chown(self.staged, owner.st_uid, owner.st_gid)
+                with open(self.staged, "rb") as handle:
+                    os.fsync(handle.fileno())
+            if self.database:
+                # An empty file passes the integrity check. Immutable: the
+                # check leaves no sidecars next to the copy.
+                error = ("is empty" if not os.path.getsize(self.staged)
+                         else sqlite_integrity_error(Path(self.staged), immutable=True))
+                if error:
+                    raise RuntimeError(f"Restored SQLite database {error} ({self.live})")
+            if not self.complete:
+                self.set_aside()
+            os.rename(self.staged, self.live)
+        finally:
+            if os.path.lexists(self.staged):
+                _discard_local(self.staged)
+
+
+def hold_safety_snapshot(snapshot_dir: Path, name: str) -> Path:
+    """Move a complete snapshot out of its run dir, before the restore changes anything.
+
+    The run dir is removed at the end in any case; the held snapshot only once
+    its data is back or no longer needed.
+    """
+    kept = snapshot_dir.parent.parent / f"{name}-recovery-{snapshot_dir.parent.name}"
+    snapshot_dir.rename(kept)
+    return kept
+
+
+def missing_paths(paths) -> list:
+    """The paths that do not exist now, for remove_created() after a failed restore."""
+    return [str(path) for path in paths if not _exists_local(str(path))]
+
+
+def remove_created(paths) -> None:
+    for path in paths:
+        if _exists_local(path):
+            _discard_local(path)

@@ -494,32 +494,6 @@ def start_service(service_name: str) -> bool:
         return False
 
 
-def cleanup_sqlite_wal(db_path: str) -> bool:
-    """
-    Remove SQLite WAL and SHM files before/after restore.
-
-    When SQLite is in WAL mode, stale -wal and -shm files can cause
-    corruption or boot failures if the service tries to use them
-    with a restored database.
-    """
-    if not db_path:
-        return True
-
-    wal_path = f"{db_path}-wal"
-    shm_path = f"{db_path}-shm"
-
-    for path in [wal_path, shm_path]:
-        if os.path.exists(path):
-            try:
-                os.remove(path)
-                print(f"Removed SQLite WAL/SHM file: {path}", file=sys.stderr)
-            except Exception as e:
-                print(f"Failed to remove {path}: {e}", file=sys.stderr)
-                return False
-
-    return True
-
-
 def apply_ownership(paths: list, owner: str) -> bool:
     """
     Apply user:group ownership to restored files.
@@ -701,87 +675,55 @@ def check_restore_contents(backup_dir: Path, target_name: str, db_path: str, bac
             raise ValueError(f"Archive database {error}")
 
 
-def restore_database(backup_db_path: Path, target_db_path: str) -> bool:
+{% include '_restore_switch.py.j2' %}
+
+
+def install_restored(restore_dir: Path, db_path: str, backup_files: list, owner: str, switches: list) -> int:
+    """Put the archive's database and files in place, one path at a time; return their number.
+
+    Every switch is in `switches` before it changes anything, so undo_restore
+    finds it. Raises on the first error.
     """
-    Restore a SQLite database from backup.
-    Uses safe copy and integrity verification.
+    stamp = restore_stamp()
+    for path in ([db_path] if db_path else []) + backup_files:
+        if not validate_path(path):
+            raise RuntimeError(f"Path outside allowed roots: {path}")
+        switch = LocalSwitch(path, stamp, database=path == db_path)
+        switches.append(switch)
+        switch.install(restore_dir / Path(path).name)
+        print(f"Restored {path}", file=sys.stderr)
+    update_step("restore", "success", f"Restored {len(switches)} file(s)")
+
+    if owner:
+        update_step("ownership", "running", f"Applying ownership {owner}")
+        # With the directory of the database, which may be new and root's.
+        paths = ([str(Path(db_path).parent)] if db_path else []) + backup_files
+        if not apply_ownership(paths, owner):
+            update_step("ownership", "failure", f"Failed to apply ownership {owner}")
+            raise RuntimeError(f"Failed to apply ownership {owner}")
+        update_step("ownership", "success", f"Applied ownership {owner}")
+    return len(switches)
+
+
+def undo_restore(service_name: str, switches: list) -> str:
+    """Put the previous data back and start the service on it; return what happened.
+
+    The service never starts on anything but complete data: when the previous
+    data cannot be put back, it stays stopped.
     """
-    print(f"Restoring database: {backup_db_path} -> {target_db_path}", file=sys.stderr)
-
-    target = Path(target_db_path)
-
-    # Ensure target directory exists
-    target.parent.mkdir(parents=True, exist_ok=True)
-
     try:
-        # Copy backup to target
-        shutil.copy2(backup_db_path, target)
-
-        # Verify integrity of restored database
-        error = sqlite_integrity_error(target)
-        if error:
-            print(f"Restored database {error}", file=sys.stderr)
-            return False
-
-        print(f"Database restored and verified: {target_db_path}", file=sys.stderr)
-        return True
-
+        if not stop_service(service_name):  # a failed start may still be retried by systemd
+            raise RuntimeError(f"cannot stop {service_name}")
+        for switch in reversed(switches):
+            switch.put_back()
     except Exception as e:
-        print(f"Database restore error: {e}", file=sys.stderr)
-        return False
-
-
-def restore_files(backup_dir: Path, backup_files: list) -> tuple[int, str | None]:
-    """
-    Restore files from backup to their original locations.
-
-    Medium: Any restore error is treated as failure to avoid partial restores.
-
-    Returns:
-        Tuple of (files_restored_count, error_message_or_none)
-    """
-    files_restored = 0
-
-    for file_path in backup_files:
-        src_name = Path(file_path).name
-        src = backup_dir / src_name
-
-        if not src.exists():
-            # Missing backup file is an error - manifest says it should exist
-            error = f"Backup file missing: {src_name}"
-            print(f"Error: {error}", file=sys.stderr)
-            return files_restored, error
-
-        # Validate target path
-        if not validate_path(file_path):
-            error = f"File outside allowed roots: {file_path}"
-            print(f"Security error: {error}", file=sys.stderr)
-            return files_restored, error
-
-        target = Path(file_path)
-
-        try:
-            # Ensure target directory exists
-            target.parent.mkdir(parents=True, exist_ok=True)
-
-            if src.is_dir():
-                # Remove existing directory if present
-                if target.exists():
-                    shutil.rmtree(target)
-                shutil.copytree(src, target, symlinks=True)
-                print(f"Restored directory: {file_path}", file=sys.stderr)
-            else:
-                shutil.copy2(src, target)
-                print(f"Restored file: {file_path}", file=sys.stderr)
-
-            files_restored += 1
-
-        except Exception as e:
-            error = f"Error restoring {file_path}: {e}"
-            print(error, file=sys.stderr)
-            return files_restored, error
-
-    return files_restored, None
+        kept = ", ".join(switch.kept for switch in switches)
+        return f"previous data NOT restored: {e}; {service_name or 'the service'} left stopped, recover from {kept}"
+    if any(switch.database and not switch.in_place() for switch in switches):
+        return f"there was no database before; {service_name or 'the service'} left stopped"
+    if not start_service(service_name):
+        return f"previous data restored, but {service_name} did not start"
+    return "previous data restored"
 
 
 {% include '_action.py.j2' %}
@@ -898,8 +840,6 @@ def main_restore(config: Optional[Dict], context: Dict, cenv: Dict) -> int:
     restore_dir = work_dir / "restore"
     restore_dir.mkdir(parents=True)
 
-    service_was_stopped = False
-
     try:
         # Download backup from MinIO
         update_step("download", "running", "Downloading backup from MinIO")
@@ -954,81 +894,27 @@ def main_restore(config: Optional[Dict], context: Dict, cenv: Dict) -> int:
                 emit_echoport_result(False, error=f"Failed to stop service {service_name}")
                 finish_deployment("failure", "Service stop failed")
                 return 1
-            service_was_stopped = True
             update_step("stop", "success", f"Stopped {service_name}")
 
-        # Clean up SQLite WAL/SHM files before restore
-        if db_path:
-            if not cleanup_sqlite_wal(db_path):
-                if service_was_stopped and service_name:
-                    start_service(service_name)
-                update_step("restore", "failure", "Failed to clean up WAL/SHM files")
-                emit_echoport_result(False, error="WAL/SHM cleanup failed")
-                finish_deployment("failure", "WAL cleanup failed")
-                return 1
-
-        # Restore database
-        files_restored = 0
+        # Replace the database and files; the previous ones are kept.
         update_step("restore", "running", "Restoring files")
-
-        if db_path:
-            if not restore_database(restore_dir / Path(db_path).name, db_path):
-                if service_was_stopped and service_name:
-                    start_service(service_name)
-                update_step("restore", "failure", "Database restore failed")
-                emit_echoport_result(False, error="Database restore failed")
-                finish_deployment("failure", "Database restore failed")
-                return 1
-            files_restored += 1
-
-        additional_restored, restore_error = restore_files(restore_dir, backup_files)
-        files_restored += additional_restored
-
-        # Medium: Any file restore error is treated as failure
-        if restore_error:
-            if service_was_stopped and service_name:
-                start_service(service_name)
-            update_step("restore", "failure", restore_error)
-            emit_echoport_result(False, error=restore_error)
-            finish_deployment("failure", "File restore failed")
+        switches: list = []
+        failed_step = "restore"
+        try:
+            files_restored = install_restored(restore_dir, db_path, backup_files, restore_owner, switches)
+            if service_name:
+                failed_step = "start"
+                update_step("start", "running", f"Starting {service_name}")
+                if not start_service(service_name):
+                    raise RuntimeError(f"Failed to start service {service_name}")
+                update_step("start", "success", f"Started {service_name}")
+        except Exception as e:
+            message = f"{e}; {undo_restore(service_name, switches)}"
+            print(f"Restore failed: {message}", file=sys.stderr)
+            update_step(failed_step, "failure", message)
+            emit_echoport_result(False, error=message)
+            finish_deployment("failure", f"Restore failed: {message}")
             return 1
-
-        update_step("restore", "success", f"Restored {files_restored} file(s)")
-
-        # Clean up SQLite WAL/SHM files after restore (in case tarball contained them)
-        if db_path:
-            cleanup_sqlite_wal(db_path)
-
-        # Apply ownership to restored files
-        if restore_owner:
-            update_step("ownership", "running", f"Applying ownership {restore_owner}")
-            # Collect all restored paths, including parent directory of DB
-            # (restore_database creates parent dirs as root if they don't exist)
-            restored_paths = []
-            if db_path:
-                db_parent = str(Path(db_path).parent)
-                restored_paths.append(db_parent)
-            restored_paths.extend(backup_files)
-
-            if not apply_ownership(restored_paths, restore_owner):
-                if service_was_stopped and service_name:
-                    start_service(service_name)
-                update_step("ownership", "failure", f"Failed to apply ownership {restore_owner}")
-                emit_echoport_result(False, error=f"Failed to apply ownership {restore_owner}")
-                finish_deployment("failure", "Ownership fix failed")
-                return 1
-            update_step("ownership", "success", f"Applied ownership {restore_owner}")
-
-        # Start service after restore
-        if service_was_stopped and service_name:
-            update_step("start", "running", f"Starting {service_name}")
-            if not start_service(service_name):
-                update_step("start", "failure", f"Failed to start {service_name}")
-                emit_echoport_result(False, error=f"Failed to start service {service_name}")
-                finish_deployment("failure", "Service start failed")
-                return 1
-            update_step("start", "success", f"Started {service_name}")
-            service_was_stopped = False
 
         # Emit success result
         emit_echoport_result(
@@ -1040,15 +926,12 @@ def main_restore(config: Optional[Dict], context: Dict, cenv: Dict) -> int:
             file_count=files_restored,
         )
 
-        finish_deployment("success", f"Restore completed: {files_restored} file(s) restored")
+        kept = ", ".join(switch.kept for switch in switches if switch.aside) or "nothing"
+        finish_deployment("success", f"Restore completed: {files_restored} file(s) restored; previous data kept: {kept}")
         return 0
 
     except Exception as e:
         print(f"Restore failed with error: {e}", file=sys.stderr)
-        # Try to restart service if we stopped it
-        if service_was_stopped and service_name:
-            print(f"Attempting to restart {service_name} after failure", file=sys.stderr)
-            start_service(service_name)
         update_step("error", "failure", str(e))
         emit_echoport_result(False, error=str(e))
         finish_deployment("failure", f"Unexpected error: {e}")
