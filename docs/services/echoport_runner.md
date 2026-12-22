@@ -56,7 +56,8 @@ mutating operation.
 
 `templates/` holds the role's `templates/*.py.j2` with the includes
 `_action.py.j2`, `_backup_key.py.j2`, `_restore_scratch.py.j2`,
-`_restore_scratch_local.py.j2`, `_work_dir.py.j2` and `_sqlite_backup.py.j2`; ops-deploy is their source
+`_restore_scratch_local.py.j2`, `_work_dir.py.j2`, `_sqlite_backup.py.j2` and
+`_sqlite_sidecar_copy.py.j2`; ops-deploy is their source
 since ops-library was archived (2026-11-17), and later fixes (for example
 the FastDeploy restore recovery below) change them here only. The ones in
 `render.FORKED` had moved on before that: `unifi_backup.py.j2` and `minecraft_java_backup.py.j2`
@@ -124,6 +125,22 @@ If the source disappears after validation or between retries, the runner
 reports failure, removes its partial copy and skips upload. The shared
 integrity check also requires an existing database. Re-register the affected runners
 after updating the ops-deploy pin.
+
+### SQLite files copied from a remote host
+
+The runners on `marina_staging_backup.py.j2` and
+`villakunterbunt_staging_backup.py.j2` stop the unit, copy `<db>`, `<db>-wal`
+and `<db>-shm` with `scp -f` and run `sqlite3 .backup` on the copy. `-wal`
+holds committed transactions that are not in `<db>` yet. A copy without it
+opens cleanly and passes the integrity check, so a file that is there but
+cannot be copied must fail the run. Until 2026-12-22 any scp error for `-wal`
+or `-shm` counted as "not found". Now `_sqlite_sidecar_copy.py.j2` skips a
+file only when scp says that it does not exist (a cleanly closed database has
+none); the exact rule is the one for the rollback journal below. Otherwise
+the backup reports a failure that names the file, uploads nothing and starts
+the unit again. Re-register the affected runners after updating the
+ops-deploy pin. `tests/test_echoport_runner_sqlite_wal.py` covers both cases
+for both templates.
 
 ### A hot rollback journal in the marina template
 

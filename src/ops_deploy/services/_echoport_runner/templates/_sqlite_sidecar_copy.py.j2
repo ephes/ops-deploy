@@ -1,0 +1,45 @@
+# ── SQLite files next to a remote database (shared: templates/_sqlite_sidecar_copy.py.j2) ──
+# For runners that stop the unit and copy <db> and what SQLite keeps next to
+# it. A -wal holds committed transactions that are not in <db> yet: a copy
+# without it opens cleanly and passes the integrity check, but lacks them. So
+# only a file that is not there may be skipped; a file that cannot be copied
+# fails the backup. Needs the template's scp_from_remote.
+import subprocess
+import sys
+from pathlib import Path
+from typing import Optional
+
+
+def _unexplained_stderr(text: str) -> str:
+    """stderr without OpenSSH's own `** ` warning lines (e.g. post-quantum kex)."""
+    return "\n".join(line for line in (text or "").splitlines() if line.strip() and not line.startswith("** "))
+
+
+def copy_optional_remote_file(remote_host: str, remote_user: str, src: str, dest: Path) -> bool:
+    """Return False only for scp's ENOENT on the exact requested path."""
+    try:
+        scp_from_remote(remote_host, remote_user, src, str(dest))
+    except subprocess.CalledProcessError as e:
+        lines = [line.strip() for line in _unexplained_stderr(e.stderr).splitlines()]
+        if e.returncode == 1 and lines == [f"scp: {src}: No such file or directory"] and not dest.exists():
+            return False
+        detail = _unexplained_stderr(e.stderr).strip()[:200] or f"exit code {e.returncode}"
+        raise RuntimeError(f"{src}: {detail}") from e
+    if not dest.is_file():
+        raise RuntimeError(f"{src}: scp reported success but nothing arrived")
+    return True
+
+
+def copy_sqlite_sidecar(
+    remote_host: str, remote_user: str, db_path: str, suffix: str, work_dir: Path
+) -> Optional[str]:
+    """Copy <db_path><suffix> next to work_dir/db.sqlite3; None when copied or absent, else the error."""
+    src = f"{db_path}{suffix}"
+    try:
+        if copy_optional_remote_file(remote_host, remote_user, src, work_dir / f"db.sqlite3{suffix}"):
+            print(f"[INFO] {src} found and copied", file=sys.stderr)
+        else:
+            print(f"[INFO] {src} not found, skipping", file=sys.stderr)
+    except RuntimeError as e:
+        return f"Failed to copy database file {e}"
+    return None

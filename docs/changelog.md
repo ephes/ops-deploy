@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Echoport runners on `marina_staging_backup.py.j2` and
+  `villakunterbunt_staging_backup.py.j2`: a `-wal` or `-shm` file that cannot
+  be copied now [fails the backup](services/echoport_runner.md#sqlite-files-copied-from-a-remote-host).
+  Before, any scp error counted as "not found", and the archive could lack
+  committed transactions. A file that does not exist is still skipped.
+  Re-register these runners after updating the pin.
 - [RustFS](services/rustfs.md#replication): a changed replication `endpoint` or
   `secure` updates the managed rule's target in place, so its ARN and the open
   entries stay. `traefik_peer_host` and `traefik_peer_clients` add an HTTPS

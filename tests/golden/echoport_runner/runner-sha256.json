@@ -15,8 +15,8 @@
   "homepage-production-db-backup": "9daa30770132dc5bd27a75067c3e214de9d692bb281afc07fb9803e05262913b",
   "homepage-staging-backup": "a2df99e7325fa0f82ae6c6d954cc06a31798f8725608664cf98174f003c71d6d",
   "mail-db-backup": "79867270a711ea75fd1b1dba168932f21091a59d10dbbefb9254aaa9dffe0a55",
-  "marina-production-backup": "e249f5e624c1e2568b7b9479de3a43731760a13fa4877a49bb6bb73997ecc080",
-  "marina-staging-backup": "506a03c5eb6b696d9f1a04c925cd5abee64eecfeaf562ac98945598bedd15ab6",
+  "marina-production-backup": "5b63adbb684c84ee11306c3a989f0f209501f2afae6bc4723b4f4cc623726d14",
+  "marina-staging-backup": "5224d1421b8de95c4949a0e4be2f90dca5084fbf6007a7613d91a42b9146175f",
   "mastodon-production-db-backup": "d03c75ce27a9b931bd17d2ad09119b69aca6a72bf50f65ff7258653a56fa164a",
   "minecraft-java-backup": "0cb2dac4c222f2935fafc7c437368dc479ef5a528c1165a816cea0112c6cf1ca",
   "paperless-backup": "2a98097d204de803e0e7415fafd1bfae0bb3835f380a22e8f5952afa9af81ec6",
@@ -27,6 +27,6 @@
   "snappymail-backup": "b256a653639dba2892393334a247b4511586f1cf4662bb8e108faf3f91557454",
   "unifi-backup": "55283fe368505d387c2bcb92e1b08ccbffeb09df8c45e37a8b2feebfc4ef5ee4",
   "vaultwarden-backup": "200078fefc4aebdf11eaee97505bb322c756cee9514cf47e55976a8166a07f39",
-  "villakunterbunt-staging-backup": "c4aa0d873282ba5f975a4d94416ac75130494e8cb6805be9f95949e673172a44",
+  "villakunterbunt-staging-backup": "d34c59487c18db2ef7be5ba9dcd8fdb5e214b0834bad071a96a7208e6a4cdebd",
   "weeknotes-home-backup": "09e532ef5f610e75bcff66f6971381e975339a31c73020faf93520f565b07b58"
 }

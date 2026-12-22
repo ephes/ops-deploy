@@ -506,6 +506,9 @@ def safe_extract_tarball(tarball_path: Path, extract_dir: Path) -> None:
         tar.extractall(extract_dir, members=safe_members)
 
 
+{% include '_sqlite_sidecar_copy.py.j2' %}
+
+
 def backup(
     remote_host: str,
     remote_user: str,
@@ -591,20 +594,24 @@ def backup(
 
         # Copy database + WAL + SHM to macmini
         emit_step("copy_database", "running", "Copying database files")
-        for suffix in ["", "-wal", "-shm"]:
-            src = f"{db_path}{suffix}"
-            dest = work_dir / f"db.sqlite3{suffix}"
-            try:
-                scp_from_remote(remote_host, remote_user, src, str(dest))
-            except subprocess.CalledProcessError:
-                if suffix == "":
-                    # Main DB is required
-                    emit_step("copy_database", "failure", f"Failed to copy database: {db_path}")
-                    emit_result(success=False, error=f"Failed to copy database: {db_path}")
-                    finish_stdout("failure", "Database copy failed")
-                    return 1
-                # WAL/SHM may not exist, that's OK
-                print(f"[INFO] {src} not found, skipping", file=sys.stderr)
+        try:
+            scp_from_remote(remote_host, remote_user, db_path, str(work_dir / "db.sqlite3"))
+        except subprocess.CalledProcessError:
+            emit_step("copy_database", "failure", f"Failed to copy database: {db_path}")
+            emit_result(success=False, error=f"Failed to copy database: {db_path}")
+            finish_stdout("failure", "Database copy failed")
+            return 1
+
+        # Each may be missing (a cleanly closed database has none), but one that
+        # is there and does not arrive fails the run: -wal holds committed
+        # transactions.
+        for suffix in ("-wal", "-shm"):
+            sidecar_error = copy_sqlite_sidecar(remote_host, remote_user, db_path, suffix, work_dir)
+            if sidecar_error:
+                emit_step("copy_database", "failure", sidecar_error)
+                emit_result(success=False, error=sidecar_error)
+                finish_stdout("failure", "Database copy failed")
+                return 1
 
         emit_step("copy_database", "success", "Database files copied")
 

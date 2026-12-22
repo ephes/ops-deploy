@@ -76,8 +76,8 @@ class FakeHost:
         raise AssertionError(f"unexpected remote command: {argv}")
 
 
-def _runner(tmp_path: Path, host: FakeHost) -> Any:
-    text = render_runner(SPEC["template"], SPEC["inputs"])
+def _runner(tmp_path: Path, host: FakeHost, spec: Any = SPEC) -> Any:
+    text = render_runner(spec["template"], spec["inputs"])
     module: Any = types.ModuleType("marina_runner")
     exec(compile(text.replace('if __name__ == "__main__":', "if False:"), "runner", "exec"), module.__dict__)
     work = tmp_path / "work"
