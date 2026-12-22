@@ -56,7 +56,7 @@ the digests its containers run, so the switch from the role changes no image.
 |---|---|---|
 | `/opt/livekit/docker-compose.yml` | root `0644` | compose_app's render: project `livekit`, containers `livekit-server` and `livekit-egress`, `network_mode: host` (WebRTC media reaches the NIC; Redis and S3 listen on host loopback), Egress with `SYS_ADMIN` and `shm_size: 1g`, each config file bind-mounted read-only (long syntax, `create_host_path: false`), `restart: unless-stopped`, no published ports |
 | `/etc/livekit/livekit.yaml` | root `0600` | the role's values: `port`, `rtc` (TCP port, UDP range, `use_external_ip: false`, `node_ip`), `redis`, `keys: {<api_key>: <api_secret>}` (a `SecretKeyed` mapping), `webhook`, `logging`; with `turn_domain` also `turn` |
-| `/etc/livekit/egress.yaml` | root `0640` | the role's values: `redis`, `api_key`, `api_secret`, `ws_url`, `s3` (region `us-east-1`, `force_path_style`), `logging`; the Egress image's user has primary group root (gid 0), so group read is enough |
+| `/etc/livekit/egress.yaml` | root `0640` | the role's values: `redis`, `api_key`, `api_secret`, `ws_url`, `storage.s3` (region `us-east-1`, `force_path_style`; see [Where recordings go](#where-recordings-go)), `logging`; the Egress image's user has primary group root (gid 0), so group read is enough |
 | `/etc/systemd/system/livekit.service` | root `0644` | compose_app's unit (`ExecReload` = `up -d --remove-orphans`, `-p livekit`) |
 | `/etc/traefik/dynamic/livekit.yml` | root `0644` | the role's template byte for byte (header included): router `livekit` on `web-secure` with `tls: {}`, middleware `livekit-headers` (`X-Forwarded-Proto: https`, `X-Forwarded-Host`), service `livekit` at `http://127.0.0.1:<http_port>`; with `turn_domain` also the TCP router `livekit-turn` |
 | `/var/lib/ops-deploy/livekit/` | root `0700` | compose_app's applied stamp |
@@ -64,6 +64,22 @@ the digests its containers run, so the switch from the role changes no image.
 The route is open to every client, as the role's is (no `ClientIP` rule):
 LiveKit authenticates every connection with a token signed by the API secret.
 Traefik is never restarted; its file provider watches the directory.
+
+## Where recordings go
+
+Egress uploads a recording to the storage named in the request, else to
+`storage` in `egress.yaml`, which the deploy points at `s3_bucket` on
+`s3_endpoint`. Without either it writes to a local path in the container and
+fails there (`mkdir /<dir>/: permission denied`).
+
+Until 2026-12-22 the deploy, like the role before it, wrote `s3` at the top
+level. Egress v1.13.0 reads `storage` only (`StorageConfig` in its
+`pkg/config/base.go`) and ignores unknown keys, so it started without a
+warning and no recording that relied on this file could reach the bucket. The
+first run after the fix rewrites `egress.yaml` and restarts `livekit-egress`,
+which ends running recordings: check first that no Egress is active.
+A healthy container proves nothing about the upload; make a short test
+recording after a change to the storage settings or the Egress image.
 
 ## Restarts and recreations
 
@@ -103,7 +119,7 @@ port's files as they are on the host, against `tests/golden/livekit`):
 | File | Role | Port |
 |---|---|---|
 | compose file | short bind syntax, tags, `shm_size: "1gb"`, no `name:` | long binds with `create_host_path: false`, `tag@sha256` pins, `1g` (the same 1 GiB), `name: livekit` |
-| config files | Jinja templates, values in double quotes | YAML from data (the same values; quoted where YAML needs it), compose_app's header |
+| config files | Jinja templates, values in double quotes | YAML from data (the same values; quoted where YAML needs it; `s3` below `storage`), compose_app's header |
 | unit | no `ExecReload`, `TimeoutStartSec=0`, no `-p` | `ExecReload`, `TimeoutStartSec=300`, `-p livekit`, the title with the project |
 | route | the template | the same bytes |
 

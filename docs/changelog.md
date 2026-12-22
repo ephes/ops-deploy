@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- [LiveKit](services/livekit.md#where-recordings-go): `egress.yaml` now holds
+  the S3 upload target below `storage`, where Egress reads it. The top-level
+  `s3` was ignored, so a recording without storage settings in its request
+  failed on a local path and never reached the bucket. The next deploy
+  restarts `livekit-egress`, which ends running recordings.
 - Echoport runners on `marina_staging_backup.py.j2` and
   `villakunterbunt_staging_backup.py.j2`: a `-wal` or `-shm` file that cannot
   be copied now [fails the backup](services/echoport_runner.md#sqlite-files-copied-from-a-remote-host).

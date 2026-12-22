@@ -246,20 +246,27 @@ class LivekitConfig(BaseServiceConfig):
         }
 
     def egress_config(self) -> dict[str, Any]:
-        """``egress.yaml``: the role's template as data."""
+        """``egress.yaml``: the role's template as data, with ``s3`` below ``storage``.
+
+        Egress reads its upload target from ``storage`` only and ignores unknown
+        keys. The role's top-level ``s3`` was therefore dropped without a message,
+        and every recording that names no storage of its own failed on a local path.
+        """
 
         return {
             "redis": {"address": self.redis_address, "password": Secret(secret="redis_password")},
             "api_key": Secret(secret="api_key"),
             "api_secret": Secret(secret="api_secret"),
             "ws_url": f"ws://127.0.0.1:{self.http_port}",
-            "s3": {
-                "access_key": Secret(secret="s3_access_key"),
-                "secret": Secret(secret="s3_secret_key"),
-                "region": "us-east-1",
-                "endpoint": self.s3_endpoint,
-                "bucket": self.s3_bucket,
-                "force_path_style": True,
+            "storage": {
+                "s3": {
+                    "access_key": Secret(secret="s3_access_key"),
+                    "secret": Secret(secret="s3_secret_key"),
+                    "region": "us-east-1",
+                    "endpoint": self.s3_endpoint,
+                    "bucket": self.s3_bucket,
+                    "force_path_style": True,
+                }
             },
             "logging": {"level": "info"},
         }

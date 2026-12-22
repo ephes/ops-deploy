@@ -17,7 +17,7 @@ from ops_deploy.core import SecretValues
 from ops_deploy.services.compose_app.render import MANAGED, render_compose, render_config, render_unit
 from ops_deploy.services.livekit import LivekitConfig, render_route
 from tests.goldens import assert_golden
-from tests.livekit_fixtures import livekit_config, values
+from tests.livekit_fixtures import SECRET_VALUES, livekit_config, values
 
 GOLDEN = Path(__file__).parent / "golden" / "livekit"
 
@@ -73,6 +73,27 @@ def test_the_config_files_are_managed_and_hold_secrets(cfg: LivekitConfig, secre
     assert ours.startswith(f"# {MANAGED}\n")
 
 
+def test_egress_uploads_to_the_storage_it_reads(cfg: LivekitConfig, secrets: SecretValues) -> None:
+    """The shape Egress v1.13.0 parses (``BaseConfig`` in ``pkg/config/base.go``, ``S3Config`` in livekit/storage).
+
+    It ignores unknown keys, so an upload target anywhere but ``storage.s3`` is
+    no target at all: the recording then goes to a local path and fails.
+    """
+    egress = yaml.safe_load(render_config(cfg.compose_app().config_files[1], secrets)[0])
+
+    assert set(egress) == {"redis", "api_key", "api_secret", "ws_url", "storage", "logging"}
+    assert egress["storage"] == {
+        "s3": {
+            "access_key": SECRET_VALUES["s3_access_key"],
+            "secret": SECRET_VALUES["s3_secret_key"],
+            "region": "us-east-1",
+            "endpoint": "http://127.0.0.1:9001",
+            "bucket": "recorder",
+            "force_path_style": True,
+        }
+    }
+
+
 def test_values_yaml_would_retype_stay_strings(cfg: LivekitConfig) -> None:
     # The role writes secrets inside double quotes; the canonical render quotes where YAML needs it.
     tricky = values(cfg, api_key="123", api_secret="yes", redis_password="a: b #c", s3_secret_key="null")
@@ -81,4 +102,4 @@ def test_values_yaml_would_retype_stay_strings(cfg: LivekitConfig) -> None:
     assert server["keys"] == {"123": "yes"}
     assert server["redis"]["password"] == "a: b #c"
     assert server["webhook"]["api_key"] == "123"
-    assert (egress["api_key"], egress["api_secret"], egress["s3"]["secret"]) == ("123", "yes", "null")
+    assert (egress["api_key"], egress["api_secret"], egress["storage"]["s3"]["secret"]) == ("123", "yes", "null")
