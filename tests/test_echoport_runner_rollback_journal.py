@@ -572,3 +572,44 @@ def test_a_journal_that_does_not_arrive_fails_the_backup(tmp_path: Path, host: F
     assert _backup(runner) == 1
     assert not (runner.bucket / "x.tar.gz").exists()
     assert host.running
+
+
+MEDIA = "/home/marina/site/media"
+
+
+@pytest.mark.parametrize("probe", ["readlink", "test -e", "test -d", "missing", "present"])
+def test_a_media_directory_that_cannot_be_checked_fails_the_backup(tmp_path: Path, host: FakeHost, probe: str) -> None:
+    """Never a database-only archive that reports success."""
+    _clean_database(host.local(DB))
+    if probe != "missing":
+        host.local(MEDIA).mkdir()
+        (host.local(MEDIA) / "a..b.jpg").write_bytes(b"image")
+    runner = _runner(tmp_path, host)
+    results: list[dict[str, Any]] = []
+    runner.emit_result = lambda **kw: results.append(kw)
+    runner.rsync_from_remote = lambda h, u, src, dest: shutil.copytree(host.local(src), dest, dirs_exist_ok=True)
+    real = runner.ssh
+
+    def ssh(remote_host: str, remote_user: str, cmd: str, check: bool = True) -> Any:
+        if cmd.startswith(probe) and cmd.endswith(MEDIA):
+            raise subprocess.CalledProcessError(255, cmd, "", "Connection reset by peer")
+        return real(remote_host, remote_user, cmd, check=check)
+
+    runner.ssh = ssh
+    code = runner.backup(
+        "marina.example.invalid", "root", DB, [MEDIA], "marina.service", "backups", "marina-production/x", "x"
+    )
+
+    if probe == "present":
+        assert code == 0
+        with tarfile.open(runner.bucket / "x.tar.gz") as tar:
+            manifest = tar.extractfile("manifest.json")
+            assert manifest is not None
+            assert json.load(manifest)["files"] == [MEDIA]
+            assert "media/a..b.jpg" in tar.getnames()
+        return
+    assert code == 1
+    assert [result["success"] for result in results] == [False]
+    assert MEDIA in results[0]["error"]
+    assert not any(call.startswith("systemctl") for call in host.calls)  # the site stays up
+    assert list(runner.bucket.iterdir()) == []

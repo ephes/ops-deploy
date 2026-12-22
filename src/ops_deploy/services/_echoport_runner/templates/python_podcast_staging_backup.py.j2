@@ -295,7 +295,7 @@ def _is_safe_tar_member(member: tarfile.TarInfo, dest_dir: Path) -> tuple[bool, 
         return False, f"Tarball contains absolute path: {member.name}"
 
     # Check for path traversal
-    if ".." in member.name:
+    if ".." in Path(member.name).parts:
         return False, f"Tarball contains path traversal: {member.name}"
 
     # Resolve the target path and ensure it's within dest_dir

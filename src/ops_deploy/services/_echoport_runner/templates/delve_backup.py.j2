@@ -336,7 +336,7 @@ def _is_safe_tar_member(member: tarfile.TarInfo, extract_dir: Path) -> tuple[boo
         return False, f"Tarball contains FIFO: {member.name}"
     if member.name.startswith("/"):
         return False, f"Tarball contains absolute path: {member.name}"
-    if ".." in member.name:
+    if ".." in Path(member.name).parts:
         return False, f"Tarball contains path traversal: {member.name}"
 
     target_path = (extract_dir / member.name).resolve()

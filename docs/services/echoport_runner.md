@@ -127,6 +127,35 @@ reports failure, removes its partial copy and skips upload. The shared
 integrity check also requires an existing database. Re-register the affected runners
 after updating the ops-deploy pin.
 
+The Heis runner takes this backup on the remote host over SSH, with the same
+arguments and `mode=rw`. Before it stops the unit it also requires a non-empty
+database file (`test -f`, `test -s`): `readlink -f` accepts a missing one, and
+without `mode=rw` `sqlite3` creates it and backs up an empty database. The
+integrity check of the Heis and Villa Kunterbunt backups accepts only the exact
+output `ok`. Until 2026-12-22 it searched the output for `ok`, which an error
+naming an index such as `authtoken_token_key` contains too.
+`tests/test_echoport_runner_heis_backup.py` covers both runners.
+
+### Directories in a marina backup
+
+A runner on `marina_staging_backup.py.j2` (marina-staging, marina-production,
+nina-staging) requires every configured directory. If one is missing or its
+check over SSH fails, the backup fails before the unit is stopped. Until
+2026-12-22 the runner left the directory out and reported success with a
+database-only archive. A target without directories (durchreiche-production)
+stays database-only.
+
+### Member names in an archive
+
+Before a restore extracts an archive it checks every member. A `..` path
+component is refused, and so is any name that resolves outside the extraction
+directory. Two dots inside a name (`media/a..b.jpg`) are ordinary. Until
+2026-12-22 most runners refused these too, and with them the whole archive;
+archives made before then need no change and can be restored with a
+re-registered runner. `tests/test_echoport_runner_archive_names.py` runs
+`safe_extract_tarball` of every template that has it with such names and with
+real escapes; the generic runner and GoToSocial extract with functions of their own.
+
 ### SQLite files copied from a remote host
 
 The runners on `marina_staging_backup.py.j2` and

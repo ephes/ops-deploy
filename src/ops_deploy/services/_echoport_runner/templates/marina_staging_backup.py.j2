@@ -323,7 +323,7 @@ def validate_remote_path(
         canonical = result.stdout.strip()
     except subprocess.CalledProcessError:
         if must_exist:
-            raise ValueError(f"Path does not exist: {path}")
+            raise ValueError(f"Path does not exist or could not be checked: {path}")
         return None
 
     # Check if the path actually exists (readlink -f returns a path even for non-existent files)
@@ -331,7 +331,7 @@ def validate_remote_path(
         ssh(remote_host, remote_user, f"test -e {shlex.quote(canonical)}")
     except subprocess.CalledProcessError:
         if must_exist:
-            raise ValueError(f"Path does not exist: {path}")
+            raise ValueError(f"Path does not exist or could not be checked: {path}")
         return None
 
     # Verify canonical path is within allowed roots
@@ -471,7 +471,7 @@ def _is_safe_tar_member(member: tarfile.TarInfo, dest_dir: Path) -> tuple[bool, 
         return False, f"Tarball contains absolute path: {member.name}"
 
     # Check for path traversal
-    if ".." in member.name:
+    if ".." in Path(member.name).parts:
         return False, f"Tarball contains path traversal: {member.name}"
 
     # Resolve the target path and ensure it's within dest_dir
@@ -539,7 +539,7 @@ def backup(
 
     Steps:
     1. Validate db_path and backup_files
-    2. Validate paths (skip missing with info)
+    2. Validate paths (a missing one fails the backup)
     3. Stop service for consistency
     4. Copy database + WAL + SHM (and a hot -journal) to macmini
     5. Run sqlite3 .backup locally
@@ -576,17 +576,15 @@ def backup(
             finish_stdout("failure", str(e))
             return 1
 
-        # Validate all backup_files paths upfront (skip missing with info message)
+        # Validate all backup_files paths upfront: a missing directory, or one that
+        # cannot be checked, fails the backup instead of leaving the files out.
         valid_backup_files = []
         for backup_path in backup_files:
             try:
-                canonical = validate_remote_directory(
-                    remote_host, remote_user, backup_path, must_exist=False
+                validate_remote_directory(
+                    remote_host, remote_user, backup_path, must_exist=True
                 )
-                if canonical is None:
-                    emit_step("validate_paths", "success", f"Skipping missing path: {backup_path}")
-                else:
-                    valid_backup_files.append(backup_path)
+                valid_backup_files.append(backup_path)
             except ValueError as e:
                 emit_step("validate_paths", "failure", str(e))
                 emit_result(success=False, error=str(e))

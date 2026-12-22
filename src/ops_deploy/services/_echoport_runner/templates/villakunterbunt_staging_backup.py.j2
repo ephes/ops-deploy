@@ -457,7 +457,7 @@ def _is_safe_tar_member(member: tarfile.TarInfo, dest_dir: Path) -> tuple[bool, 
         return False, f"Tarball contains absolute path: {member.name}"
 
     # Check for path traversal
-    if ".." in member.name:
+    if ".." in Path(member.name).parts:
         return False, f"Tarball contains path traversal: {member.name}"
 
     # Resolve the target path and ensure it's within dest_dir
@@ -637,14 +637,10 @@ def backup(
 
         # Integrity check
         emit_step("integrity_check", "running", "Verifying database integrity")
-        result = subprocess.run(
-            ["sqlite3", str(clean_db), "PRAGMA integrity_check;"],
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode != 0 or "ok" not in result.stdout.lower():
-            emit_step("integrity_check", "failure", f"Integrity check failed: {result.stdout}")
-            emit_result(success=False, error=f"Integrity check failed: {result.stdout}")
+        integrity_error = sqlite_integrity_error(clean_db)
+        if integrity_error:
+            emit_step("integrity_check", "failure", f"Database {integrity_error}")
+            emit_result(success=False, error=f"Database {integrity_error}")
             finish_stdout("failure", "Integrity check failed")
             return 1
 

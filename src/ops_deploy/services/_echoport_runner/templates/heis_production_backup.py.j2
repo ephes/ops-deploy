@@ -452,6 +452,18 @@ def validate_db_path(remote_host: str, remote_user: str, db_path: str) -> str:
     return canonical
 
 
+def require_database_file(remote_host: str, remote_user: str, db_path: str) -> None:
+    """Raise ValueError unless db_path is a non-empty file: `readlink -f` accepts a missing one."""
+    quoted = shlex.quote(db_path)
+    try:
+        ssh(remote_host, remote_user, f"test -f {quoted} && test -s {quoted}")
+    except subprocess.CalledProcessError:
+        raise ValueError(f"Database file is missing, empty or could not be checked: {db_path}")
+
+
+{% include '_sqlite_backup.py.j2' %}
+
+
 def calculate_sha256(filepath: Path) -> str:
     """Calculate SHA256 checksum of a file."""
     sha256_hash = hashlib.sha256()
@@ -484,7 +496,7 @@ def _is_safe_tar_member(member: tarfile.TarInfo, dest_dir: Path) -> tuple[bool, 
         return False, f"Tarball contains absolute path: {member.name}"
 
     # Check for path traversal
-    if ".." in member.name:
+    if ".." in Path(member.name).parts:
         return False, f"Tarball contains path traversal: {member.name}"
 
     # Resolve the target path and ensure it's within dest_dir
@@ -578,6 +590,7 @@ def backup(
         # Validate db_path against allowed roots
         try:
             validate_db_path(remote_host, remote_user, db_path)
+            require_database_file(remote_host, remote_user, db_path)
         except ValueError as e:
             emit_step("validate_paths", "failure", str(e))
             emit_result(success=False, error=str(e))
@@ -628,8 +641,7 @@ def backup(
             ssh(
                 remote_host,
                 remote_user,
-                f"sqlite3 {shlex.quote(db_path)} "
-                + shlex.quote(f".backup '{remote_db}'"),
+                shlex.join(sqlite_backup_argv(existing_sqlite_uri(db_path), remote_db)),
             )
             for backup_path in valid_backup_files:
                 remote_media = f"{remote_snapshot_dir}/{Path(backup_path).name}"
@@ -682,9 +694,10 @@ def backup(
             text=True,
             timeout=COMMAND_TIMEOUT_SECONDS,
         )
-        if result.returncode != 0 or "ok" not in result.stdout.lower():
-            emit_step("integrity_check", "failure", f"Integrity check failed: {result.stdout}")
-            emit_result(success=False, error=f"Integrity check failed: {result.stdout}")
+        integrity_error = sqlite_integrity_result_error(result)
+        if integrity_error:
+            emit_step("integrity_check", "failure", f"Database {integrity_error}")
+            emit_result(success=False, error=f"Database {integrity_error}")
             finish_stdout("failure", "Integrity check failed")
             return 1
 

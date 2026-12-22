@@ -9,6 +9,20 @@
   after the year 9999) and newer crates. The APT helper of the `ubuntu24.04` archive does
   not start on 26.04, which has only `libapt-pkg.so.7.0`: follow
   [Host release upgrades](services/software_live.md#host-release-upgrades).
+- Echoport runners: a file name with two dots in it (`a..b.jpg`) no longer makes
+  a restore refuse the [whole archive](services/echoport_runner.md#member-names-in-an-archive).
+  Only a `..` path component is refused, as before. Existing archives with such
+  names can be restored once the runner is re-registered. Applies to all runners
+  with their own template except GoToSocial, mail-db and django-chat-staging-db,
+  which already checked this way.
+- Echoport runners for Heis and Villa Kunterbunt: the backup's integrity check
+  accepts only [exactly `ok`](services/echoport_runner.md#local-sqlite-online-backups).
+  A Heis backup also fails when the database file is missing or empty; before,
+  it saved a new empty database and reported success.
+- Echoport runners on `marina_staging_backup.py.j2`: a backup fails when a
+  [configured directory](services/echoport_runner.md#directories-in-a-marina-backup)
+  is missing or cannot be checked. Before, it reported success with the
+  database alone. Re-register the affected runners after updating the pin.
 - [LiveKit](services/livekit.md#rotating-the-api-key): `accept_previous_key`
   lets the server accept the previous API key next to the new one while its
   clients move. Off by default; the files then stay as they are. `compose_app`
