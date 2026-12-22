@@ -365,7 +365,11 @@ ALLOW = ("localhost", "100.64.0.0/10")
 
 
 def render_endpoint_unit(cfg: OsLifecycleConfig, bind: str, *, remote: bool = False) -> str:
-    argv = " ".join(endpoint_argv(cfg, bind, remote=remote)[1:])
+    argv = endpoint_argv(cfg, bind, remote=remote)
+    if cfg.httpd_impl == "rust":
+        command = metrics_httpd.exec_start(cfg, argv)
+    else:
+        command = f"{PYTHON} -I {cfg.script_dir / 'os_lifecycle_httpd.py'} {' '.join(argv[1:])}"
     lines = [
         "[Unit]",
         f"Description=OS lifecycle {'remote reports' if remote else 'report'} endpoint",
@@ -376,7 +380,7 @@ def render_endpoint_unit(cfg: OsLifecycleConfig, bind: str, *, remote: bool = Fa
         "Type=exec",
         f"User={cfg.user}",
         f"Group={cfg.group_name}",
-        f"ExecStart={PYTHON} -I {cfg.script_dir / 'os_lifecycle_httpd.py'} {argv}",
+        f"ExecStart={command}",
         "Restart=always",
         "RestartSec=5",
         *SANDBOX,
@@ -550,7 +554,6 @@ def _first_run(path: PurePosixPath, service: str, changed: list[OperationMeta]) 
 
 def _endpoint(cfg: OsLifecycleConfig, bind: str, *, remote: bool, inputs: list[OperationMeta]) -> None:
     endpoint = httpd_endpoint(cfg, bind, remote=remote)
-    unit = systemd_unit(endpoint.service_name, render_endpoint_unit(cfg, bind, remote=remote))
     # A pinned release is only installed when Rust is selected: os_lifecycle
     # never stages metrics-httpd ahead of the fleet's own rollout.
     switch = metrics_httpd.HttpdSwitchFields(
@@ -559,6 +562,7 @@ def _endpoint(cfg: OsLifecycleConfig, bind: str, *, remote: bool, inputs: list[O
         httpd_rust_sha256=cfg.httpd_rust_sha256 if cfg.httpd_impl == "rust" else "",
     )
     selection = metrics_httpd.select(endpoint, switch)
+    unit = systemd_unit(endpoint.service_name, render_endpoint_unit(cfg, bind, remote=remote))
     systemd.daemon_reload(name=f"Reload systemd for {endpoint.service_name}", _if=any_changed(unit, selection.dropin))
     service_rollout(endpoint.service_name, restart_when=[unit, selection.dropin, *inputs])
     metrics_httpd.verify(selection)

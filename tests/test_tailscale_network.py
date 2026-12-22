@@ -16,10 +16,11 @@ import pytest
 from pydantic import SecretStr, ValidationError
 
 from ops_deploy.infra.tailscale import TailscaleConfig, TailscaleMetricsConfig
-from ops_deploy.infra.tailscale.metrics import schema
+from ops_deploy.infra.tailscale.metrics import render_endpoint_unit, schema
 from ops_deploy.infra.tailscale.nyxmon import TailscaleNyxmonTarget, check_row
 from ops_deploy.infra.tailscale.render import render
 from tests.goldens import assert_golden
+from tests.metrics_httpd_fixtures import PIN
 
 ROOT = Path(__file__).parents[1]
 
@@ -70,7 +71,7 @@ def test_endpoint_retains_original_filter_route_timer_threshold_admission(values
 
 
 def test_original_exporter_and_timer_policy_are_rendered_without_source_edits() -> None:
-    cfg = TailscaleMetricsConfig(require_effective_ip_filter=True)
+    cfg = TailscaleMetricsConfig(**PIN, require_effective_ip_filter=True)
     script = render(cfg, "tailscale_metrics_exporter.py")
     compile(script, "owned-exporter", "exec")
     assert "WARNING_DAYS = 3" in script
@@ -78,7 +79,7 @@ def test_original_exporter_and_timer_policy_are_rendered_without_source_edits() 
     timer = render(cfg, "tailscale-metrics-collector.timer")
     assert "OnActiveSec=300\n" in timer
     assert "OnCalendar=*:0/5\n" in timer
-    unit = render(cfg, "tailscale-metrics-endpoint.service")
+    unit = render_endpoint_unit(cfg)
     assert "cgroup_inet_ingress" in unit
     assert "cgroup_inet_egress" in unit
     assert "IPAddressDeny=any\n" in unit
@@ -578,7 +579,6 @@ METRICS_FILES = (
     "tailscale-metrics-collector.timer",
     "tailscale-metrics-endpoint.service",
     "tailscale_metrics_exporter.py",
-    "tailscale_metrics_httpd.py",
 )
 
 
@@ -586,7 +586,9 @@ METRICS_FILES = (
 def test_metrics_endpoint_files_are_golden(name: str) -> None:
     """The endpoint's units and programs: a changed byte restarts the collector or the endpoint."""
 
-    assert_golden(GOLDEN / name, render(TailscaleMetricsConfig(), name))
+    cfg = TailscaleMetricsConfig(**PIN)
+    text = render_endpoint_unit(cfg) if name == "tailscale-metrics-endpoint.service" else render(cfg, name)
+    assert_golden(GOLDEN / name, text)
 
 
 def test_missing_binary_defers_preferences_until_native_prerequisites(monkeypatch: pytest.MonkeyPatch) -> None:

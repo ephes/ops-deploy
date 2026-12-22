@@ -11,12 +11,7 @@ WorkingDirectory=/usr/local/bin
 {% if tailscale_metrics_endpoint_require_effective_ip_filter | bool %}
 ExecStartPre=+/bin/sh -ec '{{ tailscale_metrics_endpoint_bpftool_bin }} cgroup show /sys/fs/cgroup/system.slice/%n | grep -q cgroup_inet_ingress && {{ tailscale_metrics_endpoint_bpftool_bin }} cgroup show /sys/fs/cgroup/system.slice/%n | grep -q cgroup_inet_egress'
 {% endif %}
-ExecStart=/usr/bin/python3 {{ tailscale_metrics_endpoint_server_path }} \
-  --bind {{ tailscale_metrics_endpoint_bind }} \
-  --port {{ tailscale_metrics_endpoint_port }} \
-  --path {{ tailscale_metrics_endpoint_path }} \
-  --json-path {{ tailscale_metrics_endpoint_json_path }} \
-  --htpasswd-file {{ tailscale_metrics_endpoint_htpasswd_path }}
+ExecStart={{ metrics_httpd_exec_start }}
 
 Restart=always
 RestartSec=5

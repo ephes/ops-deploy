@@ -56,7 +56,6 @@ def role_vars(cfg: DnsConfig, lan: str, tailscale: str, cpus: int) -> dict[str, 
             dns_ddns_status_endpoint_bind=tailscale,
             dns_ddns_status_endpoint_port=e.port,
             dns_ddns_status_endpoint_path=e.path,
-            dns_ddns_status_endpoint_server_path=str(e.server_path),
             dns_ddns_status_endpoint_htpasswd_path=str(e.htpasswd_path),
         )
     return result

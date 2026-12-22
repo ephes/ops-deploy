@@ -1,9 +1,8 @@
 # Owned OS apt maintenance qualification
 
 The GitHub workflow installs the exact Git artifact non-editably and checks every installed
-resource name and byte against that commit. It uses a disposable Ubuntu 24 VM for Python
-and an isolated Debian 13 systemd Docker guest for the real pinned metrics-httpd 0.1.0
-binary. Debian has its own filesystem/userspace/systemd and shares the Ubuntu runner kernel;
+resource name and byte against that commit. It runs the real pinned metrics-httpd 0.1.3
+binary on a disposable Ubuntu 24 VM and in an isolated Debian 13 systemd Docker guest. Debian has its own filesystem/userspace/systemd and shares the Ubuntu runner kernel;
 this is not a full Debian-kernel qualification. The guest receives public source by copy,
 with no inventory, host data, credentials, or Docker socket mounts. Image IDs/digests,
 platform details, installed resource hashes, each phase and failure evidence are retained.

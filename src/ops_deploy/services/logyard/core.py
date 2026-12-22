@@ -7,9 +7,8 @@ The role's templates are shipped unchanged and rendered the way Ansible's
 ``template`` module renders them, so every file written is byte-identical to
 the retired role's (goldens: ``tests/test_logyard_golden.py``).
 
-The health endpoint's HTTP server is the role's Python script or the pinned
-Rust ``metrics-httpd logyard-health`` (``health.httpd_impl``; the role's
-``metrics_httpd_switch``, see :mod:`ops_deploy.services._metrics_httpd`).
+The health endpoint's HTTP server is the pinned Rust ``metrics-httpd
+logyard-health`` (:mod:`ops_deploy.services._metrics_httpd`).
 
 No data is touched: Loki's data directory only gets its owner and mode, the
 Docker network and the Grafana container are only connected or restarted, and
@@ -59,7 +58,6 @@ from ops_deploy.services.logyard._common import (
     render_role,
 )
 
-HEALTH_SCRIPT = (FILES / "logyard_health_httpd.py").read_text()
 NYXMON_CHECKS = (FILES / "nyxmon_checks.py").read_text()
 # The paths the role requires in the source tree before it syncs anything.
 REQUIRED_SOURCE_PATHS = (
@@ -148,18 +146,17 @@ class GrafanaWiring(Part):
         return self.dashboards_root / "logyard"
 
 
-class HealthEndpoint(Part, metrics_httpd.HttpdSwitchFields):
+class HealthEndpoint(Part, metrics_httpd.HttpdReleaseFields):
     """The Nyxmon-facing health endpoint (a small HTTP server under systemd).
 
-    ``httpd_impl``, ``httpd_rust_version`` and ``httpd_rust_sha256`` select
-    the server (the role's ``logyard_health_impl`` and the fleet pin).
+    ``httpd_rust_version`` and ``httpd_rust_sha256``: the metrics-httpd
+    release that serves it (the fleet pin).
     """
 
     service_name: ServiceName = "logyard-health-endpoint"
     bind_host: Annotated[str, Field(pattern=r"^[0-9.]+$")] = "127.0.0.1"
     port: Port = 9105
     path: Annotated[str, Field(pattern=r"^/[A-Za-z0-9._~/-]*$")] = "/.well-known/logyard"
-    script_path: PurePosixPath = PurePosixPath("/usr/local/bin/logyard_health_httpd.py")
     selector: UnitValue = '{host="macmini",source_type="journald"}'
     warning_window_seconds: Seconds = 900
     critical_window_seconds: Seconds = 3600
@@ -167,11 +164,6 @@ class HealthEndpoint(Part, metrics_httpd.HttpdSwitchFields):
     # Systemd units reported under ``$.units.<id>`` in the payload; ``id`` has no dot.
     units: tuple[dict[str, str], ...] = ()
     systemctl_timeout_seconds: Seconds = 5
-
-    @field_validator("script_path")
-    @classmethod
-    def _script_absolute(cls, value: PurePosixPath) -> PurePosixPath:
-        return _absolute(value)
 
     @field_validator("units")
     @classmethod
@@ -314,7 +306,6 @@ def role_vars(cfg: LogyardConfig) -> dict[str, Any]:
         "logyard_grafana_datasource_name": grafana.datasource_name,
         "logyard_grafana_datasource_uid": grafana.datasource_uid,
         "logyard_grafana_datasource_is_default": grafana.datasource_is_default,
-        "logyard_health_script_path": str(health.script_path),
         "logyard_health_bind_host": health.bind_host,
         "logyard_health_port": health.port,
         "logyard_health_path": health.path,
@@ -343,15 +334,20 @@ def render_datasource(cfg: LogyardConfig) -> str:
     return render_role("grafana-logyard-datasource.yml.j2", role_vars(cfg))
 
 
+# The mode reads everything else from the unit's ``LOGYARD_*`` environment.
+HEALTH_ARGV = ("logyard-health",)
+
+
 def render_health_unit(cfg: LogyardConfig) -> str:
-    return render_role("logyard-health-endpoint.service.j2", role_vars(cfg))
+    command = metrics_httpd.exec_start(cfg.health or HealthEndpoint(), HEALTH_ARGV)
+    return render_role("logyard-health-endpoint.service.j2", {**role_vars(cfg), "metrics_httpd_exec_start": command})
 
 
 # -- Nyxmon checks (the playbook's post_tasks) -------------------------------------
 
 
 def health_httpd_endpoint(cfg: LogyardConfig, health: HealthEndpoint) -> metrics_httpd.Endpoint:
-    """The role's ``metrics_httpd_switch`` inputs for the health endpoint.
+    """The health endpoint's command line, sandbox and probe.
 
     ``metrics-httpd logyard-health`` reads the unit's ``LOGYARD_*``
     environment, so the ``--check-config`` sandbox is exactly the rendered
@@ -364,11 +360,11 @@ def health_httpd_endpoint(cfg: LogyardConfig, health: HealthEndpoint) -> metrics
     timeout = health.timeout_seconds * 3 + health.systemctl_timeout_seconds * len(health.units) + 5
     return metrics_httpd.Endpoint(
         service_name=health.service_name,
-        argv=("logyard-health",),
+        argv=HEALTH_ARGV,
         user=cfg.user,
         group=cfg.group,
         sandbox=environment,
-        python_script=str(health.script_path),
+        retired_script="/usr/local/bin/logyard_health_httpd.py",
         probe_bind=health.bind_host,
         probe_port=health.port,
         probe_path=health.path,
@@ -675,19 +671,11 @@ def core_steps(cfg: LogyardConfig, secrets: SecretValues, rsync: RsyncRunner) ->
 
     if cfg.health is not None:
         health = cfg.health
-        script = files.put(
-            name="Install Logyard health endpoint script",
-            src=StringIO(HEALTH_SCRIPT),
-            dest=str(health.script_path),
-            user="root",
-            group="root",
-            mode="0755",
-        )
-        health_unit = systemd_unit(health.service_name, render_health_unit(cfg))
-        # Python or the pinned Rust metrics-httpd (drop-in metrics-httpd-impl.conf).
+        # Install and check the pinned metrics-httpd before the unit names it.
         selection = metrics_httpd.select(health_httpd_endpoint(cfg, health), health)
-        service_rollout(health.service_name, units=[health_unit, selection.dropin], restart_when=[script])
-        # The unit runs the selected server and answers 200 with a JSON status; then pin and prune.
+        health_unit = systemd_unit(health.service_name, render_health_unit(cfg))
+        service_rollout(health.service_name, units=[health_unit, selection.dropin])
+        # The unit runs the release and answers 200 with a JSON status; then retire the Python server, pin and prune.
         metrics_httpd.verify(selection)
 
     if cfg.grafana is not None:

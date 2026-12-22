@@ -105,8 +105,9 @@ inactive service with `Result=success` completes the wait immediately. If the
 deadline expires, the status cannot be read, or the service finishes with a
 failure, the deploy stops and reports the reason without restarting the unit. The TSIG key is
 passed through protected secret-file transport, never process arguments; an
-existing verifying htpasswd file retains its bytes. Endpoint Python/Rust choice
-uses the existing pinned metrics-httpd implementation helpers. Native tests use
+existing verifying htpasswd file retains its bytes. The status endpoint runs
+the pinned [metrics-httpd](metrics_httpd.md) release (`httpd_rust_version`,
+`httpd_rust_sha256`). Native tests use
 only a dummy isolated RFC2136 primary; they never update public DNS.
 
 Run `systemctl start unbound-blocklist.service` for a manual refresh. Each URL
@@ -137,7 +138,7 @@ and recovery errors.
 
 The endpoint opts into `_metrics_httpd.select(check_when=...,
 transient_check_is_mutation=True)`: a sandbox validation runs after actual input
-changes, new/repaired binary installation or a Rust drop-in/runtime switch, and
+changes, new/repaired binary installation or a changed command line, and
 counts as a mutation. Converged DNS repeats skip transient unit creation. Other
 callers retain the helper's historical default behavior; this is not a claim that
 all metrics endpoints have adopted this stronger no-write contract.
@@ -160,7 +161,7 @@ passed20 phases using implementation `77e470f4761b4a22c00fb99af0ae46611e02813e`
 and harness `e0376e5631960a6273a84ffdf6e8043f865b9822`. Ten no-write runs
 (including role-seeded first deployment) preserved files/PIDs and passed1,256
 actual syscall traces. The fixture also verifies selective legacy firewall
-cleanup, configuration refusal/rollback, authenticated DDNS, Python/Rust switches,
+cleanup, configuration refusal/rollback, authenticated DDNS
 and owned Rust layout repair followed by a no-write repeat. Its explicit upstream
 activation is fixture setup, separate from deployment/no-op accounting. Historical
 failed runs are retained; an earlier release-host resolution failure has no

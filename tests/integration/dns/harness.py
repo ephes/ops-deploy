@@ -69,7 +69,6 @@ def snapshot() -> dict[str, Any]:
         "/var/lib/unbound/blocklist.conf",
         "/var/lib/unbound/allowlist.conf",
         "/usr/local/bin/ddns-update",
-        "/usr/local/bin/ddns_status_httpd.py",
         "/usr/local/bin/update-blocklists.sh",
     ]:
         p = Path(path)
@@ -244,7 +243,7 @@ def preserve_runner_upstream() -> None:
             break
     else:
         raise AssertionError("No original non-loopback runner DNS upstream; refuse fixture mutation")
-    release_url = "https://github.com/ephes/ops-deploy/releases/download/metrics-httpd-v0.1.0/metrics-httpd-0.1.0-x86_64-unknown-linux-gnu.tar.gz"
+    release_url = "https://github.com/ephes/ops-deploy/releases/download/metrics-httpd-v0.1.3/metrics-httpd-0.1.3-x86_64-unknown-linux-gnu.tar.gz"
     redirect = urlsplit(
         command(
             "curl",
@@ -589,9 +588,15 @@ def main() -> None:
             "ddns_verify_nameservers": ("10.203.0.2",),
             "ddns_ipv4_source_url": "http://127.0.0.1:18090/ipv4",
             "ddns_ipv6_source_url": "http://127.0.0.1:18090/ipv6",
-            "endpoint": DdnsEndpointConfig(secrets=SecretRef("fixture.yml"), auth_user="fixture"),
+            "endpoint": DdnsEndpointConfig(
+                secrets=SecretRef("fixture.yml"),
+                auth_user="fixture",
+                httpd_rust_version="0.1.3",
+                httpd_rust_sha256="190c89c48d2fd270f876aec8142ac96e97ea5f764e7af7d3afb8f5e549cc3d76",
+            ),
         }
     )
+    observe_release_dns("before-rust-fetch", required=True)
     deploy(ddns, "ddns-install")
     status = json.loads(Path("/var/lib/ddns/status.json").read_text())
     assert status["summary"]["run_ok"], status["summary"]
@@ -608,29 +613,16 @@ def main() -> None:
     deploy(ddns, "credential-seeded-first")
     deploy(ddns, "credential-seeded-repeat")
     assert command("systemctl", "show", "ddns-update", "-p", "ExecMainStartTimestampMonotonic", "--value") == last
-    # Exercise the shared current pinned Rust implementation and return to Python.
-    assert ddns.endpoint is not None
-    rust_endpoint = ddns.endpoint.model_copy(
-        update={
-            "httpd_impl": "rust",
-            "httpd_rust_version": "0.1.0",
-            "httpd_rust_sha256": "7befbd0f4151d6eb11009d7a93a7e7defbd4559cb0c2086915fa598c6d85fc27",
-        }
-    )
-    rust_cfg = ddns.model_copy(update={"endpoint": rust_endpoint})
-    observe_release_dns("before-rust-fetch", required=True)
-    deploy(rust_cfg, "rust-switch")
-    deploy(rust_cfg, "rust-repeat")
     # Owned Linux fixture repairs metadata/staging, never the installed release.
     install_root = Path("/opt/metrics-httpd")
-    binary = install_root / "0.1.0" / "metrics-httpd"
+    binary = install_root / "0.1.3" / "metrics-httpd"
     binary_before = (binary.read_bytes(), binary.stat())
     pins_before = {str(p): p.read_bytes() for p in (install_root / ".pins").glob("*")}
     install_root.chmod(0o700)
     os.chown(install_root, 65534, 65534)
-    staging = install_root / ".staging-0.1.0"
+    staging = install_root / ".staging-0.1.3"
     write(staging / "interrupted", "owned fixture leftover\n")
-    repaired = deploy(rust_cfg, "rust-layout-repair")
+    repaired = deploy(ddns, "rust-layout-repair")
     assert len(repaired["mutations"]) == 1, repaired
     assert "Validate metrics-httpd" in repaired["mutations"][0], repaired
     assert repaired["pids_unchanged"], repaired
@@ -644,15 +636,13 @@ def main() -> None:
     for attr in ("st_mode", "st_uid", "st_gid", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns"):
         assert getattr(binary.stat(), attr) == getattr(binary_before[1], attr), attr
     assert {str(p): p.read_bytes() for p in (install_root / ".pins").glob("*")} == pins_before
-    deploy(rust_cfg, "rust-layout-repeat")
-    deploy(ddns, "python-return")
-    deploy(ddns, "python-return-repeat")
+    deploy(ddns, "rust-layout-repeat")
     (EVIDENCE / "summary.json").write_text(
         json.dumps(
             {
                 "implementation": os.environ["IMPLEMENTATION_SHA"],
                 "harness": os.environ["HARNESS_SHA"],
-                "phases": 20,
+                "phases": 16,
                 "status": "passed",
             },
             indent=2,

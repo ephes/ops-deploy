@@ -166,15 +166,6 @@ openclaw_metrics_endpoint_enabled: false
 openclaw_metrics_endpoint_user: metrics
 openclaw_metrics_endpoint_group: "{{ openclaw_metrics_endpoint_user }}"
 openclaw_metrics_endpoint_service_name: openclaw-metrics-endpoint
-# HTTP server implementation of the metrics endpoint
-# (rust/metrics-httpd/PLAN.md 7.1): python runs
-# openclaw_metrics_endpoint_server_path; rust runs the pinned metrics-httpd
-# release (fleet variables metrics_httpd_rust_version /
-# metrics_httpd_rust_sha256) through the drop-in
-# /etc/systemd/system/<service>.service.d/metrics-httpd-impl.conf (internal
-# helper metrics_httpd_switch). Defaults to the fleet variable
-# metrics_httpd_impl; override per host for a canary.
-openclaw_metrics_endpoint_impl: "{{ metrics_httpd_impl | default('python') }}"
 openclaw_metrics_endpoint_timer_name: openclaw-metrics-collector
 openclaw_metrics_endpoint_bind: "127.0.0.1"
 openclaw_metrics_endpoint_port: 9104
@@ -186,6 +177,7 @@ openclaw_metrics_endpoint_packages:
   - apache2-utils
 openclaw_metrics_endpoint_data_dir: "/var/lib/openclaw-metrics"
 openclaw_metrics_endpoint_json_path: "{{ openclaw_metrics_endpoint_data_dir }}/openclaw-health.json"
+# The retired Python HTTP server; a deploy removes it.
 openclaw_metrics_endpoint_server_path: "/usr/local/bin/openclaw_metrics_httpd.py"
 openclaw_metrics_endpoint_collector_path: "/usr/local/bin/openclaw_metrics_collector.py"
 openclaw_metrics_endpoint_htpasswd_dir: "/etc/openclaw-metrics-endpoint"

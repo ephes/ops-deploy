@@ -23,7 +23,7 @@ from pydantic import Field, JsonValue, field_validator, model_validator
 from ops_deploy.base._common import RoleConfig
 from ops_deploy.core.config import UnixUser
 from ops_deploy.infra.docker_install import DockerInstallConfig
-from ops_deploy.services._metrics_httpd import HttpdSwitchFields
+from ops_deploy.services._metrics_httpd import HttpdReleaseFields
 from ops_deploy.services.openclaw import validate as role_validate
 from ops_deploy.services.openclaw.variables import defaults, resolve
 
@@ -79,8 +79,8 @@ class OpenClawConfig(RoleConfig):
     """The non-secret role variables the playbook sets, and the fleet inputs the role reads."""
 
     variables: dict[str, JsonValue]
-    # Fleet variables metrics_httpd_impl / _rust_version / _rust_sha256 (openclaw_metrics_endpoint_impl).
-    httpd: HttpdSwitchFields = HttpdSwitchFields()
+    # The metrics endpoint's release: fleet variables metrics_httpd_rust_version / _rust_sha256.
+    httpd: HttpdReleaseFields = HttpdReleaseFields()
     # openclaw_install_docker: the docker_install role with its defaults.
     docker: DockerInstallConfig = DockerInstallConfig()
 
@@ -94,18 +94,16 @@ class OpenClawConfig(RoleConfig):
 
     @model_validator(mode="after")
     def _ported_features(self) -> OpenClawConfig:
-        names = resolve(self.variables, extra={"metrics_httpd_impl": self.httpd.httpd_impl})
+        names = resolve(self.variables)
         for name in NOT_PORTED:
             if names[name] is not False:
                 raise ValueError(f"{name}: the port supports only the retired state (false)")
-        if names["openclaw_metrics_endpoint_impl"] != self.httpd.httpd_impl:
-            raise ValueError("openclaw_metrics_endpoint_impl must follow httpd.httpd_impl")
         return self
 
     def role_variables(self, secrets: OpenClawSecrets) -> dict[str, Any]:
         """Every role variable, resolved; checked with the role's validate.yml."""
 
-        resolved = resolve({**self.variables, **secrets.variables}, extra={"metrics_httpd_impl": self.httpd.httpd_impl})
+        resolved = resolve({**self.variables, **secrets.variables})
         role_validate.validate(resolved)
         return resolved
 

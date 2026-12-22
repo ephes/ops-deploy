@@ -40,8 +40,8 @@ ROOT = Path("/opt/os-apt-fixture")
 EVIDENCE = Path(sys.argv[1])
 REF = SecretRef("fixture.yml")
 VALUE = secrets.token_urlsafe(24)
-RUST_VERSION = "0.1.0"
-RUST_SHA = "7befbd0f4151d6eb11009d7a93a7e7defbd4559cb0c2086915fa598c6d85fc27"
+RUST_VERSION = "0.1.3"
+RUST_SHA = "190c89c48d2fd270f876aec8142ac96e97ea5f764e7af7d3afb8f5e549cc3d76"
 UNIT = "fixture-apt-endpoint.service"
 PHASES: list[dict[str, Any]] = []
 DB = ROOT / "nyxmon/db.sqlite3"
@@ -71,7 +71,6 @@ def cfg(**changes: Any) -> OsAptMaintenanceConfig:
             "state_dir": str(ROOT / "state"),
             "lock_file": str(ROOT / "apt.lock"),
             "script_path": str(ROOT / "apt-runner"),
-            "server_path": str(ROOT / "httpd.py"),
             "htpasswd_dir": str(ROOT / "auth"),
             "maintenance_service_name": "fixture-apt",
             "refresh_service_name": "fixture-apt-refresh",
@@ -83,7 +82,6 @@ def cfg(**changes: Any) -> OsAptMaintenanceConfig:
             "refresh_timer_on_calendar": "2099-01-01 06:00:00",
             "timer_persistent": False,
             "refresh_timer_persistent": False,
-            "httpd_impl": os.environ["FIXTURE_IMPL"],
             "httpd_rust_version": RUST_VERSION,
             "httpd_rust_sha256": RUST_SHA,
             **changes,
@@ -110,7 +108,7 @@ def fs(path: Path) -> Any:
 
 
 def endpoint_snapshot() -> dict[str, Any]:
-    roots = [ROOT / name for name in ("state", "auth", "apt-runner", "httpd.py", "apt-events", "reboot-events")]
+    roots = [ROOT / name for name in ("state", "auth", "apt-runner", "apt-events", "reboot-events")]
     roots += list(Path("/etc/systemd/system").glob("fixture-apt*"))
     roots += [Path("/opt/metrics-httpd")]
     files: dict[str, Any] = {}
@@ -353,7 +351,6 @@ def main() -> None:
             "os_release": Path("/etc/os-release").read_text(),
             "kernel": sh("uname", "-r"),
             "systemd": sh("systemctl", "--version"),
-            "impl": os.environ["FIXTURE_IMPL"],
             "scope": os.environ["FIXTURE_SCOPE"],
         },
     )

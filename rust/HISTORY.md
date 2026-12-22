@@ -87,6 +87,10 @@ compare the ports against, at their final state:
   regenerated, and then until the port agrees wherever the replay and the
   parity harness compare. The released 0.1.0 and 0.1.1 were qualified
   against the archive's scripts; their record is this repository's history.
+  On 2026-12-22 ops-deploy retired eleven of the scripts (S10): they moved
+  unchanged to `oracle/ops_deploy/`, at their former paths below the package,
+  and stay frozen for good. The static-site script is still installed for
+  sites that choose Python and is read from `src/ops_deploy`.
 - `software_live/files/software_live.py` and
   `software_estate/files/collect.py`. The Python collector is retired; its
   oracle stays frozen for good, and new behaviour of the Rust port (the
@@ -100,8 +104,8 @@ ops-library root.
 - The harness roots (`parity/oracle.py`, both `fixtures/generate.py`,
   `metrics-httpd/parity/static_site.py`, `software-live/parity/run_parity.py`
   and `shadow_compare.py`, the container and e2e scripts) pointed at
-  `rust/oracle/` (metrics-httpd's two since 2026-11-24 at `src/ops_deploy`,
-  see "The oracles").
+  `rust/oracle/` (metrics-httpd's two from 2026-11-24 to 2026-12-22 at
+  `src/ops_deploy`, see "The oracles").
 - The container check scripts copy only `rust/` and run on an explicit
   platform with toolchain volumes per architecture.
 - `Cargo.toml` names ops-deploy as the repository.

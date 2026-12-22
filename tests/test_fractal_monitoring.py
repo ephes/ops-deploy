@@ -19,8 +19,10 @@ from ops_deploy.infra.smartd import SmartdConfig, SmartdDevice
 from ops_deploy.infra.smartd.render import render as smartd_render
 from ops_deploy.infra.zed import ZedConfig
 from ops_deploy.services.fractal_monitoring.config import BackupEndpointConfig, SchemaRule, StorageEndpointConfig
+from ops_deploy.services.fractal_monitoring.deploy import render_endpoint_unit
 from ops_deploy.services.fractal_monitoring.render import render
 from tests.goldens import assert_golden
+from tests.metrics_httpd_fixtures import PIN
 
 ROOT = Path(__file__).parents[1]
 FILES = ROOT / "src/ops_deploy/services/fractal_monitoring/files"
@@ -125,14 +127,9 @@ def test_endpoint_derived_paths_and_account_follow_original_defaults() -> None:
     )
 
 
-def test_http_scripts_and_collectors_compile_without_hardware_calls() -> None:
-    cases: list[tuple[StorageEndpointConfig | BackupEndpointConfig, tuple[str, ...]]] = [
-        (StorageEndpointConfig(), ("storage_metrics_httpd.py",)),
-        (BackupEndpointConfig(), ("backup_metrics_httpd.py", "backup_metrics_exporter.py")),
-    ]
-    for cfg, names in cases:
-        for name in names:
-            compile(render(cfg, name), name, "exec")
+def test_the_backup_collector_compiles_without_hardware_calls() -> None:
+    name = "backup_metrics_exporter.py"
+    compile(render(BackupEndpointConfig(), name), name, "exec")
 
 
 @pytest.mark.parametrize(
@@ -437,13 +434,17 @@ def test_host_files_are_golden() -> None:
     from ops_deploy.services.fractal_monitoring.config import StorageExporterConfig
 
     configs: dict[str, StorageExporterConfig | StorageEndpointConfig | BackupEndpointConfig] = {
-        "backup": BackupEndpointConfig(),
+        "backup": BackupEndpointConfig(**PIN),
         "nyxmon": StorageExporterConfig(),
-        "storage": StorageEndpointConfig(),
+        "storage": StorageEndpointConfig(**PIN),
     }
     for name in MONITORING_TEMPLATES:
         cfg = configs[name.replace("_", "-").split("-")[0]]
-        assert_golden(GOLDEN / name, render(cfg, name))
+        if name in {"backup-metrics-endpoint.service", "storage-metrics-endpoint.service"}:
+            assert not isinstance(cfg, StorageExporterConfig)
+            assert_golden(GOLDEN / name, render_endpoint_unit(cfg))
+        else:
+            assert_golden(GOLDEN / name, render(cfg, name))
     smartd = SmartdConfig(
         mail_to="root",
         devices=(
@@ -467,7 +468,7 @@ def test_endpoint_default_plan_and_execute_never_read_incomplete_results(
     from ops_deploy.testing import run_deploy_fake
     from tests import fakehost
 
-    cfg = StorageEndpointConfig() if family == "storage" else BackupEndpointConfig()
+    cfg = StorageEndpointConfig(**PIN) if family == "storage" else BackupEndpointConfig(**PIN)
 
     def states(command: str, *, name: str, stdin: str | None = None) -> str:
         if name in {"Declared monitoring path metadata admission", "Endpoint account metadata"}:

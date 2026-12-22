@@ -1,4 +1,4 @@
-"""Original Python/Rust endpoint contract with bounded cached-report refresh."""
+"""The metrics-httpd endpoint of the cached Tailscale report, with bounded refresh."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from ops_deploy.services.fractal_monitoring.deploy import (
     finish_endpoint,
     path_row,
     reconcile_endpoint,
+    select_httpd,
 )
 
 from .metrics_config import TailscaleMetricsConfig
@@ -61,13 +62,18 @@ def endpoint(cfg: TailscaleMetricsConfig) -> metrics_httpd.Endpoint:
             "PrivateTmp=yes",
             f"ReadOnlyPaths={cfg.data_dir}",
         ),
-        python_script=cfg.server_path,
+        retired_script="/usr/local/bin/tailscale_metrics_httpd.py",
         probe_bind=cfg.bind,
         probe_port=cfg.port,
         probe_path=cfg.path,
         probe_realm="tailscale-metrics",
         ip_address_allow=cfg.ip_address_allow,
     )
+
+
+def render_endpoint_unit(cfg: TailscaleMetricsConfig) -> str:
+    command = metrics_httpd.exec_start(cfg, endpoint(cfg).argv)
+    return render(cfg, "tailscale-metrics-endpoint.service", metrics_httpd_exec_start=command)
 
 
 def schema() -> tuple[SchemaRule, ...]:
@@ -106,7 +112,6 @@ def deploy_tailscale_metrics(cfg: TailscaleMetricsConfig, credential: SecretStr)
     paths += [
         path_row(p)
         for p in (
-            cfg.server_path,
             cfg.exporter_path,
             cfg.htpasswd_path,
             cfg.json_path,
@@ -152,13 +157,6 @@ def deploy_tailscale_metrics(cfg: TailscaleMetricsConfig, credential: SecretStr)
         )
     resources = [
         (cfg.exporter_path, "tailscale_metrics_exporter.py", 0o755, dict(refresh=True)),
-        (cfg.server_path, "tailscale_metrics_httpd.py", 0o755, dict(restart=True)),
-        (
-            f"/etc/systemd/system/{cfg.service_name}.service",
-            "tailscale-metrics-endpoint.service",
-            0o644,
-            dict(restart=True),
-        ),
         (
             f"/etc/systemd/system/{cfg.timer_name}.service",
             "tailscale-metrics-collector.service",
@@ -172,10 +170,14 @@ def deploy_tailscale_metrics(cfg: TailscaleMetricsConfig, credential: SecretStr)
             dict(refresh=True, timer=True),
         ),
     ]
+    spec, unit_text = endpoint(cfg), render_endpoint_unit(cfg)
     data = dict(
         files=[
-            dict(path=path, content=render(cfg, resource), mode=mode, **flags)
-            for path, resource, mode, flags in resources
+            dict(path=spec.unit_path, content=unit_text, mode=0o644, restart=True),
+            *(
+                dict(path=path, content=render(cfg, resource), mode=mode, **flags)
+                for path, resource, mode, flags in resources
+            ),
         ],
         paths=paths,
         group=cfg.group,
@@ -190,17 +192,13 @@ def deploy_tailscale_metrics(cfg: TailscaleMetricsConfig, credential: SecretStr)
         collector_timeout=120,
         debt=debt,
     )
+    selection = select_httpd(spec, cfg, unit_text, cfg.htpasswd_path)
     reconciliation = reconcile_endpoint(
         name="Reconcile Tailscale resources/auth and refresh only actual debt/staleness",
         payload=data,
         credential=credential,
     )
-    selection = metrics_httpd.select(
-        endpoint(cfg), cfg, check_when=lambda: reconciliation.did_change(), transient_check_is_mutation=True
-    )
-    systemd.daemon_reload(
-        name="Reload only selected endpoint implementation changes", _if=any_changed(selection.dropin)
-    )
+    systemd.daemon_reload(name="Reload for the removed HTTP server drop-in", _if=any_changed(selection.dropin))
     finish_endpoint(
         name="Converge selected Tailscale endpoint without redundant restart",
         payload=data,

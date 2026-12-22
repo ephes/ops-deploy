@@ -19,7 +19,7 @@
       "mode": "0644"
     },
     "/etc/systemd/system/openclaw-metrics-endpoint.service": {
-      "sha256": "81056520fa79bb5be8bd4e332a1ffdd7e0ce6d3cb2998a56cc3e5c6760ececee",
+      "sha256": "1fafa1bb99eab48b09876c8f25020aba1235333d91975af2babf30113148a51f",
       "owner": "root",
       "group": "root",
       "mode": "0644"
@@ -248,12 +248,6 @@
     },
     "/usr/local/bin/openclaw_metrics_collector.py": {
       "sha256": "e2adf98a2035102a9e48c2da9140f1d3fe3b5c43466c8f148c3205e8c46cd1ab",
-      "owner": "root",
-      "group": "root",
-      "mode": "0755"
-    },
-    "/usr/local/bin/openclaw_metrics_httpd.py": {
-      "sha256": "de51c5555d196642d1866a3c5aebe2498b805c54b487fa6d277d3bb0aeb16201",
       "owner": "root",
       "group": "root",
       "mode": "0755"

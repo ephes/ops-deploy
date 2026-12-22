@@ -1,5 +1,4 @@
 {
-  "metrics_httpd_impl": "python",
   "openclaw_agent_model_fallbacks": [],
   "openclaw_agent_model_primary": "openai/gpt-6.1-sol",
   "openclaw_agent_thinking_default": "low",

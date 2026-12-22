@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Breaking:** the Python servers of the metrics endpoints are retired;
+  [metrics-httpd](services/metrics_httpd.md) (Rust) is the only one. Applies
+  to `metrics_endpoint`, `torrent_vpn_metrics_endpoint`,
+  `dns_metrics_endpoint`, the DDNS status endpoint, `thermal_monitoring`,
+  `fractal_monitoring`, tailscale, openclaw, `os_apt_maintenance` and logyard.
+  Their configs lose `httpd_impl` and the script's path (`server_path`,
+  logyard `script_path`) and need `httpd_rust_version` and
+  `httpd_rust_sha256`. `static_site`, `os_lifecycle` and `nfs_tls_status` keep
+  their Python server and `httpd_impl`. The next deploy of an endpoint writes
+  a unit file that names the versioned binary, removes the
+  `metrics-httpd-impl.conf` drop-in, restarts the unit once and, when it runs
+  and answers, deletes the old script.
+  [Rollback](services/metrics_httpd.md#rollback).
 - [Vaultwarden](services/vaultwarden.md#requests-kept-out-of-the-access-log):
   Traefik's access log no longer gets the tokens that clients send in the
   query: live sync (`access_token`), login with a device, attachment and Send

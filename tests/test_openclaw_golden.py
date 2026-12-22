@@ -24,16 +24,18 @@ from typing import Any
 import pytest
 import yaml
 
-from ops_deploy.services._metrics_httpd import HttpdSwitchFields
+from ops_deploy.services._metrics_httpd import HttpdReleaseFields
 from ops_deploy.services.openclaw import OpenClawConfig, OpenClawSecrets, layout
 from ops_deploy.services.openclaw.config import SECRET_VARIABLES
-from ops_deploy.services.openclaw.deploy import config_request
+from ops_deploy.services.openclaw.deploy import config_request, metrics_files
 from ops_deploy.services.openclaw.variables import to_bool
 from tests.goldens import assert_golden
+from tests.metrics_httpd_fixtures import PIN
 
 CASES = Path(__file__).parent / "fixtures" / "openclaw"
 GOLDEN = Path(__file__).parent / "golden" / "openclaw"
 PACKAGE = Path(__file__).parents[1] / "src" / "ops_deploy" / "services" / "openclaw"
+METRICS_RELEASE = OpenClawConfig(variables={"openclaw_version": "v2026.10.2"}, httpd=HttpdReleaseFields(**PIN))
 NAMES = sorted(path.name for path in CASES.iterdir() if (path / "vars.json").exists())
 
 
@@ -49,10 +51,9 @@ def load_vars(case: Path) -> dict[str, Any]:
 
 def inputs(name: str) -> tuple[OpenClawConfig, OpenClawSecrets]:
     variables = load_vars(CASES / name)
-    impl = variables.pop("metrics_httpd_impl", "python")
     public = {key: value for key, value in variables.items() if key not in SECRET_VARIABLES}
     secret = {key: value for key, value in variables.items() if key in SECRET_VARIABLES}
-    return OpenClawConfig(variables=public, httpd=HttpdSwitchFields(httpd_impl=impl)), OpenClawSecrets(variables=secret)
+    return OpenClawConfig(variables=public, httpd=HttpdReleaseFields(**PIN)), OpenClawSecrets(variables=secret)
 
 
 def role_variables(name: str) -> dict[str, Any]:
@@ -78,7 +79,7 @@ def planned_files(v: dict[str, Any], *, existing: bool, present: set[str]) -> li
     specs += [spec for spec in layout.feature_files(v) if not (spec.create_only and spec.path in present)]
     specs += layout.workspace_skill_files(v)
     if to_bool(v["openclaw_metrics_endpoint_enabled"]):
-        specs += layout.metrics_files(v).values()
+        specs += metrics_files(v, METRICS_RELEASE).values()
     specs.append(layout.manifest_file(v))
     return specs
 

@@ -7,7 +7,7 @@ Wants=network-online.target
 Type=simple
 User={{ logyard_user }}
 Group={{ logyard_group }}
-ExecStart=/usr/bin/python3 {{ logyard_health_script_path }}
+ExecStart={{ metrics_httpd_exec_start }}
 Restart=always
 RestartSec=5
 Environment=LOGYARD_HEALTH_BIND={{ logyard_health_bind_host }}

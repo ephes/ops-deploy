@@ -15,6 +15,8 @@ from ops_deploy.services.thermal_monitoring import ThermalMonitoringConfig, depl
 cfg = ThermalMonitoringConfig(
     secrets="secrets/example.yml",  # provides endpoint_password
     auth_user="nyxmon",
+    httpd_rust_version="0.1.3",
+    httpd_rust_sha256="190c89c48d2fd270f876aec8142ac96e97ea5f764e7af7d3afb8f5e549cc3d76",
     timer_on_boot_sec=75,
     timer_randomized_delay_sec=15,
     exporter={
@@ -67,7 +69,6 @@ role's defaults:
 | `bind` | `tailscale` | an IPv4 address, or `tailscale`: what `tailscale ip --4` prints on the host |
 | `port` / `path` | `9104` / `/.well-known/thermal` | where the endpoint answers |
 | `packages` | `python3`, `apache2-utils` | the endpoint's packages |
-| `server_path` | `/usr/local/bin/thermal_metrics_httpd.py` | the HTTP server script |
 | `htpasswd_dir` | `/etc/thermal-metrics-endpoint` | holds `htpasswd` |
 | `timer_name` | `thermal-metrics-collector` | the collector's `.service` and `.timer` |
 | `timer_interval`, `timer_on_boot_sec`, `timer_accuracy_sec`, `timer_randomized_delay_sec` | `300`, `30`, `10`, `30` | seconds (integers) |
@@ -75,8 +76,7 @@ role's defaults:
 | `exporter` | see below | the `thermal_metrics_exporter_*` variables |
 | `nyxmon_check` | none | the Nyxmon json-metrics check (`JsonMetricsCheck`), see below |
 | `fan_control` | none | the drive-aware case-fan controller (`FanControl`), see [fan_control](#fan_control) |
-| `httpd_impl` | `python` | the endpoint's HTTP server: the role's Python script or the pinned Rust `metrics-httpd` (the role's `thermal_metrics_endpoint_impl`); see [metrics-httpd switch](metrics_httpd.md) |
-| `httpd_rust_version`, `httpd_rust_sha256` | `""`, `""` | the release pin (`metrics_httpd_rust_version`/`_sha256`); with a version the release is installed and checked even on Python; `rust` needs both |
+| `httpd_rust_version`, `httpd_rust_sha256` | `""`, `""` | the [metrics-httpd](metrics_httpd.md) release that serves the endpoint (`metrics_httpd_rust_version`/`_sha256`); required |
 
 `exporter` (`ThermalExporter`): `packages` (`python3`, `lm-sensors`,
 `ipmitool`), `bin_path` (`/usr/local/bin/thermal-metrics-exporter`, also the
@@ -134,8 +134,7 @@ address. Validation errors never echo the input.
    rendered from the role template, `root:root 0755`.
 2. Endpoint: its packages; the system group and the no-login user without a
    home directory (an existing user is left alone with a warning when it
-   differs); `site_path` and `htpasswd_dir` `root:<group> 0750`; the HTTP
-   server script `root:root 0755`.
+   differs); `site_path` and `htpasswd_dir` `root:<group> 0750`.
 3. Credentials: the installed `htpasswd` is read and the user's bcrypt
    hash checked against the password on the controller (the role's
    `htpasswd -v`). Only when it does not verify (no file, no line for the
@@ -144,12 +143,10 @@ address. Validation errors never echo the input.
    `secret_file`. A verifying file keeps its content; only its owner and
    mode are brought back to `root:<group> 0640` (the endpoint reads it as
    its user), without a restart.
-4. The collector `.service`, `.timer` and the endpoint unit (`root:root
-   0644`); the HTTP server switch's select step ([metrics-httpd
-   switch](metrics_httpd.md): `python` removes the drop-in, a pinned release
-   is installed and its `--check-config` runs as `metrics` in the unit's
-   sandbox, `rust` writes the drop-in); then one `daemon-reload` if any unit
-   or the drop-in changed.
+4. The collector `.service` and `.timer` (`root:root 0644`); the pinned
+   [metrics-httpd](metrics_httpd.md) release, whose `--check-config` runs as
+   `metrics` in the unit's sandbox; the endpoint unit, which names it; then
+   one `daemon-reload` if any unit changed.
 5. The collector runs once (`systemctl start <timer_name>.service`) while
    there is no `thermal.json` yet or the exporter or the collector unit
    changed.
@@ -158,10 +155,9 @@ address. Validation errors never echo the input.
    or monotonic; `''`, `infinity`, `0`, `n/a`) while planning, it is
    restarted (the role's re-arm). Every run then reads the timer again, up
    to six times 2 s apart, and fails if it still has no next elapse.
-7. The endpoint is enabled and started, and restarted when its unit, the
-   server script, the htpasswd file or the drop-in changed (not right after
-   it was started by this run). Then the switch's verify step: the unit runs
-   the selected server and answers an unauthenticated `GET` with 401 and
+7. The endpoint is enabled and started, and restarted when its unit or
+   the htpasswd file changed (not right after it was started by this run).
+   Then the verify step: the unit runs the release and answers an unauthenticated `GET` with 401 and
    realm `thermal-metrics`; only then the `metrics-httpd` pin of the unit
    moves and old releases are pruned.
 8. With `fan_control`: the controller's packages, files and unit, the
@@ -228,13 +224,12 @@ process environment (sudo and `/proc` can show both).
 
 ## The roles and the play
 
-The exporter, the HTTP server script and the three units are the roles'
-templates (ops-library `be348cdb`, `thermal_metrics_endpoint` with its
-metrics-httpd switch), adapted here and rendered like Ansible's `template`
+The exporter and the three units are the roles' templates (ops-library
+`be348cdb`), adapted here and rendered like Ansible's `template`
 module (`trim_blocks`, Ansible's `to_json`); `tests/test_thermal_monitoring.py`
 pins the renders as golden files (`tests/golden/thermal_monitoring`), the bytes
-the hosts have. Intended differences (for the HTTP server switch see
-[metrics-httpd switch](metrics_httpd.md#differences-from-the-role)):
+the hosts have. Intended differences (for the HTTP server see
+[metrics-httpd endpoints](metrics_httpd.md#differences-from-the-role)):
 
 - The password is checked against the bcrypt hash on the controller, so the
   host never sees it on a command line, and an unchanged password never

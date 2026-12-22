@@ -13,6 +13,5 @@
   ],
   "openclaw_gateway_trusted_proxies": [
     "127.0.0.1"
-  ],
-  "metrics_httpd_impl": "python"
+  ]
 }

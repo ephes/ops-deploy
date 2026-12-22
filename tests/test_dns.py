@@ -12,9 +12,10 @@ import pytest
 from ops_deploy.core.config import ConfigValidationError
 from ops_deploy.core.secrets import SecretRef, SecretValues
 from ops_deploy.services.dns.config import DnsConfig
-from ops_deploy.services.dns.deploy import configuration_command, validate_secrets
+from ops_deploy.services.dns.deploy import configuration_command, render_endpoint_unit, validate_secrets
 from ops_deploy.services.dns.render import configuration, render, role_vars
 from tests.goldens import assert_golden
+from tests.metrics_httpd_fixtures import PIN
 
 
 def test_root_forwarder_and_record_validation() -> None:
@@ -261,7 +262,7 @@ GOLDEN_CONFIGS = {
     "defaults": DnsConfig(),
     "ddns-forwards-records": DnsConfig(
         ddns_enabled=True,
-        endpoint={"secrets": SecretRef("fixture.yml"), "auth_user": "metrics"},
+        endpoint={**PIN, "secrets": SecretRef("fixture.yml"), "auth_user": "metrics"},
         local_domain="home.example",
         split_lan_network="192.0.2.0/24",
         blocklists=("https://blocklist.example/hosts",),
@@ -287,9 +288,13 @@ def test_host_files_are_golden(name: str) -> None:
     cfg = GOLDEN_CONFIGS[name]
     variables = role_vars(cfg, "192.0.2.1", "100.64.0.1", 4)
     for template in GOLDEN_TEMPLATES:
-        if template == "ddns-status-endpoint.service.j2" and cfg.endpoint is None:
+        if template != "ddns-status-endpoint.service.j2":
+            text = render(template, variables)
+        elif cfg.endpoint is not None:
+            text = render_endpoint_unit(cfg.endpoint, variables, "100.64.0.1")
+        else:
             continue
-        assert_golden(GOLDEN / name / template.removesuffix(".j2"), render(template, variables))
+        assert_golden(GOLDEN / name / template.removesuffix(".j2"), text)
 
 
 def test_native_trace_detects_ephemeral_writes_without_matching_source_argv(monkeypatch: pytest.MonkeyPatch) -> None:

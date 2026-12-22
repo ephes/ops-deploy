@@ -48,7 +48,7 @@ before any change. A failure names the task, never a value.
 |---|---|
 | `OpenClawConfig.variables` | the non-secret role variables, by their role names |
 | `OpenClawSecrets.variables` | the credentials (`SECRET_VARIABLES`: tokens, API keys, the IMAP/SMTP/calendar maps, the metrics password, the full `openclaw_gateway_config` override) |
-| `OpenClawConfig.httpd` | the fleet's `metrics_httpd_impl` / `_rust_version` / `_rust_sha256` (`openclaw_metrics_endpoint_impl`) |
+| `OpenClawConfig.httpd` | the [metrics-httpd](metrics_httpd.md) release the metrics endpoint runs (the fleet's `metrics_httpd_rust_version` / `_rust_sha256`) |
 | `OpenClawConfig.docker` | `docker_install` with its defaults (`openclaw_install_docker`) |
 | `OpenClawNyxmonChecks` | the playbook's `_nyxmon_checks_json` rows, login data included |
 | `OpenClawRemoveConfig` | the removal toggles (`openclaw_remove_*`) and the role's other variables |
@@ -68,7 +68,7 @@ activation of a new image; the pinned Codex plugin; the upgrade migrations;
 the audio SecretRef plan; the Compose file and unit; the route; log rotation;
 the health check; the weeknotes skills and reminder cron job; the mail,
 calendar, Paperless, Home Assistant and OpsGate skills; the workspace skills;
-the metrics endpoint (with the metrics-httpd switch); the managed-skills
+the metrics endpoint (on metrics-httpd); the managed-skills
 manifest and the session reset.
 
 The Codex plugin is installed with `plugins install --force --pin <spec>`. From

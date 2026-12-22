@@ -7,7 +7,7 @@ this report turns them into JSON values Nyxmon compares. Native to ops-deploy
 (no Ansible role behind it), shaped like
 [thermal_monitoring](thermal_monitoring.md): an exporter on a systemd timer
 writes one JSON file, an endpoint serves it through the shared
-[metrics-httpd switch](metrics_httpd.md) in `json-file` mode, and the check
+[metrics-httpd choice](metrics_httpd.md) in `json-file` mode, and the check
 is upserted either on the endpoint's host or, with a separate check-only
 config, into the Nyxmon of another host.
 
@@ -91,7 +91,7 @@ For the client, which runs Nyxmon itself, `nyxmon_check` can sit on the
 | `timer_name` | `nfs-tls-status-collector` | the collector's `.service` and `.timer` |
 | `timer_interval` | `300` | seconds between reports (60 to 3600) |
 | `nyxmon_check` | `None` | a json-metrics check upserted into a Nyxmon on this host |
-| `httpd_impl`, `httpd_rust_version`, `httpd_rust_sha256` | `python`, `""`, `""` | the [metrics-httpd switch](metrics_httpd.md) |
+| `httpd_impl`, `httpd_rust_version`, `httpd_rust_sha256` | `python`, `""`, `""` | the [metrics-httpd choice](metrics_httpd.md) |
 
 `NfsStatusMount`: `where` (the mount point), `source` (as the kernel shows it,
 e.g. `host:/export`), `fstype` (default `nfs4`), `required_options` (each
@@ -224,10 +224,10 @@ lists it only once it has switched to the TLS mount.
    `OnUnitActiveSec=<timer_interval>s`). The collector runs once while there
    is no report or the exporter, its config or its unit changed.
 4. The endpoint: the Python `json-file` server (os_lifecycle's), the htpasswd
-   file (rewritten only when the password does not verify), the unit
+   file (rewritten only when the password does not verify), the metrics-httpd
+   selection, the unit, which names the selected server
    (`IPAddressAllow=localhost 100.64.0.0/10`, `ReadOnlyPaths=<site_path>`),
-   then the metrics-httpd selection, restart on change, and the switch's
-   verification (the unit answers `401` with realm `nfs-tls-status`).
+   restart on change, and the verification (the unit answers `401` with realm `nfs-tls-status`).
 5. With `nyxmon_check`, the json-metrics upsert into the local Nyxmon.
 
 `deploy_nfs_tls_status_check` only checks the password and upserts the check

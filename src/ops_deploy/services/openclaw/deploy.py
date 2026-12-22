@@ -455,7 +455,7 @@ def _workspace_skills(v: Vars) -> list[Meta]:
 
 
 def httpd_endpoint(v: Vars) -> metrics_httpd.Endpoint:
-    """The role's ``metrics_httpd_switch`` inputs (the vars of metrics.yml's deploy block)."""
+    """argv, sandbox and IP filter mirror the endpoint unit."""
 
     m = "openclaw_metrics_endpoint_"
     return metrics_httpd.Endpoint(
@@ -475,13 +475,17 @@ def httpd_endpoint(v: Vars) -> metrics_httpd.Endpoint:
             "PrivateTmp=yes",
             f"ReadOnlyPaths={v[m + 'data_dir']}",
         ),
-        python_script=v[m + "server_path"],
+        retired_script=v[m + "server_path"],
         probe_bind=v[m + "bind"],
         probe_port=int(v[m + "port"]),
         probe_path=v[m + "path"],
         probe_realm="openclaw-metrics",
         ip_address_allow=("localhost", "100.64.0.0/10"),
     )
+
+
+def metrics_files(v: Vars, cfg: OpenClawConfig) -> dict[str, layout.FileSpec]:
+    return layout.metrics_files(v, metrics_httpd.exec_start(cfg.httpd, httpd_endpoint(v).argv))
 
 
 def _metrics_disabled(v: Vars) -> None:
@@ -544,21 +548,21 @@ def _metrics(v: Vars, cfg: OpenClawConfig, skill_changes: Sequence[Meta]) -> Non
     )
     for path in (v[m + "data_dir"], v[m + "htpasswd_dir"]):
         files.directory(name=f"Ensure {path}", path=path, user="root", group=group, mode="0750")
-    specs = layout.metrics_files(v)
-    collector, httpd = write(specs["collector"]), write(specs["httpd"])
+    specs = metrics_files(v, cfg)
+    collector = write(specs["collector"])
     credentials = _htpasswd(v)
     timer, service = v[m + "timer_name"], v[m + "service_name"]
     collector_unit = systemd_unit(f"{timer}.service", specs["collector_unit"].content.decode())
     timer_unit = systemd_unit(f"{timer}.timer", specs["timer_unit"].content.decode())
-    endpoint_unit = systemd_unit(service, specs["endpoint_unit"].content.decode())
     selection = metrics_httpd.select(httpd_endpoint(v), cfg.httpd)
+    endpoint_unit = systemd_unit(service, specs["endpoint_unit"].content.decode())
     # The role's flush before the first collector run, in handler order.
     systemd.daemon_reload(
         name="Reload systemd for the OpenClaw metrics units",
         _if=changed(collector_unit, timer_unit, endpoint_unit, selection.dropin),
     )
     restart_openclaw(v, "skills", skill_changes)
-    endpoint_changes = changed(httpd, *credentials, endpoint_unit, selection.dropin)
+    endpoint_changes = changed(*credentials, endpoint_unit, selection.dropin)
     systemd.service(name=f"Restart {service}", service=f"{service}.service", command="restart", _if=endpoint_changes)
     systemd.service(
         name=f"Restart {timer}.timer", service=f"{timer}.timer", command="restart", _if=changed(collector, timer_unit)
@@ -597,11 +601,12 @@ def deploy_openclaw(cfg: OpenClawConfig, secrets: OpenClawSecrets) -> None:
     for render_step in (
         layout.feature_files,
         layout.weeknotes_files,
-        layout.metrics_files,
         layout.workspace_skill_files,
         layout.weekly_restart_files,
     ):
         render_step(v)
+    if bool_(v["openclaw_metrics_endpoint_enabled"]):
+        metrics_files(v, cfg)
     for task, test in host_checks(v):
         failure = f"{test} || {{ echo {shlex.quote(task + ' failed')} >&2; exit 1; }}"
         mark_read_only(server.shell(name=task, commands=[failure]))

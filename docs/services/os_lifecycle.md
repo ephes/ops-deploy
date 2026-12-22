@@ -106,7 +106,7 @@ or `tailscale` (the address `tailscale ip --4` prints; one address or the
 deploy stops). The unit accepts only `localhost` and `100.64.0.0/10`.
 
 The HTTP server is metrics-httpd's `json-file` mode through the shared
-[metrics-httpd switch](metrics_httpd.md) (`httpd_impl`, reused unchanged) or
+[metrics-httpd choice](metrics_httpd.md) (`httpd_impl`) or
 the Python fallback `os_lifecycle_httpd.py` with the same command line and
 answer (a `meta` object with `age_seconds` of the file). With `httpd_impl:
 python` the pinned Rust release is not installed or checked: this service

@@ -8,9 +8,8 @@ json-metrics check of the endpoint's freshness, upserted like the shared
 and isolates malformed readings. Deploying a changed exporter runs the
 collector once to refresh the cached readings.
 
-The endpoint's HTTP server is the role's Python script or the pinned Rust
-``metrics-httpd`` (``httpd_impl``; the role's ``metrics_httpd_switch``, see
-:mod:`ops_deploy.services._metrics_httpd`).
+The endpoint's HTTP server is the pinned Rust ``metrics-httpd``
+(:mod:`ops_deploy.services._metrics_httpd`).
 
 The endpoint password reaches the host only inside the htpasswd file
 (``secret_file``) and the Nyxmon check data (the upsert's stdin): it is
@@ -149,15 +148,14 @@ class ThermalExporter(_Part):
     ipmi_sensors: tuple[IpmiSensor, ...] = ()
 
 
-class ThermalMonitoringConfig(BaseServiceConfig, metrics_httpd.HttpdSwitchFields):
+class ThermalMonitoringConfig(BaseServiceConfig, metrics_httpd.HttpdReleaseFields):
     """The ``thermal_metrics_endpoint`` role's variables, the exporter and the optional Nyxmon check.
 
     ``service_name`` is the endpoint's unit, ``user`` its system user and
     ``site_path`` its data directory (the role's ``data_dir``). ``bind`` is
     an IPv4 address or ``"tailscale"``: the address ``tailscale ip --4``
-    prints on the host. ``httpd_impl``, ``httpd_rust_version`` and
-    ``httpd_rust_sha256`` select the HTTP server (the role's
-    ``thermal_metrics_endpoint_impl`` and the fleet pin).
+    prints on the host. ``httpd_rust_version`` and ``httpd_rust_sha256``: the
+    metrics-httpd release that serves the endpoint (the fleet pin).
     """
 
     required_secret_keys: ClassVar[tuple[str, ...]] = (PASSWORD_KEY,)
@@ -171,7 +169,6 @@ class ThermalMonitoringConfig(BaseServiceConfig, metrics_httpd.HttpdSwitchFields
     path: UrlPath = "/.well-known/thermal"
     auth_user: AuthUser
     packages: tuple[Package, ...] = ("python3", "apache2-utils")
-    server_path: PlainPath = PurePosixPath("/usr/local/bin/thermal_metrics_httpd.py")
     htpasswd_dir: PlainPath = PurePosixPath("/etc/thermal-metrics-endpoint")
     timer_name: UnitWord = "thermal-metrics-collector"
     timer_interval: Annotated[StrictInt, Field(ge=1)] = 300
@@ -248,7 +245,6 @@ def role_vars(cfg: ThermalMonitoringConfig, bind: str = "127.0.0.1") -> dict[str
         "thermal_metrics_endpoint_path": cfg.path,
         "thermal_metrics_endpoint_data_dir": str(cfg.site_path),
         "thermal_metrics_endpoint_json_path": str(cfg.json_path),
-        "thermal_metrics_endpoint_server_path": str(cfg.server_path),
         "thermal_metrics_endpoint_htpasswd_path": str(cfg.htpasswd_path),
         "thermal_metrics_endpoint_exporter_path": str(exporter.bin_path),
         "thermal_metrics_endpoint_timer_interval": cfg.timer_interval,
@@ -282,10 +278,6 @@ def render_exporter(cfg: ThermalMonitoringConfig) -> str:
     return render_role("thermal-metrics-exporter.py.j2", cfg)
 
 
-def render_httpd(cfg: ThermalMonitoringConfig) -> str:
-    return render_role("thermal_metrics_httpd.py.j2", cfg)
-
-
 def render_collector_service(cfg: ThermalMonitoringConfig) -> str:
     return render_role("thermal-metrics-collector.service.j2", cfg)
 
@@ -295,11 +287,13 @@ def render_collector_timer(cfg: ThermalMonitoringConfig) -> str:
 
 
 def render_endpoint_unit(cfg: ThermalMonitoringConfig, bind: str) -> str:
-    return render_role("thermal-metrics-endpoint.service.j2", cfg, bind)
+    command = metrics_httpd.exec_start(cfg, httpd_endpoint(cfg, bind).argv)
+    template = _environment().get_template("thermal-metrics-endpoint.service.j2")
+    return template.render(**role_vars(cfg, bind), metrics_httpd_exec_start=command)
 
 
 def httpd_endpoint(cfg: ThermalMonitoringConfig, bind: str) -> metrics_httpd.Endpoint:
-    """The role's ``metrics_httpd_switch`` inputs; argv, sandbox and IP filter mirror the endpoint unit."""
+    """argv, sandbox and IP filter mirror the endpoint unit."""
 
     return metrics_httpd.Endpoint(
         service_name=cfg.service_name,
@@ -317,7 +311,7 @@ def httpd_endpoint(cfg: ThermalMonitoringConfig, bind: str) -> metrics_httpd.End
             "PrivateTmp=yes",
             f"ReadOnlyPaths={cfg.site_path}",
         ),
-        python_script=str(cfg.server_path),
+        retired_script="/usr/local/bin/thermal_metrics_httpd.py",
         probe_bind=bind,
         probe_port=cfg.port,
         probe_path=cfg.path,
@@ -511,28 +505,20 @@ def deploy_thermal_monitoring(cfg: ThermalMonitoringConfig, secrets: SecretValue
     _service_account(cfg)
     for directory in (cfg.site_path, cfg.htpasswd_dir):
         files.directory(name=f"Ensure {directory}", path=str(directory), user="root", group=group, mode="0750")
-    httpd = files.put(
-        name=f"Install {cfg.server_path}",
-        src=StringIO(render_httpd(cfg)),
-        dest=str(cfg.server_path),
-        user="root",
-        group="root",
-        mode="0755",
-    )
     credentials = _credentials(cfg, password)
     collector_unit = systemd_unit(f"{cfg.timer_name}.service", render_collector_service(cfg))
     timer_unit = systemd_unit(f"{cfg.timer_name}.timer", render_collector_timer(cfg))
-    endpoint_unit = systemd_unit(cfg.service_name, render_endpoint_unit(cfg, bind))
-    # Python or the pinned Rust metrics-httpd (drop-in metrics-httpd-impl.conf).
+    # Install and check the pinned metrics-httpd before the unit names it.
     selection = metrics_httpd.select(httpd_endpoint(cfg, bind), cfg)
+    endpoint_unit = systemd_unit(cfg.service_name, render_endpoint_unit(cfg, bind))
     systemd.daemon_reload(
         name="Reload systemd for the thermal metrics units",
         _if=any_changed(collector_unit, timer_unit, endpoint_unit, selection.dropin),
     )
     _collector(cfg, [exporter_file, collector_unit])
     _timer(cfg, timer_unit)
-    service_rollout(cfg.service_name, restart_when=[endpoint_unit, httpd, *credentials, selection.dropin])
-    # The unit runs the selected server and answers 401 with its realm; then pin and prune.
+    service_rollout(cfg.service_name, restart_when=[endpoint_unit, *credentials, selection.dropin])
+    # The unit runs the release and answers 401 with its realm; then retire the Python server, pin and prune.
     metrics_httpd.verify(selection)
 
     # The optional drive-aware fan controller (its own service; the deploy never writes the BMC).

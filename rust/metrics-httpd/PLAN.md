@@ -16,6 +16,11 @@
 >    502 page as sections 4.4 and 5.2 describe.
 > 3. The installed Python endpoints serve each connection in its own thread,
 >    so the slow-client case shows no stall and no D-1 difference any more.
+>
+> **Amendment 2026-12-22 (S10).** The Python servers of all ported endpoints
+> are retired; 10.6 says what was built instead of its plan. The harness reads
+> their last versions from `rust/oracle/ops_deploy`, and the static-site script,
+> which ops-deploy still installs, from `src/ops_deploy`.
 
 Status: S1 implemented (core: command line of all five modes,
 `--check-config`, server, auth, Python-compatible JSON, meta, clock,
@@ -1384,6 +1389,20 @@ owner scheduled that port last in the campaign and never alongside other
 production/staging changes; the coordinator sequences the two streams.
 
 ### 10.6 Python retirement (S10, ≥ 7 days after the last cutover, Q4)
+
+**As built (2026-12-22, ops-deploy and ops-control only).** One step instead
+of S10a to S10c, because ops-library and its collection releases are gone:
+
+- the unit file names the versioned binary, the drop-in is removed, and the
+  Python script is deleted once the restarted unit is verified on Rust;
+- `metrics_httpd_impl`, the `<role>_impl` variables, `httpd_impl` and
+  `server_path` of the ported endpoints are gone, with no transition in which
+  they accept only `rust`: ops-control refuses the old variables by name;
+- the scripts are frozen under `rust/oracle/ops_deploy` for the harness;
+- `static_site`, `os_lifecycle` and `nfs_tls_status` keep `httpd_impl`: one
+  site and the endpoints of the latter two still run Python.
+
+Rollback: `docs/services/metrics_httpd.md`. The plan as it was written:
 
 Owner decision Q4 (section 13): S10a starts no earlier than 7 days after
 the last cutover (S9e, or the last of S9a–S9d if S9e was dropped). Until S10b deploys the retirement, every role still

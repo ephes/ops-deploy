@@ -7,7 +7,7 @@ Wants=network-online.target
 Type=simple
 User=logyard
 Group=logyard
-ExecStart=/usr/bin/python3 /usr/local/bin/logyard_health_httpd.py
+ExecStart=/opt/metrics-httpd/0.1.0/metrics-httpd logyard-health
 Restart=always
 RestartSec=5
 Environment=LOGYARD_HEALTH_BIND=127.0.0.1

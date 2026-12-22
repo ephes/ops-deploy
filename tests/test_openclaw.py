@@ -26,11 +26,12 @@ from ops_deploy.services.openclaw import (
     deploy_openclaw_remove,
     layout,
 )
-from ops_deploy.services.openclaw.deploy import source_command, source_state, stat_answer
+from ops_deploy.services.openclaw.deploy import metrics_files, source_command, source_state, stat_answer
 from ops_deploy.services.openclaw.validate import ValidationError
 from ops_deploy.services.openclaw.variables import resolve, version_at_least
 from ops_deploy.testing.harness import FakeRun, run_deploy_fake
 from tests import fakehost
+from tests.metrics_httpd_fixtures import running, select_ops, verify_op
 from tests.test_infra_docker_vector import DOCKER_PACKAGES, docker_converged
 from tests.test_openclaw_golden import host_script, inputs
 
@@ -90,7 +91,7 @@ def converged(v: dict[str, Any] = V) -> dict[str, Any]:
         *layout.weeknotes_files(v),
         *layout.feature_files(v),
         *layout.workspace_skill_files(v),
-        *layout.metrics_files(v).values(),
+        *metrics_files(v, CFG).values(),
         layout.manifest_file(v),
         *layout.weekly_restart_files(v).values(),
     ]
@@ -104,6 +105,7 @@ def converged(v: dict[str, Any] = V) -> dict[str, Any]:
     for step in HOST_STEPS:
         responses[f" {step} check )"] = ["current"]
     responses.update(fakehost.deb_installed(*DOCKER_PACKAGES, "python3", "apache2-utils"))
+    responses.update(running("openclaw-metrics-endpoint"))
     responses.update(fakehost.directory("/home/openclaw", user="openclaw"))
     for path in ("/etc/systemd/system", "/usr/local/bin", "/etc/logrotate.d"):
         responses.update(fakehost.directory(path))
@@ -138,8 +140,9 @@ def test_converged_host_changes_nothing() -> None:
         f"{P}Verify Docker Compose v2 is available",
         f"{P}Run OpenClaw health check",
         f"{P}Wait for gateway to accept commands",
+        *select_ops(P, "openclaw-metrics-endpoint"),
         f"{P}Run collector once for initial metrics file",
-        f"{P}Check openclaw-metrics-endpoint runs the Python HTTP server and answers",
+        verify_op(P, "openclaw-metrics-endpoint"),
     ]
     assert not any("systemctl restart" in command for command in result.executed_commands)
     assert result.uploads == []

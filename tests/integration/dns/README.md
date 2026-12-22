@@ -19,9 +19,9 @@ updater execution on repeat. Independently generated bcrypt credentials (htpassw
 not the deploy's own hash) then replace the endpoint's; the first deployment over
 that state and its repeat must be no-ops.
 Every repeat traces the connector commands and rejects file/helper upload or
-filesystem mutation syscalls, including temporary files later removed. It switches the endpoint to the existing pinned
-Rust release, repeats, repairs deliberately drifted owned root metadata/staging
-without binary replacement or process restart, repeats again, and returns to Python/repeats. No public DNS UPDATE occurs.
+filesystem mutation syscalls, including temporary files later removed. The endpoint runs the pinned
+metrics-httpd release; the harness repairs deliberately drifted owned root metadata/staging
+without binary replacement or process restart and repeats. No public DNS UPDATE occurs.
 
 Phase JSON records all operations, managed mutations and protected file metadata.
 Existing upstream blocklist/DNSSEC warnings are not silently repaired. The local
@@ -51,12 +51,15 @@ unrelated root-forward include after first recording the default localhost resol
 result for the actual release and discovered redirect hosts. This avoids
 assuming the runner permits direct recursive DNS egress. The receipt records the
 original uplink source/addresses and bounded system getaddrinfo before/after
-and immediately before the Rust fetch. The fixture alone restarts Unbound to
+and immediately before the metrics-httpd release fetch. The fixture alone restarts Unbound to
 activate this prerequisite include; subsequent deployment repeats preserve it.
 It does not claim default-recursion success when that diagnostic fails. Loopback-only,
 link-local/scoped, or malformed uplinks refuse before DNS fixture changes. No public inventory
 resolver policy changes, and no unknown port-53 process is terminated.
 
+
+Since 2026-12-22 the endpoint has no Python server: the phases that switched to
+Rust and back are gone (four fewer than in the run below).
 
 The harness no longer needs Ansible or ops-library: the phase that seeded the
 retired `dns_deploy` role's rendered files (ops-library `56495f7`, Ansible

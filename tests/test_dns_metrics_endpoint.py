@@ -12,16 +12,18 @@ import pytest
 from ops_deploy.core import ConfigValidationError
 from ops_deploy.core.secrets import SecretRef, SecretValues
 from ops_deploy.helpers.traefik import hash_password
-from ops_deploy.services._metrics_httpd import problems
+from ops_deploy.services._metrics_httpd import exec_start, problems
 from ops_deploy.services.dns_metrics_endpoint import DnsMetricsEndpointConfig, deploy_dns_metrics_endpoint
 from ops_deploy.services.dns_metrics_endpoint import deploy as dns
 from ops_deploy.testing import run_deploy_fake
 from tests import fakehost
+from tests.metrics_httpd_fixtures import PIN, running
 
 VALUE = "fixture-endpoint-password"
 SECRETS = SecretValues(SecretRef("secrets/fixture.yml"), {"endpoint_password": VALUE})
 BIND = "100.64.0.7"
 TEMPLATES = Path(__file__).parents[1] / "src/ops_deploy/services/dns_metrics_endpoint/templates"
+UNIT = "dns-metrics-endpoint.service.j2"
 # RFC 5737 / RFC 3849 documentation addresses, as in the role's defaults.
 NAMESERVERS: list[dict[str, Any]] = [
     {"id": "ns1", "label": "ns1.example.com", "role": "primary", "ipv4": "192.0.2.53", "ipv6": "2001:db8:1::53"},
@@ -37,7 +39,6 @@ ROLE_DEFAULTS: dict[str, Any] = {
     "dns_metrics_endpoint_path": "/.well-known/dns",
     "dns_metrics_endpoint_data_dir": "/var/lib/dns-metrics",
     "dns_metrics_endpoint_json_path": "/var/lib/dns-metrics/dns.json",
-    "dns_metrics_endpoint_server_path": "/usr/local/bin/dns_metrics_httpd.py",
     "dns_metrics_endpoint_collector_path": "/usr/local/bin/dns_metrics_collector.py",
     "dns_metrics_endpoint_htpasswd_path": "/etc/dns-metrics-endpoint/htpasswd",
     "dns_metrics_endpoint_timer_interval": 300,
@@ -63,6 +64,7 @@ LIMITATION = {"id": "ns2-ipv6-tcp", "reason": "no TCP to that prefix from here"}
 
 def config(**changes: Any) -> DnsMetricsEndpointConfig:
     fields = {
+        **PIN,
         "auth_user": "nyxmon",
         "bind": BIND,
         "secrets": "secrets/fixture.yml",
@@ -101,7 +103,6 @@ VARIANTS: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
             "path": "/x/dns",
             "site_path": "/srv/dns",
             "json_file": "/srv/other.json",
-            "server_path": "/opt/dns/httpd.py",
             "collector_path": "/opt/dns/collect.py",
             "htpasswd_dir": "/etc/dns-x",
             "timer_name": "dns-x-collector",
@@ -129,7 +130,6 @@ VARIANTS: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
             "dns_metrics_endpoint_path": "/x/dns",
             "dns_metrics_endpoint_data_dir": "/srv/dns",
             "dns_metrics_endpoint_json_path": "/srv/other.json",
-            "dns_metrics_endpoint_server_path": "/opt/dns/httpd.py",
             "dns_metrics_endpoint_collector_path": "/opt/dns/collect.py",
             "dns_metrics_endpoint_htpasswd_path": "/etc/dns-x/htpasswd",
             "dns_metrics_endpoint_timer_interval": 120,
@@ -158,9 +158,13 @@ VARIANTS: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
 @pytest.mark.parametrize("template", sorted(p.name for p in TEMPLATES.glob("*.j2")))
 def test_files_are_the_roles_templates_rendered(template: str, variant: str) -> None:
     changes, overrides = VARIANTS[variant]
-    expected = render_ansible(template, {**ROLE_DEFAULTS, **overrides})
-
-    assert dns.render_role(template, config(**changes), BIND) == expected
+    cfg = config(**changes)
+    if template != UNIT:
+        assert dns.render_role(template, cfg, BIND) == render_ansible(template, {**ROLE_DEFAULTS, **overrides})
+        return
+    command = exec_start(cfg, dns.httpd_endpoint(cfg, BIND).argv)
+    variables = {**ROLE_DEFAULTS, **overrides, "metrics_httpd_exec_start": command}
+    assert dns.render_unit(cfg, BIND) == render_ansible(template, variables)
 
 
 def test_every_role_template_is_shipped() -> None:
@@ -169,7 +173,6 @@ def test_every_role_template_is_shipped() -> None:
         "dns-metrics-collector.timer.j2",
         "dns-metrics-endpoint.service.j2",
         "dns_metrics_collector.py.j2",
-        "dns_metrics_httpd.py.j2",
     ]
 
 
@@ -266,7 +269,8 @@ def test_httpd_switch_inputs_fit_the_role_contract() -> None:
 
 def converged(**changes: Any) -> tuple[DnsMetricsEndpointConfig, dict[str, Any]]:
     cfg = config(**changes)
-    contents = {p.name: dns.render_role(p.name, cfg, BIND) for p in TEMPLATES.glob("*.j2")}
+    contents = {p.name: dns.render_role(p.name, cfg, BIND) for p in TEMPLATES.glob("*.j2") if p.name != UNIT}
+    contents[UNIT] = dns.render_unit(cfg, BIND)
     responses: dict[str, Any] = {
         **fakehost.UBUNTU,
         **fakehost.accounts({"metrics": "/home/metrics"}),
@@ -279,11 +283,11 @@ def converged(**changes: Any) -> tuple[DnsMetricsEndpointConfig, dict[str, Any]]
         **fakehost.stat(str(cfg.htpasswd_path), group="metrics", mode="-rw-r-----"),
         **fakehost.file(str(cfg.json_path), "{}", mode="-rw-r-----"),
         **fakehost.service(cfg.service_name + ".service"),
+        **running(cfg.service_name),
         **fakehost.service(cfg.timer_name + ".timer"),
     }
     paths = {
         "dns_metrics_collector.py.j2": str(cfg.collector_path),
-        "dns_metrics_httpd.py.j2": str(cfg.server_path),
         "dns-metrics-collector.service.j2": f"/etc/systemd/system/{cfg.timer_name}.service",
         "dns-metrics-collector.timer.j2": f"/etc/systemd/system/{cfg.timer_name}.timer",
         "dns-metrics-endpoint.service.j2": f"/etc/systemd/system/{cfg.service_name}.service",
@@ -341,9 +345,9 @@ def test_timer_unit_change_reloads_and_restarts_the_timer_only() -> None:
     assert not any("Run collector once" in name for name in names)
 
 
-def test_endpoint_script_change_restarts_the_endpoint() -> None:
+def test_endpoint_unit_change_restarts_the_endpoint() -> None:
     cfg, responses = converged()
-    responses.update(fakehost.file(str(cfg.server_path), "old server", mode="-rwxr-xr-x"))
+    responses.update(fakehost.file(f"/etc/systemd/system/{cfg.service_name}.service", "[Service]\n"))
     result = run_deploy_fake(deploy_dns_metrics_endpoint, cfg, SECRETS, responses=responses)
 
     assert result.succeeded, result.error
@@ -380,7 +384,6 @@ def test_first_deploy_follows_the_roles_order() -> None:
     ]
     for path, mode in (
         ("/usr/local/bin/dns_metrics_collector.py", "755"),
-        ("/usr/local/bin/dns_metrics_httpd.py", "755"),
         ("/etc/systemd/system/dns-metrics-endpoint.service", "644"),
     ):
         assert f"chmod {mode} {path}" in result.executed_commands

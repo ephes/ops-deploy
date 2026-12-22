@@ -22,8 +22,9 @@ through redacted stdin and a private0600 target-local one-use file. Credential
 values never appear in argv, environment or native failure output. Manual-up
 keeps the original operator-managed join behavior.
 
-`deploy_tailscale_metrics` retains all five original Python/unit templates,
-the optional pinned Rust switch, original service sandbox and IPAddressAllow,
+`deploy_tailscale_metrics` retains the original collector and unit templates,
+serves the cache with the required metrics-httpd release (`httpd_rust_version`,
+`httpd_rust_sha256`), keeps the original service sandbox and IPAddressAllow,
 periodic calendar/monotonic backstops and effective ingress/egress BPF validation.
 A healthy compatible fresh cache does not trigger collection. Managed input
 change, missing/stale/schema-incompatible cache or pending rollout work invokes

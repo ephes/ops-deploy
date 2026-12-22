@@ -17,7 +17,7 @@ from tests.test_openclaw_golden import role_variables
 
 @pytest.fixture
 def collector() -> ModuleType:
-    script = layout.metrics_files(role_variables("production"))["collector"]
+    script = layout.metrics_files(role_variables("production"), "")["collector"]
     module = ModuleType("metrics_collector")
     exec(compile(script.content, script.path, "exec"), module.__dict__)
     return module

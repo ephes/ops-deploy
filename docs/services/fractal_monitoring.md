@@ -102,10 +102,10 @@ metadata and native account tools; it does not fetch the standard broad Users
 fact or return credential records. Unit prevalidation uses temporary `/run` files: this is
 transient filesystem activity, not a global zero-I/O claim.
 
-The original Python/Rust metrics-httpd implementation switch is reused. Python
-remains selected when configured; an inactive pinned Rust release remains pinned
-and can still undergo the original ahead-of-switch checks. No new Rust version
-or switch policy is introduced.
+The storage and backup endpoints run the pinned
+[metrics-httpd](metrics_httpd.md) release (`httpd_rust_version`,
+`httpd_rust_sha256`). It is installed and checked before the unit files are
+written; on a first deploy without an htpasswd file the check is skipped.
 
 Before any endpoint writes, path admission checks every declared file/directory
 and ancestor, unit/debt/lock paths and JSON scratch path. Linked paths, wrong

@@ -59,21 +59,6 @@
    [
     "plan",
     "fact",
-    "cb23ca8ffb37d5cb6839c65eee9124d1823a7d5f4ab07fe53cbaf648bb329d71"
-   ],
-   [
-    "plan",
-    "fact",
-    "ee1e7288fa4cae0c9406c13eb04e6202ebbfffa6cc496715f9f152364beefbcf"
-   ],
-   [
-    "plan",
-    "fact",
-    "998be8ef90e5a20963d935f6830f597c93c506c3135bfbec1c9caa0005f31965"
-   ],
-   [
-    "plan",
-    "fact",
     "e97204088d5a3099c77daecf7de2c009d39871509ecdbe9c90c0e737e09ead20"
    ],
    [
@@ -124,6 +109,36 @@
    [
     "plan",
     "fact",
+    "28b8faacd34a208aeac6516200e3c2b48a0d8c46844c80a2e35d6d1580802c9f"
+   ],
+   [
+    "plan",
+    "fact",
+    "95cd6102296c9211f0d666cba0af6432c8405acb8be951eb3084307d2fa91d12"
+   ],
+   [
+    "plan",
+    "fact",
+    "9d26dc557f0f94f3fdf8e20b61c7616c1146a73e0b9a2cc2343dc3188a6a9b0f"
+   ],
+   [
+    "plan",
+    "fact",
+    "0a86499628d696915995fef9734e1a426f92220f5c2fc81f2d8222fd55282c9b"
+   ],
+   [
+    "plan",
+    "fact",
+    "3fdb6eb9c93902d75e60a424d0dcf2bcfa802f5b70f6f7f71293332a2d82f826"
+   ],
+   [
+    "plan",
+    "fact",
+    "28b8faacd34a208aeac6516200e3c2b48a0d8c46844c80a2e35d6d1580802c9f"
+   ],
+   [
+    "plan",
+    "fact",
     "7a77f7e1826e0f63f17535425818213f008ebde1fe1bdb73e6ebd11993f229e9"
    ],
    [
@@ -135,21 +150,6 @@
     "plan",
     "fact",
     "eda423ddf7cfc31545b9aeefab406e0b185a9f855a68546759a8a352850bb79b"
-   ],
-   [
-    "plan",
-    "fact",
-    "86a9d2044255ec230b319976cee4e5b6111e94ccacba467c90935b39e93c5a4b"
-   ],
-   [
-    "plan",
-    "fact",
-    "9d26dc557f0f94f3fdf8e20b61c7616c1146a73e0b9a2cc2343dc3188a6a9b0f"
-   ],
-   [
-    "plan",
-    "fact",
-    "28b8faacd34a208aeac6516200e3c2b48a0d8c46844c80a2e35d6d1580802c9f"
    ],
    [
     "plan",
@@ -204,12 +204,17 @@
    [
     "plan",
     "fact",
-    "960a7c0fdfe98f347b00d6c2c973657d9c3efc6e6293bd025d30cadd831aa16d"
+    "cb23ca8ffb37d5cb6839c65eee9124d1823a7d5f4ab07fe53cbaf648bb329d71"
    ],
    [
     "plan",
     "fact",
-    "4406430e7ec61ec3f31c85e13f5fea64fb252d4c66dd30e5cbb0bdfeaac1de53"
+    "4b9d30af87060abe5ef5e35648120a00a0f1a03eb2fd5d6fdb717f7153020995"
+   ],
+   [
+    "plan",
+    "fact",
+    "a2a3139cb36d29721fc1db8a05d25120674cbc594b96bb0924be0e30678739a8"
    ],
    [
     "plan",
@@ -264,21 +269,6 @@
    [
     "execute",
     "fact",
-    "cb23ca8ffb37d5cb6839c65eee9124d1823a7d5f4ab07fe53cbaf648bb329d71"
-   ],
-   [
-    "execute",
-    "fact",
-    "ee1e7288fa4cae0c9406c13eb04e6202ebbfffa6cc496715f9f152364beefbcf"
-   ],
-   [
-    "execute",
-    "fact",
-    "998be8ef90e5a20963d935f6830f597c93c506c3135bfbec1c9caa0005f31965"
-   ],
-   [
-    "execute",
-    "fact",
     "44772fb6efca75179e2473f46bb1da4fa8d320a82b056b6bd8217e30aa1f7bea"
    ],
    [
@@ -328,6 +318,21 @@
    ],
    [
     "execute",
+    "shell",
+    "7167df93f5fc95d329d2c8df8ea3c80165590e4b6d6ef41181a3a93fa0f4fc7b"
+   ],
+   [
+    "execute",
+    "shell",
+    "21887faac2877b386a904e807d5b62717647ee960c40190b7c100212ebaa404b"
+   ],
+   [
+    "execute",
+    "fact",
+    "28b8faacd34a208aeac6516200e3c2b48a0d8c46844c80a2e35d6d1580802c9f"
+   ],
+   [
+    "execute",
     "fact",
     "7a77f7e1826e0f63f17535425818213f008ebde1fe1bdb73e6ebd11993f229e9"
    ],
@@ -340,11 +345,6 @@
     "execute",
     "fact",
     "eda423ddf7cfc31545b9aeefab406e0b185a9f855a68546759a8a352850bb79b"
-   ],
-   [
-    "execute",
-    "fact",
-    "28b8faacd34a208aeac6516200e3c2b48a0d8c46844c80a2e35d6d1580802c9f"
    ],
    [
     "execute",
@@ -394,7 +394,12 @@
    [
     "execute",
     "shell",
-    "04a92fd5ccf30bd53a355d8dbfe2d76ff32952f8f35998d130a217c7b02b29f4"
+    "fb29a6d341cc5df08806eca947f3e7aec894e3f175409b47af2125a957479bd1"
+   ],
+   [
+    "execute",
+    "fact",
+    "cb23ca8ffb37d5cb6839c65eee9124d1823a7d5f4ab07fe53cbaf648bb329d71"
    ],
    [
     "execute",
@@ -440,12 +445,6 @@
     false
    ],
    [
-    "Thermal monitoring | Install /usr/local/bin/thermal_metrics_httpd.py",
-    false,
-    true,
-    false
-   ],
-   [
     "Thermal monitoring | Write /etc/thermal-metrics-endpoint/htpasswd",
     true,
     true,
@@ -464,13 +463,25 @@
     false
    ],
    [
-    "Thermal monitoring | Install systemd unit thermal-metrics-endpoint.service",
+    "Thermal monitoring | Validate metrics-httpd 0.1.0",
+    true,
+    true,
+    true
+   ],
+   [
+    "Thermal monitoring | Check the metrics-httpd 0.1.0 configuration of thermal-metrics-endpoint",
+    true,
+    true,
+    true
+   ],
+   [
+    "Thermal monitoring | Remove the former metrics-httpd-impl.conf of thermal-metrics-endpoint",
     false,
     true,
     false
    ],
    [
-    "Thermal monitoring | Select the Python HTTP server for thermal-metrics-endpoint",
+    "Thermal monitoring | Install systemd unit thermal-metrics-endpoint.service",
     false,
     true,
     false
@@ -530,10 +541,16 @@
     false
    ],
    [
-    "Thermal monitoring | Check thermal-metrics-endpoint runs the Python HTTP server and answers",
+    "Thermal monitoring | Check thermal-metrics-endpoint runs the Rust HTTP server and answers",
     true,
     true,
     true
+   ],
+   [
+    "Thermal monitoring | Remove the retired Python server /usr/local/bin/thermal_metrics_httpd.py",
+    false,
+    true,
+    false
    ],
    [
     "Thermal monitoring | Pin metrics-httpd for thermal-metrics-endpoint",
@@ -556,11 +573,15 @@
   ],
   "stdin": [
    [
-    "960a7c0fdfe98f347b00d6c2c973657d9c3efc6e6293bd025d30cadd831aa16d",
+    "3fdb6eb9c93902d75e60a424d0dcf2bcfa802f5b70f6f7f71293332a2d82f826",
     "44b18cfa9ecc9615002e5cdcecd46ba73d4cf23f5c435f0f00f73643790989dd"
    ],
    [
-    "4406430e7ec61ec3f31c85e13f5fea64fb252d4c66dd30e5cbb0bdfeaac1de53",
+    "4b9d30af87060abe5ef5e35648120a00a0f1a03eb2fd5d6fdb717f7153020995",
+    "44b18cfa9ecc9615002e5cdcecd46ba73d4cf23f5c435f0f00f73643790989dd"
+   ],
+   [
+    "a2a3139cb36d29721fc1db8a05d25120674cbc594b96bb0924be0e30678739a8",
     "44b18cfa9ecc9615002e5cdcecd46ba73d4cf23f5c435f0f00f73643790989dd"
    ],
    [
@@ -568,7 +589,11 @@
     "secret_file"
    ],
    [
-    "04a92fd5ccf30bd53a355d8dbfe2d76ff32952f8f35998d130a217c7b02b29f4",
+    "7167df93f5fc95d329d2c8df8ea3c80165590e4b6d6ef41181a3a93fa0f4fc7b",
+    "44b18cfa9ecc9615002e5cdcecd46ba73d4cf23f5c435f0f00f73643790989dd"
+   ],
+   [
+    "fb29a6d341cc5df08806eca947f3e7aec894e3f175409b47af2125a957479bd1",
     "124fe6a56bcb6730444e9d39db1464fa8fc8c151f81fc4a0d1deec8143888c08"
    ]
   ],
@@ -635,21 +660,6 @@
    [
     "plan",
     "fact",
-    "cb23ca8ffb37d5cb6839c65eee9124d1823a7d5f4ab07fe53cbaf648bb329d71"
-   ],
-   [
-    "plan",
-    "fact",
-    "ee1e7288fa4cae0c9406c13eb04e6202ebbfffa6cc496715f9f152364beefbcf"
-   ],
-   [
-    "plan",
-    "fact",
-    "998be8ef90e5a20963d935f6830f597c93c506c3135bfbec1c9caa0005f31965"
-   ],
-   [
-    "plan",
-    "fact",
     "e97204088d5a3099c77daecf7de2c009d39871509ecdbe9c90c0e737e09ead20"
    ],
    [
@@ -690,6 +700,36 @@
    [
     "plan",
     "fact",
+    "28b8faacd34a208aeac6516200e3c2b48a0d8c46844c80a2e35d6d1580802c9f"
+   ],
+   [
+    "plan",
+    "fact",
+    "95cd6102296c9211f0d666cba0af6432c8405acb8be951eb3084307d2fa91d12"
+   ],
+   [
+    "plan",
+    "fact",
+    "9d26dc557f0f94f3fdf8e20b61c7616c1146a73e0b9a2cc2343dc3188a6a9b0f"
+   ],
+   [
+    "plan",
+    "fact",
+    "0a86499628d696915995fef9734e1a426f92220f5c2fc81f2d8222fd55282c9b"
+   ],
+   [
+    "plan",
+    "fact",
+    "3fdb6eb9c93902d75e60a424d0dcf2bcfa802f5b70f6f7f71293332a2d82f826"
+   ],
+   [
+    "plan",
+    "fact",
+    "28b8faacd34a208aeac6516200e3c2b48a0d8c46844c80a2e35d6d1580802c9f"
+   ],
+   [
+    "plan",
+    "fact",
     "7a77f7e1826e0f63f17535425818213f008ebde1fe1bdb73e6ebd11993f229e9"
    ],
    [
@@ -701,21 +741,6 @@
     "plan",
     "fact",
     "eda423ddf7cfc31545b9aeefab406e0b185a9f855a68546759a8a352850bb79b"
-   ],
-   [
-    "plan",
-    "fact",
-    "86a9d2044255ec230b319976cee4e5b6111e94ccacba467c90935b39e93c5a4b"
-   ],
-   [
-    "plan",
-    "fact",
-    "9d26dc557f0f94f3fdf8e20b61c7616c1146a73e0b9a2cc2343dc3188a6a9b0f"
-   ],
-   [
-    "plan",
-    "fact",
-    "28b8faacd34a208aeac6516200e3c2b48a0d8c46844c80a2e35d6d1580802c9f"
    ],
    [
     "plan",
@@ -770,12 +795,17 @@
    [
     "plan",
     "fact",
-    "960a7c0fdfe98f347b00d6c2c973657d9c3efc6e6293bd025d30cadd831aa16d"
+    "cb23ca8ffb37d5cb6839c65eee9124d1823a7d5f4ab07fe53cbaf648bb329d71"
    ],
    [
     "plan",
     "fact",
-    "4406430e7ec61ec3f31c85e13f5fea64fb252d4c66dd30e5cbb0bdfeaac1de53"
+    "4b9d30af87060abe5ef5e35648120a00a0f1a03eb2fd5d6fdb717f7153020995"
+   ],
+   [
+    "plan",
+    "fact",
+    "a2a3139cb36d29721fc1db8a05d25120674cbc594b96bb0924be0e30678739a8"
    ],
    [
     "plan",
@@ -830,21 +860,6 @@
    [
     "execute",
     "fact",
-    "cb23ca8ffb37d5cb6839c65eee9124d1823a7d5f4ab07fe53cbaf648bb329d71"
-   ],
-   [
-    "execute",
-    "fact",
-    "ee1e7288fa4cae0c9406c13eb04e6202ebbfffa6cc496715f9f152364beefbcf"
-   ],
-   [
-    "execute",
-    "fact",
-    "998be8ef90e5a20963d935f6830f597c93c506c3135bfbec1c9caa0005f31965"
-   ],
-   [
-    "execute",
-    "fact",
     "44772fb6efca75179e2473f46bb1da4fa8d320a82b056b6bd8217e30aa1f7bea"
    ],
    [
@@ -879,6 +894,21 @@
    ],
    [
     "execute",
+    "shell",
+    "7167df93f5fc95d329d2c8df8ea3c80165590e4b6d6ef41181a3a93fa0f4fc7b"
+   ],
+   [
+    "execute",
+    "shell",
+    "21887faac2877b386a904e807d5b62717647ee960c40190b7c100212ebaa404b"
+   ],
+   [
+    "execute",
+    "fact",
+    "28b8faacd34a208aeac6516200e3c2b48a0d8c46844c80a2e35d6d1580802c9f"
+   ],
+   [
+    "execute",
     "fact",
     "7a77f7e1826e0f63f17535425818213f008ebde1fe1bdb73e6ebd11993f229e9"
    ],
@@ -891,11 +921,6 @@
     "execute",
     "fact",
     "eda423ddf7cfc31545b9aeefab406e0b185a9f855a68546759a8a352850bb79b"
-   ],
-   [
-    "execute",
-    "fact",
-    "28b8faacd34a208aeac6516200e3c2b48a0d8c46844c80a2e35d6d1580802c9f"
    ],
    [
     "execute",
@@ -935,7 +960,12 @@
    [
     "execute",
     "shell",
-    "04a92fd5ccf30bd53a355d8dbfe2d76ff32952f8f35998d130a217c7b02b29f4"
+    "fb29a6d341cc5df08806eca947f3e7aec894e3f175409b47af2125a957479bd1"
+   ],
+   [
+    "execute",
+    "fact",
+    "cb23ca8ffb37d5cb6839c65eee9124d1823a7d5f4ab07fe53cbaf648bb329d71"
    ],
    [
     "execute",
@@ -981,12 +1011,6 @@
     false
    ],
    [
-    "Thermal monitoring | Install /usr/local/bin/thermal_metrics_httpd.py",
-    false,
-    true,
-    false
-   ],
-   [
     "Thermal monitoring | Ensure owner and mode of /etc/thermal-metrics-endpoint/htpasswd",
     false,
     true,
@@ -1005,13 +1029,25 @@
     false
    ],
    [
-    "Thermal monitoring | Install systemd unit thermal-metrics-endpoint.service",
+    "Thermal monitoring | Validate metrics-httpd 0.1.0",
+    true,
+    true,
+    true
+   ],
+   [
+    "Thermal monitoring | Check the metrics-httpd 0.1.0 configuration of thermal-metrics-endpoint",
+    true,
+    true,
+    true
+   ],
+   [
+    "Thermal monitoring | Remove the former metrics-httpd-impl.conf of thermal-metrics-endpoint",
     false,
     true,
     false
    ],
    [
-    "Thermal monitoring | Select the Python HTTP server for thermal-metrics-endpoint",
+    "Thermal monitoring | Install systemd unit thermal-metrics-endpoint.service",
     false,
     true,
     false
@@ -1071,10 +1107,16 @@
     false
    ],
    [
-    "Thermal monitoring | Check thermal-metrics-endpoint runs the Python HTTP server and answers",
+    "Thermal monitoring | Check thermal-metrics-endpoint runs the Rust HTTP server and answers",
     true,
     true,
     true
+   ],
+   [
+    "Thermal monitoring | Remove the retired Python server /usr/local/bin/thermal_metrics_httpd.py",
+    false,
+    true,
+    false
    ],
    [
     "Thermal monitoring | Pin metrics-httpd for thermal-metrics-endpoint",
@@ -1097,15 +1139,23 @@
   ],
   "stdin": [
    [
-    "960a7c0fdfe98f347b00d6c2c973657d9c3efc6e6293bd025d30cadd831aa16d",
+    "3fdb6eb9c93902d75e60a424d0dcf2bcfa802f5b70f6f7f71293332a2d82f826",
     "44b18cfa9ecc9615002e5cdcecd46ba73d4cf23f5c435f0f00f73643790989dd"
    ],
    [
-    "4406430e7ec61ec3f31c85e13f5fea64fb252d4c66dd30e5cbb0bdfeaac1de53",
+    "4b9d30af87060abe5ef5e35648120a00a0f1a03eb2fd5d6fdb717f7153020995",
     "44b18cfa9ecc9615002e5cdcecd46ba73d4cf23f5c435f0f00f73643790989dd"
    ],
    [
-    "04a92fd5ccf30bd53a355d8dbfe2d76ff32952f8f35998d130a217c7b02b29f4",
+    "a2a3139cb36d29721fc1db8a05d25120674cbc594b96bb0924be0e30678739a8",
+    "44b18cfa9ecc9615002e5cdcecd46ba73d4cf23f5c435f0f00f73643790989dd"
+   ],
+   [
+    "7167df93f5fc95d329d2c8df8ea3c80165590e4b6d6ef41181a3a93fa0f4fc7b",
+    "44b18cfa9ecc9615002e5cdcecd46ba73d4cf23f5c435f0f00f73643790989dd"
+   ],
+   [
+    "fb29a6d341cc5df08806eca947f3e7aec894e3f175409b47af2125a957479bd1",
     "124fe6a56bcb6730444e9d39db1464fa8fc8c151f81fc4a0d1deec8143888c08"
    ]
   ],
@@ -1172,21 +1222,6 @@
    [
     "plan",
     "fact",
-    "cb23ca8ffb37d5cb6839c65eee9124d1823a7d5f4ab07fe53cbaf648bb329d71"
-   ],
-   [
-    "plan",
-    "fact",
-    "ee1e7288fa4cae0c9406c13eb04e6202ebbfffa6cc496715f9f152364beefbcf"
-   ],
-   [
-    "plan",
-    "fact",
-    "998be8ef90e5a20963d935f6830f597c93c506c3135bfbec1c9caa0005f31965"
-   ],
-   [
-    "plan",
-    "fact",
     "e97204088d5a3099c77daecf7de2c009d39871509ecdbe9c90c0e737e09ead20"
    ],
    [
@@ -1227,6 +1262,36 @@
    [
     "plan",
     "fact",
+    "28b8faacd34a208aeac6516200e3c2b48a0d8c46844c80a2e35d6d1580802c9f"
+   ],
+   [
+    "plan",
+    "fact",
+    "95cd6102296c9211f0d666cba0af6432c8405acb8be951eb3084307d2fa91d12"
+   ],
+   [
+    "plan",
+    "fact",
+    "9d26dc557f0f94f3fdf8e20b61c7616c1146a73e0b9a2cc2343dc3188a6a9b0f"
+   ],
+   [
+    "plan",
+    "fact",
+    "0a86499628d696915995fef9734e1a426f92220f5c2fc81f2d8222fd55282c9b"
+   ],
+   [
+    "plan",
+    "fact",
+    "3fdb6eb9c93902d75e60a424d0dcf2bcfa802f5b70f6f7f71293332a2d82f826"
+   ],
+   [
+    "plan",
+    "fact",
+    "28b8faacd34a208aeac6516200e3c2b48a0d8c46844c80a2e35d6d1580802c9f"
+   ],
+   [
+    "plan",
+    "fact",
     "7a77f7e1826e0f63f17535425818213f008ebde1fe1bdb73e6ebd11993f229e9"
    ],
    [
@@ -1238,21 +1303,6 @@
     "plan",
     "fact",
     "eda423ddf7cfc31545b9aeefab406e0b185a9f855a68546759a8a352850bb79b"
-   ],
-   [
-    "plan",
-    "fact",
-    "86a9d2044255ec230b319976cee4e5b6111e94ccacba467c90935b39e93c5a4b"
-   ],
-   [
-    "plan",
-    "fact",
-    "9d26dc557f0f94f3fdf8e20b61c7616c1146a73e0b9a2cc2343dc3188a6a9b0f"
-   ],
-   [
-    "plan",
-    "fact",
-    "28b8faacd34a208aeac6516200e3c2b48a0d8c46844c80a2e35d6d1580802c9f"
    ],
    [
     "plan",
@@ -1307,12 +1357,17 @@
    [
     "plan",
     "fact",
-    "960a7c0fdfe98f347b00d6c2c973657d9c3efc6e6293bd025d30cadd831aa16d"
+    "cb23ca8ffb37d5cb6839c65eee9124d1823a7d5f4ab07fe53cbaf648bb329d71"
    ],
    [
     "plan",
     "fact",
-    "4406430e7ec61ec3f31c85e13f5fea64fb252d4c66dd30e5cbb0bdfeaac1de53"
+    "4b9d30af87060abe5ef5e35648120a00a0f1a03eb2fd5d6fdb717f7153020995"
+   ],
+   [
+    "plan",
+    "fact",
+    "a2a3139cb36d29721fc1db8a05d25120674cbc594b96bb0924be0e30678739a8"
    ],
    [
     "plan",
@@ -1382,21 +1437,6 @@
    [
     "execute",
     "fact",
-    "cb23ca8ffb37d5cb6839c65eee9124d1823a7d5f4ab07fe53cbaf648bb329d71"
-   ],
-   [
-    "execute",
-    "fact",
-    "ee1e7288fa4cae0c9406c13eb04e6202ebbfffa6cc496715f9f152364beefbcf"
-   ],
-   [
-    "execute",
-    "fact",
-    "998be8ef90e5a20963d935f6830f597c93c506c3135bfbec1c9caa0005f31965"
-   ],
-   [
-    "execute",
-    "fact",
     "44772fb6efca75179e2473f46bb1da4fa8d320a82b056b6bd8217e30aa1f7bea"
    ],
    [
@@ -1431,6 +1471,21 @@
    ],
    [
     "execute",
+    "shell",
+    "7167df93f5fc95d329d2c8df8ea3c80165590e4b6d6ef41181a3a93fa0f4fc7b"
+   ],
+   [
+    "execute",
+    "shell",
+    "21887faac2877b386a904e807d5b62717647ee960c40190b7c100212ebaa404b"
+   ],
+   [
+    "execute",
+    "fact",
+    "28b8faacd34a208aeac6516200e3c2b48a0d8c46844c80a2e35d6d1580802c9f"
+   ],
+   [
+    "execute",
     "fact",
     "7a77f7e1826e0f63f17535425818213f008ebde1fe1bdb73e6ebd11993f229e9"
    ],
@@ -1443,11 +1498,6 @@
     "execute",
     "fact",
     "eda423ddf7cfc31545b9aeefab406e0b185a9f855a68546759a8a352850bb79b"
-   ],
-   [
-    "execute",
-    "fact",
-    "28b8faacd34a208aeac6516200e3c2b48a0d8c46844c80a2e35d6d1580802c9f"
    ],
    [
     "execute",
@@ -1492,7 +1542,12 @@
    [
     "execute",
     "shell",
-    "04a92fd5ccf30bd53a355d8dbfe2d76ff32952f8f35998d130a217c7b02b29f4"
+    "fb29a6d341cc5df08806eca947f3e7aec894e3f175409b47af2125a957479bd1"
+   ],
+   [
+    "execute",
+    "fact",
+    "cb23ca8ffb37d5cb6839c65eee9124d1823a7d5f4ab07fe53cbaf648bb329d71"
    ],
    [
     "execute",
@@ -1538,12 +1593,6 @@
     false
    ],
    [
-    "Thermal monitoring | Install /usr/local/bin/thermal_metrics_httpd.py",
-    false,
-    true,
-    false
-   ],
-   [
     "Thermal monitoring | Ensure owner and mode of /etc/thermal-metrics-endpoint/htpasswd",
     false,
     true,
@@ -1562,13 +1611,25 @@
     false
    ],
    [
-    "Thermal monitoring | Install systemd unit thermal-metrics-endpoint.service",
+    "Thermal monitoring | Validate metrics-httpd 0.1.0",
+    true,
+    true,
+    true
+   ],
+   [
+    "Thermal monitoring | Check the metrics-httpd 0.1.0 configuration of thermal-metrics-endpoint",
+    true,
+    true,
+    true
+   ],
+   [
+    "Thermal monitoring | Remove the former metrics-httpd-impl.conf of thermal-metrics-endpoint",
     false,
     true,
     false
    ],
    [
-    "Thermal monitoring | Select the Python HTTP server for thermal-metrics-endpoint",
+    "Thermal monitoring | Install systemd unit thermal-metrics-endpoint.service",
     false,
     true,
     false
@@ -1628,10 +1689,16 @@
     false
    ],
    [
-    "Thermal monitoring | Check thermal-metrics-endpoint runs the Python HTTP server and answers",
+    "Thermal monitoring | Check thermal-metrics-endpoint runs the Rust HTTP server and answers",
     true,
     true,
     true
+   ],
+   [
+    "Thermal monitoring | Remove the retired Python server /usr/local/bin/thermal_metrics_httpd.py",
+    false,
+    true,
+    false
    ],
    [
     "Thermal monitoring | Pin metrics-httpd for thermal-metrics-endpoint",
@@ -1654,15 +1721,23 @@
   ],
   "stdin": [
    [
-    "960a7c0fdfe98f347b00d6c2c973657d9c3efc6e6293bd025d30cadd831aa16d",
+    "3fdb6eb9c93902d75e60a424d0dcf2bcfa802f5b70f6f7f71293332a2d82f826",
     "44b18cfa9ecc9615002e5cdcecd46ba73d4cf23f5c435f0f00f73643790989dd"
    ],
    [
-    "4406430e7ec61ec3f31c85e13f5fea64fb252d4c66dd30e5cbb0bdfeaac1de53",
+    "4b9d30af87060abe5ef5e35648120a00a0f1a03eb2fd5d6fdb717f7153020995",
     "44b18cfa9ecc9615002e5cdcecd46ba73d4cf23f5c435f0f00f73643790989dd"
    ],
    [
-    "04a92fd5ccf30bd53a355d8dbfe2d76ff32952f8f35998d130a217c7b02b29f4",
+    "a2a3139cb36d29721fc1db8a05d25120674cbc594b96bb0924be0e30678739a8",
+    "44b18cfa9ecc9615002e5cdcecd46ba73d4cf23f5c435f0f00f73643790989dd"
+   ],
+   [
+    "7167df93f5fc95d329d2c8df8ea3c80165590e4b6d6ef41181a3a93fa0f4fc7b",
+    "44b18cfa9ecc9615002e5cdcecd46ba73d4cf23f5c435f0f00f73643790989dd"
+   ],
+   [
+    "fb29a6d341cc5df08806eca947f3e7aec894e3f175409b47af2125a957479bd1",
     "124fe6a56bcb6730444e9d39db1464fa8fc8c151f81fc4a0d1deec8143888c08"
    ]
   ],
@@ -1764,21 +1839,6 @@
    [
     "plan",
     "fact",
-    "cb23ca8ffb37d5cb6839c65eee9124d1823a7d5f4ab07fe53cbaf648bb329d71"
-   ],
-   [
-    "plan",
-    "fact",
-    "cb23ca8ffb37d5cb6839c65eee9124d1823a7d5f4ab07fe53cbaf648bb329d71"
-   ],
-   [
-    "plan",
-    "fact",
-    "ee1e7288fa4cae0c9406c13eb04e6202ebbfffa6cc496715f9f152364beefbcf"
-   ],
-   [
-    "plan",
-    "fact",
     "e97204088d5a3099c77daecf7de2c009d39871509ecdbe9c90c0e737e09ead20"
    ],
    [
@@ -1824,6 +1884,31 @@
    [
     "plan",
     "fact",
+    "28b8faacd34a208aeac6516200e3c2b48a0d8c46844c80a2e35d6d1580802c9f"
+   ],
+   [
+    "plan",
+    "fact",
+    "95cd6102296c9211f0d666cba0af6432c8405acb8be951eb3084307d2fa91d12"
+   ],
+   [
+    "plan",
+    "fact",
+    "9d26dc557f0f94f3fdf8e20b61c7616c1146a73e0b9a2cc2343dc3188a6a9b0f"
+   ],
+   [
+    "plan",
+    "fact",
+    "0a86499628d696915995fef9734e1a426f92220f5c2fc81f2d8222fd55282c9b"
+   ],
+   [
+    "plan",
+    "fact",
+    "28b8faacd34a208aeac6516200e3c2b48a0d8c46844c80a2e35d6d1580802c9f"
+   ],
+   [
+    "plan",
+    "fact",
     "7a77f7e1826e0f63f17535425818213f008ebde1fe1bdb73e6ebd11993f229e9"
    ],
    [
@@ -1835,21 +1920,6 @@
     "plan",
     "fact",
     "43101a0ce365945eebabfadc27d45d08b72a20a1fc2d5cc863c959efaded4cfc"
-   ],
-   [
-    "plan",
-    "fact",
-    "86a9d2044255ec230b319976cee4e5b6111e94ccacba467c90935b39e93c5a4b"
-   ],
-   [
-    "plan",
-    "fact",
-    "9d26dc557f0f94f3fdf8e20b61c7616c1146a73e0b9a2cc2343dc3188a6a9b0f"
-   ],
-   [
-    "plan",
-    "fact",
-    "28b8faacd34a208aeac6516200e3c2b48a0d8c46844c80a2e35d6d1580802c9f"
    ],
    [
     "plan",
@@ -1904,12 +1974,17 @@
    [
     "plan",
     "fact",
-    "960a7c0fdfe98f347b00d6c2c973657d9c3efc6e6293bd025d30cadd831aa16d"
+    "cb23ca8ffb37d5cb6839c65eee9124d1823a7d5f4ab07fe53cbaf648bb329d71"
    ],
    [
     "plan",
     "fact",
-    "829a817c53d2ccd86e4ec05027b7bf5c9f2f66b8e5a1e7b33c1d6b63abe51436"
+    "4b9d30af87060abe5ef5e35648120a00a0f1a03eb2fd5d6fdb717f7153020995"
+   ],
+   [
+    "plan",
+    "fact",
+    "a2a3139cb36d29721fc1db8a05d25120674cbc594b96bb0924be0e30678739a8"
    ],
    [
     "plan",
@@ -2069,46 +2144,6 @@
    [
     "execute",
     "fact",
-    "cb23ca8ffb37d5cb6839c65eee9124d1823a7d5f4ab07fe53cbaf648bb329d71"
-   ],
-   [
-    "execute",
-    "fact",
-    "cb23ca8ffb37d5cb6839c65eee9124d1823a7d5f4ab07fe53cbaf648bb329d71"
-   ],
-   [
-    "execute",
-    "fact",
-    "ee1e7288fa4cae0c9406c13eb04e6202ebbfffa6cc496715f9f152364beefbcf"
-   ],
-   [
-    "execute",
-    "shell",
-    "353b4350c3446661620099d1b149ee8b4d68dfd392efd91a56e839582810e758"
-   ],
-   [
-    "execute",
-    "shell",
-    "b3e8762ff8f9ee5272f2e303c6b91da8c93b7b75ecd2195012d69ca3a4b17b34"
-   ],
-   [
-    "execute",
-    "put",
-    "891aaf3040c26974e47a1097a5069c237be8ac0787d07b727f2151f530d136cd"
-   ],
-   [
-    "execute",
-    "shell",
-    "f7a2db6b54b0aea2031ec2867876c9723e797d10554ee3adb6dce89dba05a26c"
-   ],
-   [
-    "execute",
-    "shell",
-    "2a7188d9d1d85546b8810982ef1ec3f43d5f3dd9bff18ba3d75bd60ca1ac4b8c"
-   ],
-   [
-    "execute",
-    "fact",
     "44772fb6efca75179e2473f46bb1da4fa8d320a82b056b6bd8217e30aa1f7bea"
    ],
    [
@@ -2203,6 +2238,21 @@
    ],
    [
     "execute",
+    "shell",
+    "7167df93f5fc95d329d2c8df8ea3c80165590e4b6d6ef41181a3a93fa0f4fc7b"
+   ],
+   [
+    "execute",
+    "shell",
+    "21887faac2877b386a904e807d5b62717647ee960c40190b7c100212ebaa404b"
+   ],
+   [
+    "execute",
+    "fact",
+    "28b8faacd34a208aeac6516200e3c2b48a0d8c46844c80a2e35d6d1580802c9f"
+   ],
+   [
+    "execute",
     "fact",
     "7a77f7e1826e0f63f17535425818213f008ebde1fe1bdb73e6ebd11993f229e9"
    ],
@@ -2240,11 +2290,6 @@
     "execute",
     "shell",
     "d6903a80051a24e03f804bfcfb82aea330a046486881a1e4e0d21352f1a13a1c"
-   ],
-   [
-    "execute",
-    "fact",
-    "28b8faacd34a208aeac6516200e3c2b48a0d8c46844c80a2e35d6d1580802c9f"
    ],
    [
     "execute",
@@ -2314,7 +2359,17 @@
    [
     "execute",
     "shell",
-    "04a92fd5ccf30bd53a355d8dbfe2d76ff32952f8f35998d130a217c7b02b29f4"
+    "fb29a6d341cc5df08806eca947f3e7aec894e3f175409b47af2125a957479bd1"
+   ],
+   [
+    "execute",
+    "fact",
+    "cb23ca8ffb37d5cb6839c65eee9124d1823a7d5f4ab07fe53cbaf648bb329d71"
+   ],
+   [
+    "execute",
+    "shell",
+    "67030c5e04b8606cdcb5cf946f66722bf069d21ea2a654cf8b8682cce7f5f845"
    ],
    [
     "execute",
@@ -2371,12 +2426,6 @@
     false
    ],
    [
-    "Thermal monitoring | Install /usr/local/bin/thermal_metrics_httpd.py",
-    true,
-    true,
-    false
-   ],
-   [
     "Thermal monitoring | Write /etc/thermal-metrics-endpoint/htpasswd",
     true,
     true,
@@ -2395,14 +2444,26 @@
     false
    ],
    [
-    "Thermal monitoring | Install systemd unit thermal-metrics-endpoint.service",
+    "Thermal monitoring | Install metrics-httpd 0.1.0",
     true,
     true,
     false
    ],
    [
-    "Thermal monitoring | Select the Python HTTP server for thermal-metrics-endpoint",
+    "Thermal monitoring | Check the metrics-httpd 0.1.0 configuration of thermal-metrics-endpoint",
+    true,
+    true,
+    true
+   ],
+   [
+    "Thermal monitoring | Remove the former metrics-httpd-impl.conf of thermal-metrics-endpoint",
     false,
+    true,
+    false
+   ],
+   [
+    "Thermal monitoring | Install systemd unit thermal-metrics-endpoint.service",
+    true,
     true,
     false
    ],
@@ -2467,10 +2528,16 @@
     false
    ],
    [
-    "Thermal monitoring | Check thermal-metrics-endpoint runs the Python HTTP server and answers",
+    "Thermal monitoring | Check thermal-metrics-endpoint runs the Rust HTTP server and answers",
     true,
     true,
     true
+   ],
+   [
+    "Thermal monitoring | Remove the retired Python server /usr/local/bin/thermal_metrics_httpd.py",
+    false,
+    true,
+    false
    ],
    [
     "Thermal monitoring | Pin metrics-httpd for thermal-metrics-endpoint",
@@ -2480,7 +2547,7 @@
    ],
    [
     "Thermal monitoring | Prune old metrics-httpd versions",
-    false,
+    true,
     true,
     false
    ],
@@ -2499,11 +2566,11 @@
   ],
   "stdin": [
    [
-    "960a7c0fdfe98f347b00d6c2c973657d9c3efc6e6293bd025d30cadd831aa16d",
+    "4b9d30af87060abe5ef5e35648120a00a0f1a03eb2fd5d6fdb717f7153020995",
     "44b18cfa9ecc9615002e5cdcecd46ba73d4cf23f5c435f0f00f73643790989dd"
    ],
    [
-    "829a817c53d2ccd86e4ec05027b7bf5c9f2f66b8e5a1e7b33c1d6b63abe51436",
+    "a2a3139cb36d29721fc1db8a05d25120674cbc594b96bb0924be0e30678739a8",
     "44b18cfa9ecc9615002e5cdcecd46ba73d4cf23f5c435f0f00f73643790989dd"
    ],
    [
@@ -2511,8 +2578,16 @@
     "secret_file"
    ],
    [
-    "04a92fd5ccf30bd53a355d8dbfe2d76ff32952f8f35998d130a217c7b02b29f4",
+    "7167df93f5fc95d329d2c8df8ea3c80165590e4b6d6ef41181a3a93fa0f4fc7b",
+    "44b18cfa9ecc9615002e5cdcecd46ba73d4cf23f5c435f0f00f73643790989dd"
+   ],
+   [
+    "fb29a6d341cc5df08806eca947f3e7aec894e3f175409b47af2125a957479bd1",
     "124fe6a56bcb6730444e9d39db1464fa8fc8c151f81fc4a0d1deec8143888c08"
+   ],
+   [
+    "67030c5e04b8606cdcb5cf946f66722bf069d21ea2a654cf8b8682cce7f5f845",
+    "44b18cfa9ecc9615002e5cdcecd46ba73d4cf23f5c435f0f00f73643790989dd"
    ],
    [
     "02ff8206599c32e9ba635aeeba940ca92f088a632dd1762ae96b68c9fb37de00",
@@ -2526,10 +2601,6 @@
     "1edb59956611a57fcd0c091b3010cff18f210f8ebcc55cd3f855328db0b41b21"
    ],
    [
-    "/usr/local/bin/thermal_metrics_httpd.py",
-    "84dce40551c7a952c9a3f9e6921af21a04e5a47cdd8dd989b1462d598d625fbb"
-   ],
-   [
     "/etc/systemd/system/thermal-metrics-collector.service",
     "25b72c904fae634d53b1fc3fac65c0fcfeb151f3d6549caf315c85ba679f93b8"
    ],
@@ -2539,7 +2610,7 @@
    ],
    [
     "/etc/systemd/system/thermal-metrics-endpoint.service",
-    "929a5c927c4c4ed326cc73bbe5c40bd17a00b64b5605b1143e667dd37e08ccbd"
+    "03f52adebcd83f65f3ccdc64f3f33b218311b563dcbe0bb3fb8d5c6c349d9c10"
    ]
   ]
  }

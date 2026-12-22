@@ -25,7 +25,7 @@ ROOT = "/srv/static-sites/static-site"
 ITEMIZED = [">f+++++++++ index.html"]
 READ_ONLY = [
     "Deploy static site | Check loopback static service",
-    verify_op("Deploy static site | ", "static-site"),
+    verify_op("Deploy static site | ", "static-site", "python"),
 ]
 
 

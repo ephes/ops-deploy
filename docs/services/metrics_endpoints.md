@@ -18,6 +18,8 @@ mail = MetricsEndpointConfig(
     secrets="secrets/metrics.yml",  # endpoint_password
     bind="tailscale-interface",
     services=("postfix",),
+    httpd_rust_version="0.1.3",
+    httpd_rust_sha256="190c89c48d2fd270f876aec8142ac96e97ea5f764e7af7d3afb8f5e549cc3d76",
 )
 deploy_metrics_endpoint(cfg=mail, secrets=secrets)
 
@@ -25,18 +27,18 @@ vpn = TorrentVpnMetricsEndpointConfig(
     auth_user="monitor",
     secrets="secrets/metrics.yml",
     bind="tailscale",
+    httpd_rust_version="0.1.3",
+    httpd_rust_sha256="190c89c48d2fd270f876aec8142ac96e97ea5f764e7af7d3afb8f5e549cc3d76",
 )
 deploy_torrent_vpn_metrics_endpoint(cfg=vpn, secrets=secrets)
 ```
 
 Both configs use a `metrics` system user/group, preserve an existing account's
 home, and store bcrypt credentials as `root:<group> 0640`. An already verifying
-hash is reused. Passwords are sent through protected file delivery, and the
-Python endpoints verify request passwords through `htpasswd -vi` stdin.
-No authentication password enters a command argument. The mail wrapper keeps
-legacy bcrypt suffix equivalence only when all selected-user records are
-bcrypt, and preserves the 255-byte request bound. APR/SHA and other schemes
-reject CR/LF suffixes. Requests with a NUL in the password return 401 instead of an old Python exception.
+hash is reused. Passwords are sent through protected file delivery; none
+enters a command argument. metrics-httpd verifies requests against the bcrypt
+hash in its own process and refuses other hash formats at start
+(`rust/metrics-httpd/README.md`).
 
 ## Shared configuration
 
@@ -47,23 +49,19 @@ reject CR/LF suffixes. Requests with a NUL in the password return 401 instead of
 | `user`, `group` | endpoint account; default `metrics` and its same-named group |
 | `bind` | explicit IPv4; `tailscale` requires one result from `tailscale ip --4`; `tailscale-interface` follows the interface IPv4 with loopback fallback, like Ansible facts |
 | `service_name`, `port`, `path` | endpoint unit and URL; defaults below |
-| `server_path` | Python wrapper location |
 | `htpasswd_dir`, `htpasswd_file` | credentials directory and optional independent file override |
 | `packages` | role package list |
-| `httpd_impl` | `python` or `rust`; default `python` |
-| `httpd_rust_version`, `httpd_rust_sha256` | existing [metrics-httpd switch](metrics_httpd.md) release inputs |
+| `httpd_rust_version`, `httpd_rust_sha256` | the [metrics-httpd](metrics_httpd.md) release that serves the endpoint; required |
 
-The existing switch installs and validates a selected release even when Python
-continues serving. Rust uses the same versioned binary, drop-in, sandbox and
-pin/prune behavior as the roles. HTTP probes verify the selected process and the
+The release is installed and checked in the unit's sandbox before the unit
+file, which names the versioned binary, is written. HTTP probes verify the selected process and the
 unauthenticated 401 response. Read-only bind preflight admits the existing
 endpoint unit and rejects a conflicting listener before changes.
 
 ## Mail endpoint
 
 `MetricsEndpointConfig` defaults to `metrics-endpoint.service`, port **9100**,
-`/.well-known/health`, `/usr/local/bin/metrics_httpd.py`, and
-`/etc/metrics-endpoint/htpasswd`.
+`/.well-known/health` and `/etc/metrics-endpoint/htpasswd`.
 
 `script_path` defaults to `/usr/local/bin/mail-metrics.sh`, `script_timeout` to
 10 seconds, `queue_path` to `/var/spool/postfix`, and `vmail_path` to
@@ -80,15 +78,13 @@ when its inputs change; a converged repeat performs no mutating operations.
 
 A failing collector (non-zero exit) answers `502 Metrics script failed`. Its
 stderr goes to the unit's journal (`metrics script exited with <code>: ...`),
-never into the HTTP status line or body. The Python server is bounded against
-idle and slow clients like every Python endpoint (see
-[metrics-httpd: Python endpoints](metrics_httpd.md#python-endpoints-bounded-httpd)).
+never into the HTTP status line or body.
 
 ## Torrent VPN endpoint
 
 `TorrentVpnMetricsEndpointConfig` defaults to
 `torrent-vpn-metrics-endpoint.service`, port **9102**,
-`/.well-known/vpn-egress`, `/usr/local/bin/torrent_vpn_metrics_httpd.py`, and
+`/.well-known/vpn-egress` and
 `/etc/torrent-vpn-metrics-endpoint/htpasswd`.
 
 `site_path` defaults to `/var/lib/torrent-vpn-metrics`; the JSON file is `vpn.json`
@@ -117,7 +113,7 @@ persisted payload is still fresh. It preserves and
 checks the enabled, armed timer. Timer-driven timestamp changes remain normal
 live activity; they are not reported as deploy mutations. A converged repeat
 neither rewrites the payload nor restarts the endpoint. A collector change
-refreshes the payload and timer without restarting an unchanged HTTP wrapper.
+refreshes the payload and timer without restarting the endpoint.
 
 ### Leak versus failed probe
 
@@ -165,9 +161,8 @@ transport) for an authoritative SOA with recursion disabled, compares the
 serials of `zones` across nameservers and asserts that `foreign_name` is
 REFUSED; it writes `site_path/dns.json` (default `/var/lib/dns-metrics`). The
 authenticated endpoint `dns-metrics-endpoint.service` serves it on port
-**9107** at `/.well-known/dns` (`/usr/local/bin/dns_metrics_httpd.py`,
-`/etc/dns-metrics-endpoint/htpasswd`, `IPAddressAllow` localhost and the
-tailnet's IPv4 and IPv6 ranges).
+**9107** at `/.well-known/dns` (`/etc/dns-metrics-endpoint/htpasswd`,
+`IPAddressAllow` localhost and the tailnet's IPv4 and IPv6 ranges).
 
 In the JSON report, each endpoint lists its per-zone probe errors. Missing
 DNS headers produce `no_response`. If a header arrived but `dig` exited
@@ -193,6 +188,8 @@ dns = DnsMetricsEndpointConfig(
     ],
     zones=["example.com"],
     foreign_name="example.net",
+    httpd_rust_version="0.1.3",
+    httpd_rust_sha256="190c89c48d2fd270f876aec8142ac96e97ea5f764e7af7d3afb8f5e549cc3d76",
 )
 deploy_dns_metrics_endpoint(cfg=dns, secrets=secrets)
 ```
@@ -207,15 +204,14 @@ global lists, `open_resolver_transport` among the probed transports,
 with a reason, and a `foreign_name` outside every monitored zone (compared
 case-folded, without the trailing dot, descendants included). The collector
 runs once when its JSON file is missing or the collector changed; a timer unit
-change restarts the timer, a script, credential, unit or drop-in change the
-endpoint. A converged repeat performs no mutating operations.
+change restarts the timer, a credential or unit change the endpoint. A converged repeat performs no mutating operations.
 
 ## Linux fixture verification
 
 Run `METRICS_ENDPOINT_SMOKE=1 just smoke tests/smoke/test_metrics_endpoints_smoke.py` against an isolated worker-owned VM.
 It exercises fresh deployment, a normal input update, and zero-mutating repeats
 for both services, with real HTTP 401/wrong-password/200 responses, queue ACL
-access, reused credentials and the rendered wrapper hash. The fixture deliberately
+access, reused credentials and the executable the unit runs. The fixture deliberately
 has no VPN stack: its fresh collector payload reports an error, proving the
 endpoint exposes negative state rather than claiming a healthy VPN. The fixture
 never uses inventory credentials or production data.

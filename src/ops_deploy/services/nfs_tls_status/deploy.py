@@ -108,7 +108,7 @@ class NfsStatusMount(RoleConfig):
         return status_id(str(self.where))
 
 
-class NfsTlsStatusConfig(EndpointConfig):
+class NfsTlsStatusConfig(EndpointConfig, metrics_httpd.HttpdSwitchFields):
     """One host's NFS-over-TLS status report, its endpoint and an optional same-host Nyxmon check.
 
     ``service_name`` is the endpoint's unit, ``user`` its system user (the
@@ -293,7 +293,11 @@ def endpoint_argv(cfg: NfsTlsStatusConfig, bind: str) -> tuple[str, ...]:
 
 
 def render_endpoint_unit(cfg: NfsTlsStatusConfig, bind: str) -> str:
-    argv = shlex.join(endpoint_argv(cfg, bind)[1:])
+    argv = endpoint_argv(cfg, bind)
+    if cfg.httpd_impl == "rust":
+        command = metrics_httpd.exec_start(cfg, argv)
+    else:
+        command = f"{PYTHON} -I {cfg.server_path} {shlex.join(argv[1:])}"
     return "\n".join(
         [
             "[Unit]",
@@ -305,7 +309,7 @@ def render_endpoint_unit(cfg: NfsTlsStatusConfig, bind: str) -> str:
             "Type=exec",
             f"User={cfg.user}",
             f"Group={cfg.group_name}",
-            f"ExecStart={PYTHON} -I {cfg.server_path} {argv}",
+            f"ExecStart={command}",
             "Restart=always",
             "RestartSec=5",
             *SANDBOX,
@@ -385,8 +389,8 @@ def deploy_nfs_tls_status(cfg: NfsTlsStatusConfig, secrets: SecretValues) -> Non
 
     # The endpoint: Python fallback or the pinned Rust metrics-httpd.
     httpd = [_put(cfg.server_path, HTTPD_SCRIPT), *credentials(cfg, value)]
-    unit = systemd_unit(cfg.service_name, render_endpoint_unit(cfg, bind))
     selection = metrics_httpd.select(httpd_endpoint(cfg, bind), cfg)
+    unit = systemd_unit(cfg.service_name, render_endpoint_unit(cfg, bind))
     systemd.daemon_reload(name=f"Reload systemd for {cfg.service_name}", _if=any_changed(unit, selection.dropin))
     service_rollout(cfg.service_name, restart_when=[unit, selection.dropin, *httpd])
     metrics_httpd.verify(selection)

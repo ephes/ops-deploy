@@ -27,6 +27,7 @@ from ops_deploy.services.os_apt_maintenance import (
 from ops_deploy.services.os_apt_maintenance import deploy as module
 from ops_deploy.testing import FakeRun, run_deploy_fake
 from tests import fakehost
+from tests.metrics_httpd_fixtures import PIN, running
 
 VALUE = "fixture-endpoint-password"
 SECRETS = SecretValues(SecretRef("secrets/fixture.yml"), {"endpoint_password": VALUE})
@@ -39,13 +40,12 @@ SCRIPT = Path(module.__file__).parent / "files" / "nyxmon_checks.py"
 
 def config(**changes: Any) -> OsAptMaintenanceConfig:
     return OsAptMaintenanceConfig.model_validate(
-        {"auth_user": "nyxmon", "host_id": "fractal", "secrets": "secrets/fixture.yml", **changes}
+        {**PIN, "auth_user": "nyxmon", "host_id": "fractal", "secrets": "secrets/fixture.yml", **changes}
     )
 
 
 PATHS = {
     "os_apt_maintenance.py.j2": "/usr/local/sbin/os-apt-maintenance",
-    "os_apt_maintenance_httpd.py.j2": "/usr/local/bin/os_apt_maintenance_httpd.py",
     "os-apt-maintenance.service.j2": "/etc/systemd/system/os-apt-maintenance.service",
     "os-apt-maintenance.timer.j2": "/etc/systemd/system/os-apt-maintenance.timer",
     "os-apt-maintenance-refresh.service.j2": "/etc/systemd/system/os-apt-maintenance-refresh.service",
@@ -70,12 +70,17 @@ def converged(cfg: OsAptMaintenanceConfig) -> dict[Any, Any]:
         **fakehost.stat("/var/lib/os-apt-maintenance/state.json", group="metrics", mode="-rw-r-----"),
         "if test -e /var/lib/os-apt-maintenance/state.json": ["present"],
         **fakehost.service("os-apt-maintenance-endpoint.service"),
+        **running("os-apt-maintenance-endpoint"),
         **fakehost.service("os-apt-maintenance.timer"),
         **fakehost.service("os-apt-maintenance-refresh.timer"),
     }
     for template, path in PATHS.items():
         mode = "-rw-r--r--" if path.startswith("/etc/systemd/") else "-rwxr-xr-x"
-        responses.update(fakehost.file(path, module.render_role(template, cfg, BIND), mode=mode))
+        if template == "os-apt-maintenance-endpoint.service.j2":
+            text = module.render_endpoint_unit(cfg, BIND)
+        else:
+            text = module.render_role(template, cfg, BIND)
+        responses.update(fakehost.file(path, text, mode=mode))
     return responses
 
 
@@ -177,7 +182,7 @@ def test_refresh_off_stops_and_removes_the_refresh_units() -> None:
 
     assert "Stop apt index refresh timer os-apt-maintenance-refresh.timer" in names
     assert "Remove /etc/systemd/system/os-apt-maintenance-refresh.timer" in names
-    assert "Reload systemd for the endpoint implementation" in names
+    assert "Reload systemd for the endpoint" in names
 
 
 @pytest.mark.parametrize("active", [True, False])

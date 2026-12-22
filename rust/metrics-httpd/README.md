@@ -72,8 +72,10 @@ metrics-httpd json-file --bind 127.0.0.1 --port 9103 --path /.well-known/backup 
 ## Fixtures
 
 `fixtures/generate.py` is the Python oracle (PLAN.md 8.2): it renders the
-endpoint scripts **as ops-deploy installs them today** (the templates and
-files under `src/ops_deploy`, not a frozen copy), runs their handlers on
+Python endpoint scripts the port replaced (frozen under
+`rust/oracle/ops_deploy` since ops-deploy retired them on 2026-12-22; the
+static-site script, which ops-deploy still installs for sites that choose it,
+comes from `src/ops_deploy`), runs their handlers on
 loopback with raw requests in the server class each script starts itself, calls
 their `_check_auth` with the real `htpasswd`, and records CPython's
 `json.dumps`, `float.__repr__`, `datetime` and `st_mtime` results.
@@ -87,7 +89,7 @@ uv run --python 3.14 --no-project --with jinja2 --with pyyaml python -I rust/met
 just rust-check
 ```
 
-A change to an installed endpoint that alters what the fixtures record
+A change to the static-site script that alters what the fixtures record
 therefore fails the drift check (`generate.py check`, part of
 `just rust-check`) until the fixtures are regenerated. The fixtures do not
 record every byte of every answer (`generate.py` and `TESTMAP.md` say what
@@ -103,7 +105,7 @@ against the current scripts found one such difference: a failing metrics
 script's stderr was still in the Rust 502 page after the Python endpoint had
 stopped sending it (below, "Script failures").
 
-What is still frozen: the role defaults under `rust/oracle/roles/*/defaults/`
+Also frozen: the role defaults under `rust/oracle/roles/*/defaults/`
 (path, port and timeout of each endpoint). ops-deploy keeps those values in
 its typed configs, which the harness does not import. The torrent-vpn script
 has no frozen defaults (it never was an ops-library role); its path is the

@@ -17,7 +17,7 @@ from ops_deploy.base._common import AbsolutePath, RoleConfig
 from ops_deploy.infra.mail_relay_client import MailRelayClientConfig
 from ops_deploy.infra.smartd import SmartdConfig
 from ops_deploy.infra.zed import ZedConfig
-from ops_deploy.services._metrics_httpd import HttpdSwitchFields
+from ops_deploy.services._metrics_httpd import HttpdReleaseFields
 from ops_deploy.services._nyxmon_json_metrics import JsonMetricsCheck
 
 
@@ -124,7 +124,7 @@ class StorageExporterConfig(RoleConfig):
         return self
 
 
-class EndpointConfig(RoleConfig, HttpdSwitchFields):
+class EndpointConfig(RoleConfig, HttpdReleaseFields):
     service_name: str
     timer_name: str
     path: str
@@ -188,7 +188,6 @@ class StorageEndpointConfig(EndpointConfig):
     path: str = "/.well-known/storage"
     data_dir: AbsolutePath = "/var/lib/storage-metrics"
     json_path: AbsolutePath = "/var/lib/storage-metrics/storage.json"
-    server_path: AbsolutePath = "/usr/local/bin/storage_metrics_httpd.py"
     htpasswd_dir: AbsolutePath = "/etc/storage-metrics-endpoint"
     htpasswd_path: AbsolutePath = "/etc/storage-metrics-endpoint/htpasswd"
     exporter_path: AbsolutePath = "/usr/local/bin/nyxmon-storage-metrics"
@@ -202,7 +201,6 @@ class BackupEndpointConfig(EndpointConfig):
     path: str = "/.well-known/backup"
     data_dir: AbsolutePath = "/var/lib/backup-metrics"
     json_path: AbsolutePath = "/var/lib/backup-metrics/backup.json"
-    server_path: AbsolutePath = "/usr/local/bin/backup_metrics_httpd.py"
     exporter_path: AbsolutePath = "/usr/local/bin/backup_metrics_exporter.py"
     htpasswd_dir: AbsolutePath = "/etc/backup-metrics-endpoint"
     htpasswd_path: AbsolutePath = "/etc/backup-metrics-endpoint/htpasswd"

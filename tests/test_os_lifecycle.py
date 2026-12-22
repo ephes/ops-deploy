@@ -508,8 +508,8 @@ def test_a_converged_endpoint_host_plans_only_read_only_checks() -> None:
 
     assert result.mutating_changed_ops == []
     assert [op.name for op in result.ops if op.changed] == [
-        verify_op(P, "os-lifecycle-endpoint"),
-        verify_op(P, "os-lifecycle-remote-endpoint"),
+        verify_op(P, "os-lifecycle-endpoint", "python"),
+        verify_op(P, "os-lifecycle-remote-endpoint", "python"),
     ]
     assert without_switch(result.stdin) == []
     assert not any("systemctl start" in c or "restart" in c for c in result.executed_commands)

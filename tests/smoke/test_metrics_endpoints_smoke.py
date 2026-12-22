@@ -6,7 +6,6 @@ METRICS_ENDPOINT_SMOKE=1 SMOKE_VM=<owned fixture> just smoke
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shlex
@@ -25,6 +24,10 @@ from ops_deploy.testing import SshRun, run_deploy_ssh
 from tests.smoke.conftest import SmokeHost
 
 pytestmark = pytest.mark.skipif(os.environ.get("METRICS_ENDPOINT_SMOKE") != "1", reason="owned endpoint fixture opt-in")
+METRICS_RELEASE = {
+    "httpd_rust_version": "0.1.3",
+    "httpd_rust_sha256": "190c89c48d2fd270f876aec8142ac96e97ea5f764e7af7d3afb8f5e549cc3d76",
+}
 VALUE = "fixture-endpoint-password"
 VALUES = SecretValues(SecretRef("fixture/metrics.yml"), {"endpoint_password": VALUE})
 HTTP = r"""
@@ -78,7 +81,7 @@ def test_linux_first_update_repeat(smoke_host: SmokeHost) -> None:
         vmail_path="/var/lib",
         services=("ssh",),
         script_path="/usr/local/bin/metrics-fixture.sh",
-        server_path="/usr/local/bin/metrics-fixture-httpd.py",
+        **METRICS_RELEASE,
     )
     vpn = TorrentVpnMetricsEndpointConfig(
         secrets=VALUES.ref,
@@ -89,7 +92,7 @@ def test_linux_first_update_repeat(smoke_host: SmokeHost) -> None:
         htpasswd_dir="/etc/vpn-metrics-fixture",
         site_path="/var/lib/vpn-metrics-fixture",
         collector_path="/usr/local/bin/vpn-metrics-fixture-collect",
-        server_path="/usr/local/bin/vpn-metrics-fixture-httpd.py",
+        **METRICS_RELEASE,
         timer_name="vpn-metrics-fixture-collector",
         timer_interval=3600,
     )
@@ -129,10 +132,8 @@ def test_linux_first_update_repeat(smoke_host: SmokeHost) -> None:
         assert any("Initialize torrent VPN metrics" in op for op in updated.mutating_changed_ops)
         assert smoke_host.out("systemctl show -p MainPID --value vpn-metrics-fixture") == vpn_pid
         assert apply(deploy_torrent_vpn_metrics_endpoint, changed_vpn, "vpn-update-repeat").mutating_changed_ops == []
-        source = smoke_host.out("sha256sum /usr/local/bin/metrics-fixture-httpd.py").split()[0]
-        from ops_deploy.services.metrics_endpoint.deploy import render_role
-
-        assert source == hashlib.sha256(render_role("metrics_httpd.py.j2", changed, "127.0.0.1").encode()).hexdigest()
+        executable = smoke_host.out("readlink /proc/$(systemctl show -p MainPID --value metrics-fixture)/exe")
+        assert executable == f"/opt/metrics-httpd/{METRICS_RELEASE['httpd_rust_version']}/metrics-httpd"
         receipt["functional"] = {
             "mail_queue_total": 2,
             "auth_missing": 401,
@@ -140,7 +141,7 @@ def test_linux_first_update_repeat(smoke_host: SmokeHost) -> None:
             "auth_success": 200,
             "vpn_fixture_error": True,
             "vpn_payload_fresh": True,
-            "wrapper_sha256": source,
+            "executable": executable,
         }
         record()
     finally:

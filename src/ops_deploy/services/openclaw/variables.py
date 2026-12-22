@@ -130,14 +130,11 @@ def evaluate(expression: str, context: Mapping[str, Any]) -> Any:
     return compiled(**context)
 
 
-def resolve(
-    overrides: Mapping[str, Any], *, role: str = "deploy", extra: Mapping[str, Any] | None = None
-) -> dict[str, Any]:
+def resolve(overrides: Mapping[str, Any], *, role: str = "deploy") -> dict[str, Any]:
     """The role's variables: ``overrides`` over its defaults, templated defaults resolved lazily.
 
-    ``extra`` holds the variables outside the role that its defaults read
-    (``metrics_httpd_impl``). A value that is one ``{{ expression }}`` keeps
-    the expression's type, as with Ansible's templating.
+    A value that is one ``{{ expression }}`` keeps the expression's type, as
+    with Ansible's templating.
     """
 
     unknown = sorted(set(overrides) - set(defaults(role)))
@@ -164,8 +161,6 @@ def resolve(
         def __missing__(self, key: str) -> Any:
             if key in raw:
                 return value(key)
-            if extra is not None and key in extra:
-                return extra[key]
             raise KeyError(key)
 
     def render(item: Any) -> Any:

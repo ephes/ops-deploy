@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 
 from ops_deploy.core.config import BaseServiceConfig, ServiceName, UnixUser
+from ops_deploy.services._metrics_httpd import HttpdReleaseFields
 from ops_deploy.services.metrics_endpoint.common import EndpointConfig, PlainPath, UrlPath
 
 Domain = Annotated[str, Field(pattern=r"^(?:[\w*][\w.*-]*|\.)$", max_length=253)]
@@ -83,14 +84,13 @@ class DdnsStaticRecord(Input):
         return self
 
 
-class DdnsEndpointConfig(EndpointConfig):
+class DdnsEndpointConfig(EndpointConfig, HttpdReleaseFields):
     service_name: Literal["ddns-status-endpoint"] = "ddns-status-endpoint"
     user: Literal["ddns"] = "ddns"
     group: Literal["ddns"] | None = None
     bind: Literal["tailscale-interface"] = "tailscale-interface"
     port: Annotated[StrictInt, Field(ge=1, le=65535)] = 9112
     path: UrlPath = "/.well-known/ddns"
-    server_path: PlainPath = PurePosixPath("/usr/local/bin/ddns_status_httpd.py")
     htpasswd_dir: PlainPath = PurePosixPath("/etc/ddns-status-endpoint")
     packages: tuple[str, ...] = ("python3", "apache2-utils")
 

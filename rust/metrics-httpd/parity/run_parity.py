@@ -9,7 +9,7 @@ mode. Where a case names an allowed difference (``rust_status`` and a D item
 of PLAN.md 5.2), the Python side must still answer as the fixture recorded
 it and the Rust side as the case expects. On top of the matrix: keep-alive
 reuse, a slow client holding a connection while another request arrives
-(no difference any more: the installed Python endpoints are threaded, where
+(no difference any more: the last Python endpoints were threaded, where
 the single-threaded scripts of the archive stalled, D-1), concurrent requests, the
 SIGTERM exit codes, no credential in any log, and ``shadow_compare.py``
 against the live pairs.
@@ -1015,7 +1015,7 @@ def family_process(ctx: Context) -> None:
     with pair:
         ctx.results.check("process/keep-alive", keep_alive(pair, path))
         ctx.results.check("process/concurrent", concurrent_requests(pair, path))
-        # The installed Python endpoints serve every connection in its own
+        # The last Python endpoints served every connection in its own
         # thread (bounded-httpd), so a slow client stalls neither side. With
         # the single-threaded scripts of the archive this was the D-1
         # difference; `slow_client(..., True)` still expects such a stall.

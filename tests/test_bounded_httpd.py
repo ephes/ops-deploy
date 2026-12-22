@@ -5,14 +5,12 @@ ops-control ``docs/SECURITY_AUDIT_OPSLIB_ENDPOINTS_2026_11_12.md`` E1: a single-
 Nyxmon check of the endpoint; a per-read timeout alone still let a client that drips a byte
 just inside it hold a connection forever. Every Python endpoint now carries the same block
 (``services/_metrics_httpd/files/bounded_httpd.py``): a thread per connection, a connection
-cap, a per-read timeout and a total deadline for the request line and headers.
-
-E2: ``metrics_httpd.py`` put the collector's stderr into the HTTP status line.
+cap, a per-read timeout and a total deadline for the request line and headers. The endpoints
+the Rust ``metrics-httpd`` serves have their own tests in ``rust/metrics-httpd``.
 """
 
 from __future__ import annotations
 
-import base64
 import http.client
 import json
 import re
@@ -31,7 +29,6 @@ import jinja2
 import pytest
 
 import ops_deploy
-from ops_deploy.helpers.traefik import hash_password
 
 SRC = Path(ops_deploy.__file__).parent
 CANONICAL_PATH = SRC / "services" / "_metrics_httpd" / "files" / "bounded_httpd.py"
@@ -39,38 +36,6 @@ CANONICAL = CANONICAL_PATH.read_text()
 # The tests shorten the header deadline so a drip is cut off within seconds.
 DEADLINE = 2
 PROBE = "/probe"
-# Collision-free stand-in values; never a real credential.
-VALUE = "bounded-httpd-fixture-value"  # pragma: allowlist secret
-
-TEMPLATE_VARS: dict[str, Any] = {
-    "tailscale_metrics_endpoint_json_path": "/nonexistent",
-    "tailscale_metrics_endpoint_htpasswd_path": "/nonexistent",
-    "dns_metrics_endpoint_htpasswd_path": "/nonexistent",
-    "dns_metrics_endpoint_json_path": "/nonexistent",
-    "dns_metrics_endpoint_path": PROBE,
-    "dns_metrics_endpoint_port": 9,
-    "dns_metrics_endpoint_request_timeout": 15,
-    "backup_metrics_endpoint_htpasswd_path": "/nonexistent",
-    "backup_metrics_endpoint_json_path": "/nonexistent",
-    "storage_metrics_endpoint_htpasswd_path": "/nonexistent",
-    "storage_metrics_endpoint_json_path": "/nonexistent",
-    "metrics_endpoint_htpasswd_path": "/nonexistent",
-    "metrics_endpoint_script_path": "/nonexistent",
-    "metrics_endpoint_script_timeout": 5,
-    "openclaw_metrics_endpoint_htpasswd_path": "/nonexistent",
-    "openclaw_metrics_endpoint_json_path": "/nonexistent",
-    "os_apt_maintenance_freshness_max_age_seconds": 3600,
-    "os_apt_maintenance_endpoint_state_max_age_seconds": 3600,
-    "os_apt_maintenance_endpoint_bind": "127.0.0.1",
-    "os_apt_maintenance_endpoint_port": 9,
-    "os_apt_maintenance_endpoint_path": PROBE,
-    "os_apt_maintenance_state_file": "/nonexistent",
-    "os_apt_maintenance_endpoint_htpasswd_path": "/nonexistent",
-    "thermal_metrics_endpoint_json_path": "/nonexistent",
-    "thermal_metrics_endpoint_htpasswd_path": "/nonexistent",
-    "torrent_vpn_metrics_endpoint_json_path": "/nonexistent",
-    "torrent_vpn_metrics_endpoint_htpasswd_path": "/nonexistent",
-}
 
 
 def _json_args(port: int, tmp: Path) -> list[str]:
@@ -104,22 +69,6 @@ class Server:
 
 
 SERVERS: dict[str, Server] = {
-    "metrics_endpoint": Server(
-        "services/metrics_endpoint/templates/metrics_httpd.py.j2",
-        lambda port, tmp: [
-            *("--bind", "127.0.0.1", "--port", str(port), "--path", PROBE, "--script", "/usr/bin/true"),
-            *("--htpasswd-file", str(tmp / "htpasswd"), "--script-timeout", "5"),
-        ],
-    ),
-    "torrent_vpn": Server("services/torrent_vpn_metrics_endpoint/templates/torrent_vpn_metrics_httpd.py.j2"),
-    "thermal": Server("services/thermal_monitoring/templates/thermal_metrics_httpd.py.j2"),
-    "fractal_storage": Server("services/fractal_monitoring/templates/storage_metrics_httpd.py.j2"),
-    "fractal_backup": Server("services/fractal_monitoring/templates/backup_metrics_httpd.py.j2"),
-    "tailscale": Server("infra/tailscale/templates/tailscale_metrics_httpd.py.j2"),
-    "openclaw": Server("services/openclaw/templates/openclaw-metrics-httpd.py.j2"),
-    "os_apt_maintenance": Server("services/os_apt_maintenance/templates/os_apt_maintenance_httpd.py.j2"),
-    "dns_metrics": Server("services/dns_metrics_endpoint/templates/dns_metrics_httpd.py.j2"),
-    "ddns_status": Server("services/dns/files/ddns_status_httpd.py"),
     "os_lifecycle": Server(
         "services/os_lifecycle/files/os_lifecycle_httpd.py",
         lambda port, tmp: [*_json_args(port, tmp), "--realm", "fixture", "--server-name", "fixture"],
@@ -127,11 +76,6 @@ SERVERS: dict[str, Server] = {
     "rustfs_replication": Server(
         "services/rustfs/files/replication_status.py",
         lambda port, tmp: ["127.0.0.1", str(port), str(tmp), str(tmp / "jobs.json"), "600"],
-    ),
-    "logyard_health": Server(
-        "services/logyard/files/logyard_health_httpd.py",
-        lambda port, tmp: [],
-        lambda port: {"LOGYARD_HEALTH_BIND": "127.0.0.1", "LOGYARD_HEALTH_PORT": str(port)},
     ),
     "static_site": Server("services/static_site/templates/static-site-httpd.py.j2", lambda port, tmp: []),
     "obs_daily_status": Server("services/obs_daily/files/obs_status.py", lambda port, tmp: _obs_status_args(port, tmp)),
@@ -150,7 +94,7 @@ def render(server: Server, port: int, tmp: Path) -> str:
     env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True, autoescape=False)
     env.filters["to_json"] = json.dumps
     site = SimpleNamespace(bind_host="127.0.0.1", port=port, site_path=str(tmp))
-    return env.from_string(source).render(**TEMPLATE_VARS, cfg=site)
+    return env.from_string(source).render(cfg=site)
 
 
 def free_port() -> int:
@@ -403,46 +347,3 @@ def test_a_slow_but_steady_request_within_the_deadline_is_served(canonical_serve
         sock.close()
     # The response is written with the full read timeout, not the rest of the header deadline.
     assert RESPONSE_TIMEOUTS == [10]
-
-
-def test_metrics_script_stderr_stays_out_of_the_status_line(tmp_path: Path) -> None:
-    port = free_port()
-    script = tmp_path / "server.py"
-    script.write_text(render(SERVERS["metrics_endpoint"], port, tmp_path))
-    collector = tmp_path / "collector.sh"
-    collector.write_text("#!/bin/sh\nprintf 'first line /secret/path\\nsecond line \\303\\244\\n' >&2\nexit 3\n")
-    collector.chmod(0o755)
-    (tmp_path / "htpasswd").write_text(f"nyxmon:{hash_password(VALUE)}\n")
-    log = tmp_path / "server.log"
-    argv = [
-        *("--bind", "127.0.0.1", "--port", str(port), "--path", PROBE, "--script", str(collector)),
-        *("--htpasswd-file", str(tmp_path / "htpasswd"), "--script-timeout", "5"),
-    ]
-    with log.open("wb") as sink:
-        proc = subprocess.Popen(
-            [sys.executable, "-I", str(script), *argv],
-            cwd=tmp_path,
-            env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"},
-            stdin=subprocess.DEVNULL,
-            stdout=sink,
-            stderr=sink,
-        )
-    try:
-        wait_listening(port, proc, log)
-        auth = "Basic " + base64.b64encode(f"nyxmon:{VALUE}".encode()).decode()
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-        conn.request("GET", PROBE, headers={"Authorization": auth, "Connection": "close"})
-        response = conn.getresponse()
-        body = response.read()
-        conn.close()
-        assert response.status == 502
-        assert response.reason == "Metrics script failed"
-        assert b"secret" not in body
-        assert b"second line" not in body
-    finally:
-        proc.kill()
-        proc.wait(timeout=10)
-    # The collector's stderr goes to the journal instead.
-    logged = log.read_text(errors="replace")
-    assert "first line /secret/path" in logged
-    assert "second line" in logged

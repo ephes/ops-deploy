@@ -22,6 +22,11 @@ On 2026-12-22 only the commands carrying the shared Nyxmon check script
 (``json_metrics_check.py``) were refreshed: it keeps maintenance windows since
 2026-12-17 and is part of the command text. Operations, uploads and stdin payloads
 remained identical.
+On 2026-12-22 it was recorded again when the Python endpoint server was retired: the
+metrics-httpd release is installed and checked before the units, the endpoint unit
+names it, the former drop-in and the script are removed (both absent in these states)
+and the script is no longer uploaded. The collector, timer and Nyxmon operations
+remained identical.
 """
 
 from __future__ import annotations

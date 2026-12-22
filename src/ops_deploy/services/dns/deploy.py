@@ -24,7 +24,7 @@ from ops_deploy.helpers.systemd import Rollout, service_rollout, systemd_unit
 from ops_deploy.ops import secret_file
 from ops_deploy.ops.secret_file import secret_stdin
 from ops_deploy.services import _metrics_httpd as httpd
-from ops_deploy.services.dns.config import DnsConfig
+from ops_deploy.services.dns.config import DdnsEndpointConfig, DnsConfig
 from ops_deploy.services.dns.render import configuration, render, role_vars
 from ops_deploy.services.metrics_endpoint.common import account, credentials, password, port_preflight
 
@@ -106,33 +106,8 @@ def legacy_admission() -> tuple[str, bool]:
     return command, state == "changed=true"
 
 
-def endpoint(cfg: DnsConfig, variables: dict[str, Any], tailscale: str, secrets: SecretValues) -> None:
-    e = cfg.endpoint
-    if e is None:
-        if host.get_fact(File, path="/etc/systemd/system/ddns-status-endpoint.service"):
-            systemd.service(
-                name="Disable DDNS status endpoint", service="ddns-status-endpoint", running=False, enabled=False
-            )
-        return
-    account(e)
-    script = files.put(
-        name="Install DDNS status server",
-        src=str(ROOT / "files/ddns_status_httpd.py"),
-        dest=str(e.server_path),
-        user="root",
-        group="root",
-        mode="0755",
-    )
-    auth_file = host.get_fact(File, path=str(e.htpasswd_path))
-    auth_before: dict[str, Any] = dict(auth_file) if auth_file else {}
-    auth_metadata_changed = not (
-        auth_before.get("user") == "root"
-        and auth_before.get("group") == "ddns"
-        and str(auth_before.get("mode", "")).lstrip("0") == "640"
-    )
-    auth = credentials(e, password(secrets))
-    unit = systemd_unit(e.service_name, render("ddns-status-endpoint.service.j2", variables))
-    spec = httpd.Endpoint(
+def httpd_endpoint(e: DdnsEndpointConfig, tailscale: str) -> httpd.Endpoint:
+    return httpd.Endpoint(
         service_name=e.service_name,
         argv=(
             "json-file",
@@ -164,20 +139,48 @@ def endpoint(cfg: DnsConfig, variables: dict[str, Any], tailscale: str, secrets:
             "PrivateTmp=yes",
             "ReadOnlyPaths=/var/lib/ddns",
         ),
-        python_script=str(e.server_path),
+        retired_script="/usr/local/bin/ddns_status_httpd.py",
         probe_bind=tailscale,
         probe_port=e.port,
         probe_path=e.path,
         probe_realm="ddns-status",
         ip_address_allow=("localhost", "100.64.0.0/10"),
     )
+
+
+def render_endpoint_unit(e: DdnsEndpointConfig, variables: dict[str, Any], tailscale: str) -> str:
+    command = httpd.exec_start(e, httpd_endpoint(e, tailscale).argv)
+    return render("ddns-status-endpoint.service.j2", {**variables, "metrics_httpd_exec_start": command})
+
+
+def endpoint(cfg: DnsConfig, variables: dict[str, Any], tailscale: str, secrets: SecretValues) -> None:
+    e = cfg.endpoint
+    if e is None:
+        if host.get_fact(File, path="/etc/systemd/system/ddns-status-endpoint.service"):
+            systemd.service(
+                name="Disable DDNS status endpoint", service="ddns-status-endpoint", running=False, enabled=False
+            )
+        return
+    account(e)
+    auth_file = host.get_fact(File, path=str(e.htpasswd_path))
+    auth_before: dict[str, Any] = dict(auth_file) if auth_file else {}
+    auth_metadata_changed = not (
+        auth_before.get("user") == "root"
+        and auth_before.get("group") == "ddns"
+        and str(auth_before.get("mode", "")).lstrip("0") == "640"
+    )
+    auth = credentials(e, password(secrets))
+    spec = httpd_endpoint(e, tailscale)
+    unit_text = render_endpoint_unit(e, variables, tailscale)
+    unit_changes = httpd.unit_differs(spec, unit_text)
     selection = httpd.select(
         spec,
         e,
-        check_when=lambda: any_changed(script, unit, *auth)() or auth_metadata_changed,
+        check_when=lambda: unit_changes or any_changed(*auth)() or auth_metadata_changed,
         transient_check_is_mutation=True,
     )
-    service_rollout(e.service_name, units=[unit, selection.dropin], restart_when=[script, *auth])
+    unit = systemd_unit(e.service_name, unit_text)
+    service_rollout(e.service_name, units=[unit, selection.dropin], restart_when=auth)
     httpd.verify(selection)
 
 

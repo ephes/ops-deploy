@@ -15,6 +15,8 @@ config = OsAptMaintenanceConfig(
     host_id="example-host",
     auth_user="nyxmon",
     secrets="secrets/example.yml",
+    httpd_rust_version="0.1.3",
+    httpd_rust_sha256="190c89c48d2fd270f876aec8142ac96e97ea5f764e7af7d3afb8f5e549cc3d76",
 )
 # Prepared SecretValues must provide endpoint_password.
 deploy_os_apt_maintenance(cfg=config, secrets=prepared_secrets)
@@ -89,7 +91,7 @@ diagnostic in `kernel_check_error`. Both endpoints report
 The error alone does not request a reboot. The endpoints continue to serve
 older state files without these fields using their previous health criteria.
 
-On hosts serving the Rust endpoint, update the ops-control pin to a metrics-httpd
+Update the ops-control pin to a metrics-httpd
 artifact containing this change before enabling the Nyxmon check. Version 0.1.2
 drops the diagnostic and can report a failed measurement as healthy. Apply the
 updated runner and endpoint on one maintenance host first.
@@ -140,11 +142,11 @@ the role's standalone daily-maintenance defaults.
 | `refresh_command_timeout` | `900` seconds. |
 | `service_name`, `bind`, `port`, `path` | `os-apt-maintenance-endpoint`, host's own `tailscale ip --4`, `9106`, `/.well-known/os-apt-maintenance`. |
 | `user`, `group` | `metrics`; group defaults to user. |
-| `server_path`, `htpasswd_dir`, `htpasswd_file` | `/usr/local/bin/os_apt_maintenance_httpd.py`, `/etc/os-apt-maintenance-endpoint`; credential file defaults to that directory's `htpasswd`. |
+| `htpasswd_dir`, `htpasswd_file` | `/etc/os-apt-maintenance-endpoint`; credential file defaults to that directory's `htpasswd`. |
 | `endpoint_timeout`, `endpoint_state_max_age_seconds` | `10`, `1296000` seconds. |
 | `ip_allow` | `100.64.0.0/10`, with localhost allowed by the unit. |
 | `maintenance_packages`, `packages` | `python3`; endpoint adds `apache2-utils`. |
-| `httpd_impl`, `httpd_rust_version`, `httpd_rust_sha256` | Existing metrics-httpd Python/Rust selection and immutable release inputs. |
+| `httpd_rust_version`, `httpd_rust_sha256` | The [metrics-httpd](metrics_httpd.md) release that serves the endpoint; required. |
 
 The optional `on_endpoint` callback receives the endpoint URL during planning,
 after the host's bind is resolved. It permits orchestration to retain the
@@ -185,8 +187,8 @@ At initial qualification, actual `ansible.builtin.template` output from ops-libr
 weekly and custom cases, including timer booleans and newline behavior.
 The weekly and custom runner fixtures now include the Debian 13 reboot check.
 The owned `os-apt-maintenance-integration` workflow exercises real systemd and
-HTTP on Ubuntu 24 (Python) and Debian 13 userspace (pinned Rust binary, sharing
-the Ubuntu runner kernel). Synthetic apt/reboot executables exercise the
+HTTP on Ubuntu 24 and Debian 13 userspace (sharing the Ubuntu runner kernel),
+both with the pinned metrics-httpd binary. Synthetic apt/reboot executables exercise the
 runner's argument and state transitions without performing upgrades or reboots.
 The harness includes strict repeats, credential/timer changes, Nyxmon ownership
 and actual cf3 role coexistence. Its code and limits are documented in

@@ -620,8 +620,8 @@ them with its separating blank line, a `<file>.pre-tailscale-<timestamp>~`
 backup is written first and the apt index is refreshed; other paragraphs and a
 file without the stanza are left alone.
 
-Cached metrics retain their original Python/pinned-Rust policy, timer and
-cgroup-BPF controls. Fresh compatible error telemetry stays visible; missing,
+Cached metrics retain their original timer and cgroup-BPF controls and are
+served by the required [metrics-httpd](services/metrics_httpd.md) release. Fresh compatible error telemetry stays visible; missing,
 stale, incompatible or changed collector inputs cause an explicitly managed
 refresh. Dry plans never collect. Dedicated Tailscale SQL changes only original
 configuration fields and preserves disabled/status/processing/schedule columns,

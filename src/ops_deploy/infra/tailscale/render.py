@@ -19,7 +19,7 @@ ENV = Environment(
 ENV.filters.update(bool=bool, to_json=json.dumps)
 
 
-def render(cfg: TailscaleMetricsConfig, resource: str) -> str:
+def render(cfg: TailscaleMetricsConfig, resource: str, **extra: str) -> str:
     return ENV.get_template(resource + ".j2").render(
-        **{"tailscale_metrics_endpoint_" + key: value for key, value in cfg.model_dump(mode="json").items()}
+        **{"tailscale_metrics_endpoint_" + key: value for key, value in cfg.model_dump(mode="json").items()}, **extra
     )

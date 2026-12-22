@@ -13,8 +13,9 @@ from typing import Any
 import pytest
 
 from ops_deploy.services.os_apt_maintenance import OsAptMaintenanceConfig
-from ops_deploy.services.os_apt_maintenance.deploy import render_role
+from ops_deploy.services.os_apt_maintenance.deploy import render_endpoint_unit, render_role
 from tests.goldens import assert_golden
+from tests.metrics_httpd_fixtures import PIN
 
 GOLDEN = Path(__file__).parent / "golden" / "os_apt_maintenance"
 TEMPLATES = sorted(
@@ -32,7 +33,6 @@ CASES: dict[str, dict[str, Any]] = {
         "state_file": "/srv/apt-state/custom.json",
         "lock_file": "/run/fixture-apt.lock",
         "script_path": "/usr/local/sbin/fixture-apt",
-        "server_path": "/usr/local/bin/fixture-http.py",
         "htpasswd_dir": "/etc/fixture-apt",
         "port": 19106,
         "path": "/fixture/state",
@@ -55,5 +55,9 @@ CASES: dict[str, dict[str, Any]] = {
 @pytest.mark.parametrize("case", CASES)
 @pytest.mark.parametrize("template", TEMPLATES)
 def test_rendered_files_are_golden(case: str, template: str) -> None:
-    config = OsAptMaintenanceConfig.model_validate({"secrets": "secrets/fixture.yml", **CASES[case]})
-    assert_golden(GOLDEN / case / template.removesuffix(".j2"), render_role(template, config, "100.64.0.7"))
+    config = OsAptMaintenanceConfig.model_validate({**PIN, "secrets": "secrets/fixture.yml", **CASES[case]})
+    if template == "os-apt-maintenance-endpoint.service.j2":
+        text = render_endpoint_unit(config, "100.64.0.7")
+    else:
+        text = render_role(template, config, "100.64.0.7")
+    assert_golden(GOLDEN / case / template.removesuffix(".j2"), text)

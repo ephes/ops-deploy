@@ -1,9 +1,9 @@
-"""services._metrics_httpd: the pyinfra side of ops-library's metrics_httpd_switch (PLAN.md 7.2, 7.4; S5e).
+"""services._metrics_httpd: check, select, verify, pin and prune one endpoint's HTTP server (PLAN.md 7.2, 10.6).
 
-- the drop-in each port writes stays byte for byte what the hosts have
-  (``tests/golden/metrics_httpd``, see ``tests/goldens.py``);
+- the ``ExecStart=`` value of the Rust server;
 - the plans of select/verify against the fake connector, for both
-  implementations and the failure paths;
+  implementations and the failure paths, with the former drop-in and the
+  retired Python script;
 - the per-service inputs (argv, sandbox, probe) and their place in each deploy;
 - ``files/verify_host.py`` run locally against a fake ``systemctl``, a fake
   ``/proc`` and a local HTTP server.
@@ -14,6 +14,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -28,7 +29,7 @@ from pyinfra.api import DeployError, deploy
 from ops_deploy.core import ConfigValidationError
 from ops_deploy.helpers.probes import FAILED
 from ops_deploy.services import _metrics_httpd as switch
-from ops_deploy.services._metrics_httpd import Endpoint, HttpdSwitchFields, rules
+from ops_deploy.services._metrics_httpd import Endpoint, HttpdReleaseFields, HttpdSwitchFields, rules
 from ops_deploy.services.logyard import HealthEndpoint
 from ops_deploy.services.logyard import core as logyard_core
 from ops_deploy.services.static_site import StaticSiteConfig
@@ -36,9 +37,8 @@ from ops_deploy.services.static_site import deploy as static_site
 from ops_deploy.services.thermal_monitoring import deploy as thermal
 from ops_deploy.testing import FakeRun, run_deploy_fake
 from tests import fakehost, stubs
-from tests.goldens import assert_golden
 from tests.logyard_fixtures import core_config, make_source
-from tests.metrics_httpd_fixtures import BINARY, ROOT, SHA, VERSION, installed, verify_op
+from tests.metrics_httpd_fixtures import BINARY, PIN, ROOT, SHA, VERSION, installed, running, verify_op
 from tests.static_site_fixtures import make_source as make_site
 from tests.test_logyard import PREFIX as LOGYARD_P
 from tests.test_logyard import converged as logyard_converged
@@ -52,7 +52,6 @@ from tests.test_thermal_monitoring import make_cfg as thermal_make_cfg
 from tests.test_thermal_monitoring import run as thermal_run
 
 PACKAGE = Path(__file__).parents[1] / "src/ops_deploy"
-GOLDEN = Path(__file__).parent / "golden" / "metrics_httpd"
 PY = "/usr/bin/python3 -I -"
 P = "Switch | "
 UNIT = "demo-endpoint"
@@ -68,6 +67,7 @@ ENDPOINT = Endpoint(
     group="metrics",
     sandbox=("NoNewPrivileges=yes", "ProtectSystem=strict", "ReadOnlyPaths=/var/lib/demo"),
     python_script="/usr/local/bin/demo_httpd.py",
+    retired_script="/usr/local/bin/demo_httpd.py",
     probe_bind="100.64.0.7",
     probe_port=9104,
     probe_path="/.well-known/demo",
@@ -77,14 +77,35 @@ ENDPOINT = Endpoint(
 PYTHON = HttpdSwitchFields()
 PYTHON_PINNED = HttpdSwitchFields(httpd_rust_version=VERSION, httpd_rust_sha256=SHA)
 RUST = HttpdSwitchFields(httpd_impl="rust", httpd_rust_version=VERSION, httpd_rust_sha256=SHA)
+RELEASE = HttpdReleaseFields(httpd_rust_version=VERSION, httpd_rust_sha256=SHA)
+UNIT_FILE = f"/etc/systemd/system/{UNIT}.service"
+RETIRED = "/usr/local/bin/demo_httpd.py"
 PIN_CHECK = f"pin --name metrics-httpd --root {ROOT} --consumer {UNIT}"
 LIVE = f"systemctl show --property=MainPID --value {UNIT}"
 
 
-def run(fields: HttpdSwitchFields, responses: dict[str, Any] | None = None, endpoint: Endpoint = ENDPOINT) -> FakeRun:
+def unit_text(binary: str = BINARY) -> str:
+    """A unit file naming ``binary`` as ``exec_start`` does."""
+
+    return f"[Service]\nExecStart={switch.exec_start(RUST, ENDPOINT.argv).replace(BINARY, binary)}\n"
+
+
+def dropin_text(binary: str) -> str:
+    """The drop-in that selected ``binary`` before the Python servers were retired."""
+
+    return f"[Service]\nExecStart=\nExecStart={binary} json-file\n"
+
+
+def run(
+    fields: switch.HttpdFields,
+    responses: dict[str, Any] | None = None,
+    endpoint: Endpoint = ENDPOINT,
+    *,
+    check: bool = True,
+) -> FakeRun:
     @deploy("Switch")
     def body() -> None:
-        switch.verify(switch.select(endpoint, fields))
+        switch.verify(switch.select(endpoint, fields, check=check))
 
     return run_deploy_fake(body, responses={**fakehost.LINUX, **(responses or {})})
 
@@ -98,34 +119,20 @@ def ran(result: FakeRun, marker: str) -> bool:
     return any(marker in c for c in result.executed_commands)
 
 
-# -- the drop-in and the rules ------------------------------------------------------------
+# -- ExecStart= and the rules -------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "argv",
-    [
-        ["logyard-health"],
-        ["static", "--bind", "127.0.0.1", "--port", "10061", "--root", "/srv/x/site"],
-        ["json-file", "--missing-message", "Metrics file not found - collector timer may not have run yet"],
-        ["json-file", "--realm", "it's", "--x", "a;b", "--y", "plain"],
-    ],
-    ids=lambda argv: argv[0] + str(len(argv)),
-)
-def test_drop_in_is_golden(argv: list[str], request: pytest.FixtureRequest) -> None:
-    case = request.node.callspec.id
-    assert_golden(GOLDEN / f"argv-{case}.conf", switch.render_dropin(BINARY, tuple(argv)))
+def test_exec_start_names_the_versioned_binary_and_quotes_what_systemd_would_split() -> None:
+    argv = ("json-file", "--missing-message", "not found", "--x", "a;b", "--realm", "it's", "--y", "plain")
 
-
-def test_drop_in_quotes_words_with_spaces_quotes_or_semicolons() -> None:
-    rendered = switch.render_dropin(BINARY, ("json-file", "--missing-message", "not found", "--x", "a;b"))
-
-    assert rendered == (
-        "# Managed by ops-library metrics_httpd_switch: selects the Rust metrics-httpd.\n"
-        "# Remove this file (daemon-reload, restart) to fall back to Python.\n"
-        "[Service]\n"
-        "ExecStart=\n"
-        f'ExecStart={BINARY} json-file --missing-message "not found" --x "a;b"\n'
+    assert switch.exec_start(RELEASE, argv) == (
+        f'{BINARY} json-file --missing-message "not found" --x "a;b" --realm "it\'s" --y plain'
     )
+
+
+def test_exec_start_without_a_pinned_release_is_refused() -> None:
+    with pytest.raises(DeployError, match="needs httpd_rust_version"):
+        switch.exec_start(HttpdReleaseFields(), ("static",))
 
 
 def test_release_grammar_is_the_vendored_rust_release_decisions() -> None:
@@ -164,15 +171,38 @@ def test_python_is_the_default_and_needs_no_release() -> None:
         ({"httpd_impl": "rust", "httpd_rust_version": VERSION, "httpd_rust_sha256": SHA.upper()}, "sha256"),
     ],
 )
-def test_rust_needs_a_release_version_and_sha256(fields: dict[str, Any], message: str) -> None:
+def test_rust_needs_a_release_version_and_sha256(fields: dict[str, Any], message: str, tmp_path: Path) -> None:
     with pytest.raises(ConfigValidationError, match=message) as error:
-        thermal.ThermalMonitoringConfig.model_validate({"auth_user": "nyxmon", "secrets": "s.yml", **fields})
+        static_cfg(tmp_path, **fields)
     assert "v0.1.0" not in str(error.value)
 
 
-def test_impl_is_python_or_rust() -> None:
+def test_impl_is_python_or_rust(tmp_path: Path) -> None:
     with pytest.raises(ConfigValidationError, match="httpd_impl"):
-        thermal.ThermalMonitoringConfig.model_validate({"auth_user": "nyxmon", "secrets": "s.yml", "httpd_impl": "go"})
+        static_cfg(tmp_path, httpd_impl="go")
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"httpd_rust_version": "v0.1.0", "httpd_rust_sha256": SHA}, "needs httpd_rust_version"),
+        ({"httpd_rust_version": VERSION}, "needs httpd_rust_sha256"),
+        ({"httpd_rust_sha256": SHA}, "needs httpd_rust_version"),
+        ({**PIN, "httpd_impl": "python"}, "httpd_impl"),
+        ({**PIN, "server_path": "/usr/local/bin/thermal_metrics_httpd.py"}, "server_path"),
+    ],
+)
+def test_a_ported_endpoint_takes_a_complete_release_and_no_python_choice(fields: dict[str, Any], message: str) -> None:
+    with pytest.raises(ConfigValidationError, match=message):
+        thermal.ThermalMonitoringConfig.model_validate({"auth_user": "nyxmon", "secrets": "s.yml", **fields})
+
+
+def test_a_ported_endpoint_without_a_release_stops_before_any_operation() -> None:
+    result = run(HttpdReleaseFields())
+
+    assert isinstance(result.error, DeployError)
+    assert f"{UNIT} needs httpd_rust_version" in str(result.error)
+    assert result.executed_commands == []
 
 
 # -- select and verify on the fake connector ---------------------------------------------
@@ -183,7 +213,7 @@ def test_python_without_a_release_only_checks_the_unit() -> None:
 
     assert result.succeeded, result.error
     assert result.mutating_changed_ops == []
-    assert [op.name for op in result.ops if op.changed] == [verify_op(P, UNIT)]
+    assert [op.name for op in result.ops if op.changed] == [verify_op(P, UNIT, "python")]
     (verify,) = result.executed_commands
     assert shlex.split(verify) == [
         *PY.split(),
@@ -193,7 +223,7 @@ def test_python_without_a_release_only_checks_the_unit() -> None:
         *("--retries", "15", "--delay", "2"),
     ]
     assert dict(result.stdin)[verify] == switch.VERIFY_SCRIPT
-    assert result.op(verify_op(P, UNIT)).read_only
+    assert result.op(verify_op(P, UNIT, "python")).read_only
     # The pin is removed (none here) and old versions pruned, both planned by probes.
     assert any(f"{PIN_CHECK} --absent --check" in c for c in result.fact_commands)
     assert any("prune --name metrics-httpd" in c and "--check" in c for c in result.fact_commands)
@@ -207,7 +237,7 @@ def test_python_with_an_installed_release_validates_and_checks_it_read_only() ->
     assert [op.name for op in result.ops if op.changed] == [
         f"{P}Validate metrics-httpd {VERSION}",
         f"{P}Check the metrics-httpd {VERSION} configuration of {UNIT}",
-        verify_op(P, UNIT),
+        verify_op(P, UNIT, "python"),
     ]
     assert argv_of(result, "--check-config") == [
         *("systemd-run", "--wait", "--pipe", "--collect", "--quiet"),
@@ -235,6 +265,7 @@ def test_python_installs_a_new_release_soft_and_prunes_after_it() -> None:
     assert install[install.index("--validate-user") + 1] == "metrics"
     assert ran(result, "--check-config")
     assert not ran(result, DROPIN)
+    assert not ran(result, f"rm -f {RETIRED}")
     prune = argv_of(result, "prune --name")
     assert "--protect" not in prune
 
@@ -310,25 +341,25 @@ def rust_responses(**extra: Any) -> dict[str, Any]:
     return {f"{PIN_CHECK} --version {VERSION} --check": [f"change {ROOT}/.pins/{UNIT}"], **extra}
 
 
-def test_rust_installs_checks_selects_verifies_pins_and_prunes_in_that_order() -> None:
-    result = run(RUST, rust_responses())
+@pytest.mark.parametrize("fields", [RUST, RELEASE])
+def test_rust_installs_checks_verifies_retires_pins_and_prunes_in_that_order(fields: switch.HttpdFields) -> None:
+    """A host on Python: no drop-in, the retired script still there."""
+
+    result = run(fields, rust_responses(**fakehost.file(RETIRED, "#!/usr/bin/python3\n")))
 
     assert result.succeeded, result.error
     assert result.mutating_changed_ops == [
         f"{P}Install metrics-httpd {VERSION}",
-        f"{P}Ensure /etc/systemd/system/{UNIT}.service.d",
-        f"{P}Select the Rust HTTP server for {UNIT}",
+        f"{P}Remove the retired Python server {RETIRED}",
         f"{P}Pin metrics-httpd for {UNIT}",
         f"{P}Prune old metrics-httpd versions",
     ]
     names = [op.name for op in result.ops]
-    assert names.index(f"{P}Check the metrics-httpd {VERSION} configuration of {UNIT}") < names.index(
-        f"{P}Select the Rust HTTP server for {UNIT}"
-    )
-    assert names.index(f"{P}Select the Rust HTTP server for {UNIT}") < names.index(verify_op(P, UNIT, "rust"))
+    check = names.index(f"{P}Check the metrics-httpd {VERSION} configuration of {UNIT}")
+    verify_index = names.index(verify_op(P, UNIT))
+    assert check < verify_index < names.index(f"{P}Remove the retired Python server {RETIRED}")
     install = argv_of(result, "install --name")
     assert "--soft" not in install
-    assert result.upload(DROPIN).decode() == switch.render_dropin(BINARY, ENDPOINT.argv)
     verify = argv_of(result, "--impl rust")
     assert verify[verify.index("--binary") + 1] == BINARY
     assert "--python-script" not in verify
@@ -337,43 +368,77 @@ def test_rust_installs_checks_selects_verifies_pins_and_prunes_in_that_order() -
     assert prune[prune.index("--protect") :] == ["--protect", BINARY]
 
 
+def test_the_former_drop_in_goes_after_the_check_and_its_binary_is_protected() -> None:
+    """The hosts before the retirement: Python in the unit file, Rust from the drop-in."""
+
+    other = f"{ROOT}/0.0.9/metrics-httpd"
+    responses = rust_responses(**{**fakehost.file(DROPIN, dropin_text(other)), LIVE: [other]})
+    result = run(RELEASE, responses)
+
+    assert result.succeeded, result.error
+    assert result.mutating_changed_ops == [
+        f"{P}Install metrics-httpd {VERSION}",
+        f"{P}Remove the former metrics-httpd-impl.conf of {UNIT}",
+        f"{P}Remove {DROPIN.rpartition('/')[0]} if it is empty",
+        f"{P}Pin metrics-httpd for {UNIT}",
+        f"{P}Prune old metrics-httpd versions",
+    ]
+    names = [op.name for op in result.ops]
+    assert names.index(f"{P}Check the metrics-httpd {VERSION} configuration of {UNIT}") < names.index(
+        f"{P}Remove the former metrics-httpd-impl.conf of {UNIT}"
+    )
+    assert f"rmdir --ignore-fail-on-non-empty {DROPIN.rpartition('/')[0]}" in result.executed_commands
+    prune = argv_of(result, "prune --name")
+    assert prune[prune.index("--protect") :] == ["--protect", BINARY, "--protect", other]
+
+
 def test_rust_stops_before_the_switch_when_the_release_refuses_the_configuration() -> None:
-    result = run(RUST, rust_responses(**{"--check-config": {"success": False, "stderr": ["bad"]}}))
+    responses = {**fakehost.file(DROPIN, dropin_text(BINARY)), **fakehost.file(RETIRED, "#!/usr/bin/python3\n")}
+    refused = {"--check-config": {"success": False, "stderr": ["bad"]}}
+    result = run(RELEASE, rust_responses(**responses, **refused))
 
     assert not result.succeeded
-    assert DROPIN not in result.uploaded_paths
+    assert not ran(result, "rm -f")
     assert not ran(result, "--impl rust")
     assert not ran(result, f"{PIN_CHECK} --version")
     assert not ran(result, "prune --name")
 
 
-def test_rust_stops_before_pinning_when_the_unit_does_not_run_it() -> None:
-    result = run(RUST, rust_responses(**{"--impl rust": {"success": False, "stderr": ["does not run"]}}))
+def test_rust_keeps_the_python_script_and_the_pin_when_the_unit_does_not_run_it() -> None:
+    failed = {"--impl rust": {"success": False, "stderr": ["does not run"]}}
+    result = run(RELEASE, rust_responses(**fakehost.file(RETIRED, "#!/usr/bin/python3\n"), **failed))
 
     assert not result.succeeded
+    assert not ran(result, "rm -f")
     assert not ran(result, f"{PIN_CHECK} --version")
     assert not ran(result, "prune --name")
 
 
+def test_a_first_deploy_without_credentials_skips_the_configuration_check() -> None:
+    result = run(RELEASE, rust_responses(), check=False)
+
+    assert result.succeeded, result.error
+    assert not ran(result, "--check-config")
+    assert ran(result, "--impl rust")
+
+
 def test_converged_rust_changes_nothing() -> None:
-    responses = {
-        **installed(),
-        **fakehost.file(DROPIN, switch.render_dropin(BINARY, ENDPOINT.argv)),
-        **fakehost.directory(f"/etc/systemd/system/{UNIT}.service.d"),
-        LIVE: [BINARY],
-    }
-    result = run(RUST, responses)
+    result = run(RELEASE, {**running(UNIT), **fakehost.file(UNIT_FILE, unit_text())})
 
     assert result.succeeded, result.error
     assert result.mutating_changed_ops == []
     assert result.uploaded_paths == []
 
 
-def test_switch_back_to_python_removes_the_drop_in_unpins_and_protects_the_last_rust_binary() -> None:
+def test_switch_back_to_python_unpins_and_protects_the_last_rust_binary() -> None:
+    """A deploy with its own Python server; the caller has the unit file name it again."""
+
     other = f"{ROOT}/0.0.9/metrics-httpd"
     responses = {
         **installed(),
-        **fakehost.file(DROPIN, switch.render_dropin(other, ENDPOINT.argv)),
+        **fakehost.file(UNIT_FILE, unit_text(other)),
+        **fakehost.file(DROPIN, dropin_text(other)),
+        **fakehost.file(RETIRED, "#!/usr/bin/python3\n"),
         LIVE: [other],
         f"{PIN_CHECK} --absent --check": [f"change {ROOT}/.pins/{UNIT}"],
     }
@@ -381,16 +446,19 @@ def test_switch_back_to_python_removes_the_drop_in_unpins_and_protects_the_last_
 
     assert result.succeeded, result.error
     assert result.mutating_changed_ops == [
-        f"{P}Select the Python HTTP server for {UNIT}",
+        f"{P}Remove the former metrics-httpd-impl.conf of {UNIT}",
+        f"{P}Remove {DROPIN.rpartition('/')[0]} if it is empty",
         f"{P}Pin metrics-httpd for {UNIT}",
         f"{P}Prune old metrics-httpd versions",
     ]
     names = [op.name for op in result.ops]
-    assert names.index(f"{P}Select the Python HTTP server for {UNIT}") < names.index(f"{P}Validate metrics-httpd 0.1.0")
-    assert any(c.startswith("rm -f") and DROPIN in c for c in result.executed_commands)
+    # First the drop-in: the switch back never waits on the release.
+    assert names.index(f"{P}Remove the former metrics-httpd-impl.conf of {UNIT}") < names.index(
+        f"{P}Validate metrics-httpd {VERSION}"
+    )
     assert argv_of(result, f"{PIN_CHECK} --absent")[-1] == "--absent"
     prune = argv_of(result, "prune --name")
-    # The binary the drop-in named before this run, once (it is also the live executable).
+    # The binary the unit named before this run, once (it is also the live executable).
     assert prune[prune.index("--protect") :] == ["--protect", other]
 
 
@@ -446,11 +514,12 @@ def test_a_probe_the_ip_filter_would_drop_is_skipped(
     assert f"Skipping the HTTP probe of {UNIT}" in caplog.text
 
 
-def test_the_drop_in_names_the_binary_it_selected() -> None:
-    assert switch.before_binary(switch.render_dropin(BINARY, ("static",)).splitlines()) == BINARY
-    assert switch.before_binary(["[Service]", "ExecStart=", "ExecStart=/a b", "ExecStart=/c d"]) == "/c"
-    assert switch.before_binary(None) == ""
-    assert switch.before_binary(["ExecStart="]) == ""
+def test_a_unit_or_drop_in_names_the_metrics_httpd_binary_it_runs() -> None:
+    assert switch.named_binary(dropin_text(BINARY).splitlines()) == BINARY
+    assert switch.named_binary(unit_text().splitlines()) == BINARY
+    assert switch.named_binary(["[Service]", "ExecStart=/usr/bin/python3 -I /x.py"]) == ""
+    assert switch.named_binary(None) == ""
+    assert switch.named_binary(["ExecStart="]) == ""
 
 
 # -- the three ports ----------------------------------------------------------------------
@@ -459,7 +528,7 @@ TS = "100.64.0.10"
 
 
 def thermal_cfg(**changes: Any) -> thermal.ThermalMonitoringConfig:
-    return thermal.ThermalMonitoringConfig.model_validate({"auth_user": "nyxmon", "secrets": "s.yml", **changes})
+    return thermal.ThermalMonitoringConfig.model_validate({"auth_user": "nyxmon", "secrets": "s.yml", **PIN, **changes})
 
 
 def static_cfg(tmp_path: Path, **changes: Any) -> StaticSiteConfig:
@@ -498,7 +567,9 @@ def test_thermal_inputs_mirror_its_unit() -> None:
     assert "IPAddressAllow=localhost\nIPAddressAllow=100.64.0.0/10\n" in unit
     assert endpoint.ip_address_allow == ("localhost", "100.64.0.0/10")
     assert f"ReadOnlyPaths={cfg.site_path}\n" in unit
-    assert (endpoint.user, endpoint.group, endpoint.python_script) == ("metrics", "metrics", str(cfg.server_path))
+    assert f"ExecStart={switch.exec_start(cfg, endpoint.argv)}\n" in unit
+    assert (endpoint.user, endpoint.group) == ("metrics", "metrics")
+    assert (endpoint.python_script, endpoint.retired_script) == ("", "/usr/local/bin/thermal_metrics_httpd.py")
     assert switch.problems(endpoint) == []
 
 
@@ -523,7 +594,7 @@ def test_static_site_sandbox_is_its_units_service_lines(tmp_path: Path) -> None:
 def test_logyard_sandbox_is_its_units_environment(tmp_path: Path) -> None:
     cfg = core_config(make_source(tmp_path))
     health = HealthEndpoint(
-        selector='{host="macmini",source_type="journald"}', units=({"id": "vector", "unit": "vector.service"},)
+        **PIN, selector='{host="macmini",source_type="journald"}', units=({"id": "vector", "unit": "vector.service"},)
     )
     cfg = cfg.model_copy(update={"health": health})
     endpoint = logyard_core.health_httpd_endpoint(cfg, health)
@@ -539,30 +610,39 @@ def test_logyard_sandbox_is_its_units_environment(tmp_path: Path) -> None:
     assert switch.problems(endpoint) == []
 
 
-def thermal_rust() -> thermal.ThermalMonitoringConfig:
-    return thermal_make_cfg(httpd_impl="rust", httpd_rust_version=VERSION, httpd_rust_sha256=SHA)
+def before_the_retirement(unit: str, script: str, unit_file: str) -> dict[str, Any]:
+    """The facts every host had: the unit file names the Python script, the drop-in the Rust binary."""
+
+    dropin = f"/etc/systemd/system/{unit}.service.d/metrics-httpd-impl.conf"
+    python_unit = re.sub(r"(?m)^ExecStart=.*$", f"ExecStart=/usr/bin/python3 {script}", unit_file)
+    return {
+        **running(unit),
+        **fakehost.file(f"/etc/systemd/system/{unit}.service", python_unit),
+        **fakehost.file(dropin, dropin_text(BINARY)),
+        **fakehost.file(script, "#!/usr/bin/python3\n", mode="-rwxr-xr-x"),
+    }
 
 
-def test_thermal_switch_to_rust_on_a_converged_host_restarts_only_the_endpoint() -> None:
-    cfg = thermal_rust()
-    pin = f"pin --name metrics-httpd --root {ROOT} --consumer thermal-metrics-endpoint --version {VERSION} --check"
-    result = thermal_run({**thermal_converged(cfg), pin: [f"change {ROOT}/.pins/thermal-metrics-endpoint"]}, cfg)
+def test_thermal_retires_the_drop_in_and_the_script_with_one_restart_of_the_endpoint() -> None:
+    cfg = thermal_make_cfg()
+    unit, script = "thermal-metrics-endpoint", "/usr/local/bin/thermal_metrics_httpd.py"
+    before = before_the_retirement(unit, script, thermal.render_endpoint_unit(cfg, THERMAL_TS))
+    result = thermal_run({**thermal_converged(cfg), **before}, cfg)
 
-    unit = "thermal-metrics-endpoint"
     assert result.mutating_changed_ops == [
-        f"{THERMAL_P}Install metrics-httpd {VERSION}",
-        f"{THERMAL_P}Ensure /etc/systemd/system/{unit}.service.d",
-        f"{THERMAL_P}Select the Rust HTTP server for {unit}",
+        f"{THERMAL_P}Remove the former metrics-httpd-impl.conf of {unit}",
+        f"{THERMAL_P}Remove /etc/systemd/system/{unit}.service.d if it is empty",
+        f"{THERMAL_P}Install systemd unit {unit}.service",
         f"{THERMAL_P}Reload systemd for the thermal metrics units",
         f"{THERMAL_P}Restart {unit}.service",
-        f"{THERMAL_P}Pin metrics-httpd for {unit}",
+        f"{THERMAL_P}Remove the retired Python server {script}",
         f"{THERMAL_P}Prune old metrics-httpd versions",
     ]
-    dropin = f"/etc/systemd/system/{unit}.service.d/metrics-httpd-impl.conf"
-    assert result.upload(dropin).decode() == switch.render_dropin(BINARY, thermal.httpd_endpoint(cfg, THERMAL_TS).argv)
     names = [op.name for op in result.ops]
-    assert names.index(f"{THERMAL_P}Restart {unit}.service") < names.index(verify_op(THERMAL_P, unit, "rust"))
-    assert names.index(verify_op(THERMAL_P, unit, "rust")) < names.index(f"{THERMAL_P}Pin metrics-httpd for {unit}")
+    assert names.index(f"{THERMAL_P}Restart {unit}.service") < names.index(verify_op(THERMAL_P, unit))
+    assert names.index(verify_op(THERMAL_P, unit)) < names.index(
+        f"{THERMAL_P}Remove the retired Python server {script}"
+    )
     check = argv_of(result, "--check-config")
     assert check[check.index("--property=User=metrics") : check.index(BINARY)] == [
         *("--property=User=metrics", "--property=Group=metrics", "--property=NoNewPrivileges=yes"),
@@ -571,54 +651,57 @@ def test_thermal_switch_to_rust_on_a_converged_host_restarts_only_the_endpoint()
     ]
 
 
-def test_thermal_converged_on_rust_changes_nothing() -> None:
-    cfg = thermal_rust()
-    unit = "thermal-metrics-endpoint"
-    dropin = f"/etc/systemd/system/{unit}.service.d/metrics-httpd-impl.conf"
-    responses = {
-        **thermal_converged(cfg),
-        **installed(),
-        **fakehost.directory(f"/etc/systemd/system/{unit}.service.d"),
-        **fakehost.file(dropin, switch.render_dropin(BINARY, thermal.httpd_endpoint(cfg, THERMAL_TS).argv)),
-    }
-    result = thermal_run(responses, cfg)
-
-    assert result.mutating_changed_ops == []
-    assert not any("restart" in c for c in result.executed_commands)
-
-
-def test_static_site_switch_to_rust_reloads_and_restarts_for_the_drop_in(tmp_path: Path) -> None:
-    cfg = static_cfg(tmp_path, httpd_impl="rust", httpd_rust_version=VERSION, httpd_rust_sha256=SHA)
-    result = static_deploy(cfg, static_converged(cfg))
+def test_static_site_on_rust_retires_the_drop_in_and_the_script(tmp_path: Path) -> None:
+    cfg = static_cfg(tmp_path, httpd_impl="rust", **PIN)
+    script = "/usr/local/libexec/static-site-httpd.py"
+    before = before_the_retirement("static-site", script, static_site.render_unit(cfg))
+    result = static_deploy(cfg, {**static_converged(cfg), **before})
 
     prefix = "Deploy static site | "
     assert result.mutating_changed_ops == [
-        f"{prefix}Install metrics-httpd {VERSION}",
-        f"{prefix}Ensure /etc/systemd/system/static-site.service.d",
-        f"{prefix}Select the Rust HTTP server for static-site",
+        f"{prefix}Remove the former metrics-httpd-impl.conf of static-site",
+        f"{prefix}Remove /etc/systemd/system/static-site.service.d if it is empty",
+        f"{prefix}Install systemd unit static-site.service",
         f"{prefix}Reload systemd for static-site.service",
         f"{prefix}Restart static-site.service",
+        f"{prefix}Remove the retired Python server {script}",
         f"{prefix}Prune old metrics-httpd versions",
     ]
-    dropin = "/etc/systemd/system/static-site.service.d/metrics-httpd-impl.conf"
-    assert result.upload(dropin).decode() == switch.render_dropin(BINARY, static_site.httpd_endpoint(cfg).argv)
     names = [op.name for op in result.ops]
-    assert names.index(verify_op(prefix, "static-site", "rust")) < names.index(f"{prefix}Check loopback static service")
+    assert names.index(verify_op(prefix, "static-site")) < names.index(f"{prefix}Check loopback static service")
 
 
-def test_logyard_switch_to_rust_checks_the_health_endpoint_in_its_environment(tmp_path: Path) -> None:
+def test_static_site_switched_to_python_installs_its_server_and_names_it(tmp_path: Path) -> None:
+    rust = static_cfg(tmp_path, httpd_impl="rust", **PIN)
+    cfg = rust.model_copy(update={"httpd_impl": "python"})
+    unit = fakehost.file("/etc/systemd/system/static-site.service", static_site.render_unit(rust))
+    missing = {k: v for k, v in static_converged(cfg).items() if "static-site-httpd.py" not in k}
+    result = static_deploy(cfg, {**missing, **unit, **running("static-site")})
+
+    names = result.mutating_changed_ops
+    assert "Deploy static site | Install static HTTP server" in names
+    assert "Deploy static site | Restart static-site.service" in names
+    assert not any("retired" in name for name in names)
+    assert b"ExecStart=/usr/bin/python3 /usr/local/libexec/static-site-httpd.py\n" in result.upload(
+        "/etc/systemd/system/static-site.service"
+    )
+
+
+def test_logyard_checks_the_health_endpoint_in_its_environment(tmp_path: Path) -> None:
     base = core_config(make_source(tmp_path))
-    health = HealthEndpoint(httpd_impl="rust", httpd_rust_version=VERSION, httpd_rust_sha256=SHA)
+    health = HealthEndpoint(**PIN)
     cfg = base.model_copy(update={"health": health})
-    result = logyard_deploy(cfg, logyard_converged(cfg))
+    unit, script = "logyard-health-endpoint", "/usr/local/bin/logyard_health_httpd.py"
+    before = before_the_retirement(unit, script, logyard_core.render_health_unit(cfg))
+    result = logyard_deploy(cfg, {**logyard_converged(cfg), **before})
 
-    unit = "logyard-health-endpoint"
     assert result.mutating_changed_ops == [
-        f"{LOGYARD_P}Install metrics-httpd {VERSION}",
-        f"{LOGYARD_P}Ensure /etc/systemd/system/{unit}.service.d",
-        f"{LOGYARD_P}Select the Rust HTTP server for {unit}",
+        f"{LOGYARD_P}Remove the former metrics-httpd-impl.conf of {unit}",
+        f"{LOGYARD_P}Remove /etc/systemd/system/{unit}.service.d if it is empty",
+        f"{LOGYARD_P}Install systemd unit {unit}.service",
         f"{LOGYARD_P}Reload systemd for {unit}.service",
         f"{LOGYARD_P}Restart {unit}.service",
+        f"{LOGYARD_P}Remove the retired Python server {script}",
         f"{LOGYARD_P}Prune old metrics-httpd versions",
     ]
     environment = [f"--property={line}" for line in logyard_core.health_httpd_endpoint(cfg, health).sandbox]
@@ -627,29 +710,8 @@ def test_logyard_switch_to_rust_checks_the_health_endpoint_in_its_environment(tm
         *("--property=User=logyard", "--property=Group=logyard", *environment),
         *(BINARY, "logyard-health", "--check-config"),
     ]
-    dropin = f"/etc/systemd/system/{unit}.service.d/metrics-httpd-impl.conf"
-    assert result.upload(dropin).decode() == switch.render_dropin(BINARY, ("logyard-health",))
     verify = argv_of(result, "--impl rust")
     assert verify[verify.index("--expect") :][:4] == ["--expect", "logyard-health", "--timeout", "35"]
-
-
-# -- the ports' drop-ins -----------------------------------------------------------------
-
-
-def test_the_ports_drop_ins_are_golden(tmp_path: Path) -> None:
-    """A changed drop-in restarts the port's endpoint on every host."""
-
-    assert_golden(
-        GOLDEN / "thermal_monitoring.conf", switch.render_dropin(BINARY, thermal.httpd_endpoint(thermal_cfg(), TS).argv)
-    )
-    assert_golden(
-        GOLDEN / "static_site.conf", switch.render_dropin(BINARY, static_site.httpd_endpoint(static_cfg(tmp_path)).argv)
-    )
-    cfg = core_config(make_source(tmp_path))
-    assert cfg.health is not None
-    assert_golden(
-        GOLDEN / "logyard.conf", switch.render_dropin(BINARY, logyard_core.health_httpd_endpoint(cfg, cfg.health).argv)
-    )
 
 
 # -- files/verify_host.py ----------------------------------------------------------------
@@ -884,7 +946,7 @@ def test_dns_optin_cannot_skip_new_binary_or_rust_switch(fields: HttpdSwitchFiel
         assert f"{P}Check the metrics-httpd {VERSION} configuration of {UNIT}" in result.mutating_changed_ops
 
 
-def test_dns_optin_failed_rust_check_never_installs_dropin() -> None:
+def test_dns_optin_failed_rust_check_never_removes_the_dropin() -> None:
     @deploy("Switch")
     def body() -> None:
         switch.select(ENDPOINT, RUST, check_when=lambda: False, transient_check_is_mutation=True)
@@ -894,8 +956,9 @@ def test_dns_optin_failed_rust_check_never_installs_dropin() -> None:
         responses={
             **fakehost.LINUX,
             **installed(),
+            **fakehost.file(DROPIN, dropin_text(BINARY)),
             "--check-config": {"success": False, "stderr": ["fixture failure"]},
         },
     )
     assert not result.succeeded
-    assert not any(DROPIN in path for path in result.uploads)
+    assert not ran(result, "rm -f")

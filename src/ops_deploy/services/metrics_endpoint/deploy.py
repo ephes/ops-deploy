@@ -1,4 +1,4 @@
-"""Mail metrics endpoint: exact role templates, ACLs, authentication and switch."""
+"""Mail metrics endpoint: script, ACLs, authentication and the metrics-httpd unit."""
 
 from __future__ import annotations
 
@@ -45,13 +45,12 @@ class ProbeState(BaseModel):
         return value
 
 
-class MetricsEndpointConfig(EndpointConfig):
+class MetricsEndpointConfig(EndpointConfig, httpd.HttpdReleaseFields):
     service_name: ServiceName = "metrics-endpoint"
     port: Annotated[StrictInt, Field(ge=1, le=65535)] = 9100
     path: UrlPath = "/.well-known/health"
     packages: tuple[Package, ...] = ("python3", "apache2-utils", "acl")
     script_path: PlainPath = PurePosixPath("/usr/local/bin/mail-metrics.sh")
-    server_path: PlainPath = PurePosixPath("/usr/local/bin/metrics_httpd.py")
     htpasswd_dir: PlainPath = PurePosixPath("/etc/metrics-endpoint")
     script_timeout: Annotated[StrictInt, Field(ge=1)] = 10
     vmail_path: PlainPath = PurePosixPath("/mnt/cryptdata/vmail")
@@ -70,7 +69,6 @@ def role_vars(cfg: MetricsEndpointConfig, bind: str) -> dict[str, Any]:
             "port": cfg.port,
             "path": cfg.path,
             "script_path": str(cfg.script_path),
-            "server_path": str(cfg.server_path),
             "script_timeout": cfg.script_timeout,
             "htpasswd_path": str(cfg.htpasswd_path),
             "vmail_path": str(cfg.vmail_path),
@@ -98,6 +96,12 @@ def render_role(template: str, cfg: MetricsEndpointConfig, bind: str) -> str:
     return environment().get_template(template).render(**role_vars(cfg, bind))
 
 
+def render_unit(cfg: MetricsEndpointConfig, bind: str) -> str:
+    command = httpd.exec_start(cfg, httpd_endpoint(cfg, bind).argv)
+    template = environment().get_template("metrics-endpoint.service.j2")
+    return template.render(**role_vars(cfg, bind), metrics_httpd_exec_start=command)
+
+
 def httpd_endpoint(cfg: MetricsEndpointConfig, bind: str) -> httpd.Endpoint:
     return httpd.Endpoint(
         service_name=cfg.service_name,
@@ -123,7 +127,7 @@ def httpd_endpoint(cfg: MetricsEndpointConfig, bind: str) -> httpd.Endpoint:
         user=cfg.user,
         group=cfg.group_name,
         sandbox=("NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes"),
-        python_script=str(cfg.server_path),
+        retired_script="/usr/local/bin/metrics_httpd.py",
         probe_bind=bind,
         probe_port=cfg.port,
         probe_path=cfg.path,
@@ -163,16 +167,8 @@ def deploy_metrics_endpoint(cfg: MetricsEndpointConfig, secrets: SecretValues) -
         group="root",
         mode="0755",
     )
-    wrapper = files.put(
-        name=f"Install {cfg.server_path}",
-        src=StringIO(render_role("metrics_httpd.py.j2", cfg, bind)),
-        dest=str(cfg.server_path),
-        user="root",
-        group="root",
-        mode="0755",
-    )
     auth = credentials(cfg, value)
-    unit = systemd_unit(cfg.service_name, render_role("metrics-endpoint.service.j2", cfg, bind))
     selection = httpd.select(httpd_endpoint(cfg, bind), cfg)
-    service_rollout(cfg.service_name, units=[unit, selection.dropin], restart_when=[script, wrapper, *auth])
+    unit = systemd_unit(cfg.service_name, render_unit(cfg, bind))
+    service_rollout(cfg.service_name, units=[unit, selection.dropin], restart_when=[script, *auth])
     httpd.verify(selection)

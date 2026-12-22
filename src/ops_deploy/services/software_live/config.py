@@ -110,7 +110,6 @@ class SoftwareLiveConfig(BaseServiceConfig):
             port=self.port,
             path="/.well-known/software-live",
             auth_user=self.auth_user,
-            server_path=self.binary,
             htpasswd_dir=self.config_dir,
             packages=self.packages,
         )

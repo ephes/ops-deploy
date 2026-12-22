@@ -41,7 +41,6 @@ class TailscaleMetricsConfig(EndpointConfig):
     data_dir: AbsolutePath = "/var/lib/tailscale-metrics"
     json_path: AbsolutePath = "/var/lib/tailscale-metrics/tailscale.json"
     exporter_path: AbsolutePath = "/usr/local/bin/tailscale-metrics-exporter"
-    server_path: AbsolutePath = "/usr/local/bin/tailscale_metrics_httpd.py"
     htpasswd_dir: AbsolutePath = "/etc/tailscale-metrics-endpoint"
     htpasswd_path: AbsolutePath = "/etc/tailscale-metrics-endpoint/htpasswd"
     tailscale_bin: AbsolutePath = "/usr/bin/tailscale"

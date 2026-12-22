@@ -48,14 +48,13 @@ class ProviderCheck(BaseModel):
     country: JsonPath
 
 
-class TorrentVpnMetricsEndpointConfig(EndpointConfig):
+class TorrentVpnMetricsEndpointConfig(EndpointConfig, httpd.HttpdReleaseFields):
     service_name: ServiceName = "torrent-vpn-metrics-endpoint"
     site_path: PlainPath = PurePosixPath("/var/lib/torrent-vpn-metrics")
     bind: Bind = "tailscale"
     port: Port = 9102
     path: UrlPath = "/.well-known/vpn-egress"
     packages: tuple[Package, ...] = ("python3", "apache2-utils", "curl", "util-linux")
-    server_path: PlainPath = PurePosixPath("/usr/local/bin/torrent_vpn_metrics_httpd.py")
     htpasswd_dir: PlainPath = PurePosixPath("/etc/torrent-vpn-metrics-endpoint")
     json_file: PlainPath | None = None
     collector_path: PlainPath = PurePosixPath("/usr/local/bin/torrent_vpn_metrics_collect")
@@ -98,7 +97,6 @@ def role_vars(cfg: TorrentVpnMetricsEndpointConfig, bind: str) -> dict[str, Any]
         "path": cfg.path,
         "data_dir": str(cfg.site_path),
         "json_path": str(cfg.json_path),
-        "server_path": str(cfg.server_path),
         "htpasswd_path": str(cfg.htpasswd_path),
         "collector_path": str(cfg.collector_path),
         "timer_interval": cfg.timer_interval,
@@ -135,6 +133,12 @@ def render_role(template: str, cfg: TorrentVpnMetricsEndpointConfig, bind: str) 
     return environment().get_template(template).render(**role_vars(cfg, bind))
 
 
+def render_unit(cfg: TorrentVpnMetricsEndpointConfig, bind: str) -> str:
+    command = httpd.exec_start(cfg, httpd_endpoint(cfg, bind).argv)
+    template = environment().get_template("torrent-vpn-metrics-endpoint.service.j2")
+    return template.render(**role_vars(cfg, bind), metrics_httpd_exec_start=command)
+
+
 def httpd_endpoint(cfg: TorrentVpnMetricsEndpointConfig, bind: str) -> httpd.Endpoint:
     return httpd.Endpoint(
         service_name=cfg.service_name,
@@ -166,7 +170,7 @@ def httpd_endpoint(cfg: TorrentVpnMetricsEndpointConfig, bind: str) -> httpd.End
             "PrivateTmp=yes",
             f"ReadOnlyPaths={cfg.site_path}",
         ),
-        python_script=str(cfg.server_path),
+        retired_script="/usr/local/bin/torrent_vpn_metrics_httpd.py",
         probe_bind=bind,
         probe_port=cfg.port,
         probe_path=cfg.path,
@@ -193,14 +197,6 @@ def deploy_torrent_vpn_metrics_endpoint(cfg: TorrentVpnMetricsEndpointConfig, se
         group="root",
         mode="0755",
     )
-    wrapper = files.put(
-        name=f"Install {cfg.server_path}",
-        src=StringIO(render_role("torrent_vpn_metrics_httpd.py.j2", cfg, bind)),
-        dest=str(cfg.server_path),
-        user="root",
-        group="root",
-        mode="0755",
-    )
     auth = credentials(cfg, value)
     collector_unit = systemd_unit(
         cfg.timer_name + ".service", render_role("torrent-vpn-metrics-collector.service.j2", cfg, bind)
@@ -208,8 +204,8 @@ def deploy_torrent_vpn_metrics_endpoint(cfg: TorrentVpnMetricsEndpointConfig, se
     timer_unit = systemd_unit(
         cfg.timer_name + ".timer", render_role("torrent-vpn-metrics-collector.timer.j2", cfg, bind)
     )
-    endpoint_unit = systemd_unit(cfg.service_name, render_role("torrent-vpn-metrics-endpoint.service.j2", cfg, bind))
     selection = httpd.select(httpd_endpoint(cfg, bind), cfg)
+    endpoint_unit = systemd_unit(cfg.service_name, render_unit(cfg, bind))
     systemd.daemon_reload(
         name="Reload systemd for torrent VPN metrics",
         _if=any_changed(collector_unit, timer_unit, endpoint_unit, selection.dropin),
@@ -253,5 +249,5 @@ def deploy_torrent_vpn_metrics_endpoint(cfg: TorrentVpnMetricsEndpointConfig, se
             name="Require an armed torrent VPN collector timer", commands=[shlex.join(["sh", "-c", armed_check(timer)])]
         )
     )
-    service_rollout(cfg.service_name, restart_when=[wrapper, endpoint_unit, selection.dropin, *auth])
+    service_rollout(cfg.service_name, restart_when=[endpoint_unit, selection.dropin, *auth])
     httpd.verify(selection)

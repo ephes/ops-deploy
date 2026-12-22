@@ -13,6 +13,7 @@ from ops_deploy.services.logyard import (
     LogyardVectorConfig,
     NyxmonChecks,
 )
+from tests.metrics_httpd_fixtures import PIN
 
 REF = SecretRef("secrets/prod/nyxmon.yml")
 PASSWORD = "logyard-fixture-nyxmon-password"
@@ -44,7 +45,7 @@ def core_config(source: Path, **changes: object) -> LogyardConfig:
     fields: dict[str, object] = {
         "source_path": source,
         "secrets": REF,
-        "health": HealthEndpoint(selector='{host="macmini",source_type="journald"}'),
+        "health": HealthEndpoint(**PIN, selector='{host="macmini",source_type="journald"}'),
         "nyxmon": NyxmonChecks(
             suppression_url="http://macmini:9106/.well-known/os-apt-maintenance", suppression_reason="macmini"
         ),

@@ -16,11 +16,12 @@ import pytest
 from ops_deploy.services.logyard import core, ingress, vector
 from tests.goldens import assert_golden
 from tests.logyard_fixtures import core_config, ingress_config, make_source, vector_config
+from tests.metrics_httpd_fixtures import PIN
 
 GOLDEN = Path(__file__).parent / "golden" / "logyard"
 CORE_VARIANTS: dict[str, dict[str, Any]] = {
     "defaults": {},
-    "playbook": {"health": core.HealthEndpoint(units=({"id": "vector", "unit": "vector.service"},))},
+    "playbook": {"health": core.HealthEndpoint(**PIN, units=({"id": "vector", "unit": "vector.service"},))},
 }
 CORE_FILES = {
     "loki-config.yml": core.render_loki_config,
@@ -41,7 +42,7 @@ def test_core_files_are_golden(tmp_path: Path, variant: str) -> None:
 
 def test_health_units_survive_systemd_verbatim(tmp_path: Path) -> None:
     units = ({"id": "vector", "unit": "vector.service"},)
-    cfg = core_config(make_source(tmp_path), health=core.HealthEndpoint(units=units))
+    cfg = core_config(make_source(tmp_path), health=core.HealthEndpoint(**PIN, units=units))
 
     unit = core.render_health_unit(cfg)
     (line,) = [line for line in unit.splitlines() if line.startswith("Environment=LOGYARD_HEALTH_UNITS_B64=")]

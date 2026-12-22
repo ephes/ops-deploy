@@ -1,15 +1,15 @@
-"""static_site: a generated, read-only site served by a tiny stdlib HTTP server.
+"""static_site: a generated, read-only site served by a small HTTP server.
 
 Port of the ``static_site_deploy`` Ansible role. The controller validates the
 publication source (regular files only, no symlinks, optional exact file
 allowlist), syncs it to the host, and the host serves it from a hardened
-systemd unit on loopback behind a Traefik route. The unit, the server script
-and the route are byte-identical to the retired role's (goldens:
+systemd unit on loopback behind a Traefik route (goldens:
 ``tests/test_static_site_golden.py``).
 
-The HTTP server is the role's Python script or the pinned Rust
-``metrics-httpd static`` (``httpd_impl``; the role's ``metrics_httpd_switch``,
-see :mod:`ops_deploy.services._metrics_httpd`).
+The HTTP server is the Python script ``static-site-httpd.py.j2`` or the pinned
+Rust ``metrics-httpd static`` (``httpd_impl``, see
+:mod:`ops_deploy.services._metrics_httpd`). A site on Rust has no script: its
+deploy removes the one an earlier deploy installed.
 """
 
 from __future__ import annotations
@@ -250,7 +250,11 @@ def render_server(cfg: StaticSiteConfig) -> str:
 
 
 def render_unit(cfg: StaticSiteConfig) -> str:
-    return render(TEMPLATE_PACKAGE, "static-site.service.j2", cfg=cfg)
+    if cfg.httpd_impl == "rust":
+        command = metrics_httpd.exec_start(cfg, httpd_endpoint(cfg).argv)
+    else:
+        command = f"{cfg.python_path} {cfg.server_path}"
+    return render(TEMPLATE_PACKAGE, "static-site.service.j2", cfg=cfg, exec_start=command)
 
 
 def render_route(cfg: StaticSiteConfig) -> str:
@@ -286,7 +290,7 @@ UNIT_SANDBOX = (
 
 
 def httpd_endpoint(cfg: StaticSiteConfig) -> metrics_httpd.Endpoint:
-    """The role's ``metrics_httpd_switch`` inputs: ``static --bind --port --root`` in the unit's sandbox."""
+    """``static --bind --port --root`` in the unit's sandbox."""
 
     return metrics_httpd.Endpoint(
         service_name=cfg.service_name,
@@ -295,6 +299,7 @@ def httpd_endpoint(cfg: StaticSiteConfig) -> metrics_httpd.Endpoint:
         group=cfg.group_name,
         sandbox=(*UNIT_SANDBOX, f"ReadOnlyPaths={cfg.site_path}"),
         python_script=str(cfg.server_path),
+        retired_script=str(cfg.server_path),
         probe_bind=cfg.bind_host,
         probe_port=cfg.port,
         probe_path="/",
@@ -391,17 +396,20 @@ def deploy_static_site(cfg: StaticSiteConfig, rsync: RsyncRunner = subprocess_rs
         runner=rsync,
     )
 
-    server_script = files.put(
-        name="Install static HTTP server",
-        src=io.StringIO(render_server(cfg)),
-        dest=str(cfg.server_path),
-        user="root",
-        group="root",
-        mode="0755",
-    )
-    unit = systemd_unit(cfg.service_name, render_unit(cfg))
-    # Python or the pinned Rust metrics-httpd (drop-in metrics-httpd-impl.conf).
+    server_script = []
+    if cfg.httpd_impl == "python":
+        server_script.append(
+            files.put(
+                name="Install static HTTP server",
+                src=io.StringIO(render_server(cfg)),
+                dest=str(cfg.server_path),
+                user="root",
+                group="root",
+                mode="0755",
+            )
+        )
     selection = metrics_httpd.select(httpd_endpoint(cfg), cfg)
+    unit = systemd_unit(cfg.service_name, render_unit(cfg))
     if cfg.traefik_enabled:
         assert cfg.traefik_host is not None
         route = TraefikRoute(
@@ -413,8 +421,8 @@ def deploy_static_site(cfg: StaticSiteConfig, rsync: RsyncRunner = subprocess_rs
         )
         # The role has no reload handler for the route; the file provider watches the directory.
         traefik_route(route, renderer=lambda _route, _hash: render_route(cfg), restart="none")
-    service_rollout(cfg.service_name, units=[unit, selection.dropin], restart_when=[server_script])
-    # The unit runs the selected server and answers 200 for /; then pin and prune.
+    service_rollout(cfg.service_name, units=[unit, selection.dropin], restart_when=server_script)
+    # The unit runs the selected server and answers 200 for /; then (Rust) remove the script, pin and prune.
     metrics_httpd.verify(selection)
 
     _probe(cfg, f"http://{cfg.bind_host}:{cfg.port}/", retries=10, delay=1, label="loopback static service")

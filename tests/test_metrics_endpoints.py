@@ -21,6 +21,7 @@ from ops_deploy.services.torrent_vpn_metrics_endpoint import (
 from ops_deploy.services.torrent_vpn_metrics_endpoint import deploy as torrent
 from ops_deploy.testing import run_deploy_fake
 from tests import fakehost
+from tests.metrics_httpd_fixtures import PIN, running
 
 VALUE = "fixture-endpoint-password"
 SECRETS = SecretValues(SecretRef("secrets/fixture.yml"), {"endpoint_password": VALUE})
@@ -29,7 +30,7 @@ BIND = "100.64.0.7"
 
 def config(kind: str, **changes: Any) -> Any:
     cls = MetricsEndpointConfig if kind == "mail" else TorrentVpnMetricsEndpointConfig
-    return cls.model_validate({"auth_user": "nyxmon", "bind": BIND, "secrets": "secrets/fixture.yml", **changes})
+    return cls.model_validate({**PIN, "auth_user": "nyxmon", "bind": BIND, "secrets": "secrets/fixture.yml", **changes})
 
 
 @pytest.mark.parametrize("kind", ["mail", "torrent"])
@@ -40,7 +41,7 @@ def config(kind: str, **changes: Any) -> Any:
         {"packages": ["python3;bad"]},
         {"user": "root;bad"},
         {"bind": "not-an-address"},
-        {"server_path": "/tmp/../../etc/passwd"},
+        {"site_path": "/tmp/../../etc/passwd"},
         {"auth_user": "a:b"},
         {"port": True},
         {"port": 1.5},
@@ -76,7 +77,9 @@ def converged(kind: str, **changes: Any) -> tuple[Any, dict[str, Any]]:
     module = mail if kind == "mail" else torrent
     prefix = "metrics_endpoint" if kind == "mail" else "torrent_vpn_metrics_endpoint"
     root = Path(__file__).parents[1] / "src/ops_deploy/services" / prefix / "templates"
-    contents = {p.name: module.render_role(p.name, cfg, BIND) for p in root.glob("*.j2")}
+    unit = "metrics-endpoint.service.j2" if kind == "mail" else "torrent-vpn-metrics-endpoint.service.j2"
+    contents = {p.name: module.render_role(p.name, cfg, BIND) for p in root.glob("*.j2") if p.name != unit}
+    contents[unit] = module.render_unit(cfg, BIND)
     responses: dict[str, Any] = {
         **fakehost.UBUNTU,
         **fakehost.accounts({"metrics": "/home/metrics"}),
@@ -87,18 +90,17 @@ def converged(kind: str, **changes: Any) -> tuple[Any, dict[str, Any]]:
         **fakehost.file(str(cfg.htpasswd_path), f"nyxmon:{hash_password(VALUE)}\n"),
         **fakehost.stat(str(cfg.htpasswd_path), group="metrics", mode="-rw-r-----"),
         **fakehost.service(cfg.service_name + ".service"),
+        **running(cfg.service_name),
         "setfacl": ["changed=false"],
     }
     if kind == "mail":
         paths = {
             "mail-metrics.sh.j2": str(cfg.script_path),
-            "metrics_httpd.py.j2": str(cfg.server_path),
             "metrics-endpoint.service.j2": "/etc/systemd/system/metrics-endpoint.service",
         }
     else:
         paths = {
             "torrent-vpn-metrics-collect.py.j2": str(cfg.collector_path),
-            "torrent_vpn_metrics_httpd.py.j2": str(cfg.server_path),
             "torrent-vpn-metrics-collector.service.j2": f"/etc/systemd/system/{cfg.timer_name}.service",
             "torrent-vpn-metrics-collector.timer.j2": f"/etc/systemd/system/{cfg.timer_name}.timer",
             "torrent-vpn-metrics-endpoint.service.j2": f"/etc/systemd/system/{cfg.service_name}.service",
@@ -179,72 +181,6 @@ def test_payload_state_rejects_incomplete_and_stale_output(tmp_path: Path, text:
     script = Path(torrent.__file__).parent / "files/payload_state.py"
     result = subprocess.run([sys.executable, str(script), str(path), "600"], capture_output=True, text=True, check=True)
     assert result.stdout.strip() == "invalid"
-
-
-@pytest.mark.parametrize("kind", ["mail", "torrent"])
-def test_python_endpoint_preserves_authentication_and_json(tmp_path: Path, kind: str) -> None:
-    import base64
-    import http.client
-    import http.server
-    import json
-    import threading
-    import time
-
-    cfg = config(kind)
-    module = mail if kind == "mail" else torrent
-    template = "metrics_httpd.py.j2" if kind == "mail" else "torrent_vpn_metrics_httpd.py.j2"
-    scope: dict[str, Any] = {"__name__": "fixture_httpd"}
-    exec(compile(module.render_role(template, cfg, "127.0.0.1"), template, "exec"), scope)
-    auth_file = tmp_path / "htpasswd"
-    auth_file.write_text(f"nyxmon:{hash_password(VALUE)}\n")
-    data_file = tmp_path / "vpn.json"
-    data_file.write_text(json.dumps({"ts": int(time.time()), "vpn": {"egress_ok": 1}, "error": False}))
-    script = tmp_path / "metrics.sh"
-    script.write_text('#!/bin/sh\nprintf \'{"mail":{"queue_total":0}}\\n\'\n')
-    script.chmod(0o755)
-    handler = scope["MetricsHandler" if kind == "mail" else "TorrentVpnMetricsHandler"]
-    server = http.server.HTTPServer(("127.0.0.1", 0), handler)
-    server.cfg = {  # type: ignore[attr-defined]
-        "path": cfg.path,
-        "htpasswd_file": str(auth_file),
-        "script": str(script),
-        "script_timeout": 10,
-        "json_path": str(data_file),
-    }
-    thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.02))
-    thread.start()
-    try:
-        cases: list[tuple[str | None, int]] = [(None, 401), ("wrong", 401)]
-        if kind == "mail":
-            cases += [(VALUE + "\n", 401), (VALUE + "\r\n", 401), (VALUE + "\0tail", 401)]
-        cases.append((VALUE, 200))
-        for password_value, expected in cases:
-            conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
-            headers = {"Connection": "close"}
-            if password_value is not None:
-                headers["Authorization"] = "Basic " + base64.b64encode(f"nyxmon:{password_value}".encode()).decode()
-            conn.request("GET", cfg.path, headers=headers)
-            response = conn.getresponse()
-            body = response.read()
-            assert response.status == expected
-            if expected == 401:
-                assert (
-                    response.headers["WWW-Authenticate"]
-                    == 'Basic realm="' + ("metrics" if kind == "mail" else "torrent-vpn-metrics") + '"'
-                )
-            else:
-                parsed = json.loads(body)
-                if kind == "mail":
-                    assert parsed["mail"]["queue_total"] == 0
-                else:
-                    assert parsed["vpn"]["egress_ok"] == 1
-                    assert parsed["meta"]["age_seconds"] >= 0
-            conn.close()
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=3)
-        assert not thread.is_alive()
 
 
 @pytest.mark.parametrize(

@@ -26,7 +26,7 @@ from ops_deploy.services.thermal_monitoring import deploy as thermal
 from ops_deploy.testing import FakeRun, run_deploy_fake
 from tests import fakehost
 from tests.goldens import assert_golden
-from tests.metrics_httpd_fixtures import verify_op, without_switch
+from tests.metrics_httpd_fixtures import PIN, VERSION, running, select_ops, verify_op, without_switch
 
 GOLDEN = Path(__file__).parent / "golden" / "thermal_monitoring"
 PASSWORD = "fixture-endpoint-password"
@@ -97,6 +97,7 @@ CHECK: dict[str, Any] = {
 
 def make_cfg(**changes: Any) -> ThermalMonitoringConfig:
     fields: dict[str, Any] = {
+        **PIN,
         "auth_user": "nyxmon",
         "secrets": "secrets/fixture.yml",
         "timer_on_boot_sec": 75,
@@ -130,7 +131,6 @@ VARIANTS: dict[str, dict[str, Any]] = {
         "site_path": "/srv/thermal",
         "port": 9200,
         "path": "/x/thermal",
-        "server_path": "/opt/thermal/httpd.py",
         "htpasswd_dir": "/etc/thermal-x",
         "timer_name": "thermal-x-collector",
         "timer_interval": 120,
@@ -148,7 +148,6 @@ VARIANTS: dict[str, dict[str, Any]] = {
 }
 FILES: dict[str, Callable[[ThermalMonitoringConfig], str]] = {
     "thermal-metrics-exporter.py": lambda cfg: thermal.render_exporter(cfg),
-    "thermal_metrics_httpd.py": lambda cfg: thermal.render_httpd(cfg),
     "thermal-metrics-collector.service": thermal.render_collector_service,
     "thermal-metrics-collector.timer": thermal.render_collector_timer,
     "thermal-metrics-endpoint.service": lambda cfg: thermal.render_endpoint_unit(cfg, "127.0.0.1"),
@@ -159,7 +158,7 @@ FILES: dict[str, Callable[[ThermalMonitoringConfig], str]] = {
 def test_host_files_are_golden(variant: str) -> None:
     """The exporter, the endpoint and their units: a changed byte reruns the collector or restarts the endpoint."""
 
-    cfg = ThermalMonitoringConfig.model_validate(VARIANTS[variant])
+    cfg = ThermalMonitoringConfig.model_validate({**PIN, **VARIANTS[variant]})
     for name, render in FILES.items():
         assert_golden(GOLDEN / variant / name, render(cfg))
 
@@ -263,7 +262,7 @@ def test_exporter_contains_undecodable_labels_and_oversized_integers(
 def test_the_endpoint_binds_to_the_given_address() -> None:
     unit = thermal.render_endpoint_unit(CFG, TAILSCALE_IP)
 
-    assert f"  --bind {TAILSCALE_IP} \\\n" in unit
+    assert f" json-file --bind {TAILSCALE_IP} --port 9104 " in unit
 
 
 # -- config ------------------------------------------------------------------------
@@ -281,7 +280,7 @@ def test_the_endpoint_binds_to_the_given_address() -> None:
         ({"path": "thermal"}, "path"),
         ({"path": "/a b"}, "path"),
         ({"site_path": "/var/lib/a b"}, "site_path"),
-        ({"server_path": "relative.py"}, "server_path"),
+        ({"site_path": "relative"}, "site_path"),
         ({"timer_name": "-x"}, "timer_name"),
         ({"timer_interval": 0}, "timer_interval"),
         ({"timer_interval": "300"}, "timer_interval"),
@@ -352,7 +351,6 @@ def test_the_check_data_keeps_every_json_type() -> None:
 # -- the deploy's plans ------------------------------------------------------------------
 
 EXPORTER = "/usr/local/bin/thermal-metrics-exporter"
-HTTPD = "/usr/local/bin/thermal_metrics_httpd.py"
 HTPASSWD = "/etc/thermal-metrics-endpoint/htpasswd"
 UNITS = "/etc/systemd/system"
 COLLECTOR = "thermal-metrics-collector.service"
@@ -390,7 +388,7 @@ def converged(cfg: ThermalMonitoringConfig = CFG) -> dict[str, Any]:
         **fakehost.stat("/var/lib/thermal-metrics", group="metrics", mode="drwxr-x---"),
         **fakehost.stat("/etc/thermal-metrics-endpoint", group="metrics", mode="drwxr-x---"),
         **fakehost.file(EXPORTER, thermal.render_exporter(cfg), mode="-rwxr-xr-x"),
-        **fakehost.file(HTTPD, thermal.render_httpd(cfg), mode="-rwxr-xr-x"),
+        **running("thermal-metrics-endpoint"),
         **htpasswd(f"nyxmon:{HASH}\n"),
         **fakehost.file(f"{UNITS}/{COLLECTOR}", thermal.render_collector_service(cfg)),
         **fakehost.file(f"{UNITS}/{TIMER}", thermal.render_collector_timer(cfg)),
@@ -411,6 +409,7 @@ def test_converged_host_plans_only_read_only_checks() -> None:
 
     assert result.mutating_changed_ops == []
     assert [op.name for op in result.ops if op.changed] == [
+        *select_ops(P, "thermal-metrics-endpoint"),
         f"{P}Require an armed {TIMER}",
         verify_op(P, "thermal-metrics-endpoint"),
         f"{P}Require a private Nyxmon database for Example Thermal Freshness",
@@ -434,10 +433,10 @@ def test_fresh_host_installs_everything_once() -> None:
         f"{P}Ensure user metrics",
         f"{P}Ensure /var/lib/thermal-metrics",
         f"{P}Ensure /etc/thermal-metrics-endpoint",
-        f"{P}Install {HTTPD}",
         f"{P}Write {HTPASSWD}",
         f"{P}Install systemd unit {COLLECTOR}",
         f"{P}Install systemd unit {TIMER}",
+        f"{P}Install metrics-httpd {VERSION}",
         f"{P}Install systemd unit {ENDPOINT}",
         f"{P}Reload systemd for the thermal metrics units",
         RUN_COLLECTOR,
@@ -445,6 +444,7 @@ def test_fresh_host_installs_everything_once() -> None:
         f"{P}Start {TIMER}",
         f"{P}Enable {ENDPOINT}",
         f"{P}Start {ENDPOINT}",
+        f"{P}Prune old metrics-httpd versions",
         UPSERT,
     ]
     commands = result.executed_commands
@@ -571,15 +571,6 @@ def test_exporter_drift_rewrites_it_and_runs_the_collector_once() -> None:
 
     assert result.mutating_changed_ops == [f"{P}Install {EXPORTER}", RUN_COLLECTOR]
     assert not any("restart" in c for c in result.executed_commands)
-
-
-def test_httpd_drift_restarts_the_endpoint_only() -> None:
-    responses = converged()
-    responses.update(fakehost.file(HTTPD, "old\n", mode="-rwxr-xr-x"))
-
-    result = run(responses)
-
-    assert result.mutating_changed_ops == [f"{P}Install {HTTPD}", f"{P}Restart {ENDPOINT}"]
 
 
 def test_timer_unit_drift_reloads_and_restarts_the_timer_only() -> None:

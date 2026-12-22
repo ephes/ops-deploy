@@ -365,8 +365,7 @@ keeps the on-host layout and pin file format used by the former role:
 ```
 
 `<root>` defaults to `/opt/<name>`. The [metrics-httpd
-switch](../services/metrics_httpd.md) of `thermal_monitoring`, `logyard` and
-`static_site` (slice S5e) is its first user.
+endpoints](../services/metrics_httpd.md) were its first users.
 
 ```python
 installed = install_release(
@@ -374,10 +373,9 @@ installed = install_release(
     cfg.httpd_rust_version,
     sha256=cfg.httpd_rust_sha256,
     validate_user="thermal-metrics",
-    fail_hard=cfg.httpd_impl == "rust",
 )
-# ... drop-in, restart, verify that the unit runs installed.binary ...
-pin_release("metrics-httpd", "thermal-metrics-endpoint", cfg.httpd_rust_version)  # None: back to Python
+# ... unit file, restart, verify that the unit runs installed.binary ...
+pin_release("metrics-httpd", "thermal-metrics-endpoint", cfg.httpd_rust_version)  # None: unpin
 prune_releases("metrics-httpd", protect=live_executables, after=[installed])
 ```
 

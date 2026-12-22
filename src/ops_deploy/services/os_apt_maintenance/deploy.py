@@ -72,7 +72,7 @@ Positive = Annotated[StrictInt, Field(ge=1)]
 TimerState = Literal["started", "stopped"]
 
 
-class OsAptMaintenanceConfig(EndpointConfig):
+class OsAptMaintenanceConfig(EndpointConfig, httpd.HttpdReleaseFields):
     """The role's variables without the ``os_apt_maintenance_`` prefix, with the playbook's values as defaults.
 
     The endpoint is always on (``endpoint_enabled: true`` in the playbook);
@@ -87,7 +87,6 @@ class OsAptMaintenanceConfig(EndpointConfig):
     bind: Bind = "tailscale"
     port: Annotated[StrictInt, Field(ge=1, le=65535)] = 9106
     path: UrlPath = "/.well-known/os-apt-maintenance"
-    server_path: PlainPath = PurePosixPath("/usr/local/bin/os_apt_maintenance_httpd.py")
     htpasswd_dir: PlainPath = PurePosixPath("/etc/os-apt-maintenance-endpoint")
     packages: tuple[Package, ...] = ("python3", "apache2-utils")
     maintenance_packages: tuple[Package, ...] = ("python3",)
@@ -174,7 +173,6 @@ def role_vars(cfg: OsAptMaintenanceConfig, bind: str) -> dict[str, Any]:
         "endpoint_bind": bind,
         "endpoint_port": cfg.port,
         "endpoint_path": cfg.path,
-        "endpoint_server_path": str(cfg.server_path),
         "endpoint_htpasswd_path": str(cfg.htpasswd_path),
         "endpoint_timeout": cfg.endpoint_timeout,
         "endpoint_state_max_age_seconds": cfg.endpoint_state_max_age_seconds,
@@ -207,8 +205,14 @@ def render_role(template: str, cfg: OsAptMaintenanceConfig, bind: str) -> str:
     return environment().get_template(template).render(**role_vars(cfg, bind))
 
 
+def render_endpoint_unit(cfg: OsAptMaintenanceConfig, bind: str) -> str:
+    command = httpd.exec_start(cfg, httpd_endpoint(cfg, bind).argv)
+    template = environment().get_template("os-apt-maintenance-endpoint.service.j2")
+    return template.render(**role_vars(cfg, bind), metrics_httpd_exec_start=command)
+
+
 def httpd_endpoint(cfg: OsAptMaintenanceConfig, bind: str) -> httpd.Endpoint:
-    """The role's ``metrics_httpd_switch_*`` inputs (argv, sandbox and IP allow list of the unit)."""
+    """argv, sandbox and IP allow list of the unit."""
 
     state, htpasswd = str(cfg.state_path), str(cfg.htpasswd_path)
     return httpd.Endpoint(
@@ -230,7 +234,7 @@ def httpd_endpoint(cfg: OsAptMaintenanceConfig, bind: str) -> httpd.Endpoint:
             f"ReadOnlyPaths={state}",
             f"ReadOnlyPaths={htpasswd}",
         ),
-        python_script=str(cfg.server_path),
+        retired_script="/usr/local/bin/os_apt_maintenance_httpd.py",
         probe_bind=bind,
         probe_port=cfg.port,
         probe_path=cfg.path,
@@ -381,26 +385,17 @@ def deploy_os_apt_maintenance(
             f"{cfg.refresh_service_name}.timer", render_role("os-apt-maintenance-refresh.timer.j2", cfg, bind)
         )
         units.append(refresh_timer)
-    server_script = files.put(
-        name="Deploy apt maintenance HTTP server",
-        src=StringIO(render_role("os_apt_maintenance_httpd.py.j2", cfg, bind)),
-        dest=str(cfg.server_path),
-        user="root",
-        group="root",
-        mode="0755",
-    )
     auth = credentials(cfg, value)
-    endpoint_unit = systemd_unit(cfg.service_name, render_role("os-apt-maintenance-endpoint.service.j2", cfg, bind))
-    units.append(endpoint_unit)
     # The role's first handler flush: systemd sees the units before the state is initialized.
     systemd.daemon_reload(name="Reload systemd for the apt maintenance units", _if=any_changed(*units))
 
     _state(cfg)
     selection = httpd.select(httpd_endpoint(cfg, bind), cfg)
-    later = [selection.dropin]
+    endpoint_unit = systemd_unit(cfg.service_name, render_endpoint_unit(cfg, bind))
+    later = [selection.dropin, endpoint_unit]
     if not cfg.refresh_enabled:
         later += _refresh_off(cfg)
-    systemd.daemon_reload(name="Reload systemd for the endpoint implementation", _if=any_changed(*later))
+    systemd.daemon_reload(name="Reload systemd for the endpoint", _if=any_changed(*later))
 
     _timer(cfg.maintenance_service_name, enabled=cfg.timer_enabled, state=cfg.timer_state, unit=timer)
     if refresh_timer is not None:
@@ -414,7 +409,7 @@ def deploy_os_apt_maintenance(
     start = systemd.service(
         name=f"Ensure {endpoint} is enabled and running", service=endpoint, running=True, enabled=True
     )
-    _restart(endpoint, start, [server_script, *auth, endpoint_unit, selection.dropin])
+    _restart(endpoint, start, [*auth, endpoint_unit, selection.dropin])
     httpd.verify(selection)
 
 

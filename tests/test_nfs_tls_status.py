@@ -652,7 +652,7 @@ def test_a_converged_host_plans_only_read_only_checks() -> None:
     result = run(converged(cfg), cfg)
 
     assert result.mutating_changed_ops == []
-    assert verify_op(P, "nfs-tls-status-endpoint") in [op.name for op in result.ops if op.changed]
+    assert verify_op(P, "nfs-tls-status-endpoint", "python") in [op.name for op in result.ops if op.changed]
     assert without_switch(result.stdin) == []
     assert not any("systemctl start" in c or "restart" in c for c in result.executed_commands)
 

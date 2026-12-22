@@ -97,10 +97,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 FIXTURES = Path(__file__).resolve().parent
-# The endpoint scripts as ops-deploy installs them today (its package
-# directory): a change to an installed endpoint is checked against the Rust
-# port at once, not when somebody refreshes a frozen copy (rust/HISTORY.md).
-ROOT = FIXTURES.parents[2] / "src" / "ops_deploy"
+# The Python endpoint scripts the port replaced, frozen when ops-deploy retired
+# them (PLAN.md 10.6, rust/HISTORY.md), at their former paths below its package.
+ROOT = FIXTURES.parents[1] / "oracle" / "ops_deploy"
+# The static-site script is still installed (a site chooses its server), so
+# the port is checked against the live one.
+LIVE = FIXTURES.parents[2] / "src" / "ops_deploy"
 # The role defaults (path, port and timeout of each endpoint) are still the
 # ones frozen with the move from ops-library; ops-deploy keeps these values in
 # its typed configs, which the harness does not import.
@@ -570,9 +572,9 @@ def build_meta() -> dict[str, str]:
 def render(template: str, variables: dict[str, Any], root: Path = ROOT) -> str:
     from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
-    path = root / template
+    path = (LIVE if template == STATIC else root) / template
     if path.suffix != ".j2":
-        # A plain script ops-deploy installs as it is (no template any more).
+        # A plain script, installed as it was (no template).
         return path.read_text(encoding="utf-8")
     environment = Environment(
         loader=FileSystemLoader(path.parent),

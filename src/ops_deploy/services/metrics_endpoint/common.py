@@ -1,6 +1,6 @@
 """Shared account, authentication and bind inputs of the two metrics endpoints.
 
-The release switch remains in services._metrics_httpd. Credentials use the same
+The HTTP server itself is services._metrics_httpd. Credentials use the same
 bcrypt verification/hash behavior as thermal_monitoring, without rewriting a
 verifying htpasswd file or resetting an existing service account's home.
 """
@@ -26,7 +26,6 @@ from ops_deploy.core.secrets import SecretContent, SecretValues
 from ops_deploy.helpers.probes import probe
 from ops_deploy.helpers.traefik import hash_password
 from ops_deploy.ops import secret_file
-from ops_deploy.services._metrics_httpd import HttpdSwitchFields
 from ops_deploy.services.nyxmon_site_checks.deploy import PlainPath as PlainPath
 from ops_deploy.services.thermal_monitoring.deploy import credentials_verify
 
@@ -38,7 +37,7 @@ UrlPath = Annotated[str, Field(pattern=r"^/[A-Za-z0-9._~/-]*$")]
 Package = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9+.-]*$")]
 
 
-class EndpointConfig(BaseServiceConfig, HttpdSwitchFields):
+class EndpointConfig(BaseServiceConfig):
     required_secret_keys: ClassVar[tuple[str, ...]] = (CREDENTIAL_FIELD,)
     user: UnixUser = "metrics"
     group: UnixUser | None = None
@@ -47,7 +46,6 @@ class EndpointConfig(BaseServiceConfig, HttpdSwitchFields):
     port: Port
     path: UrlPath
     auth_user: Annotated[str, Field(pattern=r"^[A-Za-z0-9._@-]{1,64}$")]
-    server_path: PlainPath
     htpasswd_dir: PlainPath
     htpasswd_file: PlainPath | None = None
     packages: tuple[Package, ...]

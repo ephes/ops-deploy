@@ -22,7 +22,7 @@ from ops_deploy.services.logyard import (
     deploy_logyard_core,
 )
 from ops_deploy.services.logyard import core as core_module
-from ops_deploy.services.logyard.core import HEALTH_SCRIPT, nyxmon_checks, nyxmon_checks_current
+from ops_deploy.services.logyard.core import nyxmon_checks, nyxmon_checks_current
 from ops_deploy.testing import FakeRun, RecordingRsyncRunner, run_deploy_fake
 from tests import fakehost
 from tests.logyard_fixtures import (
@@ -33,7 +33,7 @@ from tests.logyard_fixtures import (
     make_source,
     secrets_values,
 )
-from tests.metrics_httpd_fixtures import verify_op, without_switch
+from tests.metrics_httpd_fixtures import running, select_ops, verify_op, without_switch
 from tests.test_infra_docker_vector import docker_converged
 
 PREFIX = "Deploy logyard core | "
@@ -44,6 +44,7 @@ READ_ONLY = [
     PREFIX + "Require the Graphyard Grafana container",
     PREFIX + "Wait for Loki /ready",
     PREFIX + "Wait for the Logyard health endpoint",
+    *select_ops(PREFIX, "logyard-health-endpoint"),
     verify_op(PREFIX, "logyard-health-endpoint"),
 ]
 
@@ -87,7 +88,6 @@ def converged(cfg: LogyardConfig, **drift: str) -> dict[str, Any]:
         content[f"{TARGET}/logyard-home.json"] = DASHBOARD
         content[f"{TARGET}/extra/more.json"] = EXTRA_DASHBOARD
     if health is not None:
-        content[str(health.script_path)] = HEALTH_SCRIPT
         content[f"/etc/systemd/system/{health.service_name}.service"] = core_module.render_health_unit(cfg)
     content.update(drift)
 
@@ -125,9 +125,9 @@ def converged(cfg: LogyardConfig, **drift: str) -> dict[str, Any]:
             responses.update(fakehost.directory(path))
     if health is not None:
         responses.update(fakehost.service(f"{health.service_name}.service"))
+        responses.update(running(health.service_name))
     for path, text in content.items():
-        executable = path == str(health.script_path) if health else False
-        responses.update(fakehost.file(path, text, mode="-rwxr-xr-x" if executable else "-rw-r--r--"))
+        responses.update(fakehost.file(path, text))
     return responses
 
 
@@ -180,7 +180,6 @@ def test_first_run_installs_everything(cfg: LogyardConfig) -> None:
     )
     assert run.upload(f"{TARGET}/logyard-home.json").decode() == DASHBOARD
     assert run.upload(f"{TARGET}/extra/more.json").decode() == EXTRA_DASHBOARD
-    assert run.upload("/usr/local/bin/logyard_health_httpd.py").decode() == HEALTH_SCRIPT
     assert "systemctl start logyard-health-endpoint.service" in commands
     assert "docker restart graphyard-grafana" in commands
     # The checks come last; the database exists on the fixture host only when it says so.
@@ -296,11 +295,12 @@ def test_wrongly_owned_dashboard_directories_are_fixed(cfg: LogyardConfig) -> No
     ]
 
 
-def test_health_script_change_restarts_only_the_endpoint(cfg: LogyardConfig) -> None:
-    run = deploy(cfg, converged(cfg, **{"/usr/local/bin/logyard_health_httpd.py": "#!/bin/sh\n"}))
+def test_health_unit_change_restarts_only_the_endpoint(cfg: LogyardConfig) -> None:
+    run = deploy(cfg, converged(cfg, **{"/etc/systemd/system/logyard-health-endpoint.service": "[Service]\n"}))
 
     assert run.mutating_changed_ops == [
-        PREFIX + "Install Logyard health endpoint script",
+        PREFIX + "Install systemd unit logyard-health-endpoint.service",
+        PREFIX + "Reload systemd for logyard-health-endpoint.service",
         PREFIX + "Restart logyard-health-endpoint.service",
     ]
 

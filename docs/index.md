@@ -55,7 +55,7 @@ src/ops_deploy/
   services/jellyfin/   Jellyfin deploy, backup, restore and confirmed removal
   services/vaultwarden/ vaultwarden from the vendor's .deb packages (ports of vaultwarden_deploy, _backup, _restore, _remove)
   services/_nyxmon_json_metrics/ the Nyxmon json-metrics check upsert host monitoring deploys share
-  services/_metrics_httpd/ the Python/Rust metrics-httpd switch of the endpoint deploys (thermal, logyard, static_site)
+  services/_metrics_httpd/ the metrics-httpd server of the endpoint deploys: install, check, verify, pin
   services/_traefik_routes/ Traefik dynamic-file writes and removals that wait for Traefik transactions
   testing/harness.py  run_deploy_fake(): in-process runs against @fake
 tests/                pytest, no network (`just test`, see Development)

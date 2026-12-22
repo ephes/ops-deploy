@@ -239,18 +239,21 @@ def manifest_file(v: Vars) -> FileSpec:
 # -- metrics.yml -----------------------------------------------------------------------------
 
 
-def metrics_files(v: Vars) -> dict[str, FileSpec]:
-    """The collector and server scripts and the three units, by role."""
+def metrics_files(v: Vars, exec_start: str) -> dict[str, FileSpec]:
+    """The collector script and the three units, by role; ``exec_start`` is the endpoint's command line."""
 
     timer, service = v["openclaw_metrics_endpoint_timer_name"], v["openclaw_metrics_endpoint_service_name"]
     return {
         "collector": _root(
             v, "openclaw-metrics-collector.py.j2", v["openclaw_metrics_endpoint_collector_path"], "0755"
         ),
-        "httpd": _root(v, "openclaw-metrics-httpd.py.j2", v["openclaw_metrics_endpoint_server_path"], "0755"),
         "collector_unit": _root(v, "openclaw-metrics-collector.service.j2", f"/etc/systemd/system/{timer}.service"),
         "timer_unit": _root(v, "openclaw-metrics-collector.timer.j2", f"/etc/systemd/system/{timer}.timer"),
-        "endpoint_unit": _root(v, "openclaw-metrics-endpoint.service.j2", f"/etc/systemd/system/{service}.service"),
+        "endpoint_unit": _root(
+            {**v, "metrics_httpd_exec_start": exec_start},
+            "openclaw-metrics-endpoint.service.j2",
+            f"/etc/systemd/system/{service}.service",
+        ),
     }
 
 

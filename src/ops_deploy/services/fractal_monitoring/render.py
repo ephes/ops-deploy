@@ -22,7 +22,9 @@ ENV.filters["to_json"] = lambda value: json.dumps(value)
 ENV.filters["ternary"] = lambda value, yes, no: yes if value else no
 
 
-def render(cfg: StorageExporterConfig | StorageEndpointConfig | BackupEndpointConfig, resource: str) -> str:
+def render(
+    cfg: StorageExporterConfig | StorageEndpointConfig | BackupEndpointConfig, resource: str, **extra: str
+) -> str:
     if isinstance(cfg, StorageExporterConfig):
         prefix = "nyxmon_storage_exporter_"
     elif isinstance(cfg, StorageEndpointConfig):
@@ -30,4 +32,4 @@ def render(cfg: StorageExporterConfig | StorageEndpointConfig | BackupEndpointCo
     else:
         prefix = "backup_metrics_endpoint_"
     values: dict[str, Any] = {prefix + k: v for k, v in cfg.model_dump(mode="json").items()}
-    return ENV.get_template(resource + ".j2").render(**values)
+    return ENV.get_template(resource + ".j2").render(**values, **extra)

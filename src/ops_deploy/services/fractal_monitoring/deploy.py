@@ -138,12 +138,38 @@ def httpd_endpoint(cfg: StorageEndpointConfig | BackupEndpointConfig) -> metrics
         user=cfg.user,
         group=cfg.group,
         sandbox=sandbox,
-        python_script=cfg.server_path,
+        retired_script=f"/usr/local/bin/{'storage' if storage else 'backup'}_metrics_httpd.py",
         probe_bind=cfg.bind,
         probe_port=cfg.port,
         probe_path=cfg.path,
         probe_realm=realm,
         ip_address_allow=("localhost", "100.64.0.0/10"),
+    )
+
+
+def render_endpoint_unit(cfg: StorageEndpointConfig | BackupEndpointConfig) -> str:
+    resource = "storage" if isinstance(cfg, StorageEndpointConfig) else "backup"
+    command = metrics_httpd.exec_start(cfg, httpd_endpoint(cfg).argv)
+    return render(cfg, f"{resource}-metrics-endpoint.service", metrics_httpd_exec_start=command)
+
+
+def select_httpd(
+    endpoint: metrics_httpd.Endpoint, cfg: metrics_httpd.HttpdReleaseFields, unit_text: str, htpasswd_path: str
+) -> metrics_httpd.Selection:
+    """Install and check the release before :func:`reconcile_endpoint` writes the unit that names it.
+
+    That step verifies the unit file, reloads systemd and writes the
+    credentials file. A first deploy has no credentials yet, so
+    ``--check-config`` has nothing to read; no endpoint runs then either.
+    """
+
+    changes = metrics_httpd.unit_differs(endpoint, unit_text)
+    return metrics_httpd.select(
+        endpoint,
+        cfg,
+        check=host.get_fact(File, path=htpasswd_path) is not None,
+        check_when=lambda: changes,
+        transient_check_is_mutation=True,
     )
 
 
@@ -160,7 +186,6 @@ def deploy_endpoint(
     paths += [
         path_row(p)
         for p in (
-            cfg.server_path,
             cfg.htpasswd_path,
             cfg.json_path,
             cfg.json_path + ".tmp",
@@ -185,14 +210,8 @@ def deploy_endpoint(
         )
     storage = isinstance(cfg, StorageEndpointConfig)
     prefix = "storage" if storage else "backup"
+    endpoint, unit_text = httpd_endpoint(cfg), render_endpoint_unit(cfg)
     resources = [
-        (cfg.server_path, f"{prefix}_metrics_httpd.py", 0o755, dict(restart=True)),
-        (
-            f"/etc/systemd/system/{cfg.service_name}.service",
-            f"{prefix}-metrics-endpoint.service",
-            0o644,
-            dict(restart=True),
-        ),
         (
             f"/etc/systemd/system/{cfg.timer_name}.service",
             f"{prefix}-metrics-collector.service",
@@ -208,6 +227,7 @@ def deploy_endpoint(
     ]
     rows = [
         *rows,
+        dict(path=endpoint.unit_path, content=unit_text, mode=0o644, restart=True),
         *[
             dict(path=path, content=render(cfg, resource), mode=mode, **flags)
             for path, resource, mode, flags in resources
@@ -228,17 +248,15 @@ def deploy_endpoint(
         collector_timeout=600,
         debt=debt,
     )
+    selection = select_httpd(endpoint, cfg, unit_text, cfg.htpasswd_path)
     reconciliation = reconcile_endpoint(
         name=f"Reconcile {prefix} cached resources; gated managed refresh",
         payload=payload,
         credential=SecretStr(credential),
     )
-    selection = metrics_httpd.select(
-        httpd_endpoint(cfg), cfg, check_when=lambda: reconciliation.did_change(), transient_check_is_mutation=True
-    )
-    systemd.daemon_reload(name="Reload for monitoring HTTP implementation", _if=any_changed(selection.dropin))
+    systemd.daemon_reload(name="Reload for the removed HTTP server drop-in", _if=any_changed(selection.dropin))
     finish_endpoint(
-        name=f"Start/restart selected {prefix} HTTP server once",
+        name=f"Start/restart the {prefix} HTTP server once",
         payload=payload,
         credential=SecretStr(credential),
         dropin=selection.dropin,
