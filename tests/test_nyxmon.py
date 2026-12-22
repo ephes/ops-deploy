@@ -316,6 +316,7 @@ def test_a_retired_install_that_is_gone_changes_nothing(cfg: NyxmonConfig, secre
         ({"retired_units": ("nyxmon-monitor",)}, "manages"),
         ({"retired_units": ("nyxmon",)}, "manages"),
         ({"retired_units": ("nyxmon-warning-digest",)}, "manages"),
+        ({"retired_units": ("nyxmon-recovery-notice",)}, "manages"),
         ({"retired_units": ("nyxmon_monitor.service",)}, "retired_units"),
         ({"retired_route_files": ("nyxmon.yml",)}, "managed route"),
         ({"retired_route_files": ("../traefik.toml",)}, "retired_route_files"),
@@ -372,6 +373,69 @@ def test_leaving_digest_delivery_retires_the_timer(cfg: NyxmonConfig, secrets: S
     assert "rm -f /etc/systemd/system/nyxmon-warning-digest.timer" in commands
     assert "rm -f /etc/systemd/system/nyxmon-warning-digest.service" in commands
     assert "systemctl daemon-reload" in commands
+
+
+def test_recovery_notice_installs_script_and_timer(cfg: NyxmonConfig, secrets: SecretValues) -> None:
+    notice = cfg.model_copy(update={"notify_recovery": True})
+
+    run = deploy(notice, secrets)
+
+    commands = run.executed_commands
+    assert "systemctl start nyxmon-recovery-notice.timer" in commands
+    assert "systemctl enable nyxmon-recovery-notice.timer" in commands
+    assert "nyxmon-recovery-notice.service" not in " ".join(c for c in commands if c.startswith("systemctl"))
+    script = "/usr/local/libexec/nyxmon-recovery-notice.py"
+    assert b"BACK_SINCE" in run.upload(script)
+    unit = run.upload("/etc/systemd/system/nyxmon-recovery-notice.service").decode()
+    for line in (
+        f"ExecStart=/usr/bin/python3 -I {script}",
+        "User=nyxmon",
+        f"EnvironmentFile={SITE}/.env",
+        f"Environment=NYXMON_DB_PATH={SITE}/db.sqlite3",
+        "StateDirectory=nyxmon-recovery-notice",
+    ):
+        assert line in unit.splitlines()
+
+
+def test_without_recovery_notice_its_files_go(cfg: NyxmonConfig, secrets: SecretValues) -> None:
+    script = "/usr/local/libexec/nyxmon-recovery-notice.py"
+    responses = {
+        **converged(cfg, secrets),
+        **fakehost.file("/etc/systemd/system/nyxmon-recovery-notice.timer", "[Timer]\n"),
+        **fakehost.file("/etc/systemd/system/nyxmon-recovery-notice.service", "[Service]\n"),
+        **fakehost.file(script, "# old\n"),
+        **fakehost.service("nyxmon-recovery-notice.timer"),
+    }
+
+    commands = deploy(cfg, secrets, responses).executed_commands
+
+    assert "systemctl stop nyxmon-recovery-notice.timer" in commands
+    assert "rm -f /etc/systemd/system/nyxmon-recovery-notice.timer" in commands
+    assert "rm -f /etc/systemd/system/nyxmon-recovery-notice.service" in commands
+    assert f"rm -f {script}" in commands
+
+
+def test_delivery_retry_is_rendered_only_when_set(cfg: NyxmonConfig, secrets: SecretValues) -> None:
+    off = render_env(cfg, secrets, shell=False).reveal().decode()
+    on = render_env(cfg.model_copy(update={"notify_delivery_retry_seconds": 240}), secrets, shell=False)
+
+    assert "DELIVERY_RETRY" not in off
+    added = "NYXMON_NOTIFY_DELIVERY_RETRY_SECONDS=240\n"
+    assert on.reveal().decode().replace(added, "") == off
+    assert f"\n{added}NYXMON_PROCESSING_LEASE_SECONDS=" in on.reveal().decode()
+
+
+@pytest.mark.parametrize("seconds", [-1, 59, 3601])
+def test_delivery_retry_range_is_the_agents(tmp_path: Path, seconds: int) -> None:
+    with pytest.raises(ConfigValidationError, match="notify_delivery_retry_seconds"):
+        NyxmonConfig.model_validate(
+            {
+                "source_path": make_source(tmp_path),
+                "secrets": SecretRef("secrets/prod/nyxmon.yml"),
+                **AGENT,
+                "notify_delivery_retry_seconds": seconds,
+            }
+        )
 
 
 def test_a_deploy_without_an_agent_pin_is_refused(tmp_path: Path, secrets: SecretValues) -> None:

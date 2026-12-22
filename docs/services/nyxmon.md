@@ -50,6 +50,8 @@ Defaults follow the role's `defaults/main.yml`.
 | `notify_*`, `processing_lease_seconds`, `check_batch_size` | `2`, `21600`, `86400`, `900`, `5` | ranges as in the role, lease ≥ (batch + 5) min |
 | `notify_warning_delivery` | `individual` | `digest` (needs Rust agent 0.1.2): warnings send nothing, and `nyxmon-warning-digest.timer` reports all open warnings in one silent message; other values stop the timer and remove its units |
 | `warning_digest_on_calendar` | `Mon *-*-* 09:00:00` | systemd `OnCalendar` of that timer |
+| `notify_delivery_retry_seconds` | `0` | `NYXMON_NOTIFY_DELIVERY_RETRY_SECONDS`, written only when set (`60` to `3600`): an alert whose send failed is sent again with the next failing sample this much later. `0`: not before the reminder |
+| `notify_recovery` | `false` | `true` installs `nyxmon-recovery-notice.timer`, see [Recovery notice](#recovery-notice); `false` removes it |
 | `opsgate_submit_base_url` | `""` | empty disables the OpsGate producer and its check |
 | `opsgate_approval_base_url` | `""` | empty: the submit URL |
 | `opsgate_ticket_expires_seconds`, `opsgate_submit_timeout_seconds`, `opsgate_submit_include_warnings` | `14400`, `10`, `false` | |
@@ -60,7 +62,7 @@ Defaults follow the role's `defaults/main.yml`.
 | `agent_rust_local_archive` | none | controller path of an archive with the release layout, uploaded instead of the download; checked against `agent_rust_sha256` when both are set |
 | `agent_rust_install_root` | `/opt/nyxmon-agent` | versions go to `<root>/<version>/nyxmon-agent`; absolute, not `/`, no trailing slash |
 | `agent_rust_keep_versions` | `3` | newest installed versions the pruning keeps |
-| `retired_units` | `()` | units (names without `.service`) of an earlier, unmanaged install this deploy takes over, such as staging's Ansible-era `nyxmon_monitor`: stopped, disabled and their files in `/etc/systemd/system` removed before any other step, so two agents never write one database; may not name `service_name`, `monitor_service_name` or the digest units |
+| `retired_units` | `()` | units (names without `.service`) of an earlier, unmanaged install this deploy takes over, such as staging's Ansible-era `nyxmon_monitor`: stopped, disabled and their files in `/etc/systemd/system` removed before any other step, so two agents never write one database; may not name `service_name`, `monitor_service_name`, the digest or the recovery notice units |
 | `retired_route_files` | `()` | file names in `/etc/traefik/dynamic` of that install's Traefik route (for example `nyxmon.traefik.yml`), removed right after the managed route is written, under the Traefik transaction guard; may not name the managed `<service_name>.yml` |
 
 ### Host-side state (`persistent_excludes`)
@@ -70,6 +72,29 @@ site-root paths this deploy writes after the sync: `/src/`, `/venv`,
 `/.env.shell`, `/pyproject.toml`, `/uv.lock`, `/README.md`. The same list as
 the role's `nyxmon_rsync_excludes`/`nyxmon_rsync_django_excludes` (with `.env*` for `.env`) plus its
 root-anchored excludes, so the database survives `--delete`.
+
+### Recovery notice
+
+The agent clears an incident silently on the first ok sample. With
+`notify_recovery`, `nyxmon-recovery-notice.timer` runs
+`/usr/local/libexec/nyxmon-recovery-notice.py` every two minutes as the Nyxmon
+user. It reads the agent's notification state (database opened read-only),
+remembers every check that has alerted, and sends one Telegram message with
+the bot and chat of `.env` when such a check is ok again:
+
+```text
+✅ Recovered: macmini reachable (from staging)
+Down since 2026-12-22 03:40, back since 2026-12-22 04:15 CET (35 min)
+```
+
+A failure that never alerted sends nothing, and checks that return in the same
+run share one message. A failed send makes the unit fail and is repeated by
+the next run; the log names the kind of error, never the token. A check that is deleted
+or disabled meanwhile is forgotten without a message. The open incidents are
+kept in `/var/lib/nyxmon-recovery-notice/incidents.json`, so a reboot loses
+nothing. A message can repeat when the run dies between the send and the
+write. An incident that begins and ends while the timer is stopped is not
+reported. Check intervals below two minutes can hide a short incident too.
 
 ## What the deploy does
 
@@ -316,8 +341,9 @@ condition (`is exists`) was evaluated on the Ansible controller, where the
 staging path did not exist, so the former role never restored the route. The
 route on the host is not changed by a restore.
 
-**Removal.** It needs `confirm`. It stops and disables both units, then
-removes the unit files, the route and `/home/nyxmon` (with the database). It
+**Removal.** It needs `confirm`. It stops and disables both units and the
+digest and recovery notice timers, then
+removes the unit files, the recovery notice's script and state, the route and `/home/nyxmon` (with the database). It
 ends every process of the `nyxmon` user (SIGTERM, then SIGKILL, then
 `systemd-run pkill`), removes the user and group, the `/tmp/*nyxmon*` entries
 and the runtime drop-ins in `/run/systemd/system`. It removes the owned
@@ -328,6 +354,9 @@ second run changes nothing.
 
 ## Tests
 
+- `tests/test_nyxmon_recovery_notice.py`: the recovery notice script against a
+  SQLite database and a fake Telegram (one message per incident, none without
+  an alert, repeat after a failed send, no token in the error).
 - `tests/test_nyxmon.py` (fake connector): first run, converged second run
   (no mutating change), code change, lockfile change, `.env` secret rotation,
   basic-auth rotation (no Traefik restart), monitor unit change, missing

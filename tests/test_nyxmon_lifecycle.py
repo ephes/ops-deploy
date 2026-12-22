@@ -791,6 +791,7 @@ def installed() -> dict[str, Any]:
             *("Id=nyxmon.service", "LoadState=loaded", "ActiveState=active", "UnitFileState=enabled", "---"),
             *("Id=nyxmon-monitor.service", "LoadState=loaded", "ActiveState=failed", "UnitFileState=enabled", "---"),
             *("Id=nyxmon-warning-digest.timer", "LoadState=not-found", "ActiveState=inactive", "---"),
+            *("Id=nyxmon-recovery-notice.timer", "LoadState=not-found", "ActiveState=inactive", "---"),
         ],
         **{
             f"test -e {path} &&": ["yes"]
@@ -846,6 +847,7 @@ def test_remove_takes_the_warning_digest_timer() -> None:
                 "UnitFileState=enabled",
                 "---",
             ),
+            *("Id=nyxmon-recovery-notice.timer", "LoadState=not-found", "ActiveState=inactive", "---"),
         ],
         "test -e /etc/systemd/system/nyxmon-warning-digest.timer &&": ["yes"],
         "test -e /etc/systemd/system/nyxmon-warning-digest.service &&": ["yes"],
@@ -861,12 +863,40 @@ def test_remove_takes_the_warning_digest_timer() -> None:
         assert command in result.executed_commands
 
 
+def test_remove_takes_the_recovery_notice() -> None:
+    paths = (
+        "/etc/systemd/system/nyxmon-recovery-notice.timer",
+        "/etc/systemd/system/nyxmon-recovery-notice.service",
+        "/usr/local/libexec/nyxmon-recovery-notice.py",
+        "/var/lib/nyxmon-recovery-notice",
+    )
+    responses = {
+        **installed(),
+        "for unit in nyxmon.service": [
+            *("Id=nyxmon.service", "LoadState=not-found", "ActiveState=inactive", "---"),
+            *("Id=nyxmon-monitor.service", "LoadState=not-found", "ActiveState=inactive", "---"),
+            *("Id=nyxmon-warning-digest.timer", "LoadState=not-found", "ActiveState=inactive", "---"),
+            "Id=nyxmon-recovery-notice.timer",
+            *("LoadState=loaded", "ActiveState=active", "UnitFileState=enabled", "---"),
+        ],
+        **{f"test -e {path} &&": ["yes"] for path in paths},
+    }
+
+    result = run_deploy_fake(deploy_nyxmon_remove, NyxmonRemoveConfig(confirm=True), responses=responses)
+
+    assert result.succeeded, result.error
+    assert "systemctl stop nyxmon-recovery-notice.timer || true" in result.executed_commands
+    for path in paths:
+        assert f"rm -rf {path}" in result.executed_commands
+
+
 def test_second_removal_changes_nothing() -> None:
     gone = {
         "for unit in nyxmon.service": [
             *("Id=nyxmon.service", "LoadState=not-found", "ActiveState=inactive", "---"),
             *("Id=nyxmon-monitor.service", "LoadState=not-found", "ActiveState=inactive", "---"),
             *("Id=nyxmon-warning-digest.timer", "LoadState=not-found", "ActiveState=inactive", "---"),
+            *("Id=nyxmon-recovery-notice.timer", "LoadState=not-found", "ActiveState=inactive", "---"),
         ]
     }
 

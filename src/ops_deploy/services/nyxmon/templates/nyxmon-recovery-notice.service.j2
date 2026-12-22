@@ -1,0 +1,23 @@
+[Unit]
+Description=Nyxmon recovery notice
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User={{ cfg.user }}
+Group={{ cfg.user }}
+EnvironmentFile={{ cfg.env_path }}
+Environment=NYXMON_DB_PATH={{ cfg.site_path }}/db.sqlite3
+StateDirectory=nyxmon-recovery-notice
+StateDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=90
+
+ExecStart=/usr/bin/python3 -I {{ script }}
+
+# Security settings
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only

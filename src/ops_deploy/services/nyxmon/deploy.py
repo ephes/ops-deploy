@@ -59,6 +59,8 @@ EXTRA_DIRS = ("src/nyxmon", "src/nyxboard")
 SOURCE_FILES = ("pyproject.toml", "uv.lock", "README.md")
 SQLITE_PRIVACY = "[Service]\nUMask=0077\n"
 WARNING_DIGEST = "nyxmon-warning-digest"
+RECOVERY_NOTICE = "nyxmon-recovery-notice"
+RECOVERY_NOTICE_SCRIPT = f"/usr/local/libexec/{RECOVERY_NOTICE}.py"
 # The role's nyxmon_agent_rust_release_url, with {version} for the version.
 RELEASE_URL = (
     "https://github.com/ephes/nyxmon/releases/download/agent-rs-v{version}/"
@@ -129,6 +131,12 @@ class NyxmonConfig(BaseServiceConfig):
     # digest (needs Rust agent 0.1.2): warnings send nothing, a timer reports them together.
     notify_warning_delivery: Literal["individual", "digest"] = "individual"
     warning_digest_on_calendar: str = "Mon *-*-* 09:00:00"
+    # Repeat an alert whose send failed, with the next failing sample this much
+    # later; 0 waits for the reminder. The agent accepts 0 or 60 to 3600.
+    notify_delivery_retry_seconds: int = Field(default=0, ge=0, le=3600)
+    # A timer that sends one message when a check that had alerted is ok again
+    # (the agent itself clears the incident silently).
+    notify_recovery: bool = False
     processing_lease_seconds: int = Field(default=900, ge=30)
     check_batch_size: Count = 5
     # The role's nyxmon_agent_rust_*: the pinned Rust release installed below
@@ -169,6 +177,13 @@ class NyxmonConfig(BaseServiceConfig):
             raise ValueError("warning_digest_on_calendar must be nonblank without controls")
         return value
 
+    @field_validator("notify_delivery_retry_seconds")
+    @classmethod
+    def _retry_is_off_or_a_minute(cls, value: int) -> int:
+        if 0 < value < 60:
+            raise ValueError("notify_delivery_retry_seconds must be 0 or 60 to 3600")
+        return value
+
     @field_validator("source_path")
     @classmethod
     def _source_is_a_nyxmon_checkout(cls, value: Path) -> Path:
@@ -198,7 +213,7 @@ class NyxmonConfig(BaseServiceConfig):
 
     @model_validator(mode="after")
     def _retired_names_are_not_managed(self) -> Self:
-        managed = {self.service_name, self.monitor_service_name, WARNING_DIGEST}
+        managed = {self.service_name, self.monitor_service_name, WARNING_DIGEST, RECOVERY_NOTICE}
         if clash := sorted(managed.intersection(self.retired_units)):
             raise ValueError(f"retired_units must not name a unit this deploy manages: {', '.join(clash)}")
         if f"{self.service_name}.yml" in self.retired_route_files:
@@ -362,17 +377,46 @@ def _warning_digest(cfg: NyxmonConfig) -> None:
         ]
         service_rollout(f"{WARNING_DIGEST}.timer", units=units)
         return
-    if host.get_fact(File, path=f"/etc/systemd/system/{WARNING_DIGEST}.timer"):
-        systemd.service(
-            name="Stop warning digest timer", service=f"{WARNING_DIGEST}.timer", running=False, enabled=False
+    _retire_timer(WARNING_DIGEST)
+
+
+def _recovery_notice(cfg: NyxmonConfig) -> None:
+    """The recovery notice timer and its script; without ``notify_recovery`` both go."""
+
+    if not cfg.notify_recovery:
+        _retire_timer(RECOVERY_NOTICE)
+        files.file(name=f"Remove {RECOVERY_NOTICE_SCRIPT}", path=RECOVERY_NOTICE_SCRIPT, present=False)
+        return
+    directory = str(PurePosixPath(RECOVERY_NOTICE_SCRIPT).parent)
+    files.directory(name=f"Create {directory}", path=directory, user="root", group="root", mode="0755")
+    files.put(
+        name=f"Install {RECOVERY_NOTICE_SCRIPT}",
+        src=str(Path(__file__).with_name("files") / "recovery_notice.py"),
+        dest=RECOVERY_NOTICE_SCRIPT,
+        user="root",
+        group="root",
+        mode="0755",
+    )
+    units = [
+        systemd_unit(
+            f"{RECOVERY_NOTICE}.{kind}",
+            render(TEMPLATE_PACKAGE, f"{RECOVERY_NOTICE}.{kind}.j2", cfg=cfg, script=RECOVERY_NOTICE_SCRIPT),
         )
+        for kind in ("service", "timer")
+    ]
+    service_rollout(f"{RECOVERY_NOTICE}.timer", units=units)
+
+
+def _retire_timer(name: str) -> None:
+    """Stop, disable and remove an optional timer and its service."""
+
+    if host.get_fact(File, path=f"/etc/systemd/system/{name}.timer"):
+        systemd.service(name=f"Stop {name}.timer", service=f"{name}.timer", running=False, enabled=False)
     removed = [
-        files.file(
-            name=f"Remove {WARNING_DIGEST}.{kind}", path=f"/etc/systemd/system/{WARNING_DIGEST}.{kind}", present=False
-        )
+        files.file(name=f"Remove {name}.{kind}", path=f"/etc/systemd/system/{name}.{kind}", present=False)
         for kind in ("timer", "service")
     ]
-    systemd.daemon_reload(name="Reload removed warning digest units", _if=any_changed(*removed))
+    systemd.daemon_reload(name=f"Reload removed {name} units", _if=any_changed(*removed))
 
 
 @deploy("Deploy nyxmon")
@@ -505,6 +549,7 @@ def deploy_nyxmon(cfg: NyxmonConfig, secrets: SecretValues, rsync: RsyncRunner =
             units.append(retired)
         service_rollout(name, units=units, restart_when=[deps, env, *code])
     _warning_digest(cfg)
+    _recovery_notice(cfg)
     _sqlite_private(cfg)
 
     wait_port(cfg.app_port, host=cfg.app_host)

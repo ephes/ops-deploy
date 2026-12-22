@@ -47,6 +47,7 @@ from ops_deploy.services._lifecycle import (
     stop_disable,
 )
 from ops_deploy.services._lifecycle.local_backup import MountGuard, SnapshotRetention, pack_snapshot, retention
+from ops_deploy.services.nyxmon.deploy import RECOVERY_NOTICE, RECOVERY_NOTICE_SCRIPT, WARNING_DIGEST
 
 FILES = Path(__file__).parent / "files"
 Prefix = Annotated[str, Field(pattern=r"^[A-Za-z0-9._-]+$")]
@@ -319,10 +320,14 @@ def deploy_nyxmon_remove(cfg: NyxmonRemoveConfig) -> None:
             "monitoring data (SQLite database included). Set confirm to proceed."
         )
     names = (cfg.service_name, cfg.monitor_service_name)
-    stop_disable([*(f"{name}.service" for name in names), "nyxmon-warning-digest.timer"])
+    timers = (WARNING_DIGEST, RECOVERY_NOTICE)
+    stop_disable([*(f"{name}.service" for name in names), *(f"{name}.timer" for name in timers)])
     reload = False
-    for kind in ("timer", "service"):
-        reload = remove_path(f"/etc/systemd/system/nyxmon-warning-digest.{kind}") or reload
+    for name in timers:
+        for kind in ("timer", "service"):
+            reload = remove_path(f"/etc/systemd/system/{name}.{kind}") or reload
+    remove_path(RECOVERY_NOTICE_SCRIPT)
+    remove_path(f"/var/lib/{RECOVERY_NOTICE}")
     for name in names:
         reload = remove_path(f"/etc/systemd/system/{name}.service") or reload
         directory = f"/etc/systemd/system/{name}.service.d"

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [nyxmon](services/nyxmon.md#recovery-notice): `notify_recovery` installs a
+  timer that sends one Telegram message when a check that had alerted is ok
+  again. `notify_delivery_retry_seconds` repeats an alert whose send failed.
+  Both are off by default and then leave existing hosts unchanged.
 - [LiveKit](services/livekit.md#where-recordings-go): `egress.yaml` now holds
   the S3 upload target below `storage`, where Egress reads it. The top-level
   `s3` was ignored, so a recording without storage settings in its request
