@@ -1,0 +1,15 @@
+# Managed by ops-deploy (cast_tenants). Local changes are overwritten.
+[Unit]
+Description=Podcast hosting: fetches orders and sets up sites
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Restart=always
+RestartSec=10
+ExecStart={{ command }} agent
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

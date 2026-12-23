@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- New [cast_tenants](services/cast_tenants.md): podcast hosting with one
+  django-cast site per customer on a shared release. An agent on the host fetches
+  orders over HTTPS and sets up, fills or removes sites with pyinfra's local
+  connector; an operator can hand the same command an order by hand.
 - [Traefik transactions](traefik.md#acme-key-type): new action `acme_key_type`
   moves a transaction-managed host from RSA to ECDSA P-256 certificates. It
   renews a copy of the ACME store first against Let's Encrypt's staging

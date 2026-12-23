@@ -46,6 +46,7 @@ from ops_deploy.core.secrets import SecretRef, SecretValues
 from ops_deploy.core.templates import template_loader
 from ops_deploy.helpers.traefik import BasicAuth, TraefikRoute, render_route
 from ops_deploy.services._mail_web.render import render as render_mail_web
+from ops_deploy.services.cast_tenants.site import render_route as render_tenant_route
 from ops_deploy.services.daybook_operations_api.render import render_route as render_operations_route
 from ops_deploy.services.django_site import Route
 from ops_deploy.services.django_site.render import render as render_django
@@ -62,6 +63,8 @@ from ops_deploy.services.static_site.deploy import render_route as render_static
 from tests.django_site_split_fixtures import make_source as make_split_source
 from tests.django_site_split_fixtures import split_config
 from tests.static_site_fixtures import make_source as make_static_source
+from tests.test_cast_tenants import settings as cast_settings
+from tests.test_cast_tenants import tenant as cast_tenant
 from tests.test_daybook_operations_api import config as operations_config
 from tests.test_django_site_postgres import config as django_config
 from tests.test_mailgun_relay import config as mailgun_config
@@ -183,6 +186,9 @@ def static_routes(tmp: Path, name: str = "static-site") -> list[str]:
 SAMPLES: dict[str, Sample] = {
     "helpers/templates/traefik_route.yml.j2": lambda _tmp: [*helper_routes(), *goldens("traefik_route/*.yml")(_tmp)],
     "services/archive/templates/archive.traefik.yml.j2": goldens("archive/*/archive.traefik.yml"),
+    "services/cast_tenants/templates/tenant.traefik.yml.j2": lambda _tmp: [
+        render_tenant_route(cast_tenant(), cast_settings())
+    ],
     "services/chesslab/templates/chesslab.traefik.yml.j2": goldens("chesslab/*/chesslab.traefik.yml"),
     "services/daybook_operations_api/templates/traefik.yml.j2": lambda _tmp: [
         render_operations_route(operations_config(domain="operations.example.test"))

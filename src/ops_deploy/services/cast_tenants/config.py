@@ -1,0 +1,269 @@
+"""The host's config, one site's record and the orders the agent takes."""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import re
+from pathlib import Path, PurePosixPath
+from typing import Annotated, ClassVar, Literal
+from urllib.parse import urlsplit
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator, model_validator
+
+from ops_deploy.core.config import BaseServiceConfig, ServiceName, UnixUser
+from ops_deploy.core.git_source import CommitSha
+from ops_deploy.helpers.traefik import Hostname
+
+# pydantic's ``$`` matches at the very end only, not before a line break.
+SLUG_PATTERN = r"^[a-z][a-z0-9-]{1,30}[a-z0-9]$"
+# Names a customer must not get: they read like an address of the provider.
+RESERVED_SLUGS = frozenset(
+    {
+        "abuse",
+        "account",
+        "accounts",
+        "admin",
+        "api",
+        "app",
+        "assets",
+        "auth",
+        "billing",
+        "blog",
+        "cdn",
+        "cms",
+        "dashboard",
+        "dev",
+        "docs",
+        "download",
+        "downloads",
+        "feed",
+        "feeds",
+        "ftp",
+        "help",
+        "hilfe",
+        "hostmaster",
+        "imap",
+        "impressum",
+        "konto",
+        "legal",
+        "login",
+        "mail",
+        "media",
+        "news",
+        "ns1",
+        "ns2",
+        "pdcst",
+        "pop",
+        "postmaster",
+        "preview",
+        "root",
+        "security",
+        "shop",
+        "signup",
+        "smtp",
+        "sso",
+        "staging",
+        "static",
+        "stats",
+        "status",
+        "support",
+        "webmail",
+        "webmaster",
+        "www",
+    }
+)
+# No control characters: values travel on command lines and into log lines.
+_PLAIN = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]*$"
+
+Slug = Annotated[StrictStr, Field(pattern=SLUG_PATTERN)]
+Title = Annotated[StrictStr, Field(min_length=1, max_length=200, pattern=_PLAIN)]
+Email = Annotated[StrictStr, Field(max_length=254, pattern=r"^[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")]
+Language = Literal["de", "en"]
+Theme = Literal["bootstrap5", "vue", "react", "plain"]
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+class Order(_Model):
+    """One order, from the agent's queue or typed by an operator. Everything is checked here again."""
+
+    # The queue may add fields that this version does not know.
+    model_config = ConfigDict(extra="ignore", frozen=True, hide_input_in_errors=True)
+
+    kind: Literal["create", "import", "remove"]
+    slug: Slug
+    title: Title
+    language: Language
+    theme: Theme
+    email: Email
+    feed_url: Annotated[StrictStr, Field(max_length=2000)] | None = None
+    limit: Annotated[StrictInt, Field(ge=1, le=100_000)] | None = None
+    test: StrictBool = False
+
+    @field_validator("slug")
+    @classmethod
+    def _slug_free(cls, value: str) -> str:
+        # Two hyphens in third place mark an encoded name (xn--).
+        if value in RESERVED_SLUGS or value[2:4] == "--":
+            raise ValueError("this name is reserved")
+        return value
+
+    @field_validator("title")
+    @classmethod
+    def _title_visible(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("the title is empty")
+        return value
+
+    @field_validator("feed_url")
+    @classmethod
+    def _web_address(cls, value: str | None) -> str | None:
+        if value is not None and not re.match(r"^https?://[^\s\x00-\x1f\x7f]+\Z", value):
+            raise ValueError("the feed address must start with http:// or https://")
+        return value
+
+    @model_validator(mode="after")
+    def _import_has_feed(self) -> Order:
+        if self.kind == "import" and self.feed_url is None:
+            raise ValueError("an import needs a feed address")
+        return self
+
+
+class HostSettings(_Model):
+    """``/etc/cast-tenants/config.json``: what the ``cast-tenants`` command needs to know about the host."""
+
+    domain: Hostname
+    # Commits of the shared cast_hosting release and of the ops-deploy that sets up sites.
+    release: CommitSha
+    tool: CommitSha
+    cert_resolver: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]+$")]
+    # Sites get the ports from here on, one each.
+    port_base: Annotated[int, Field(ge=1024, le=64000)] = 20000
+    max_tenants: Annotated[int, Field(ge=1, le=1000)] = 200
+    threads: Annotated[int, Field(ge=1, le=64)] = 4
+    memory_max: Annotated[str, Field(pattern=r"^[1-9][0-9]*[MG]$")] = "768M"
+    # Let's Encrypt gives a registered domain 50 new names in 7 days, all its other names included.
+    new_names_per_week: Annotated[int, Field(ge=1, le=50)] = 40
+    # The 32 raw bytes of the Ed25519 key in base64; the private half stays with the site that signs.
+    login_public_key: str
+    agent_url: str
+
+    @field_validator("login_public_key")
+    @classmethod
+    def _ed25519(cls, value: str) -> str:
+        try:
+            raw = base64.b64decode(value, validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError("login_public_key must be base64") from None
+        if len(raw) != 32:
+            raise ValueError("login_public_key must hold 32 bytes")
+        return value
+
+    @field_validator("agent_url")
+    @classmethod
+    def _agent_origin(cls, value: str) -> str:
+        return check_agent_url(value)
+
+    @property
+    def digest(self) -> str:
+        """Changes when an existing site has to be brought up to date."""
+
+        return hashlib.sha256(self.model_dump_json().encode()).hexdigest()[:16]
+
+
+def check_agent_url(value: str) -> str:
+    """An origin; the token travels in clear text only to this machine itself."""
+
+    url = urlsplit(value)
+    if f"{url.scheme}://{url.netloc}" != value or not url.hostname or "@" in url.netloc:
+        raise ValueError("the agent's address must be an origin such as https://example.com")
+    if url.scheme != "https" and not (url.scheme == "http" and url.hostname in {"127.0.0.1", "localhost"}):
+        raise ValueError("the agent's address must use https")
+    return value
+
+
+class Tenant(_Model):
+    """One site's record on the host, written before anything of it exists and removed last."""
+
+    slug: Slug
+    port: Annotated[int, Field(ge=1024, le=65535)]
+    title: Title
+    language: Language
+    theme: Theme
+    email: Email
+    # Only sites that were ordered as a test may ever be removed.
+    test: StrictBool
+    # HostSettings.digest of the last complete setup; empty: never finished.
+    applied: str = ""
+
+    @property
+    def user(self) -> str:
+        # Not the slug: a Linux user name has 32 characters at most, prefix included.
+        return f"cast-{self.port}"
+
+    @property
+    def unit(self) -> str:
+        return f"cast-tenant-{self.slug}"
+
+    @property
+    def import_unit(self) -> str:
+        return f"cast-tenant-import-{self.slug}"
+
+    def host(self, settings: HostSettings) -> str:
+        return f"{self.slug}.{settings.domain}"
+
+    def url(self, settings: HostSettings) -> str:
+        return f"https://{self.host(settings)}"
+
+
+class SourceDir(_Model):
+    """A checked-out commit on the controller."""
+
+    path: Path
+    commit: CommitSha
+
+
+class CastTenantsConfig(BaseServiceConfig):
+    """The hosting host: the shared release, the ``cast-tenants`` command and its agent."""
+
+    required_secret_keys: ClassVar[tuple[str, ...]] = ("agent_token", "login_public_key")
+
+    service_name: ServiceName = "cast_tenants"
+    user: UnixUser = "root"
+    site_path: PurePosixPath = PurePosixPath("/srv/cast-tenants")
+    # cast_hosting and ops-deploy, both at a commit.
+    source: SourceDir
+    tool: SourceDir
+    domain: Hostname
+    cert_resolver: str = "letsencrypt"
+    agent_url: str
+    port_base: int = 20000
+    max_tenants: int = 200
+    threads: int = 4
+    memory_max: str = "768M"
+
+    @field_validator("site_path")
+    @classmethod
+    def _fixed_path(cls, value: PurePosixPath) -> PurePosixPath:
+        # The command on the host finds everything below this directory.
+        if value != PurePosixPath("/srv/cast-tenants"):
+            raise ValueError("site_path is fixed")
+        return value
+
+    def settings(self, login_public_key: str) -> HostSettings:
+        return HostSettings(
+            domain=self.domain,
+            release=self.source.commit,
+            tool=self.tool.commit,
+            cert_resolver=self.cert_resolver,
+            port_base=self.port_base,
+            max_tenants=self.max_tenants,
+            threads=self.threads,
+            memory_max=self.memory_max,
+            login_public_key=login_public_key,
+            agent_url=self.agent_url,
+        )

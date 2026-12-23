@@ -1,0 +1,203 @@
+"""Set up, update and remove one site: pyinfra operations on the host itself (``@local``).
+
+The nested deploys ``account``, ``database``, ``service`` and ``address`` are
+the steps a customer sees; each may run again at any time.
+"""
+
+from __future__ import annotations
+
+import shlex
+from pathlib import PurePosixPath
+
+from pyinfra.api import deploy
+from pyinfra.operations import server
+
+from ops_deploy.core.secrets import SecretContent
+from ops_deploy.core.templates import render
+from ops_deploy.helpers import http_check, service_rollout, system_user, systemd_unit
+from ops_deploy.helpers.systemd import UNIT_DIR
+from ops_deploy.helpers.traefik import DYNAMIC_DIR
+from ops_deploy.ops import secret_file
+from ops_deploy.services._traefik_routes import route_absent, route_put
+from ops_deploy.services.cast_tenants.config import HostSettings, Tenant
+
+PACKAGE = "ops_deploy.services.cast_tenants"
+ETC = PurePosixPath("/etc/cast-tenants")
+SRV = PurePosixPath("/srv/cast-tenants")
+RELEASES = SRV / "releases"
+TOOLS = SRV / "tools"
+PYTHON_STORE = SRV / "python"
+EDITOR = "editor"
+
+
+def home(tenant: Tenant) -> PurePosixPath:
+    return SRV / "sites" / tenant.slug
+
+
+def env_path(tenant: Tenant) -> PurePosixPath:
+    return ETC / "tenants" / f"{tenant.slug}.env"
+
+
+def route_path(tenant: Tenant) -> PurePosixPath:
+    return DYNAMIC_DIR / f"{tenant.unit}.yml"
+
+
+def release_dir(settings: HostSettings) -> PurePosixPath:
+    return RELEASES / settings.release
+
+
+def unit_properties(tenant: Tenant, settings: HostSettings) -> tuple[tuple[str, str], ...]:
+    """What the site's service and its import share: account, environment, limits and sandbox."""
+
+    return (
+        ("User", tenant.user),
+        ("Group", tenant.user),
+        ("WorkingDirectory", str(release_dir(settings))),
+        ("EnvironmentFile", str(env_path(tenant))),
+        ("UMask", "0077"),
+        ("MemoryMax", settings.memory_max),
+        ("MemorySwapMax", "0"),
+        ("TasksMax", "128"),
+        ("NoNewPrivileges", "yes"),
+        ("PrivateTmp", "yes"),
+        ("PrivateDevices", "yes"),
+        ("ProtectSystem", "strict"),
+        ("ProtectHome", "yes"),
+        ("ReadWritePaths", str(home(tenant))),
+        ("ProtectKernelTunables", "yes"),
+        ("ProtectKernelModules", "yes"),
+        ("ProtectControlGroups", "yes"),
+        ("RestrictAddressFamilies", "AF_INET AF_INET6 AF_UNIX"),
+        ("LockPersonality", "yes"),
+        ("RestrictRealtime", "yes"),
+    )
+
+
+def render_env(tenant: Tenant, settings: HostSettings, secret_key: str) -> str:
+    """Read by systemd and by ``sh``: every value is plain, none needs quotes."""
+
+    values = {
+        "SITE_URL": tenant.url(settings),
+        "DJANGO_SECRET_KEY": secret_key,
+        "DATA_DIR": str(home(tenant)),
+        "DJANGO_LANGUAGE_CODE": tenant.language,
+        "DJANGO_TIME_ZONE": "Europe/Berlin",
+        "DJANGO_READ_DOT_ENV_FILE": "false",
+        "PDCST_LOGIN_PUBLIC_KEY": settings.login_public_key,
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    return "".join(f"{key}={value}\n" for key, value in values.items())
+
+
+def render_unit(tenant: Tenant, settings: HostSettings) -> str:
+    return render(
+        PACKAGE,
+        "tenant.service.j2",
+        tenant=tenant,
+        settings=settings,
+        release=release_dir(settings),
+        properties=unit_properties(tenant, settings),
+    )
+
+
+def render_route(tenant: Tenant, settings: HostSettings) -> str:
+    return render(PACKAGE, "tenant.traefik.yml.j2", tenant=tenant, settings=settings)
+
+
+def manage_command(tenant: Tenant, settings: HostSettings, *arguments: str) -> str:
+    """``manage.py`` as the site's account with the site's environment."""
+
+    env = shlex.quote(str(env_path(tenant)))
+    script = f"set -a; . {env}; set +a; umask 077; exec .venv/bin/python manage.py {shlex.join(arguments)}"
+    clean = ["env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin", f"HOME={home(tenant)}", "LANG=C.UTF-8"]
+    command = shlex.join(["runuser", "-u", tenant.user, "--", *clean, "sh", "-c", script])
+    return f"cd {shlex.quote(str(release_dir(settings)))} && {command}"
+
+
+@deploy("account")
+def _account(tenant: Tenant, env: SecretContent) -> None:
+    system_user(tenant.user, home=home(tenant), shell="/usr/sbin/nologin", mode="0700")
+    secret_file(
+        name="Write the settings", path=env_path(tenant), content=env, user="root", group=tenant.user, mode="0640"
+    )
+
+
+@deploy("database")
+def _database(tenant: Tenant, settings: HostSettings) -> None:
+    server.shell(name="Migrate", commands=[manage_command(tenant, settings, "migrate", "--noinput")])
+    setup = (f"--title={tenant.title}", f"--theme={tenant.theme}", f"--username={EDITOR}", f"--email={tenant.email}")
+    server.shell(
+        name="Create the podcast and the account", commands=[manage_command(tenant, settings, "setup_instance", *setup)]
+    )
+
+
+@deploy("service")
+def _service(tenant: Tenant, settings: HostSettings) -> None:
+    unit = systemd_unit(tenant.unit, render_unit(tenant, settings))
+    # Anything the process reads may have changed since the last complete setup.
+    service_rollout(tenant.unit, units=[unit], always_restart=tenant.applied != settings.digest)
+    http_check(
+        f"http://127.0.0.1:{tenant.port}/health/", host_header=tenant.host(settings), retries=60, name="Wait for it"
+    )
+
+
+@deploy("address")
+def _address(tenant: Tenant, settings: HostSettings) -> None:
+    route_put(name="Write the route", src=render_route(tenant, settings), dest=str(route_path(tenant)))
+    # From outside, with a valid certificate: Traefik orders it when the route appears.
+    http_check(f"{tenant.url(settings)}/health/", retries=60, delay=2, name="Open it over HTTPS")
+
+
+@deploy("Set up")
+def set_up(tenant: Tenant, settings: HostSettings, env: SecretContent) -> None:
+    _account(tenant=tenant, env=env)
+    _database(tenant=tenant, settings=settings)
+    _service(tenant=tenant, settings=settings)
+    _address(tenant=tenant, settings=settings)
+
+
+@deploy("Withdraw")
+def withdraw_route(tenant: Tenant) -> None:
+    route_absent(name="Remove the route", path=str(route_path(tenant)))
+
+
+@deploy("address")
+def _no_address(tenant: Tenant) -> None:
+    route_absent(name="Remove the route", path=str(route_path(tenant)))
+
+
+@deploy("service")
+def _no_service(tenant: Tenant) -> None:
+    unit, path = f"{tenant.unit}.service", UNIT_DIR / f"{tenant.unit}.service"
+    server.shell(
+        name="Stop and remove the service",
+        commands=[
+            f"systemctl stop {tenant.import_unit}.service 2>/dev/null || true",
+            f"if test -e {path}; then systemctl disable --now {unit} && rm -f {path} && systemctl daemon-reload; fi",
+            f"systemctl reset-failed {unit} 2>/dev/null || true",
+        ],
+    )
+
+
+@deploy("data")
+def _no_data(tenant: Tenant) -> None:
+    user, where = tenant.user, shlex.quote(str(home(tenant)))
+    # userdel refuses while a process of the account is left; nothing is deleted then.
+    server.shell(
+        name="Remove the account and its files",
+        commands=[
+            f"if id -u {user} >/dev/null 2>&1; then userdel {user}; fi",
+            f"if getent group {user} >/dev/null; then groupdel {user}; fi",
+            f"rm -rf --one-file-system -- {where}",
+            f"rm -f -- {shlex.quote(str(env_path(tenant)))}",
+        ],
+    )
+
+
+@deploy("Remove")
+def take_down(tenant: Tenant) -> None:
+    if not tenant.test:
+        raise ValueError("only test sites may be removed")
+    _no_address(tenant=tenant)
+    _no_service(tenant=tenant)
+    _no_data(tenant=tenant)

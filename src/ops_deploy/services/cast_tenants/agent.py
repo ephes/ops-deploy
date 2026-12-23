@@ -1,0 +1,169 @@
+"""Fetches orders from the management site and reports what became of them.
+
+Only outgoing requests, one order at a time. Each order runs in a process of
+its own (``cast-tenants run``), the same one an operator starts by hand.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from typing import Any
+
+POLL_SECONDS = 5
+ERROR_SECONDS = 30
+FINISH_WAITS = (5, 15, 30, 60, 120)
+MAX_ANSWER = 64 * 1024
+RUN = (sys.executable, "-m", "ops_deploy.services.cast_tenants", "run")
+CRASHED = {"success": False, "url": "", "message": "Something went wrong on the server. Please try again."}
+
+Sleep = Callable[[float], None]
+
+
+class ApiError(Exception):
+    """The site did not accept a request; ``status`` is 0 when it did not answer."""
+
+    def __init__(self, message: str, status: int = 0) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect would carry the token to another address."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+class Api:
+    def __init__(self, origin: str, token: str) -> None:
+        self.origin = origin
+        self._token = token
+        self._opener = urllib.request.build_opener(_NoRedirect)
+
+    def __repr__(self) -> str:
+        return f"Api({self.origin!r})"
+
+    def _request(self, method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, bytes]:
+        request = urllib.request.Request(
+            f"{self.origin}{path}",
+            method=method,
+            data=None if body is None else json.dumps(body).encode(),
+            headers={
+                "Authorization": f"Bearer {self._token}",
+                "Content-Type": "application/json",
+                "User-Agent": "cast-tenants",
+            },
+        )
+        try:
+            with self._opener.open(request, timeout=20) as answer:
+                return answer.status, answer.read(MAX_ANSWER + 1)
+        except urllib.error.HTTPError as error:
+            error.close()
+            raise ApiError(f"{method} {path}: status {error.code}", error.code) from None
+        except (OSError, ValueError) as error:
+            raise ApiError(f"{method} {path}: {type(error).__name__}") from None
+
+    def next_job(self) -> dict[str, Any] | None:
+        status, body = self._request("GET", "/agent/jobs/next")
+        if status == 204:
+            return None
+        try:
+            job = json.loads(body) if len(body) <= MAX_ANSWER else None
+        except ValueError:
+            job = None
+        if not isinstance(job, dict) or type(job.get("id")) is not int:
+            raise ApiError("GET /agent/jobs/next: not a job")
+        return job
+
+    def step(self, job: int, step: dict[str, Any]) -> None:
+        self._request("POST", f"/agent/jobs/{job}/steps", step)
+
+    def finish(self, job: int, result: dict[str, Any]) -> None:
+        self._request("PUT", f"/agent/jobs/{job}/finish", result)
+
+
+def log(message: str) -> None:
+    print(f"cast-tenants agent: {message}", file=sys.stderr, flush=True)
+
+
+def work(api: Api, job: dict[str, Any], *, command: tuple[str, ...] = RUN, sleep: Sleep = time.sleep) -> None:
+    """Carry out one job and report every step and the result."""
+
+    number: int = job["id"]
+    log(f"job {number} starts")
+    result = CRASHED
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
+        assert process.stdin is not None
+        assert process.stdout is not None
+        try:
+            process.stdin.write(json.dumps(job))
+            process.stdin.close()
+            for line in process.stdout:
+                data = _line(line)
+                if data is None:
+                    continue
+                if isinstance(data.get("finish"), dict):
+                    result = data["finish"]
+                    continue
+                try:
+                    api.step(number, data)
+                except ApiError as error:
+                    if error.status in {404, 409}:
+                        # The job is over for the site, or somebody else's by now.
+                        log(f"job {number} given up: {error}")
+                        process.terminate()
+                        return
+                    log(f"job {number}: {error}")
+        except BaseException:
+            process.terminate()
+            raise
+    log(f"job {number} {'done' if result['success'] else 'failed'}")
+    for wait in (*FINISH_WAITS, None):
+        try:
+            api.finish(number, result)
+            return
+        except ApiError as error:
+            log(f"job {number}: {error}")
+            if wait is None or 400 <= error.status < 500:
+                return
+            sleep(wait)
+
+
+def _line(line: str) -> dict[str, Any] | None:
+    try:
+        data = json.loads(line)
+    except ValueError:
+        return None  # pyinfra's own output
+    return data if isinstance(data, dict) else None
+
+
+def serve(api: Api, *, once: bool = False, sleep: Sleep = time.sleep, work: Callable[..., None] = work) -> None:
+    """Ask for orders until the end of time, or with ``once`` until there is none."""
+
+    trouble = ""
+    while True:
+        try:
+            job = api.next_job()
+        except ApiError as error:
+            if str(error) != trouble:  # not once per attempt
+                log(str(error))
+            trouble = str(error)
+            if once:
+                raise SystemExit(1) from None
+            sleep(ERROR_SECONDS)
+            continue
+        if trouble:
+            log("the site answers again")
+            trouble = ""
+        if job is not None:
+            work(api, job)
+        elif once:
+            return
+        else:
+            sleep(POLL_SECONDS)

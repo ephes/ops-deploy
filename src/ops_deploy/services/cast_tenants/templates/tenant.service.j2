@@ -1,0 +1,16 @@
+# Managed by ops-deploy (cast_tenants). Local changes are overwritten.
+[Unit]
+Description=Podcast site {{ tenant.slug }}
+After=network.target
+
+[Service]
+Type=simple
+Restart=always
+RestartSec=5
+ExecStart={{ release }}/.venv/bin/gunicorn config.wsgi:application --bind 127.0.0.1:{{ tenant.port }} --worker-class gthread --workers 1 --threads {{ settings.threads }} --timeout 600 --no-control-socket
+{% for name, value in properties %}
+{{ name }}={{ value }}
+{% endfor %}
+
+[Install]
+WantedBy=multi-user.target

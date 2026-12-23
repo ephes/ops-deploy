@@ -1,0 +1,46 @@
+{% import "_edge.j2" as edge -%}
+{% macro secure() %}
+      entryPoints:
+        - web-secure
+      middlewares:
+        - {{ tenant.unit }}-headers
+        - {{ tenant.unit }}-gzip
+      service: {{ tenant.unit }}
+      tls:
+        certResolver: {{ settings.cert_resolver }}
+{% endmacro -%}
+# Managed by ops-deploy (cast_tenants). Local changes are overwritten.
+# Public podcast site of a customer, no Basic Auth; the CMS has its own login.
+http:
+  routers:
+    {{ tenant.unit }}:
+      rule: "Host(`{{ tenant.host(settings) }}`)"
+{{- secure() }}
+    # Links that carry a secret (login token, password reset): no access log line.
+    {{ tenant.unit }}-unlogged:
+      rule: "Host(`{{ tenant.host(settings) }}`) && (PathPrefix(`/pdcst-login`) || PathRegexp(`[/-][0-9a-z]{6}-[0-9a-f]{32}`) || QueryRegexp(`token`, `.`))"
+      observability:
+        accessLogs: false
+{{- secure() }}
+  middlewares:
+    {{ tenant.unit }}-headers:
+      headers:
+        browserXssFilter: true
+        contentTypeNosniff: true
+        forceSTSHeader: true
+        stsSeconds: 15552000
+        customFrameOptionsValue: SAMEORIGIN
+        customResponseHeaders:
+          X-Robots-Tag: "noindex, nofollow, noarchive"
+        customRequestHeaders:
+          X-Forwarded-Proto: https
+{{- edge.request_headers(10) }}
+
+    {{ tenant.unit }}-gzip:
+      compress: {}
+
+  services:
+    {{ tenant.unit }}:
+      loadBalancer:
+        servers:
+          - url: "http://127.0.0.1:{{ tenant.port }}"

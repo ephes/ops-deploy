@@ -1,0 +1,372 @@
+"""``cast-tenants``: the one way sites are set up, updated and removed on the host.
+
+- ``run`` carries out one order, a JSON object on standard input
+  (:class:`~ops_deploy.services.cast_tenants.config.Order`). It writes one JSON
+  line per step (``name``, ``state``, ``message``, ``current``, ``total``) and a
+  last one ``{"finish": {"success", "url", "message"}}``.
+- ``agent`` fetches orders and hands each to its own ``run``.
+- ``update`` brings every finished site to the installed release and settings;
+  ``stale`` lists the sites that need it.
+
+Messages in these lines are for customers. Details go to standard error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import fcntl
+import json
+import os
+import re
+import secrets
+import signal
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, NoReturn
+
+from pydantic import ValidationError
+from pyinfra.api import Config, Host, Inventory, State
+from pyinfra.api.connect import connect_all, disconnect_all
+from pyinfra.api.deploy import add_deploy
+from pyinfra.api.exceptions import PyinfraError
+from pyinfra.api.operations import run_ops
+from pyinfra.api.state import BaseStateCallback
+
+from ops_deploy.core.secrets import SecretContent
+from ops_deploy.services.cast_tenants import site
+from ops_deploy.services.cast_tenants.agent import Api, serve
+from ops_deploy.services.cast_tenants.config import HostSettings, Order, Tenant, check_agent_url
+
+Reporter = Callable[[dict[str, Any]], None]
+
+LOCK = Path("/run/cast-tenants.lock")
+# What a customer reads when a step fails; the journal has the details.
+FAILURES = {
+    "account": "The account for your podcast could not be created.",
+    "database": "The database of your podcast could not be set up.",
+    "service": "Your podcast site did not start.",
+    "address": "Your site is set up, but its address does not answer over HTTPS yet. Please try again in an hour.",
+    "import": "The import stopped. Please try again.",
+    "data": "The data of the site could not be removed.",
+}
+REMOVE_FAILURE = "The site could not be removed completely. Please try again."
+
+
+class OrderError(Exception):
+    """Refused or failed; the text is for the customer."""
+
+
+@dataclass(frozen=True)
+class Store:
+    """The records below ``/etc/cast-tenants``, root's alone."""
+
+    root: Path = Path(site.ETC)
+
+    @property
+    def tenants(self) -> Path:
+        return self.root / "tenants"
+
+    def settings(self) -> HostSettings:
+        return HostSettings.model_validate_json((self.root / "config.json").read_text())
+
+    def path(self, slug: str) -> Path:
+        return self.tenants / f"{slug}.json"
+
+    def load(self, slug: str) -> Tenant | None:
+        path = self.path(slug)
+        return Tenant.model_validate_json(path.read_text()) if path.exists() else None
+
+    def all(self) -> list[Tenant]:
+        return [Tenant.model_validate_json(path.read_text()) for path in sorted(self.tenants.glob("*.json"))]
+
+    def save(self, tenant: Tenant) -> None:
+        self._write(self.path(tenant.slug), tenant.model_dump_json(indent=2) + "\n")
+
+    def forget(self, tenant: Tenant) -> None:
+        self.path(tenant.slug).unlink(missing_ok=True)
+
+    def secret_key(self, tenant: Tenant) -> str:
+        """The key the site already has, else a new one. It never leaves the host."""
+
+        path = self.tenants / f"{tenant.slug}.env"
+        if path.exists() and (found := re.search(r"^DJANGO_SECRET_KEY=(\S+)$", path.read_text(), re.MULTILINE)):
+            return found[1]
+        return secrets.token_urlsafe(50)
+
+    def names(self) -> dict[str, str]:
+        """Every name that ever got a certificate order, with the day of the first one."""
+
+        path = self.root / "names.json"
+        return dict(json.loads(path.read_text())) if path.exists() else {}
+
+    def add_name(self, name: str, today: datetime.date, limit: int) -> None:
+        """Count a new name against Let's Encrypt's weekly limit; Traefik keeps the certificates of old ones."""
+
+        names = self.names()
+        if name in names:
+            return
+        week_ago = today - datetime.timedelta(days=7)
+        if sum(datetime.date.fromisoformat(day) > week_ago for day in names.values()) >= limit:
+            raise OrderError("Too many new addresses this week. Please try again in a few days.")
+        self._write(self.root / "names.json", json.dumps({**names, name: today.isoformat()}, indent=2) + "\n")
+
+    def _write(self, path: Path, content: str) -> None:
+        temporary = path.with_name(f".{path.name}.new")
+        temporary.unlink(missing_ok=True)
+        with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
+            file.write(content)
+            file.flush()
+            os.fsync(file.fileno())
+        temporary.replace(path)
+
+
+@contextmanager
+def locked(path: Path = LOCK) -> Iterator[None]:
+    """One change of the host at a time: the agent, an operator and a deploy wait for each other."""
+
+    with path.open("w") as file:
+        fcntl.flock(file, fcntl.LOCK_EX)
+        yield
+
+
+def port_free(port: int) -> bool:
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+def reserve(order: Order, settings: HostSettings, store: Store) -> Tenant:
+    """The site's record: the existing one unchanged, else a new one with a port of its own."""
+
+    existing = store.load(order.slug)
+    if existing is not None:
+        if existing.email.lower() != order.email.lower():
+            raise OrderError("This address is already taken.")
+        return existing
+    used = {tenant.port for tenant in store.all()}
+    ports = range(settings.port_base, settings.port_base + settings.max_tenants)
+    port = next((p for p in ports if p not in used and port_free(p)), None)
+    if port is None:
+        raise OrderError("There is no room for another podcast at the moment.")
+    tenant = Tenant(port=port, **order.model_dump(include={"slug", "title", "language", "theme", "email", "test"}))
+    store.add_name(tenant.host(settings), datetime.date.today(), settings.new_names_per_week)
+    store.save(tenant)
+    return tenant
+
+
+@dataclass
+class Steps(BaseStateCallback):
+    """Turns pyinfra's operations into steps: ``Set up | database | Migrate`` belongs to ``database``."""
+
+    report: Reporter
+    current: str = ""
+    failed: str = ""
+
+    def _name(self, state: State, op_hash: str) -> str:
+        parts = min(state.get_op_meta(op_hash).names).split(" | ")
+        return parts[1] if len(parts) > 2 else ""
+
+    def operation_host_start(self, state: State, host: Host, op_hash: str) -> None:  # type: ignore[override]
+        name = self._name(state, op_hash)
+        if name and name != self.current:
+            self.close()
+            self.current = name
+            self.report({"name": name, "state": "running"})
+
+    def operation_host_error(  # type: ignore[override]
+        self, state: State, host: Host, op_hash: str, retry_count: int = 0, max_retries: int = 0
+    ) -> None:
+        self.failed = self._name(state, op_hash)
+
+    def close(self) -> None:
+        if self.current:
+            self.report({"name": self.current, "state": "ok"})
+            self.current = ""
+
+
+def converge(change: Callable[..., Any], report: Reporter, failures: dict[str, str], **arguments: Any) -> None:
+    """Run one pyinfra deploy on this machine and report its steps."""
+
+    state = State(Inventory((["@local"], {})), Config())
+    steps = Steps(report)
+    state.add_callback_handler(steps)
+    try:
+        connect_all(state)
+        add_deploy(state, change, **arguments)
+        run_ops(state)
+    except PyinfraError as error:
+        print(f"cast-tenants: {type(error).__name__}: {error}", file=sys.stderr)
+        name = steps.failed or steps.current
+        message = failures.get(name, "Something went wrong on the server. Please try again.")
+        if name:
+            report({"name": name, "state": "failed", "message": message})
+        raise OrderError(message) from error
+    finally:
+        disconnect_all(state)
+    steps.close()
+
+
+def set_up(tenant: Tenant, settings: HostSettings, store: Store, report: Reporter) -> None:
+    if not tenant.applied and Path(site.route_path(tenant)).exists():
+        # Traefik orders a certificate only when a route appears, so an order
+        # that failed needs the route to appear again.
+        converge(site.withdraw_route, lambda step: None, FAILURES, tenant=tenant)
+        time.sleep(3)
+    env = SecretContent(site.render_env(tenant, settings, store.secret_key(tenant)))
+    converge(site.set_up, report, FAILURES, tenant=tenant, settings=settings, env=env)
+    store.save(tenant.model_copy(update={"applied": settings.digest}))
+
+
+def remove(order: Order, store: Store, report: Reporter) -> None:
+    tenant = store.load(order.slug)
+    if tenant is None:
+        return  # done by an earlier run of the same order, or never there
+    if not tenant.test:
+        raise OrderError("Only test sites can be removed.")
+    converge(site.take_down, report, dict.fromkeys(FAILURES, REMOVE_FAILURE), tenant=tenant)
+    store.forget(tenant)
+
+
+def import_command(tenant: Tenant, settings: HostSettings, feed_url: str, limit: int | None) -> list[str]:
+    """``import_feed`` in a unit of its own with the account, limits and sandbox of the site."""
+
+    properties = [f"--property={name}={value}" for name, value in site.unit_properties(tenant, settings)]
+    unit = ["systemd-run", "--quiet", "--pipe", "--wait", "--collect", f"--unit={tenant.import_unit}", *properties]
+    manage = [f"{site.release_dir(settings)}/.venv/bin/python", "manage.py", "import_feed", "--progress-json"]
+    return [*unit, *manage, *([f"--limit={limit}"] if limit is not None else []), "--", feed_url]
+
+
+def import_step(line: str) -> dict[str, Any] | None:
+    """A progress line of ``import_feed`` as a step, or nothing when it is none."""
+
+    try:
+        data = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,49}", str(data.get("name", ""))):
+        return None
+    if data.get("state") not in {"running", "ok", "failed"}:
+        return None
+    return {key: data[key] for key in ("name", "state", "message", "current", "total") if data.get(key) is not None}
+
+
+def import_feed(command: Sequence[str], unit: str, report: Reporter) -> None:
+    def stop() -> None:
+        subprocess.run(["systemctl", "stop", f"{unit}.service"], check=False, stderr=subprocess.DEVNULL)
+
+    stop()  # an earlier import whose caller is gone
+    reason = ""
+    try:
+        with subprocess.Popen(
+            command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, errors="replace"
+        ) as process:
+            assert process.stdout is not None
+            for line in process.stdout:
+                if (step := import_step(line)) is None:
+                    print(line, end="", file=sys.stderr)
+                    continue
+                if step["state"] == "failed":
+                    reason = str(step.get("message", ""))
+                report(step)
+    finally:
+        stop()
+    if process.returncode != 0:
+        raise OrderError(reason or FAILURES["import"])
+
+
+def carry_out(order: Order, store: Store, report: Reporter) -> str:
+    """Do what the order says and return the site's address; raises :class:`OrderError`."""
+
+    settings = store.settings()
+    with locked():
+        if order.kind == "remove":
+            remove(order, store, report)
+            return ""
+        tenant = reserve(order, settings, store)
+        set_up(tenant, settings, store, report)
+    if order.kind == "import" and order.feed_url is not None:
+        command = import_command(tenant, settings, order.feed_url, order.limit)
+        import_feed(command, tenant.import_unit, report)
+    return f"{tenant.url(settings)}/"
+
+
+def emit(line: dict[str, Any]) -> None:
+    print(json.dumps(line), flush=True)
+
+
+def run(store: Store, text: str) -> int:
+    try:
+        url = carry_out(Order.model_validate_json(text), store, emit)
+    except ValidationError as error:
+        fields = ", ".join(sorted({str(part) for item in error.errors() for part in item["loc"][:1]}))
+        print(f"cast-tenants: refused order: {fields or 'not a JSON object'}", file=sys.stderr)
+        result = {"success": False, "url": "", "message": "This order is not valid."}
+    except OrderError as error:
+        result = {"success": False, "url": "", "message": str(error)}
+    else:
+        result = {"success": True, "url": url, "message": ""}
+    emit({"finish": result})
+    return 0 if result["success"] else 1
+
+
+def stale(store: Store) -> list[Tenant]:
+    """Finished sites that another release or other settings were applied to."""
+
+    digest = store.settings().digest
+    return [tenant for tenant in store.all() if tenant.applied and tenant.applied != digest]
+
+
+def update(store: Store) -> int:
+    failed = []
+    for slug in [tenant.slug for tenant in stale(store)]:
+        with locked():
+            tenant = store.load(slug)
+            if tenant is None:
+                continue
+            try:
+                set_up(tenant, store.settings(), store, lambda step: None)
+            except OrderError:
+                failed.append(slug)
+    if failed:
+        print(f"cast-tenants: not updated: {', '.join(failed)}", file=sys.stderr)
+    return 1 if failed else 0
+
+
+def _terminate(_signal: int, _frame: Any) -> NoReturn:
+    raise SystemExit(143)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="cast-tenants", description="Podcast sites of this host.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("run", help="carry out one order from standard input")
+    commands.add_parser("stale", help="list the sites that need an update")
+    commands.add_parser("update", help="update every finished site")
+    agent = commands.add_parser("agent", help="fetch and carry out orders")
+    agent.add_argument("--url", type=check_agent_url, help="other address than the configured one, for a test")
+    agent.add_argument("--token-file", type=Path, default=Path(site.ETC / "agent-token"))
+    agent.add_argument("--once", action="store_true", help="stop when there is no order left")
+    options = parser.parse_args(argv)
+    signal.signal(signal.SIGTERM, _terminate)
+    store = Store()
+    if options.command == "run":
+        return run(store, sys.stdin.read())
+    if options.command == "stale":
+        print("\n".join(tenant.slug for tenant in stale(store)))
+        return 0
+    if options.command == "update":
+        return update(store)
+    api = Api(options.url or store.settings().agent_url, options.token_file.read_text().strip())
+    serve(api, once=options.once)
+    return 0

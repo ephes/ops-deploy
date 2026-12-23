@@ -1,0 +1,501 @@
+"""cast_tenants: orders, records, the steps a customer sees, the agent and the host deploy."""
+
+from __future__ import annotations
+
+import base64
+import datetime
+import json
+import sys
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from pydantic import ValidationError
+from pyinfra.api import deploy
+from pyinfra.operations import server
+
+from ops_deploy.core.config import ConfigValidationError
+from ops_deploy.core.secrets import SecretContent, SecretRef, SecretValues
+from ops_deploy.services.cast_tenants import agent, cli, site
+from ops_deploy.services.cast_tenants.config import (
+    CastTenantsConfig,
+    HostSettings,
+    Order,
+    SourceDir,
+    Tenant,
+    check_agent_url,
+)
+from ops_deploy.services.cast_tenants.deploy import deploy_cast_tenants
+from ops_deploy.testing import run_deploy_fake
+from tests import fakehost
+
+KEY = base64.b64encode(bytes(range(32))).decode()
+ORDER: dict[str, Any] = {
+    "id": 7,
+    "kind": "create",
+    "slug": "my-podcast",
+    "title": "Mein 'Podcast' & mehr",
+    "language": "de",
+    "theme": "bootstrap5",
+    "email": "customer@example.org",
+    "feed_url": None,
+    "limit": None,
+    "test": True,
+}
+
+
+def settings(**changes: Any) -> HostSettings:
+    values = {
+        "domain": "staging.example.org",
+        "release": "a" * 40,
+        "tool": "b" * 40,
+        "cert_resolver": "letsencrypt",
+        "login_public_key": KEY,
+        "agent_url": "https://example.org",
+    }
+    return HostSettings(**{**values, **changes})
+
+
+def order(**changes: Any) -> Order:
+    return Order.model_validate_json(json.dumps({**ORDER, **changes}))
+
+
+def tenant(**changes: Any) -> Tenant:
+    values = {key: ORDER[key] for key in ("slug", "title", "language", "theme", "email", "test")}
+    return Tenant(**{**values, "port": 20000, **changes})
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> cli.Store:
+    (tmp_path / "tenants").mkdir()
+    (tmp_path / "config.json").write_text(settings().model_dump_json())
+    return cli.Store(tmp_path)
+
+
+@pytest.fixture
+def host(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
+    """Runs orders without touching the machine; returns the names of the pyinfra deploys that ran."""
+
+    ran: list[str] = []
+
+    def converge(change: Any, report: cli.Reporter, failures: dict[str, str], **arguments: Any) -> None:
+        ran.append(change.__name__)
+        if change is site.set_up:
+            env = tmp_path / "tenants" / f"{arguments['tenant'].slug}.env"
+            env.write_bytes(arguments["env"].reveal())
+
+    monkeypatch.setattr(cli, "converge", converge)
+    monkeypatch.setattr(cli, "locked", _no_lock)
+    monkeypatch.setattr(cli, "port_free", lambda port: True)
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    return ran
+
+
+@contextmanager
+def _no_lock() -> Iterator[None]:
+    yield
+
+
+# --- orders ---
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"kind": "suspend"},
+        {"slug": "ab"},
+        {"slug": "a" * 33},
+        {"slug": "-abc"},
+        {"slug": "abc-"},
+        {"slug": "Abc"},
+        {"slug": "../../etc"},
+        {"slug": "my-podcast\n"},
+        {"slug": "admin"},
+        {"slug": "xn--abc"},
+        {"title": ""},
+        {"title": "  "},
+        {"title": "a\nb"},
+        {"title": "x" * 201},
+        {"language": "fr"},
+        {"theme": "/etc"},
+        {"email": "nobody"},
+        {"email": "-x y@example.org"},
+        {"kind": "import"},
+        {"kind": "import", "feed_url": "file:///etc/passwd"},
+        {"kind": "import", "feed_url": "--dry-run"},
+        {"kind": "import", "feed_url": "https://example.org/a b"},
+        {"kind": "import", "feed_url": "https://example.org/", "limit": 0},
+        {"kind": "import", "feed_url": "https://example.org/", "limit": "3"},
+        {"test": "yes"},
+        {"test": 1},
+    ],
+    ids=str,
+)
+def test_orders_are_checked_again(changes: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        order(**changes)
+
+
+def test_a_new_site_gets_a_record_a_port_and_a_key_of_its_own(store: cli.Store, host: list[str]) -> None:
+    first = cli.carry_out(order(), store, lambda step: None)
+    cli.carry_out(order(slug="other", email="other@example.org"), store, lambda step: None)
+
+    assert first == "https://my-podcast.staging.example.org/"
+    assert [t.port for t in store.all()] == [20000, 20001]
+    assert all(t.applied == settings().digest for t in store.all())
+    assert oct(store.path("my-podcast").stat().st_mode & 0o777) == "0o600"
+    assert store.secret_key(tenant()) != store.secret_key(tenant(slug="other"))
+    assert len(store.secret_key(tenant())) >= 50
+
+
+def test_the_same_order_again_changes_nothing(store: cli.Store, host: list[str]) -> None:
+    cli.carry_out(order(), store, lambda step: None)
+    before, key = store.load("my-podcast"), store.secret_key(tenant())
+
+    cli.carry_out(order(title="Anders", theme="vue", test=False), store, lambda step: None)
+
+    assert store.load("my-podcast") == before
+    assert store.secret_key(tenant()) == key
+
+
+def test_a_taken_address_stays_with_its_customer(store: cli.Store, host: list[str]) -> None:
+    cli.carry_out(order(), store, lambda step: None)
+
+    with pytest.raises(cli.OrderError, match="already taken"):
+        cli.carry_out(order(email="somebody@example.org"), store, lambda step: None)
+
+
+def test_only_test_sites_are_removed(store: cli.Store, host: list[str]) -> None:
+    cli.carry_out(order(test=False), store, lambda step: None)
+    # The record on the host decides, whatever the order says.
+    with pytest.raises(cli.OrderError, match="Only test sites"):
+        cli.carry_out(order(kind="remove", test=True), store, lambda step: None)
+    assert store.load("my-podcast") is not None
+    assert "take_down" not in host
+
+    cli.carry_out(order(slug="test-site"), store, lambda step: None)
+    cli.carry_out(order(kind="remove", slug="test-site"), store, lambda step: None)
+    assert store.load("test-site") is None
+    cli.carry_out(order(kind="remove", slug="test-site"), store, lambda step: None)
+    assert host.count("take_down") == 1
+
+
+def test_new_names_are_counted_against_the_weekly_certificate_limit(store: cli.Store) -> None:
+    day = datetime.date(2026, 12, 23)
+    store.add_name("one.example.org", day, 2)
+    store.add_name("two.example.org", day, 2)
+    store.add_name("one.example.org", day, 2)  # Traefik still has this certificate
+    with pytest.raises(cli.OrderError, match="this week"):
+        store.add_name("three.example.org", day + datetime.timedelta(days=6), 2)
+    store.add_name("three.example.org", day + datetime.timedelta(days=7), 2)
+    assert len(store.names()) == 3
+
+
+def test_updates_reach_finished_sites_only(store: cli.Store, host: list[str]) -> None:
+    store.save(tenant(slug="old", applied="0" * 16))
+    store.save(tenant(slug="current", port=20001, applied=settings().digest))
+    store.save(tenant(slug="unfinished", port=20002))
+
+    assert [t.slug for t in cli.stale(store)] == ["old"]
+    assert cli.update(store) == 0
+    assert host == ["set_up"]
+    assert cli.stale(store) == []
+
+
+# --- steps ---
+
+
+@deploy("one")
+def _one() -> None:
+    server.shell(name="First", commands=["true"])
+    server.shell(name="Second", commands=["true"])
+
+
+@deploy("two")
+def _two(broken: bool) -> None:
+    server.shell(name="Third", commands=["echo /etc/hidden >&2; exit 3" if broken else "true"])
+
+
+@deploy("Example")
+def _example(broken: bool) -> None:
+    _one()
+    _two(broken=broken)
+
+
+def test_steps_follow_the_nested_deploys() -> None:
+    steps: list[dict[str, Any]] = []
+    cli.converge(_example, steps.append, {}, broken=False)
+    assert [(s["name"], s["state"]) for s in steps] == [
+        ("one", "running"),
+        ("one", "ok"),
+        ("two", "running"),
+        ("two", "ok"),
+    ]
+
+
+def test_a_failed_step_tells_the_customer_nothing_internal() -> None:
+    steps: list[dict[str, Any]] = []
+    with pytest.raises(cli.OrderError, match=r"^It broke\.$"):
+        cli.converge(_example, steps.append, {"two": "It broke."}, broken=True)
+    assert steps[-1] == {"name": "two", "state": "failed", "message": "It broke."}
+
+
+def test_run_reports_refused_orders(store: cli.Store, capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.run(store, json.dumps({**ORDER, "slug": "../etc"})) == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {"finish": {"success": False, "url": "", "message": "This order is not valid."}}
+    assert "slug" in captured.err
+    assert "../etc" not in captured.err
+
+
+def _import(script: str, steps: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    stopped: list[Any] = []
+    monkeypatch.setattr("subprocess.run", lambda command, **_: stopped.append(command))
+    cli.import_feed([sys.executable, "-c", script], "cast-tenant-import-x", steps.append)
+    return stopped
+
+
+def test_import_progress_becomes_steps(monkeypatch: pytest.MonkeyPatch) -> None:
+    steps: list[dict[str, Any]] = []
+    line = {"name": "episodes", "state": "running", "message": "", "current": 0, "total": 3, "extra": "x"}
+    stopped = _import(f"print('noise'); print('''{json.dumps(line)}''')", steps, monkeypatch)
+    assert steps == [{"name": "episodes", "state": "running", "message": "", "current": 0, "total": 3}]
+    assert stopped == [["systemctl", "stop", "cast-tenant-import-x.service"]] * 2
+
+
+def test_a_failed_import_names_its_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    line = {"name": "feed", "state": "failed", "message": "The feed is not a podcast."}
+    with pytest.raises(cli.OrderError, match=r"The feed is not a podcast\."):
+        _import(f"print('''{json.dumps(line)}'''); raise SystemExit(1)", [], monkeypatch)
+    with pytest.raises(cli.OrderError, match="The import stopped"):
+        _import("raise SystemExit(1)", [], monkeypatch)
+
+
+def test_the_import_runs_as_the_customer_and_the_address_is_no_option() -> None:
+    command = cli.import_command(tenant(), settings(), "https://example.org/feed.xml", 3)
+    assert command[0] == "systemd-run"
+    assert "--property=User=cast-20000" in command
+    assert "--property=ProtectSystem=strict" in command
+    assert command[-3:] == ["--limit=3", "--", "https://example.org/feed.xml"]
+
+
+# --- files on the host ---
+
+
+def test_unit_and_environment() -> None:
+    unit = site.render_unit(tenant(), settings())
+    assert "User=cast-20000\n" in unit
+    assert "--bind 127.0.0.1:20000 --worker-class gthread --workers 1 --threads 4 " in unit
+    assert "MemoryMax=768M\n" in unit
+    assert f"ReadWritePaths={site.SRV}/sites/my-podcast\n" in unit
+    env = dict(line.split("=", 1) for line in site.render_env(tenant(), settings(), "secret").splitlines())
+    assert env["SITE_URL"] == "https://my-podcast.staging.example.org"
+    assert env["DATA_DIR"] == "/srv/cast-tenants/sites/my-podcast"
+    assert env["PDCST_LOGIN_PUBLIC_KEY"] == KEY
+    assert all(set(value).isdisjoint(" '\"$`\\") for value in env.values())
+
+
+def test_route_is_noindex_and_keeps_login_links_out_of_the_log() -> None:
+    http = yaml.safe_load(site.render_route(tenant(), settings()))["http"]
+    name = "cast-tenant-my-podcast"
+    assert set(http["routers"]) == {name, f"{name}-unlogged"}
+    for router in http["routers"].values():
+        assert router["rule"].startswith("Host(`my-podcast.staging.example.org`)")
+        assert router["tls"] == {"certResolver": "letsencrypt"}
+        assert f"{name}-headers" in router["middlewares"]
+    assert http["routers"][f"{name}-unlogged"]["observability"] == {"accessLogs": False}
+    headers = http["middlewares"][f"{name}-headers"]["headers"]
+    assert headers["customResponseHeaders"]["X-Robots-Tag"].startswith("noindex")
+    assert http["services"][name]["loadBalancer"]["servers"] == [{"url": "http://127.0.0.1:20000"}]
+
+
+def _host(*, user: bool) -> dict[str, Any]:
+    account = fakehost.system_account("cast-20000", "/srv/cast-tenants/sites/my-podcast", shell="/usr/sbin/nologin")
+    return {**fakehost.LINUX, **(account if user else {})}
+
+
+def test_set_up_runs_the_steps_in_order() -> None:
+    run = run_deploy_fake(site.set_up, tenant(), settings(), SecretContent("A=b\n"), responses=_host(user=False))
+    assert run.succeeded, run.error
+    groups = list(dict.fromkeys(op.name.split(" | ")[1] for op in run.ops))
+    assert groups == ["account", "database", "service", "address"]
+    assert (str(site.env_path(tenant())), b"A=b\n") in run.secret_files
+    setup = next(command for command in run.executed_commands if "setup_instance" in command)
+    assert "runuser -u cast-20000" in setup
+    assert "/etc/traefik/dynamic/cast-tenant-my-podcast.yml" in " ".join(run.uploaded_paths + run.executed_commands)
+
+
+def test_take_down_removes_everything_and_refuses_customers() -> None:
+    run = run_deploy_fake(site.take_down, tenant(), responses=_host(user=True))
+    assert run.succeeded, run.error
+    commands = "\n".join(run.executed_commands)
+    for part in (
+        "systemctl disable --now cast-tenant-my-podcast.service",
+        "userdel cast-20000",
+        "rm -rf --one-file-system -- /srv/cast-tenants/sites/my-podcast",
+        "rm -f -- /etc/cast-tenants/tenants/my-podcast.env",
+    ):
+        assert part in commands
+    with pytest.raises(ValueError, match="only test sites"):
+        run_deploy_fake(site.take_down, tenant(test=False), responses=_host(user=True))
+
+
+# --- agent ---
+
+
+class Queue(HTTPServer):
+    """The management site's side of the interface."""
+
+    def __init__(self, jobs: list[dict[str, Any]]) -> None:
+        super().__init__(("127.0.0.1", 0), QueueHandler)
+        self.jobs = jobs
+        self.seen: list[tuple[str, str, Any]] = []
+        self.answers: dict[str, int] = {}
+
+    @property
+    def origin(self) -> str:
+        return f"http://127.0.0.1:{self.server_port}"
+
+
+class QueueHandler(BaseHTTPRequestHandler):
+    server: Queue
+
+    def _answer(self) -> None:
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.headers["Authorization"] != "Bearer token":
+            self.send_response(401)
+            self.end_headers()
+            return
+        if self.command == "GET":
+            job = self.server.jobs.pop(0) if self.server.jobs else None
+            self.send_response(200 if job else 204)
+            self.end_headers()
+            if job:
+                self.wfile.write(json.dumps(job).encode())
+            return
+        self.server.seen.append((self.command, self.path, json.loads(body)))
+        self.send_response(self.server.answers.get(self.command, 204))
+        self.end_headers()
+
+    do_GET = do_POST = do_PUT = _answer
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+
+@pytest.fixture
+def queue() -> Iterator[Callable[..., Queue]]:
+    servers: list[Queue] = []
+
+    def start(*jobs: dict[str, Any]) -> Queue:
+        httpd = Queue(list(jobs))
+        servers.append(httpd)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        return httpd
+
+    yield start
+    for httpd in servers:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def _command(*lines: dict[str, Any], tail: str = "") -> tuple[str, ...]:
+    show = f"for line in {list(lines)!r}: print(json.dumps(line), flush=True)"
+    script = f"import json, sys; job = json.load(sys.stdin)\n{show}\n{tail}"
+    return (sys.executable, "-c", script)
+
+
+def test_the_agent_passes_steps_and_result_on(queue: Callable[..., Queue]) -> None:
+    httpd = queue(ORDER)
+    step = {"name": "account", "state": "running"}
+    done = {"success": True, "url": "https://my-podcast.staging.example.org/", "message": ""}
+    command = _command(step, {"finish": done})
+
+    agent.serve(
+        agent.Api(httpd.origin, "token"), once=True, work=lambda api, job: agent.work(api, job, command=command)
+    )
+
+    assert httpd.seen == [("POST", "/agent/jobs/7/steps", step), ("PUT", "/agent/jobs/7/finish", done)]
+
+
+def test_a_crashed_run_is_reported(queue: Callable[..., Queue]) -> None:
+    httpd = queue()
+    agent.work(agent.Api(httpd.origin, "token"), ORDER, command=_command(tail="raise SystemExit(1)"))
+    assert httpd.seen == [("PUT", "/agent/jobs/7/finish", agent.CRASHED)]
+
+
+def test_the_agent_stops_when_the_job_is_gone(queue: Callable[..., Queue]) -> None:
+    httpd = queue()
+    httpd.answers["POST"] = 409
+    command = _command({"name": "account", "state": "running"}, tail="import time; time.sleep(60)")
+    agent.work(agent.Api(httpd.origin, "token"), ORDER, command=command)
+    assert [method for method, _, _ in httpd.seen] == ["POST"]
+
+
+def test_the_result_is_sent_again_when_the_site_is_away(queue: Callable[..., Queue]) -> None:
+    httpd = queue()
+    httpd.answers["PUT"] = 502
+    waits: list[float] = []
+    agent.work(agent.Api(httpd.origin, "token"), ORDER, command=_command(), sleep=waits.append)
+    assert waits == list(agent.FINISH_WAITS)
+    assert len(httpd.seen) == len(waits) + 1
+
+
+def test_a_wrong_token_is_an_error_that_does_not_show_it(queue: Callable[..., Queue]) -> None:
+    api = agent.Api(queue(ORDER).origin, "wrong-secret")
+    with pytest.raises(agent.ApiError) as caught:
+        api.next_job()
+    assert caught.value.status == 401
+    assert "wrong-secret" not in f"{caught.value} {api!r}"
+
+
+@pytest.mark.parametrize(
+    "url", ["http://example.org", "https://example.org/", "https://u:p@example.org", "ftp://example.org", "example.org"]
+)
+def test_the_token_travels_only_over_https(url: str) -> None:
+    with pytest.raises(ValueError, match="agent's address"):
+        check_agent_url(url)
+    assert check_agent_url("http://127.0.0.1:8000")
+
+
+# --- the host deploy ---
+
+
+@pytest.fixture
+def cfg(tmp_path: Path) -> CastTenantsConfig:
+    return CastTenantsConfig(
+        source=SourceDir(path=tmp_path, commit="a" * 40),
+        tool=SourceDir(path=tmp_path, commit="b" * 40),
+        domain="staging.example.org",
+        agent_url="https://example.org",
+        secrets=SecretRef("secrets/fixture.yml"),
+    )
+
+
+SECRETS = SecretValues(SecretRef("secrets/fixture.yml"), {"agent_token": "fixture-token", "login_public_key": KEY})
+
+
+def test_host_deploy(cfg: CastTenantsConfig) -> None:
+    ready = {f"test -e /srv/cast-tenants/{kind}": ["ready"] for kind in ("releases", "tools")}
+    run = run_deploy_fake(deploy_cast_tenants, cfg, SECRETS, responses={**fakehost.LINUX, **ready})
+    assert run.succeeded, run.error
+    assert ("/etc/cast-tenants/agent-token", b"fixture-token\n") in run.secret_files
+    written = HostSettings.model_validate_json(run.upload("/etc/cast-tenants/config.json"))
+    assert (written.release, written.tool) == ("a" * 40, "b" * 40)
+    wrapper = run.upload("/usr/local/sbin/cast-tenants").decode()
+    assert f"/srv/cast-tenants/tools/{'b' * 40}/.venv/bin/python -m ops_deploy.services.cast_tenants" in wrapper
+    assert "fixture-token" not in "\n".join(run.executed_commands)
+    commands = "\n".join(run.executed_commands)
+    assert "/usr/local/sbin/cast-tenants update" in commands
+    # A complete release is never built again.
+    assert "uv sync" not in commands
+
+
+def test_host_deploy_refuses_another_directory(cfg: CastTenantsConfig) -> None:
+    with pytest.raises(ConfigValidationError):
+        CastTenantsConfig.model_validate({**cfg.model_dump(), "site_path": "/srv/other"})
