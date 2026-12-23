@@ -149,7 +149,7 @@ def timer_files(cfg: DjangoSiteConfig, timer: ManageTimer) -> tuple[str, str, st
 
     return (
         _root_script(cfg, *timer.argv),
-        render("timer.service.j2", cfg, timer=timer),
+        render("timer.service.j2", cfg, timer=timer, pending=_marker(cfg, PENDING)),
         render("timer.timer.j2", cfg, timer=timer, marker=timer_marker(cfg.service_name)),
     )
 

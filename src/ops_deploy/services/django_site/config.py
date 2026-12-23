@@ -574,6 +574,10 @@ class ManageTimer(Part):
     randomized_delay_sec: int = Field(default=0, ge=0)
     # A oneshot has no start timeout by default, so a hanging command would never fail.
     timeout_sec: int = Field(default=900, ge=1)
+    # For a schedule of minutes. A run is skipped while the web unit is down or a deploy
+    # of the site is unfinished; it does not scrub (``restore_scrub``), as the web unit did
+    # when it started; and the journal gets only standard error and failures.
+    frequent: bool = False
 
 
 # The prefixes Echoport accepts for a target's paths (its default

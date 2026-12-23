@@ -24,6 +24,7 @@ CLEANUP = ManageTimer(
     on_calendar="*-*-* 04:40:00",
     randomized_delay_sec=600,
 )
+FREQUENT = CLEANUP.model_copy(update={"frequent": True, "on_calendar": "*:0/5", "randomized_delay_sec": 0})
 FIND = "grep -H '^# django_site timer: '"
 OWNED = f"{TIMER}:# django_site timer: marina"
 
@@ -87,6 +88,40 @@ def test_a_restored_copy_is_scrubbed_before_the_command(tmp_path: Path) -> None:
     assert f"show -p LoadState {UNIT}.service | grep -qx LoadState=not-found" in switch
     # The way back needs nothing that could fail.
     assert "ExecStartPre=" not in units["marina-restore-switch-back"]
+
+
+def test_a_frequent_command_runs_only_beside_the_running_site_and_does_not_scrub(tmp_path: Path) -> None:
+    cfg = timed(
+        tmp_path,
+        admin=None,
+        database=PostgresDb(name="marina", user="marina"),
+        restore_scrub=RestoreScrub(sql="SELECT 1;"),
+        timers=(FREQUENT,),
+    )
+    service = timer_files(cfg, FREQUENT)[1]
+    lines = service.splitlines()
+
+    # The web unit scrubbed when it started; a scrub per run would empty the sessions every time.
+    assert "Requires=" not in service
+    assert "After=marina.service" in lines
+    switches = "marina-restore-switch.service marina-restore-switch-back.service"
+    assert f"After=marina-restore-scrub.service {switches}" in lines
+    condition = (
+        "ExecCondition=+/bin/sh -c 'systemctl is-active --quiet marina.service"
+        " && ! test -e /var/lib/ops-deploy/marina/.ops-deploy-pending'"
+    )
+    assert lines.index(condition) < lines.index(f"ExecStart=/bin/sh {SCRIPT}")
+    # Tracebacks have to pass the filter that drops systemd's info lines.
+    for setting in ("StandardOutput=null", "StandardError=journal", "SyslogLevel=notice", "LogLevelMax=notice"):
+        assert setting in lines
+    # The switch still ends a run that is under way.
+    assert f"systemctl stop {UNIT}.service || " in restore_units(cfg)["marina-restore-switch"]
+
+
+def test_other_commands_keep_their_unit(tmp_path: Path) -> None:
+    service = timer_files(timed(tmp_path), CLEANUP)[1]
+    for setting in ("ExecCondition=", "LogLevelMax=", "SyslogLevel=", "Standard", "After=marina.service"):
+        assert setting not in service
 
 
 def test_the_first_deploy_starts_the_timer_and_not_the_command(tmp_path: Path) -> None:

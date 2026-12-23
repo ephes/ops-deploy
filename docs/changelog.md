@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- [django_site](services/django_site.md#scheduled-management-commands): new
+  `ManageTimer.frequent` for commands that run every few minutes. Such a run is
+  skipped while the site is down or its deploy is unfinished, does not start the
+  restore scrub, and leaves no lines about successful runs in the journal. The
+  default is `false` and changes nothing. Before pinning an older commit, take
+  such timers out of the config and deploy once.
 - New [cast_tenants](services/cast_tenants.md): podcast hosting with one
   django-cast site per customer on a shared release. An agent on the host fetches
   orders over HTTPS and sets up, fills or removes sites with pyinfra's local

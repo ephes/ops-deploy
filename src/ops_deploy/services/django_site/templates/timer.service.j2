@@ -2,8 +2,13 @@
 [Unit]
 Description={{ cfg.title }} {{ timer.description }}
 After=network.target{{ ' postgresql.service' if cfg.database.kind == 'postgres' else '' }}
+{% if timer.frequent %}
+After={{ cfg.unit_name }}.service
+{% endif %}
 {% if cfg.restore_scrub %}
+{% if not timer.frequent %}
 Requires={{ cfg.restore_scrub_unit }}.service
+{% endif %}
 After={{ cfg.restore_scrub_unit }}.service {{ cfg.restore_switch_unit }}.service {{ cfg.restore_switch_back_unit }}.service
 {% endif %}
 
@@ -12,8 +17,20 @@ Type=oneshot
 User={{ cfg.user }}
 Group={{ cfg.group_name }}
 WorkingDirectory={{ cfg.app_path }}
+{% if timer.frequent %}
+# As root, for the marker: no run while the site is down (a restore) or half deployed.
+ExecCondition=+/bin/sh -c 'systemctl is-active --quiet {{ cfg.unit_name }}.service && ! test -e {{ pending }}'
+{% endif %}
 ExecStart=/bin/sh {{ cfg.timer_script_path(timer) }}
 TimeoutStartSec={{ timer.timeout_sec }}
+{% if timer.frequent %}
+# No lines about a run that went well: neither the command's standard output (settings
+# that print) nor systemd's info lines. Standard error and failures stay.
+StandardOutput=null
+StandardError=journal
+SyslogLevel=notice
+LogLevelMax=notice
+{% endif %}
 {% if cfg.hardening %}
 NoNewPrivileges=true
 PrivateTmp=true

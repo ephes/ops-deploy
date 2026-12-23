@@ -274,7 +274,7 @@ reach the host only through `secret_file` (`.env`, the stamp) or stdin.
 | `steps` | `Steps()` | `migrate_args` (none), `collectstatic_args` (`--noinput`), `restart_after_collectstatic`, `extra` (`StepGroup`s) |
 | `admin` | `None` | `EnsureSuperuser(command="ensure_superuser", username/email/password secrets)` or `BootstrapSuperuser(username="admin", email, password=Secret("bootstrap_admin_password"), marker)` |
 | `workers` | `()` | `DbWorker` unit/backend/id/queue/interval/args, sharing app env and gated rollout |
-| `timers` | `()` | `ManageTimer(unit, description, argv, on_calendar, randomized_delay_sec=0, timeout_sec=900)`: [scheduled management commands](#scheduled-management-commands) |
+| `timers` | `()` | `ManageTimer(unit, description, argv, on_calendar, randomized_delay_sec=0, timeout_sec=900, frequent=false)`: [scheduled management commands](#scheduled-management-commands) |
 | `repair_cache_ownership` | `false` | Repair cache entry owner/group recursively, preserving modes |
 | `frontend` | `None` | `NextStandalone`, below |
 | `route` | required | `Route`: `fqdn`, `name` (the route file; default the unit), `host_rule`, `tls_host_rule` (default `host_rule`), `cert_resolver` (`letsencrypt`), `cert_domains` (empty; see "Retrying a certificate order"), `backend` (`localhost`), `canonical_redirect_regex` and `canonical_redirect_replacement` (both or neither: a permanent `redirect-canonical-host` middleware on the HTTPS router, heis's), exactly one of `public_reason` (a public website) and `auth` (`RouteAuth`, Wagtail routes only: Basic Auth outside `internal_ip_ranges`), `unlogged_path_prefixes` (empty: only Django's own secret links; see "Paths kept out of the access log") |
@@ -783,11 +783,24 @@ never runs the command itself. The command runs as the site's user with
   the journal. There is no retry; the next run is the next scheduled one.
 - `Persistent=true`: a run missed while the host was down is made up after the
   boot. `on_calendar` is in the host's time zone.
-- On a site with `restore_scrub` the service requires the scrub, like the web
-  and worker units: each run scrubs the database first, and a failed scrub
-  stops the run. The [restore switch](#restore-switch) stops a run that is under
-  way; one that comes due during the switch waits for it and then scrubs, or,
-  while the switch is still stopping the previous run, is left out.
+- On a site with `restore_scrub` the service requires the scrub (unless it is
+  `frequent`, below), like the web and worker units: each run scrubs the
+  database first, and a failed scrub stops the run. The
+  [restore switch](#restore-switch) stops a run that is under way; one that
+  comes due during the switch waits for it and then scrubs, or, while the
+  switch is still stopping the previous run, is left out.
+- `frequent=True` is for a command that runs every few minutes. A run is
+  skipped, not failed, while the web unit is down (a restore stops it) and from
+  a deploy's first change to the source or the dependencies until the deploy
+  has ended healthy; a deploy that stopped early therefore also pauses the
+  command until the next one succeeds. A deploy that only runs migrations does
+  not pause it. Such a run does not start the scrub,
+  which would log everybody out each time: the web unit scrubbed the database
+  when it started. The journal gets the command's standard error and every
+  failure, but neither its standard output nor systemd's lines about each start
+  and end (`LogLevelMax=notice`), so
+  `systemctl show <unit>.service -p ExecMainExitTimestamp -p Result` tells when
+  it last ran.
 - A timer that leaves the config is removed by the site's next deploy: timer,
   service, script and the time of the last run. The `.timer` file carries the
   site's name for that; a unit name that another site's timer has is refused. An
