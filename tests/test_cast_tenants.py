@@ -218,6 +218,20 @@ def test_updates_reach_finished_sites_only(store: cli.Store, host: list[str]) ->
     assert cli.stale(store) == []
 
 
+def test_a_site_may_go_while_the_records_are_read(store: cli.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    for number, slug in enumerate(("gone", "stays")):
+        store.save(tenant(slug=slug, port=20000 + number))
+    glob = Path.glob
+
+    def slow_glob(path: Path, pattern: str) -> list[Path]:
+        found = list(glob(path, pattern))
+        store.path("gone").unlink()
+        return found
+
+    monkeypatch.setattr(Path, "glob", slow_glob)
+    assert [t.slug for t in store.all()] == ["stays"]
+
+
 def test_a_failed_update_is_owed_to_the_old_release_too(
     store: cli.Store, host: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -616,12 +630,13 @@ def test_an_interrupted_order_goes_on_first(queue: Callable[..., Queue], desk: a
     assert desk.orders() == []
 
 
+@pytest.mark.parametrize("silence", [502, 200])
 @pytest.mark.parametrize(("answer", "goes_on"), [(409, False), (404, False), (204, True)])
 def test_an_interrupted_order_waits_for_the_word_of_the_site(
-    queue: Callable[..., Queue], desk: agent.Desk, answer: int, goes_on: bool
+    queue: Callable[..., Queue], desk: agent.Desk, answer: int, goes_on: bool, silence: int
 ) -> None:
     httpd = queue()
-    httpd.answers["POST"] = 502
+    httpd.answers["POST"] = silence
     with pytest.raises(SystemExit), desk.hold(7, ORDER):
         raise SystemExit
     done: list[dict[str, Any]] = []

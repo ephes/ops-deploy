@@ -100,7 +100,9 @@ class Store:
             return None
 
     def all(self) -> list[Tenant]:
-        return [Tenant.model_validate_json(path.read_text()) for path in sorted(self.tenants.glob("*.json"))]
+        # A site that is removed in this moment may be gone before it is read.
+        found = [self.load(path.stem) for path in sorted(self.tenants.glob("*.json"))]
+        return [tenant for tenant in found if tenant is not None]
 
     def save(self, tenant: Tenant) -> None:
         self.write(self.path(tenant.slug), tenant.model_dump_json(indent=2) + "\n")

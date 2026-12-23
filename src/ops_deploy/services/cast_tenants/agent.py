@@ -111,10 +111,15 @@ class Api:
         return queue
 
     def step(self, job: int, step: dict[str, Any]) -> None:
-        self._request("POST", f"/agent/jobs/{job}/steps", step)
+        self._report("POST", f"/agent/jobs/{job}/steps", step)
 
     def finish(self, job: int, result: dict[str, Any]) -> None:
-        self._request("PUT", f"/agent/jobs/{job}/finish", result)
+        self._report("PUT", f"/agent/jobs/{job}/finish", result)
+
+    def _report(self, method: str, path: str, body: dict[str, Any]) -> None:
+        status, _ = self._request(method, path, body)
+        if status != 204:  # not the site, but for example a page about maintenance
+            raise ApiError(f"{method} {path}: status {status}", status)
 
 
 def log(message: str) -> None:
