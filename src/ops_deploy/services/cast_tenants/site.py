@@ -61,6 +61,8 @@ def unit_properties(tenant: Tenant, settings: HostSettings) -> tuple[tuple[str, 
         ("NoNewPrivileges", "yes"),
         ("PrivateTmp", "yes"),
         ("PrivateDevices", "yes"),
+        # Command lines of other accounts may hold a private feed address.
+        ("ProtectProc", "invisible"),
         ("ProtectSystem", "strict"),
         ("ProtectHome", "yes"),
         ("ReadWritePaths", str(home(tenant))),

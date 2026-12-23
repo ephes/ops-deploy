@@ -17,7 +17,7 @@ http:
       rule: "Host(`{{ tenant.host(settings) }}`)"
 {{- secure() }}
     # Links that carry a secret (login token, password reset): no access log line.
-    {{ tenant.unit }}-unlogged:
+    unlogged-{{ tenant.unit }}:
       rule: "Host(`{{ tenant.host(settings) }}`) && (PathPrefix(`/pdcst-login`) || PathRegexp(`[/-][0-9a-z]{6}-[0-9a-f]{32}`) || QueryRegexp(`token`, `.`))"
       observability:
         accessLogs: false

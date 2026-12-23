@@ -186,6 +186,9 @@ def check_agent_url(value: str) -> str:
     return value
 
 
+INTERRUPTED = "interrupted"
+
+
 class Tenant(_Model):
     """One site's record on the host, written before anything of it exists and removed last."""
 
@@ -197,7 +200,8 @@ class Tenant(_Model):
     email: Email
     # Only sites that were ordered as a test may ever be removed.
     test: StrictBool
-    # HostSettings.digest of the last complete setup; empty: never finished.
+    # HostSettings.digest of the last complete setup; empty: never finished; INTERRUPTED: finished once,
+    # and a later run has not come to its end.
     applied: str = ""
 
     @property
@@ -211,7 +215,8 @@ class Tenant(_Model):
 
     @property
     def import_unit(self) -> str:
-        return f"cast-tenant-import-{self.slug}"
+        # No slug turns this into the name of another site's service.
+        return f"cast-import-{self.slug}"
 
     def host(self, settings: HostSettings) -> str:
         return f"{self.slug}.{settings.domain}"

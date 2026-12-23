@@ -9,6 +9,7 @@ Type=simple
 Restart=always
 RestartSec=10
 ExecStart={{ command }} agent
+SuccessExitStatus=143
 PrivateTmp=true
 
 [Install]

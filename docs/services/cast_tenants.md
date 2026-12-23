@@ -29,7 +29,9 @@ deploy_cast_tenants(cfg, secrets)  # agent_token, login_public_key
   with pyinfra's local connector. The agent starts the same command for every
   order it fetches, so an order typed by hand and one from the browser do the same.
 
-A lock (`/run/cast-tenants.lock`) lets one change of the host happen at a time.
+A lock (`/run/cast-tenants.lock`) lets one change of the host happen at a time; an
+import holds it to its end. A deploy restarts the agent before it updates the sites,
+which stops a running order; the management site hands it out again later.
 
 | Command | Does |
 |---|---|
@@ -57,7 +59,8 @@ each with a bearer token. Everything in an order is checked again on the host.
   steps.
 - `remove` deletes the unit, the route, the account and all files of a site
   (`address`, `service`, `data`). It works only for sites whose record on the host
-  says `test`; what the order says does not matter. Everything else is refused.
+  says `test`, whatever the order says, and only with the site's mail address.
+  Everything else is refused.
 
 Every order may run again. A site that exists keeps its title, theme, language,
 port, key and `test` mark; an order with another mail address for the same slug is
@@ -108,7 +111,7 @@ sites only know the public one.
 
 | Field | Default | Notes |
 |---|---|---|
-| `source`, `tool` | required | checkouts of cast_hosting and of ops-deploy with their commits |
+| `source`, `tool` | required | checkouts of cast_hosting and of ops-deploy with their commits; use `core.git_source.fetch_source`, because everything in the directory is published to the host under that commit |
 | `domain` | required | parent of all sites; a wildcard record has to point to the host |
 | `agent_url` | required | origin of the management site, `https` (or `http` on the host itself) |
 | `cert_resolver` | `letsencrypt` | name in Traefik's static configuration |

@@ -7,16 +7,20 @@ its own (``cast-tenants run``), the same one an operator starts by hand.
 from __future__ import annotations
 
 import json
+import queue
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Callable, Iterator
+from typing import IO, Any
 
 POLL_SECONDS = 5
 ERROR_SECONDS = 30
+# A job is handed out again after 15 minutes without a step.
+RENEW_SECONDS = 300
 FINISH_WAITS = (5, 15, 30, 60, 120)
 MAX_ANSWER = 64 * 1024
 RUN = (sys.executable, "-m", "ops_deploy.services.cast_tenants", "run")
@@ -92,25 +96,56 @@ def log(message: str) -> None:
     print(f"cast-tenants agent: {message}", file=sys.stderr, flush=True)
 
 
-def work(api: Api, job: dict[str, Any], *, command: tuple[str, ...] = RUN, sleep: Sleep = time.sleep) -> None:
+def _lines(stream: IO[str], silence: float) -> Iterator[str | None]:
+    """The lines of ``stream``, and ``None`` whenever none came for ``silence`` seconds."""
+
+    lines: queue.Queue[str] = queue.Queue()
+
+    def read() -> None:
+        for line in stream:
+            lines.put(line)
+        lines.put("")
+
+    threading.Thread(target=read, daemon=True).start()
+    while True:
+        try:
+            line = lines.get(timeout=silence)
+        except queue.Empty:
+            yield None
+            continue
+        if not line:
+            return
+        yield line
+
+
+def work(
+    api: Api,
+    job: dict[str, Any],
+    *,
+    command: tuple[str, ...] = RUN,
+    sleep: Sleep = time.sleep,
+    renew: float = RENEW_SECONDS,
+) -> None:
     """Carry out one job and report every step and the result."""
 
     number: int = job["id"]
     log(f"job {number} starts")
     result = CRASHED
+    last: dict[str, Any] | None = None
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
         assert process.stdin is not None
         assert process.stdout is not None
         try:
             process.stdin.write(json.dumps(job))
             process.stdin.close()
-            for line in process.stdout:
-                data = _line(line)
+            for line in _lines(process.stdout, renew):
+                data = last if line is None else _line(line)
                 if data is None:
                     continue
                 if isinstance(data.get("finish"), dict):
                     result = data["finish"]
                     continue
+                last = data
                 try:
                     api.step(number, data)
                 except ApiError as error:

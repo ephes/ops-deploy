@@ -42,7 +42,7 @@ from pyinfra.api.state import BaseStateCallback
 from ops_deploy.core.secrets import SecretContent
 from ops_deploy.services.cast_tenants import site
 from ops_deploy.services.cast_tenants.agent import Api, serve
-from ops_deploy.services.cast_tenants.config import HostSettings, Order, Tenant, check_agent_url
+from ops_deploy.services.cast_tenants.config import INTERRUPTED, HostSettings, Order, Tenant, check_agent_url
 
 Reporter = Callable[[dict[str, Any]], None]
 
@@ -223,6 +223,9 @@ def set_up(tenant: Tenant, settings: HostSettings, store: Store, report: Reporte
         # that failed needs the route to appear again.
         converge(site.withdraw_route, lambda step: None, FAILURES, tenant=tenant)
         time.sleep(3)
+    if tenant.applied:
+        # Should this run stop half-way, the site counts as stale for every release, the old one included.
+        store.save(tenant.model_copy(update={"applied": INTERRUPTED}))
     env = SecretContent(site.render_env(tenant, settings, store.secret_key(tenant)))
     converge(site.set_up, report, FAILURES, tenant=tenant, settings=settings, env=env)
     store.save(tenant.model_copy(update={"applied": settings.digest}))
@@ -234,6 +237,8 @@ def remove(order: Order, store: Store, report: Reporter) -> None:
         return  # done by an earlier run of the same order, or never there
     if not tenant.test:
         raise OrderError("Only test sites can be removed.")
+    if tenant.email.lower() != order.email.lower():
+        raise OrderError("This address belongs to somebody else.")
     converge(site.take_down, report, dict.fromkeys(FAILURES, REMOVE_FAILURE), tenant=tenant)
     store.forget(tenant)
 
@@ -242,8 +247,10 @@ def import_command(tenant: Tenant, settings: HostSettings, feed_url: str, limit:
     """``import_feed`` in a unit of its own with the account, limits and sandbox of the site."""
 
     properties = [f"--property={name}={value}" for name, value in site.unit_properties(tenant, settings)]
-    unit = ["systemd-run", "--quiet", "--pipe", "--wait", "--collect", f"--unit={tenant.import_unit}", *properties]
+    unit = ["systemd-run", "--quiet", "--pipe", "--wait", "--collect", "--expand-environment=no"]
     manage = [f"{site.release_dir(settings)}/.venv/bin/python", "manage.py", "import_feed", "--progress-json"]
+    # Without the option systemd would replace ${NAME} in the feed address, the site's secret key included.
+    unit += [f"--unit={tenant.import_unit}", *properties]
     return [*unit, *manage, *([f"--limit={limit}"] if limit is not None else []), "--", feed_url]
 
 
@@ -288,16 +295,16 @@ def import_feed(command: Sequence[str], unit: str, report: Reporter) -> None:
 def carry_out(order: Order, store: Store, report: Reporter) -> str:
     """Do what the order says and return the site's address; raises :class:`OrderError`."""
 
-    settings = store.settings()
     with locked():
+        settings = store.settings()
         if order.kind == "remove":
             remove(order, store, report)
             return ""
         tenant = reserve(order, settings, store)
         set_up(tenant, settings, store, report)
-    if order.kind == "import" and order.feed_url is not None:
-        command = import_command(tenant, settings, order.feed_url, order.limit)
-        import_feed(command, tenant.import_unit, report)
+        if order.kind == "import" and order.feed_url is not None:
+            command = import_command(tenant, settings, order.feed_url, order.limit)
+            import_feed(command, tenant.import_unit, report)
     return f"{tenant.url(settings)}/"
 
 

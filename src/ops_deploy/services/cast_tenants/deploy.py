@@ -90,6 +90,9 @@ def deploy_cast_tenants(
             mode="0755",
         ),
     ]
+    unit = systemd_unit(AGENT, render(PACKAGE, "agent.service.j2", command=COMMAND))
+    service_rollout(AGENT, units=[unit], restart_when=changed)
+    # Last: a site that cannot be updated must not keep the agent on the old code.
     # An update that an earlier deploy did not finish is still owed.
     owed = host.get_fact(Command, command=f"if test -x {COMMAND}; then {COMMAND} stale; fi")
     settings_op, command_op = changed[0], changed[2]
@@ -98,5 +101,3 @@ def deploy_cast_tenants(
         commands=[f"{COMMAND} update"],
         _if=lambda: bool(owed) or settings_op.did_change() or command_op.did_change(),
     )
-    unit = systemd_unit(AGENT, render(PACKAGE, "agent.service.j2", command=COMMAND))
-    service_rollout(AGENT, units=[unit], restart_when=changed)

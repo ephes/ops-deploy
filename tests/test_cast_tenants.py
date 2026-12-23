@@ -185,6 +185,13 @@ def test_only_test_sites_are_removed(store: cli.Store, host: list[str]) -> None:
     assert host.count("take_down") == 1
 
 
+def test_a_site_is_removed_for_its_own_customer_only(store: cli.Store, host: list[str]) -> None:
+    cli.carry_out(order(), store, lambda step: None)
+    with pytest.raises(cli.OrderError, match="somebody else"):
+        cli.carry_out(order(kind="remove", email="other@example.org"), store, lambda step: None)
+    assert store.load("my-podcast") is not None
+
+
 def test_new_names_are_counted_against_the_weekly_certificate_limit(store: cli.Store) -> None:
     day = datetime.date(2026, 12, 23)
     store.add_name("one.example.org", day, 2)
@@ -205,6 +212,42 @@ def test_updates_reach_finished_sites_only(store: cli.Store, host: list[str]) ->
     assert cli.update(store) == 0
     assert host == ["set_up"]
     assert cli.stale(store) == []
+
+
+def test_a_failed_update_is_owed_to_the_old_release_too(
+    store: cli.Store, host: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = settings()
+    store.save(tenant(applied=old.digest))
+    (store.root / "config.json").write_text(settings(release="c" * 40).model_dump_json())
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise cli.OrderError("It broke.")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cli, "converge", fail)
+        assert cli.update(store) == 1
+    # Back to the release before: its files on the host may be the new ones.
+    (store.root / "config.json").write_text(old.model_dump_json())
+    assert [t.slug for t in cli.stale(store)] == ["my-podcast"]
+    assert cli.update(store) == 0
+    assert cli.stale(store) == []
+
+
+def test_an_import_keeps_the_host_locked(store: cli.Store, host: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    held: list[bool] = []
+
+    @contextmanager
+    def lock() -> Iterator[None]:
+        held.append(True)
+        yield
+        held.append(False)
+
+    monkeypatch.setattr(cli, "locked", lock)
+    seen: list[bool] = []
+    monkeypatch.setattr(cli, "import_feed", lambda *_: seen.append(held[-1]))
+    cli.carry_out(order(kind="import", feed_url="https://example.org/"), store, lambda step: None)
+    assert seen == [True]
 
 
 # --- steps ---
@@ -256,7 +299,7 @@ def test_run_reports_refused_orders(store: cli.Store, capsys: pytest.CaptureFixt
 def _import(script: str, steps: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     stopped: list[Any] = []
     monkeypatch.setattr("subprocess.run", lambda command, **_: stopped.append(command))
-    cli.import_feed([sys.executable, "-c", script], "cast-tenant-import-x", steps.append)
+    cli.import_feed([sys.executable, "-c", script], "cast-import-x", steps.append)
     return stopped
 
 
@@ -265,7 +308,7 @@ def test_import_progress_becomes_steps(monkeypatch: pytest.MonkeyPatch) -> None:
     line = {"name": "episodes", "state": "running", "message": "", "current": 0, "total": 3, "extra": "x"}
     stopped = _import(f"print('noise'); print('''{json.dumps(line)}''')", steps, monkeypatch)
     assert steps == [{"name": "episodes", "state": "running", "message": "", "current": 0, "total": 3}]
-    assert stopped == [["systemctl", "stop", "cast-tenant-import-x.service"]] * 2
+    assert stopped == [["systemctl", "stop", "cast-import-x.service"]] * 2
 
 
 def test_a_failed_import_names_its_reason(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -281,6 +324,8 @@ def test_the_import_runs_as_the_customer_and_the_address_is_no_option() -> None:
     assert command[0] == "systemd-run"
     assert "--property=User=cast-20000" in command
     assert "--property=ProtectSystem=strict" in command
+    # Else systemd would put the site's own variables into the address.
+    assert "--expand-environment=no" in command
     assert command[-3:] == ["--limit=3", "--", "https://example.org/feed.xml"]
 
 
@@ -303,12 +348,12 @@ def test_unit_and_environment() -> None:
 def test_route_is_noindex_and_keeps_login_links_out_of_the_log() -> None:
     http = yaml.safe_load(site.render_route(tenant(), settings()))["http"]
     name = "cast-tenant-my-podcast"
-    assert set(http["routers"]) == {name, f"{name}-unlogged"}
+    assert set(http["routers"]) == {name, f"unlogged-{name}"}
     for router in http["routers"].values():
         assert router["rule"].startswith("Host(`my-podcast.staging.example.org`)")
         assert router["tls"] == {"certResolver": "letsencrypt"}
         assert f"{name}-headers" in router["middlewares"]
-    assert http["routers"][f"{name}-unlogged"]["observability"] == {"accessLogs": False}
+    assert http["routers"][f"unlogged-{name}"]["observability"] == {"accessLogs": False}
     headers = http["middlewares"][f"{name}-headers"]["headers"]
     assert headers["customResponseHeaders"]["X-Robots-Tag"].startswith("noindex")
     assert http["services"][name]["loadBalancer"]["servers"] == [{"url": "http://127.0.0.1:20000"}]
@@ -317,6 +362,16 @@ def test_route_is_noindex_and_keeps_login_links_out_of_the_log() -> None:
 def _host(*, user: bool) -> dict[str, Any]:
     account = fakehost.system_account("cast-20000", "/srv/cast-tenants/sites/my-podcast", shell="/usr/sbin/nologin")
     return {**fakehost.LINUX, **(account if user else {})}
+
+
+def test_names_of_two_sites_never_meet() -> None:
+    slugs = ("demo", "import-demo", "demo-unlogged", "demo-headers", "demo-gzip", "unlogged-demo")
+    sites = [tenant(slug=slug) for slug in slugs]
+    units = [name for t in sites for name in (t.unit, t.import_unit)]
+    assert len(set(units)) == len(units)
+    for kind in ("routers", "middlewares", "services"):
+        names = [n for t in sites for n in yaml.safe_load(site.render_route(t, settings()))["http"][kind]]
+        assert len(set(names)) == len(names)
 
 
 def test_set_up_runs_the_steps_in_order() -> None:
@@ -429,6 +484,16 @@ def test_a_crashed_run_is_reported(queue: Callable[..., Queue]) -> None:
     assert httpd.seen == [("PUT", "/agent/jobs/7/finish", agent.CRASHED)]
 
 
+def test_a_silent_step_keeps_the_job(queue: Callable[..., Queue]) -> None:
+    httpd = queue()
+    step = {"name": "episodes", "state": "running", "current": 1, "total": 2}
+    command = _command(step, tail="import time; time.sleep(1.5)")
+    agent.work(agent.Api(httpd.origin, "token"), ORDER, command=command, renew=0.4)
+    steps = [body for method, _, body in httpd.seen if method == "POST"]
+    assert len(steps) >= 2
+    assert all(body == step for body in steps)
+
+
 def test_the_agent_stops_when_the_job_is_gone(queue: Callable[..., Queue]) -> None:
     httpd = queue()
     httpd.answers["POST"] = 409
@@ -492,6 +557,8 @@ def test_host_deploy(cfg: CastTenantsConfig) -> None:
     assert "fixture-token" not in "\n".join(run.executed_commands)
     commands = "\n".join(run.executed_commands)
     assert "/usr/local/sbin/cast-tenants update" in commands
+    # A site that cannot be updated ends the deploy, so the agent comes first.
+    assert commands.index("cast-tenants-agent.service") < commands.index("cast-tenants update")
     # A complete release is never built again.
     assert "uv sync" not in commands
 
