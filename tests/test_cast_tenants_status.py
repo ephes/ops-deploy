@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -107,6 +109,10 @@ def test_a_site_that_answers_again_is_not_reported(store: cli.Store) -> None:
         b"<rss><channel>",
         b"<rss><channel></channel></rss>",
         FEED.format(item="<item></item>").encode(),
+        FEED.format(item="<item></item>" + ITEM.format(slug="one")).encode(),  # only an older one has audio
+        FEED.format(item="<item><enclosure/></item>").encode(),
+        b'<?xml version="1.0" encoding="no-such-code"?><rss/>',
+        b"redirect",
     ],
 )
 def test_a_broken_feed(store: cli.Store, feed: bytes | None) -> None:
@@ -114,6 +120,32 @@ def test_a_broken_feed(store: cli.Store, feed: bytes | None) -> None:
     web = Web()
     web.broken[f"https://one.staging.example.org{status.FEED}"] = feed
     assert collect(store, web)["feeds"]["broken"] == "1: one"
+
+
+class Site(BaseHTTPRequestHandler):
+    asked: ClassVar[list[str]] = []
+
+    def do_GET(self) -> None:
+        self.asked.append(self.path)
+        self.send_response(302 if self.path == "/leads-elsewhere" else 500 if self.path == "/broken" else 200)
+        self.send_header("Location", "/internal")
+        self.end_headers()
+        self.wfile.write(b"x")
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+
+def test_redirects_are_not_followed() -> None:
+    with HTTPServer(("127.0.0.1", 0), Site) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        origin = f"http://127.0.0.1:{server.server_port}"
+        assert status.fetch(f"{origin}/", {}) == b"x"
+        assert status.fetch(f"{origin}/leads-elsewhere", {}) == b"redirect"
+        with pytest.raises(OSError, match="500"):
+            status.fetch(f"{origin}/broken", {})
+        server.shutdown()
+    assert "/internal" not in Site.asked
 
 
 def test_audio_that_does_not_arrive_breaks_the_feed(store: cli.Store) -> None:

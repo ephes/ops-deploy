@@ -231,6 +231,60 @@ def test_an_existing_site_is_only_replaced_on_demand_and_kept(world: World) -> N
     assert world.stopped == ["cast-import-site-one.service", "cast-tenant-site-one.service"]
 
 
+def test_a_name_that_changed_hands_does_not_get_the_old_data(world: World) -> None:
+    world.add("site-one", 20000)
+    world.back_up()
+    now = tenant(slug="site-one", port=20000, applied=settings().digest, email="somebody-else@example.org")
+    world.store.save(now)
+    with pytest.raises(backup.RestoreError, match="another customer"):
+        world.restore("site-one", "site-one", replace=True)
+    assert world.stopped == []
+    assert world.store.load("site-one") == now
+
+
+def test_files_that_are_not_in_the_list_are_refused(world: World) -> None:
+    world.add("site-one", 20000)
+    world.back_up()
+    (world.srv / "incoming/upload/data/media").mkdir(parents=True)
+    (world.srv / "incoming/upload/data/media/of-another-site").touch()
+    with pytest.raises(backup.RestoreError, match="differ from its list"):
+        world.restore("site-one", "site-copy")
+    assert world.store.load("site-copy") is None
+
+
+def test_an_unfinished_backup_is_not_offered(world: World) -> None:
+    world.add("site-one", 20000)
+    world.back_up()
+    world.back_up("2026-12-25T05-30-00")
+    (world.bucket / "backups/cast-tenants/2026-12-25T05-30-00/manifest.json").unlink()
+    assert world.runner.runs_with("backups", "site-one") == [RUN]
+
+
+def test_a_site_removed_meanwhile_does_not_stop_the_others(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    world.add("site-one", 20000)
+    world.add("site-two", 20001)
+
+    def chown(path: Any, user: str, group: str) -> None:
+        if user == "cast-20000":
+            world.store.forget(tenant(slug="site-one"))
+            raise LookupError("no such user")
+
+    monkeypatch.setattr(shutil, "chown", chown)
+    world.back_up()
+    assert list(backup.read_state(world.store.root)) == ["site-two"]
+
+
+def test_a_folder_that_cannot_be_read_fails_the_copy(world: World) -> None:
+    home = world.add("site-one", 20000)
+    world.add("site-two", 20001)
+    (home / "media/cast_audio").chmod(0)
+    try:
+        world.back_up()
+    finally:
+        (home / "media/cast_audio").chmod(0o700)
+    assert [path.name for path in (world.srv / "export").iterdir()] == ["site-two"]
+
+
 def test_files_are_stored_once_and_old_backups_stay_whole(world: World) -> None:
     home = world.add("site-one", 20000)
     before = content(home)

@@ -31,8 +31,12 @@ def copy_database(source: str, target: str) -> None:
 
 
 def files_below(home: str) -> list[str]:
+    def failed(error: OSError) -> None:
+        if not isinstance(error, FileNotFoundError):  # deleted meanwhile
+            raise error
+
     found = []
-    for directory, names, files in os.walk(home):
+    for directory, names, files in os.walk(home, onerror=failed):
         if directory == home:
             names[:] = [name for name in names if name not in SKIP]
             files = [name for name in files if name not in SKIP and not name.startswith("db.sqlite3")]

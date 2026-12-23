@@ -152,7 +152,8 @@ def snapshot(store: Any, *, export: Path = EXPORT) -> int:
         now = int(time.time())
         try:
             snapshot_site(tenant, settings, store.secret_key(tenant), now, export=export)
-        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        # LookupError: the account is gone, as after a removal.
+        except (OSError, ValueError, LookupError, subprocess.CalledProcessError) as error:
             shutil.rmtree(export / tenant.slug, ignore_errors=True)
             shutil.rmtree(export / f".new-{tenant.slug}", ignore_errors=True)
             if store.load(tenant.slug) is None:
@@ -201,10 +202,11 @@ def _check(private: Path) -> None:
             raise RestoreError("The copy has no database.")
     except (OSError, ValueError) as error:
         raise RestoreError(f"The copy cannot be read: {type(error).__name__}.") from None
-    for file in files_wanted:
-        wanted = private / "data" / file.path
-        if not wanted.is_file() or wanted.stat().st_size != file.size:
-            raise RestoreError(f"The copy is not complete: {file.path}")
+    data = private / "data"
+    there = {str(path.relative_to(data)): path.stat().st_size for path in data.rglob("*") if path.is_file()}
+    # Nothing is missing, and nothing came along that the site did not have.
+    if there != {file.path: file.size for file in files_wanted}:
+        raise RestoreError("The files of the copy differ from its list.")
 
 
 def put_in_place(private: Path, tenant: Tenant, home: Path) -> None:

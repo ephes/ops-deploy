@@ -105,7 +105,7 @@ class Store:
         self.path(tenant.slug).unlink(missing_ok=True)
 
     def secret_key(self, tenant: Tenant) -> str:
-        """The key the site already has, else a new one. It never leaves the host."""
+        """The key the site already has, else a new one. Besides here it is only in the backup of the site."""
 
         path = self.tenants / f"{tenant.slug}.env"
         if path.exists() and (found := re.search(r"^DJANGO_SECRET_KEY=(\S+)$", path.read_text(), re.MULTILINE)):
@@ -405,6 +405,9 @@ def restore_site(store: Store, text: str, *, report: Reporter = lambda step: Non
             copy = backup.SiteCopy.model_validate_json((private / "site.json").read_text())
             if request.replace and (existing is None or copy.tenant.slug != request.slug):
                 raise backup.RestoreError("Only an existing site can be replaced, and only by its own copy.")
+            if existing is not None and copy.tenant.email.lower() != existing.email.lower():
+                # The name of a removed site may belong to somebody else by now.
+                raise backup.RestoreError("The copy belongs to another customer.")
             if existing is not None:
                 tenant = existing.model_copy(update={"applied": INTERRUPTED})
                 store.save(tenant)

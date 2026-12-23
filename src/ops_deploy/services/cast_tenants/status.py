@@ -16,6 +16,7 @@ import contextlib
 import json
 import shutil
 import time
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ElementTree
 from collections.abc import Callable, Iterable
@@ -25,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from ops_deploy.services.cast_tenants import backup, site
-from ops_deploy.services.cast_tenants.agent import Api, ApiError
+from ops_deploy.services.cast_tenants.agent import Api, ApiError, NoRedirect
 from ops_deploy.services.cast_tenants.config import HostSettings, Tenant
 
 REPORT = Path("/var/lib/cast-tenants-status/status.json")
@@ -44,9 +45,17 @@ Fetch = Callable[[str, dict[str, str]], bytes]
 
 
 def fetch(url: str, headers: dict[str, str]) -> bytes:
+    """The answer; a redirect counts as one and is not followed, because it could lead into our own network."""
+
     request = urllib.request.Request(url, headers={"User-Agent": "cast-tenants-status", **headers})
-    with urllib.request.urlopen(request, timeout=TIMEOUT) as answer:
-        return bytes(answer.read(MAX_FEED))
+    try:
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=TIMEOUT) as answer:
+            return bytes(answer.read(MAX_FEED))
+    except urllib.error.HTTPError as error:
+        error.close()
+        if 300 <= error.code < 400:
+            return b"redirect"
+        raise
 
 
 def _answers(url: str, get: Fetch, headers: dict[str, str] | None = None) -> bytes | None:
@@ -61,14 +70,17 @@ def feed_works(origin: str, get: Fetch) -> bool:
 
     try:
         channel = ElementTree.fromstring(_answers(f"{origin}{FEED}", get) or b"").find("channel")
-    except ElementTree.ParseError:
+    except (ElementTree.ParseError, LookupError, ValueError):  # also an encoding that does not exist
         return False
     if channel is None or not channel.findtext("title"):
         return False
-    audio = channel.find("item/enclosure")
-    if audio is None:
-        return channel.find("item") is None  # a new podcast has no episode
-    url = audio.get("url") or ""
+    newest = channel.find("item")
+    if newest is None:
+        return True  # a new podcast has no episode
+    audio = newest.find("enclosure")
+    url = "" if audio is None else audio.get("url") or ""
+    if not url.startswith(("https://", "http://")):
+        return False
     # Media in a bucket have another host; what a feed says must not lead this request elsewhere.
     return not url.startswith(f"{origin}/") or bool(_answers(url, get, {"Range": "bytes=0-0"}))
 

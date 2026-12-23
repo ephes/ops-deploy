@@ -41,8 +41,8 @@ class ApiError(Exception):
         self.status = status
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """A redirect would carry the token to another address."""
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect would carry the token to another address, or a request into our own network."""
 
     def redirect_request(self, *args: Any, **kwargs: Any) -> None:
         return None
@@ -52,7 +52,7 @@ class Api:
     def __init__(self, origin: str, token: str) -> None:
         self.origin = origin
         self._token = token
-        self._opener = urllib.request.build_opener(_NoRedirect)
+        self._opener = urllib.request.build_opener(NoRedirect)
 
     def __repr__(self) -> str:
         return f"Api({self.origin!r})"

@@ -117,7 +117,7 @@ reads `{"source": NAME, "slug": SLUG, "replace": false}`:
   it gets its record and secret key back; with another name it is a copy that counts as a
   test site and has a key of its own.
 - **An existing name** is refused. With `"replace": true` a site goes back to its own
-  copy: it stops, its files move to `/srv/cast-tenants/replaced/<slug>-<time>` and stay
+  copy, and only to one of the same customer: it stops, its files move to `/srv/cast-tenants/replaced/<slug>-<time>` and stay
   there until somebody deletes them.
 
 Should the set-up fail after the data is in place, send a `create` order for the site; it
@@ -136,9 +136,13 @@ otherwise names up to ten sites, so fifty dead sites are one entry:
 | `$.orders.stuck` | orders are open and nothing happened for 30 minutes, the oldest is older than 6 hours, or the management site does not answer |
 | `$.backup.old` | the last good copy of a site is older than 36 hours |
 
+`$.backup.old` is about the copy on the host. Whether it reached the bucket only Echoport
+knows: watch the age of the target's last run there as well.
+
 `$.disk.used_percent` and `$.disk.free_gb` are numbers. What fails is looked at again
 after 20 seconds. With `status=StatusEndpointConfig(port=…)` metrics-httpd serves the
-report in the tailnet with a password and adds `$.meta.age_seconds`.
+report in the tailnet with a password and adds `$.meta.age_seconds`; taking `status` out
+again leaves `cast-tenants-status-endpoint.service` running until you disable it.
 
 ## Files
 
@@ -156,7 +160,8 @@ report in the tailnet with a password and adds `$.meta.age_seconds`.
 
 Old releases and tools stay in place; delete them by hand when no unit names them.
 
-The Django secret key of a site is made on the host and never leaves it. The agent's
+The Django secret key of a site is made on the host. The backup of the site has a copy, so
+whoever can read the bucket can also read keys, databases and private media. The agent's
 token is root's. The private half of the login key is not on this host's side at all:
 sites only know the public one.
 
