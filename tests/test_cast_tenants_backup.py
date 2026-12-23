@@ -274,6 +274,22 @@ def test_a_site_removed_meanwhile_does_not_stop_the_others(world: World, monkeyp
     assert list(backup.read_state(world.store.root)) == ["site-two"]
 
 
+def test_a_name_that_changes_hands_during_the_copy_is_left_out(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    world.add("site-one", 20000)
+    world.add("site-two", 20001)
+    copy = backup.snapshot_site
+
+    def slow(site: Any, *arguments: Any, **options: Any) -> None:
+        copy(site, *arguments, **options)
+        if site.slug == "site-one":
+            world.store.save(site.model_copy(update={"email": "somebody-else@example.org"}))
+
+    monkeypatch.setattr(backup, "snapshot_site", slow)
+    world.back_up()
+    assert [path.name for path in (world.srv / "export").iterdir()] == ["site-two"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads everything")
 def test_a_folder_that_cannot_be_read_fails_the_copy(world: World) -> None:
     home = world.add("site-one", 20000)
     world.add("site-two", 20001)

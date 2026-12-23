@@ -35,6 +35,7 @@ MAX_FEED = 32 * 1024 * 1024
 TIMEOUT = 15
 AGAIN_SECONDS = 20
 NAMES = 10
+REDIRECT = b"redirect"
 # A new copy every night: one night may fail.
 BACKUP_MAX_AGE = 36 * 3600
 # The agent repeats its last step every five minutes, also while an import is at one long file.
@@ -54,7 +55,7 @@ def fetch(url: str, headers: dict[str, str]) -> bytes:
     except urllib.error.HTTPError as error:
         error.close()
         if 300 <= error.code < 400:
-            return b"redirect"
+            return REDIRECT
         raise
 
 
@@ -82,7 +83,7 @@ def feed_works(origin: str, get: Fetch) -> bool:
     if not url.startswith(("https://", "http://")):
         return False
     # Media in a bucket have another host; what a feed says must not lead this request elsewhere.
-    return not url.startswith(f"{origin}/") or bool(_answers(url, get, {"Range": "bytes=0-0"}))
+    return not url.startswith(f"{origin}/") or _answers(url, get, {"Range": "bytes=0-0"}) not in {None, b"", REDIRECT}
 
 
 def check_site(origin: str, get: Fetch) -> str:

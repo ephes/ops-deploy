@@ -152,6 +152,9 @@ def snapshot(store: Any, *, export: Path = EXPORT) -> int:
         now = int(time.time())
         try:
             snapshot_site(tenant, settings, store.secret_key(tenant), now, export=export)
+            current = store.load(tenant.slug)
+            if current is None or (current.port, current.email) != (tenant.port, tenant.email):
+                raise LookupError("the site was removed meanwhile, and the name may be somebody else's")
         # LookupError: the account is gone, as after a removal.
         except (OSError, ValueError, LookupError, subprocess.CalledProcessError) as error:
             shutil.rmtree(export / tenant.slug, ignore_errors=True)

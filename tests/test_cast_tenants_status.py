@@ -148,10 +148,11 @@ def test_redirects_are_not_followed() -> None:
     assert "/internal" not in Site.asked
 
 
-def test_audio_that_does_not_arrive_breaks_the_feed(store: cli.Store) -> None:
+@pytest.mark.parametrize("answer", [None, b"", status.REDIRECT])
+def test_audio_that_does_not_arrive_breaks_the_feed(store: cli.Store, answer: bytes | None) -> None:
     add(store, "one")
     web = Web()
-    web.broken[AUDIO.format(slug="one")] = None
+    web.broken[AUDIO.format(slug="one")] = answer
     assert collect(store, web)["feeds"]["broken"] == "1: one"
 
 
