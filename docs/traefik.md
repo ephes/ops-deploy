@@ -669,7 +669,9 @@ paperless, weeknotes_home and work_app always pass `--forwarder-headers=` in
 their unit's `ExecStart`. A django_site site passes `--forwarder-headers ''`
 only when its config sets `app.accept_forwarder_headers: false` (default
 `true`, see [django_site](services/django_site.md)); ops-control decides that
-per site.
+per site. The customers' sites of [cast_tenants](services/cast_tenants.md) pass
+`--forwarder-headers=` too; in shared mode, whose parent process has no gunicorn
+command line, the cast_hosting release has to set it (`sharedparent/server.py`).
 
 gunicorn passes the `SCRIPT_NAME` and `PATH_INFO` request headers of a peer
 in `forwarded_allow_ips` (default loopback, which is Traefik) into the WSGI
@@ -690,7 +692,8 @@ whose lock pins an older gunicorn fails the deploy instead of leaving a unit
 that cannot start. The check reads the venv the role's in-place dependency
 sync just built: a failed check leaves that venv in place and the running
 process and the unit untouched, so redeploy a source whose lock has gunicorn
-23 or newer before the service restarts. homelab's unit runs `uv run
+23 or newer before the service restarts. cast_tenants has no check: its unit's
+`--no-control-socket` needs a newer gunicorn than that anyway. homelab's unit runs `uv run
 --no-sync gunicorn`, so systemd starts the checked venv rather than resolving
 again. paperless installs gunicorn outside a lock: its runtime check counts a
 gunicorn older than 23 (or one without a readable version) as missing and

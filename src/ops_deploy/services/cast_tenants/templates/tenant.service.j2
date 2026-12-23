@@ -8,7 +8,7 @@ After=network.target
 Type=simple
 Restart=always
 RestartSec=5
-ExecStart={{ release }}/.venv/bin/gunicorn config.wsgi:application --bind 127.0.0.1:{{ tenant.port }} --workers 1 --threads {{ settings.threads }} --timeout 600 --no-control-socket
+ExecStart={{ release }}/.venv/bin/gunicorn config.wsgi:application --bind 127.0.0.1:{{ tenant.port }} --workers 1 --threads {{ settings.threads }} --timeout 600 --no-control-socket --forwarder-headers=
 {% for name, value in properties %}
 {{ name }}={{ value }}
 {% endfor %}

@@ -121,6 +121,7 @@ def _gunicorn_launches(services: Path = SERVICES) -> dict[str, list[str]]:
 def test_the_sweep_finds_the_known_gunicorn_launchers() -> None:
     assert set(_gunicorn_launches()) >= {
         "archive/templates/archive.service.j2",
+        "cast_tenants/templates/tenant.service.j2",
         "daybook_operations_api/templates/service.j2",
         "django_site/templates/gunicorn.sh.j2",
         "haushalt/templates/haushalt.service.j2",

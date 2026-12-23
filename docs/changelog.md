@@ -34,6 +34,11 @@
   once instead of after 15 minutes. Slow downloads no longer keep the threads of a site (needs a
   cast_hosting with `gunicorn.conf.py`; the unit names no worker class any more), and Traefik no longer
   packs audio, which lost its length and byte ranges.
+- [cast_tenants](services/cast_tenants.md): the service of a site starts gunicorn with
+  `--forwarder-headers=` like the other gunicorn units, a
+  [second layer](traefik.md#second-layer-gunicorn-ignores-forwarder-headers) behind Traefik, which
+  already deletes these headers. Sites in shared mode get the same from a cast_hosting whose
+  `sharedparent/server.py` sets `forwarder_headers`. The next deploy restarts the sites once.
 - [cast_tenants](services/cast_tenants.md#shared-mode): a site can run as a copy of one
   parent process per release instead of a service of its own, switchable per site with
   `cast-tenants mode <slug> shared|own`; new fields `shared_max_awake` and `shared_idle`.
