@@ -1,7 +1,8 @@
 [
 {% for op in minecraft_java_ops %}
   {
-    "name": "{{ op }}",
+    "uuid": "{{ op.uuid }}",
+    "name": "{{ op.name }}",
     "level": 4,
     "bypassesPlayerLimit": true
   }{% if not loop.last %},{% endif %}

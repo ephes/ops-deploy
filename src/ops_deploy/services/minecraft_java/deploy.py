@@ -12,6 +12,7 @@ from io import StringIO
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, ClassVar, Literal, Self
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from packaging.version import Version
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -58,6 +59,14 @@ class Mod(BaseModel):
         if isinstance(value, dict) and "filename" not in value and isinstance(value.get("url"), str):
             value = {**value, "filename": value["url"].rsplit("/", 1)[-1]}
         return value
+
+
+class Player(BaseModel):
+    """A player by name and account UUID; the server drops list entries without a UUID when it loads them."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    name: Name
+    uuid: UUID
 
 
 class MinecraftJavaConfig(BaseServiceConfig):
@@ -127,8 +136,8 @@ class MinecraftJavaConfig(BaseServiceConfig):
     max_world_size: int = Field(default=29999984, ge=1, le=29999984)
     level_type: Annotated[str, Field(pattern=r"^[a-z0-9_:-]+$")] = "minecraft:normal"
     whitelist_enabled: bool = False
-    whitelist_players: tuple[Name, ...] = ()
-    ops: tuple[Name, ...] = ()
+    whitelist_players: tuple[Player, ...] = ()
+    ops: tuple[Player, ...] = ()
     service_state: Literal["started", "stopped"] = "started"
     firewall_enabled: Literal[True] = True
     firewall_allowed_networks: tuple[str, ...]
@@ -138,6 +147,20 @@ class MinecraftJavaConfig(BaseServiceConfig):
     def valid_control_user(cls, value: str) -> str:
         if value and not re.fullmatch(UNIX_USER_PATTERN, value):
             raise ValueError("control_user must be empty or a valid local user name")
+        return value
+
+    @field_validator("whitelist_players", "ops", mode="before")
+    @classmethod
+    def players_carry_uuids(cls, value: Any) -> Any:
+        if isinstance(value, list | tuple) and any(isinstance(item, str) for item in value):
+            raise ValueError("players need name and uuid; the server ignores entries without a UUID")
+        return value
+
+    @field_validator("whitelist_players", "ops")
+    @classmethod
+    def players_are_unique(cls, value: tuple[Player, ...]) -> tuple[Player, ...]:
+        if len({player.name.lower() for player in value}) != len(value) or len({p.uuid for p in value}) != len(value):
+            raise ValueError("player names and UUIDs must be unique")
         return value
 
     @field_validator("firewall_allowed_networks")

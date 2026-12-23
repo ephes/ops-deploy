@@ -1,7 +1,8 @@
 [
 {% for player in minecraft_java_whitelist_players %}
   {
-    "name": "{{ player }}"
+    "uuid": "{{ player.uuid }}",
+    "name": "{{ player.name }}"
   }{% if not loop.last %},{% endif %}
 
 {% endfor %}

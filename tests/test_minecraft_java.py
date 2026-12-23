@@ -22,6 +22,8 @@ from tests.goldens import assert_golden
 
 GOLDEN = Path(__file__).parent / "golden" / "minecraft_java"
 RCON_FIXTURE = "fixture-rcon-password"
+PLAYER_1 = {"name": "Player_1", "uuid": "00000000-0000-0000-0000-000000000001"}
+PLAYER_2 = {"name": "Player_2", "uuid": "00000000-0000-0000-0000-000000000002"}
 
 
 def config(**changes: Any) -> MinecraftJavaConfig:
@@ -67,6 +69,13 @@ def values(cfg: MinecraftJavaConfig) -> SecretValues:
         {"control_user": "homelab\n"},
         {"control_user": None},
         {"control_user": 123},
+        {"whitelist_players": ["Player_1"]},
+        {"ops": ["Player_1"]},
+        {"whitelist_players": [{"name": "Player_1"}]},
+        {"whitelist_players": [{"name": "Player_1", "uuid": "not-a-uuid"}]},
+        {"whitelist_players": [{"name": 'Player"1', "uuid": PLAYER_1["uuid"]}]},
+        {"whitelist_players": [PLAYER_1, {**PLAYER_2, "uuid": PLAYER_1["uuid"]}]},
+        {"ops": [PLAYER_1, {**PLAYER_2, "name": "player_1"}]},
     ],
 )
 def test_invalid_config_is_refused(change: dict[str, Any]) -> None:
@@ -337,10 +346,23 @@ def test_templates_match_golden(template: str, mode: str) -> None:
         forge_version="1.20.1-47.4.0",
         forge_installer_url="https://example.org/forge.jar",
         forge_installer_sha256="b" * 64,
-        whitelist_players=["Player_1"],
-        ops=["Player_2"],
+        whitelist_players=[PLAYER_1],
+        ops=[PLAYER_2],
     )
     assert_golden(GOLDEN / mode / template.removesuffix(".j2"), rendered(cfg, template, values(cfg)))
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_whitelist_switch_sets_both_properties_and_owns_the_list(enabled: bool) -> None:
+    cfg = config(whitelist_enabled=enabled, whitelist_players=[PLAYER_1] if enabled else [])
+    responses = converged(cfg)
+    run = run_deploy_fake(deploy_minecraft_java, cfg, values(cfg), responses=responses)
+    assert run.succeeded, run.error
+    properties = rendered(cfg, "server.properties.j2", values(cfg)).splitlines()
+    state = str(enabled).lower()
+    assert {f"white-list={state}", f"enforce-whitelist={state}"} <= set(properties)
+    changed = [name for name in run.mutating_changed_ops if "whitelist.json" in name]
+    assert bool(changed) is enabled  # without a list, an existing whitelist.json is left alone
 
 
 @pytest.mark.parametrize("valid", [True, False])
@@ -534,16 +556,29 @@ def test_production_semantic_properties_probe(tmp_path: Path, case: str) -> None
     assert RCON_FIXTURE not in result.stdout + result.stderr
 
 
-def test_server_added_player_uuids_are_semantically_current(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("observed", "expected"),
+    [
+        # The server's own rewrite: other order of players and keys, compact.
+        ([dict(reversed(PLAYER_2.items())), PLAYER_1], "current"),
+        ([PLAYER_1, {"name": "Player_2"}], "pending"),  # the server would drop this player
+        ([PLAYER_1, {**PLAYER_2, "uuid": "00000000-0000-0000-0000-000000000003"}], "pending"),
+        ([PLAYER_1], "pending"),
+        ([PLAYER_1, PLAYER_2, {"name": "Player_3", "uuid": "00000000-0000-0000-0000-000000000003"}], "pending"),
+    ],
+)
+def test_whitelist_probe_compares_names_and_uuids(
+    tmp_path: Path, observed: list[dict[str, str]], expected: str
+) -> None:
     import sys
 
     from ops_deploy.services.minecraft_java.deploy import CONFIG_STATE_SOURCE
 
-    desired = '[{"name":"Player_1","level":4,"bypassesPlayerLimit":true}]'
-    target = tmp_path / "ops.json"
-    target.write_text(
-        '[{"uuid":"00000000-0000-0000-0000-000000000001","bypassesPlayerLimit":true,"level":4,"name":"Player_1"}]'
-    )
+    cfg = config(whitelist_enabled=True, whitelist_players=[PLAYER_1, PLAYER_2])
+    desired = rendered(cfg, "whitelist.json.j2", values(cfg))
+    assert json.loads(desired) == [PLAYER_1, PLAYER_2]
+    target = tmp_path / "whitelist.json"
+    target.write_text(json.dumps(observed))
     target.chmod(0o644)
     os.chown(target, -1, os.getgid())
     result = subprocess.run(
@@ -553,7 +588,7 @@ def test_server_added_player_uuids_are_semantically_current(tmp_path: Path) -> N
         capture_output=True,
         check=False,
     )
-    assert result.stdout.strip() == "current"
+    assert result.stdout.strip() == expected
 
 
 def test_completed_sidecar_does_not_hide_a_later_ansible_world_change(tmp_path: Path) -> None:

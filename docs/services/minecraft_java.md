@@ -53,7 +53,7 @@ The environment retains `RCON_PASSWORD` for existing backup scripts.
 | `motd`, `seed`, `level_type` | A Minecraft Server, empty, `minecraft:normal`; MOTD/seed are printable ASCII without backslashes |
 | `online_mode`, `view_distance`, `simulation_distance`, `spawn_protection` | true, 10, 10, 16 |
 | `allow_flight`, `allow_nether`, `generate_structures`, `max_world_size` | false, true, true, 29999984 |
-| `whitelist_enabled`, `whitelist_players`, `ops` | false, empty, empty; empty operators and disabled whitelist retain existing files, matching the role |
+| `whitelist_enabled`, `whitelist_players`, `ops` | false, empty, empty; players are entries with `name` and `uuid` (see [Whitelist](#whitelist)); empty operators and disabled whitelist retain existing files, matching the role |
 
 Setting a control user requires the polkit JavaScript rules backend
 (polkit 0.106 or newer and an existing `/etc/polkit-1/rules.d` directory).
@@ -126,6 +126,28 @@ legacy `.loader_mode` and completed `.loader_state.json` are persisted. A
 completed sidecar does not override the current marker and properties when
 they disagree with it. Converged runs write neither a pending nor a completed marker.
 
+### Whitelist
+
+```python
+whitelist = {
+    "whitelist_enabled": True,
+    "whitelist_players": [{"name": "Player_1", "uuid": "00000000-0000-0000-0000-000000000001"}],
+}
+```
+
+`whitelist_enabled` sets `white-list` and `enforce-whitelist` in
+`server.properties` and writes `whitelist.json`. The list is then the config's:
+a player added on the server with `whitelist add` and missing here is removed by
+the next deploy. With `whitelist_enabled=False` the deploy sets both properties
+to false, also when someone turned the list on by hand (`whitelist on`).
+
+Each player needs the UUID of the account. The server drops entries without one
+when it loads the file (seen in 26.4.1), so a list of bare names would lock out
+everybody on it; the config refuses bare names. The deploy asks no network
+service: look the UUID up once, `https://api.mojang.com/users/profiles/minecraft/<name>`
+returns it as `id` (with or without dashes, both are accepted). Operators
+(`ops`, same entries) may join without being on the whitelist.
+
 ### Recovering a pending loader transition
 
 The normal recovery is to correct the failure (for example, the installer URL)
@@ -166,7 +188,7 @@ with Java punctuation/Unicode escapes; continuations, whitespace separators,
 duplicate keys, control escapes and unsupported syntax fail before mutations.
 Configurable MOTD/seed values are printable ASCII without backslashes or
 leading spaces (Java otherwise strips unescaped leading value whitespace). Player
-JSON compares names and managed fields while retaining server-added UUIDs. All
+JSON compares names, UUIDs and managed fields, not their order. All
 managed text writes reuse the descriptor-pinned installer; comparison requests
 carry their contents on redacted stdin and run as the service user. Run twice to prove real
 convergence before switching an engine.

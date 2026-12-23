@@ -1,6 +1,7 @@
 [
 
   {
+    "uuid": "00000000-0000-0000-0000-000000000002",
     "name": "Player_2",
     "level": 4,
     "bypassesPlayerLimit": true

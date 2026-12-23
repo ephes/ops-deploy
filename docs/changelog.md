@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [minecraft_java](services/minecraft_java.md#whitelist): `whitelist_players` and
+  `ops` take entries with `name` and `uuid` and refuse bare names. The server
+  ignores entries without a UUID, so a whitelist of bare names let nobody in.
+  Configurations without either list stay as they are.
 - [django_site](services/django_site.md#background-tasks-for-monitoring): new
   `tasks_endpoint` serves figures about the db_worker's queue and the `frequent`
   timers on the tailnet: the longest wait of a due task, the longest run, recent
