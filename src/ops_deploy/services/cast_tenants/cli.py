@@ -21,7 +21,6 @@ import json
 import os
 import re
 import secrets
-import shlex
 import signal
 import socket
 import subprocess
@@ -44,6 +43,13 @@ from pyinfra.api.state import BaseStateCallback
 from ops_deploy.services.cast_tenants import site
 from ops_deploy.services.cast_tenants.agent import Api, serve_orders
 from ops_deploy.services.cast_tenants.config import INTERRUPTED, HostSettings, Order, Tenant, check_agent_url
+
+# ``manage.py`` with one more argument from standard input, which then is on no command line.
+MANAGE_WITH_STDIN = (
+    "import os, sys; os.environ['DJANGO_SETTINGS_MODULE'] = 'config.settings'; "
+    "from django.core.management import execute_from_command_line; "
+    "execute_from_command_line(['manage.py', *sys.argv[1:], '--', sys.stdin.readline().rstrip('\\n')])"
+)
 
 Reporter = Callable[[dict[str, Any]], None]
 
@@ -254,16 +260,16 @@ def remove_site(order: Order, store: Store, report: Reporter) -> None:
 def import_command(tenant: Tenant, settings: HostSettings, limit: int | None) -> list[str]:
     """``import_feed`` in a unit of its own with the account, limits and sandbox of the site.
 
-    The feed address comes on standard input: everybody on the host can read the
-    command line of a unit from systemd, and a private feed has its key in the address.
+    The feed address comes on standard input: other accounts can read command lines,
+    and a private feed has its key in the address.
     """
 
     properties = [f"--property={name}={value}" for name, value in site.unit_properties(tenant, settings)]
     unit = ["systemd-run", "--quiet", "--pipe", "--wait", "--collect", "--expand-environment=no"]
-    manage = [f"{site.release_dir(settings)}/.venv/bin/python", "manage.py", "import_feed", "--progress-json"]
+    python = f"{site.release_dir(settings)}/.venv/bin/python"
     unit += [f"--unit={tenant.import_unit}", *properties]
-    command = shlex.join([*manage, *([f"--limit={limit}"] if limit is not None else [])])
-    return [*unit, "sh", "-c", f'IFS= read -r url && exec {command} -- "$url"']
+    options = ["--progress-json", *([f"--limit={limit}"] if limit is not None else [])]
+    return [*unit, python, "-c", MANAGE_WITH_STDIN, "import_feed", *options]
 
 
 def import_step(line: str) -> dict[str, Any] | None:

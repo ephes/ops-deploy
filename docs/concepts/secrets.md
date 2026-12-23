@@ -51,7 +51,7 @@ run). Deploys receive `SecretValues`, never a store.
   count as secret too (names ending in `_JSON`, `_DATA`, `_SPEC`: Nyxmon
   check data can carry a monitor login). Enforced by
   `tests/test_become_environment_secrets.py`, a static scan with an explicit
-  allowlist (empty), like ops-control's and ops-library's guards of the same
+  allowlist (one placeholder that is no secret), like ops-control's and ops-library's guards of the same
   name. It follows calls by function name within one program: the package,
   with every host script a package module imports or loads as a module, or
   a single host script under `files/`, which sees the package only if it

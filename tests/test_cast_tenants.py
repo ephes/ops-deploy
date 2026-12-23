@@ -351,18 +351,30 @@ def test_the_import_runs_as_the_customer_and_reads_the_address_from_stdin() -> N
     assert "--property=User=cast-20000" in command
     assert "--property=ProtectSystem=strict" in command
     assert "--expand-environment=no" in command
-    assert command[-3:-1] == ["sh", "-c"]
-    assert command[-1].endswith(' manage.py import_feed --progress-json --limit=3 -- "$url"')
+    assert command[-3:] == ["import_feed", "--progress-json", "--limit=3"]
 
 
-def test_the_address_reaches_the_import_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_address_reaches_the_import_unchanged_and_on_no_command_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     monkeypatch.setattr("subprocess.run", lambda *_, **__: None)
+    (tmp_path / "django/core/management").mkdir(parents=True)
+    for package in ("django", "django/core"):
+        (tmp_path / package / "__init__.py").touch()
+    (tmp_path / "django/core/management/__init__.py").write_text(
+        "import json, sys\n"
+        "def execute_from_command_line(argv):\n"
+        "    print(json.dumps({'name': 'feed', 'state': 'ok', 'message': json.dumps([argv, sys.argv])}))\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     steps: list[dict[str, Any]] = []
     url = "https://example.org/${DJANGO_SECRET_KEY}/$HOME/%25?a='1'&b=`id`"
-    show = "import json, sys; print(json.dumps({'name': 'feed', 'state': 'ok', 'message': sys.argv[1]}))"
-    command = ["sh", "-c", f'IFS= read -r url && exec {sys.executable} -c "{show}" "$url"']
+    command = cli.import_command(tenant(), settings(), 3)
+    command = [sys.executable, *command[command.index("-c") :]]
     cli.import_feed(command, url, "cast-import-x", steps.append)
-    assert steps[0]["message"] == url
+    django, process = json.loads(steps[0]["message"])
+    assert django == ["manage.py", "import_feed", "--progress-json", "--limit=3", "--", url]
+    assert url not in process
 
 
 # --- files on the host ---
@@ -599,6 +611,12 @@ def test_host_deploy(cfg: CastTenantsConfig) -> None:
     assert commands.index("cast-tenants-agent.service") < commands.index("cast-tenants update")
     # A complete release is never built again.
     assert "uv sync" not in commands
+
+
+def test_the_only_key_on_a_command_line_is_no_key() -> None:
+    # What the exception in test_become_environment_secrets.py stands for.
+    source = (Path(cli.__file__).parent / "deploy.py").read_text()
+    assert source.count("SECRET_KEY") == source.count("DJANGO_SECRET_KEY=unused ") == 1
 
 
 def test_host_deploy_refuses_another_directory(cfg: CastTenantsConfig) -> None:
