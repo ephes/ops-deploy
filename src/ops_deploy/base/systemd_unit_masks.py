@@ -3,7 +3,8 @@
 Besides system units it keeps chosen user units (``systemctl --user``) out of
 root's user manager: one drop-in per unit, ``ConditionUser=!root`` under
 ``/etc/systemd/user/<unit>.d/``. Every other account's user manager starts
-them unchanged.
+them unchanged. ``root_linger`` keeps root's user manager running between
+logins (``loginctl enable-linger root``).
 """
 
 from __future__ import annotations
@@ -42,6 +43,8 @@ USER_UNIT_DIR = PurePosixPath("/etc/systemd/user")
 # The drop-in's file name: the deploy owns every file of this name in a
 # ``<unit>.d`` directory of USER_UNIT_DIR and removes the ones no longer configured.
 NOT_ROOT_DROPIN = "ops-deploy-not-root.conf"
+# logind's record of a lingering root; `loginctl show-user` fails without a session.
+ROOT_LINGER_FILE = "/var/lib/systemd/linger/root"
 _OWNED_DROPIN = re.compile(rf"{re.escape(str(USER_UNIT_DIR))}/(?P<unit>[^/]+)\.d/{re.escape(NOT_ROOT_DROPIN)}")
 
 
@@ -89,6 +92,9 @@ class SystemdUnitMasksConfig(RoleConfig):
     # User units that every user manager except root's may start. Dropping an
     # entry removes its drop-in on the next deploy.
     root_excluded_user_units: tuple[RootExcludedUserUnit, ...] = ()
+    # ``True``: root's user manager starts at boot and stays up between logins.
+    # ``False``: it stops after the last session. ``None``: left as it is.
+    root_linger: bool | None = None
 
     @model_validator(mode="after")
     def _mask_and_unmask_are_disjoint(self) -> SystemdUnitMasksConfig:
@@ -157,14 +163,27 @@ def deploy_systemd_unit_masks(cfg: SystemdUnitMasksConfig) -> None:
             label = f"Mask {unit}" + (f" ({mask.reason})" if mask.reason else "")
             server.shell(name=label, commands=commands)
 
+    # Drop-ins first: a manager that linger starts then reads them.
     _root_excluded_user_units(cfg.root_excluded_user_units)
+    _root_linger(cfg.root_linger)
+
+
+def _root_linger(wanted: bool | None) -> None:
+    if wanted is None:
+        return
+    command = f"if test -e {ROOT_LINGER_FILE}; then echo yes; else echo no; fi"
+    if (host.get_fact(Command, command=command) or "").strip() == ("yes" if wanted else "no"):
+        return
+    verb = "enable" if wanted else "disable"
+    server.shell(name=f"{verb.capitalize()} linger for root", commands=[f"loginctl {verb}-linger root"])
 
 
 def _root_excluded_user_units(entries: tuple[RootExcludedUserUnit, ...]) -> None:
     """Write a ``ConditionUser=!root`` drop-in per entry; remove this deploy's stale ones.
 
-    User managers read unit files when they start. Root's starts with every
-    root login and stops after the last one ends, so no reload is needed.
+    User managers read unit files when they start. Without linger root's starts
+    with a root login and stops after the last one ends, so no reload is needed;
+    a lingering one needs ``systemctl --user -M root@ daemon-reload`` (docs/base.md).
     """
 
     wanted = {str(not_root_dropin(entry.unit)) for entry in entries}

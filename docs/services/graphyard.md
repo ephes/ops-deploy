@@ -307,6 +307,10 @@ only the live-directory check.
 
 `host_id` and `ingest_url` (required), `service_id`, `source_tag`,
 collectors, metric prefixes, filesystem mountpoint excludes, sink tuning.
+`batch_max_events` (default 500) is the most metrics one request carries: a
+scrape goes out in one or two requests instead of one per 50 metrics. Graphyard
+answers for the whole request, so a refused one loses up to that many metrics.
+500 metrics are about 150 KB, far below Django's 2.5 MB request limit.
 The default branch uses Linux apt and systemd. It installs Vector from apt,
 creates the data and config
 directories, validates the config directory with this fragment and the global

@@ -81,7 +81,7 @@ class GraphyardVectorConfig(RoleConfig):
     retry_initial_backoff_secs: int = Field(default=1, ge=1)
     retry_max_duration_secs: int = Field(default=3600, ge=1)
     batch_timeout_secs: int = Field(default=5, ge=1)
-    batch_max_events: int = Field(default=50, ge=1)
+    batch_max_events: int = Field(default=500, ge=1)
     buffer_max_size: int = Field(default=268435488, ge=1)
 
     @model_validator(mode="before")

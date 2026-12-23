@@ -106,7 +106,7 @@ sinks:
         Content-Type: "application/json"
         X-Forwarded-Proto: "https"
     batch:
-      max_events: 50
+      max_events: 500
       timeout_secs: 5
     buffer:
       type: disk

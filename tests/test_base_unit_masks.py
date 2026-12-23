@@ -224,3 +224,42 @@ def test_rejects_a_user_unit_listed_twice() -> None:
                 RootExcludedUserUnit(unit="wireplumber.service", reason="again"),
             )
         )
+
+
+LINGER = "test -e /var/lib/systemd/linger/root"
+
+
+@pytest.mark.parametrize(
+    ("wanted", "present", "commands"),
+    [
+        (True, "no", ["loginctl enable-linger root"]),
+        (True, "yes", []),
+        (False, "yes", ["loginctl disable-linger root"]),
+        (False, "no", []),
+    ],
+)
+def test_root_linger_follows_the_config(wanted: bool, present: str, commands: list[str]) -> None:
+    cfg = SystemdUnitMasksConfig(root_linger=wanted)
+
+    result = run_deploy_fake(deploy_systemd_unit_masks, cfg, responses={**SYSTEMD, LINGER: [present]})
+
+    assert result.succeeded, result.error
+    assert result.executed_commands == commands
+
+
+def test_root_linger_is_left_alone_by_default() -> None:
+    result = run_deploy_fake(deploy_systemd_unit_masks, SystemdUnitMasksConfig(), responses=SYSTEMD)
+
+    assert result.succeeded, result.error
+    assert not any("linger" in command for command in result.fact_commands + result.executed_commands)
+
+
+def test_root_linger_comes_after_the_drop_ins() -> None:
+    cfg = SystemdUnitMasksConfig(
+        root_linger=True, root_excluded_user_units=(RootExcludedUserUnit(unit="filter-chain.service"),)
+    )
+
+    result = run_deploy_fake(deploy_systemd_unit_masks, cfg, responses={**SYSTEMD, LINGER: ["no"]})
+
+    assert result.succeeded, result.error
+    assert result.changed_ops[-1] == "systemd unit masks | Enable linger for root"

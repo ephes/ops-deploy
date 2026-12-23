@@ -122,7 +122,8 @@ accepts, and leaves any other file alone. A converged host changes nothing.
 
 The deploy does not reload any user manager. A change takes effect when root's
 user manager next starts: it starts with a root login and stops about 10 s
-(`UserStopDelaySec=`) after the last root session ends, unless root lingers.
+(`UserStopDelaySec=`) after the last root session ends, unless root lingers
+([`root_linger`](#root-linger)).
 The deploy's own SSH session keeps it running until then. To apply it to a
 manager that stays up (lingering, or overlapping logins), reload it:
 `systemctl --user -M root@ daemon-reload`.
@@ -133,6 +134,25 @@ Use it for packaged user units that fail under root. Example: on Ubuntu,
 are bound to `pipewire.service` (`BindsTo=`). With every root SSH login they
 log `Dependency failed` and three more lines each. With the drop-in they are
 skipped like PipeWire itself (one info line each, no warning).
+
+### Root linger
+
+| Field | Default | |
+|---|---|---|
+| `root_linger` | `None` | `True`: `loginctl enable-linger root`; `False`: `loginctl disable-linger root`; `None`: not looked at |
+
+systemd starts root's user manager with a root login and stops it about 10 s
+after the last session ends. On a host with hundreds of short root SSH logins
+a day every one of them costs a manager start (about 100 journal lines and a
+slower login). With `root_linger=True` the manager starts at boot and stays
+up. Before enabling it, compare what the manager starts by itself
+(`systemctl --user -M root@ list-dependencies default.target`, `list-timers`)
+with what root should run all day; `root_excluded_user_units` keeps single
+units out. A changed drop-in then needs the `daemon-reload` above.
+
+The deploy applies linger after the drop-ins and changes nothing when
+`/var/lib/systemd/linger/root` already matches. To go back, set `False`:
+dropping the field leaves the host as it is.
 
 ## journald_config
 

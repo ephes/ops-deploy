@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- [graphyard](services/graphyard.md#vector-graphyardvectorconfig): Vector sends
+  up to 500 metrics per request to Graphyard instead of 50
+  (`batch_max_events`), so a host needs one or two requests a minute instead of
+  five to seven. The next deploy of `graphyard_vector` rewrites the fragment
+  and restarts Vector once. Set `batch_max_events=50` to go back.
+- [systemd_unit_masks](base.md#root-linger): new `root_linger` keeps root's
+  user manager running between logins, which saves its start and about 100
+  journal lines per short root SSH login. The default leaves every host alone.
 - [django_site](services/django_site.md#sentry-and-the-migration-probe): the
   read-only migration probe of deploys and dry runs reports nothing to Sentry
   any more. A dry run during another deploy of the same site could load a
