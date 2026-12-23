@@ -220,7 +220,7 @@ def test_an_existing_site_is_only_replaced_on_demand_and_kept(world: World) -> N
     for slug, replace in (("site-two", False), ("site-one", False), ("site-two", True), ("site-new", True)):
         with pytest.raises(backup.RestoreError):
             world.restore("site-one", slug, replace=replace)
-        shutil.rmtree(world.srv / "incoming/upload", ignore_errors=True)
+        assert list((world.srv / "incoming").iterdir()) == []
     assert content(home) == now
     assert world.stopped == []
 

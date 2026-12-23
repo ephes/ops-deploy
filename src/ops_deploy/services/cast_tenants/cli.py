@@ -426,6 +426,8 @@ def restore_site(store: Store, text: str, *, report: Reporter = lambda step: Non
             return f"{tenant.url(settings)}/"
     finally:
         backup.clean_up(private)
+        # Uploaded for this order alone, also when it was refused.
+        backup.clean_up(backup.INCOMING / request.source)
 
 
 def _terminate(_signal: int, _frame: Any) -> NoReturn:
