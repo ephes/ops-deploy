@@ -525,6 +525,7 @@ def _deploy(cfg: DjangoSiteConfig, secrets: SecretValues, rsync: RsyncRunner) ->
     # Everything is rendered (and every value checked) before any operation.
     env_content = render_env(cfg, secrets)
     launcher_text = render("gunicorn.sh.j2", cfg)
+    preload_text = render("gunicorn.py.j2", cfg) if cfg.app.preload else ""
     unit_text = render("unit.service.j2", cfg)
     basic_auth = route_basic_auth(cfg, secrets)
     route_text = render_site_route(cfg, basic_auth, PLACEHOLDER_HASH if basic_auth else None)
@@ -704,7 +705,7 @@ def _deploy(cfg: DjangoSiteConfig, secrets: SecretValues, rsync: RsyncRunner) ->
             port=db.port,
             manage_service=False,
         )
-    if cfg.restore_scrub is not None or cfg.timers:
+    if cfg.restore_scrub is not None or cfg.timers or cfg.app.preload:
         _etc_dir()
     if cfg.restore_scrub is not None:
         # Before the web and worker units, which require the scrub unit.
@@ -775,6 +776,13 @@ def _deploy(cfg: DjangoSiteConfig, secrets: SecretValues, rsync: RsyncRunner) ->
     if not cfg.app.accept_forwarder_headers:
         # gunicorn.sh then passes --forwarder-headers ''.
         require_gunicorn_forwarder_headers(cfg.venv_path)
+    if cfg.app.preload:
+        config = str(cfg.preload_path)
+        unit_reads.append(
+            files.put(
+                name=f"Write {config}", src=StringIO(preload_text), dest=config, user="root", group="root", mode="0644"
+            )
+        )
     launcher = files.put(
         name="Write gunicorn.sh",
         src=StringIO(launcher_text),

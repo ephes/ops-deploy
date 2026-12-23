@@ -172,6 +172,9 @@ class AppSpec(Part):
     # mount prefix when the peer (the local Traefik) is in forwarded_allow_ips.
     # Needs gunicorn 23 or newer (22.0 refuses the option). True keeps gunicorn's default.
     accept_forwarder_headers: bool = True
+    # Pages that the parent process calls before it forks the workers, which then
+    # share the memory of the loaded site. Empty: every worker loads the site itself.
+    preload: tuple[UrlPath, ...] = ()
 
 
 class SqliteDb(Part):
@@ -875,6 +878,12 @@ class DjangoSiteConfig(BaseServiceConfig):
     @property
     def route_name(self) -> str:
         return self.route.name or self.unit_name
+
+    @property
+    def preload_path(self) -> PurePosixPath:
+        """gunicorn's configuration (``app.preload``)."""
+
+        return PurePosixPath("/etc/ops-deploy") / f"{self.unit_name}-gunicorn.py"
 
     @property
     def restore_scrub_unit(self) -> str:

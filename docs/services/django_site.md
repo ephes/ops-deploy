@@ -53,6 +53,7 @@ per-site modules. ops-control builds the config per host from a `SiteSpec`
 |---|---|---|
 | `<env>/.env` | user, `0600` | a header comment, then `KEY='value'` per entry |
 | `<site>/gunicorn.sh` | user, `0755` | sources `.env`, `cd <app>`, `exec gunicorn` |
+| `/etc/ops-deploy/<unit>-gunicorn.py` (with `app.preload`) | root, `0644` | gunicorn's configuration, see [Preloading](#preloading) |
 | `/etc/systemd/system/<unit>.service` | root, `0644` | runs the launcher; `Restart=always`, `RestartSec=5` |
 | `/etc/traefik/dynamic/<route>.traefik.yml` | root, `0644` | HTTP and HTTPS routers of a public website |
 | `~/.config/fish/config.fish` (with `fish`) | user, `0644` | venv on `PATH`, `cd` to the site |
@@ -744,6 +745,35 @@ and the standard object-storage references cannot opt out of required values.
 `EnvEntry(omit_empty=True)` omits that env line when resolved empty; the default
 retains it. Optional/default resolution belongs in the private control plane;
 this module adds no object-storage provider or lifecycle behavior.
+
+### Preloading
+
+By default every gunicorn worker loads the site for itself. With `app.preload`, a list of paths, the parent
+process loads it once, calls each path twice and only then forks the workers. They share that memory until
+they write to it. Choose one address per kind of page (list, post, feed, the CMS login), none that a
+visitor counter in the application counts, and prefer pages that stay:
+
+```python
+app = AppSpec(..., workers=4, preload=("/", "/blog/", "/blog/feed/rss.xml", "/cms/login/"))
+```
+
+- **The warm-up stays inside.** Its requests are not in the access log, Sentry has no client meanwhile and
+  logging is off, so a failing page sends neither a report nor an error mail. They carry the header
+  `X-Warm-Up: 1`; `wagtail-guestcache` keeps such requests out of its cache and names them once per worker in its
+  statistics (`pass header HTTP_X_WARM_UP`). Database connections are closed before the first fork. A path whose view
+  opens other connections (S3, Redis) does not belong into the list.
+- **The journal shows the result:** `Loaded in 2.4 s, warmed up in 0.8 s: / 200, /blog/ 200`. A page that fails
+  does not stop the site, for example while PostgreSQL is still starting: the workers then share less. A site that
+  does not load at all ends the process, and systemd tries again after 5 s.
+- **New code needs a restart,** which every deploy does. A reload (`SIGHUP`, `gunicornc reload`) would keep the
+  code loaded at the start, so the parent stops instead and systemd starts the site again.
+- **A restart refuses nobody.** The parent hands its open port to systemd (`FileDescriptorStoreMax=1`), which passes
+  it to the next start. Visitors wait a few seconds instead of getting a 502. This also holds after a crash, so a
+  site that no longer starts lets them wait until their time runs out. `systemctl stop` closes the port. After a
+  change of `app.port`, stop and start the unit once: a restart would keep the old port.
+- **A worker that dies** is forked again from the same parent, without loading anything.
+- **Going back:** take `preload` out of the config and deploy. The configuration file stays behind unused. An older
+  commit of ops-deploy works, too.
 
 ### Sentry and the migration probe
 

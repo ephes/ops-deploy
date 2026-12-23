@@ -1,0 +1,106 @@
+# {{ managed }}
+"""Load the site once, call some pages, then fork the workers from this process (``app.preload``).
+
+The workers share the memory of what is loaded by then. The warm-up reaches no visitor statistics,
+no Sentry and no error mail, and leaves no connection behind that several processes would use.
+"""
+
+import gc
+import logging
+import os
+import signal
+import socket
+import sys
+import time
+from wsgiref.util import setup_testing_defaults
+
+HOST = "{{ cfg.route.fqdn }}"
+PATHS = (
+{% for path in cfg.app.preload %}
+    "{{ path }}",
+{% endfor %}
+)
+
+# Not gunicorn's own ``preload_app``: that loads the site before it opens the port, so a restart would refuse
+# visitors for longer.
+gc.disable()  # what it moves around while loading would not be shared; ``warm_up`` switches it on again
+
+
+def when_ready(server):
+    """In the parent process: the port is open, no worker runs yet. An exception stops the start."""
+    started = time.monotonic()
+    app = server.app.wsgi()  # gunicorn keeps it for the workers
+    loaded = time.monotonic()
+    result = warm_up(app)
+    keep_port(server)
+    server.log.info("Loaded in %.1f s, warmed up in %.1f s: %s", loaded - started, time.monotonic() - loaded, result)
+
+
+def on_reload(server):
+    """The workers of a reload would run the code loaded at the start, so start again instead."""
+    server.log.warning("A reload cannot load new code: stopping, systemd starts the site again")
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+def warm_up(app):
+    sentry = sys.modules.get("sentry_sdk")
+    scope = sentry.get_global_scope() if sentry else None
+    client = scope.client if scope else None
+    if scope:
+        scope.set_client(None)
+    logging.disable(logging.CRITICAL)  # error mails are sent by a log handler
+    try:
+        # Twice: the first round fills what Django builds on demand, the second one runs what reads it.
+        for _ in range(2):
+            result = [f"{path} {request(app, path)}" for path in PATHS]
+        return ", ".join(result)
+    finally:
+        logging.disable(logging.NOTSET)
+        if scope:
+            scope.set_client(client)
+        from django.db import connections
+
+        connections.close_all()  # two processes must not use one connection
+        gc.collect()
+        gc.freeze()  # the garbage collector of a worker would write to all shared memory
+        gc.enable()
+
+
+def request(app, path):
+    """The status, or what went wrong: a site whose database is still starting has to start, too."""
+    environ = {
+        "PATH_INFO": path,
+        "HTTP_HOST": HOST,
+        "HTTP_X_FORWARDED_PROTO": "https",
+        "HTTP_X_WARM_UP": "1",  # wagtail-guestcache keeps away from requests with unknown headers
+        "REMOTE_ADDR": "127.0.0.1",
+    }
+    setup_testing_defaults(environ)
+    status = []
+    try:
+        response = app(environ, lambda line, headers, exc_info=None: status.append(line))
+        try:
+            for _ in response:
+                pass
+        finally:
+            if hasattr(response, "close"):
+                response.close()
+    except Exception as error:
+        return type(error).__name__
+    return status[0].split()[0]
+
+
+def keep_port(server):
+    """Hand the open port to systemd, which passes it on at a restart: visitors wait then instead of getting an error.
+
+    Stopping the unit closes the port.
+    """
+    address = os.environ.get("NOTIFY_SOCKET")
+    if not address:
+        return
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as systemd:
+            systemd.connect(address.replace("@", "\0", 1) if address.startswith("@") else address)
+            socket.send_fds(systemd, [b"FDSTORE=1"], [listener.fileno() for listener in server.LISTENERS])
+    except OSError as error:
+        server.log.warning("systemd does not keep the port: %s", error)

@@ -16,6 +16,11 @@ After={{ cfg.restore_scrub_unit }}.service
 Type=simple
 Restart=always
 RestartSec=5
+{% if cfg.app.preload and not frontend_unit | default(false) %}
+# Keeps the open port during a restart (gunicorn hands it over).
+NotifyAccess=main
+FileDescriptorStoreMax=1
+{% endif %}
 WorkingDirectory={{ cfg.site_path if frontend_unit | default(false) else cfg.app_path }}
 User={{ cfg.user }}
 Group={{ cfg.group_name }}

@@ -5,7 +5,8 @@ set -a; . {{ cfg.env_path }}; set +a
 
 cd {{ cfg.app_path }}
 exec {{ cfg.venv_bin }}/gunicorn \
-  -w {{ cfg.app.workers }} \
+{% if cfg.app.preload %}  -c {{ cfg.preload_path }} \
+{% endif %}  -w {{ cfg.app.workers }} \
   --access-logfile - \
   --error-logfile - \
   --access-logformat '%({x-forwarded-for}i)s %(l)s %(u)s %(t)s "%(m)s %(H)s" %(s)s %(b)s "%(a)s"' \
