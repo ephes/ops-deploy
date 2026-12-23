@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""
+Backup runner for the podcast sites of cast_tenants (one site per customer).
+
+Runs on the Echoport host as the deploy user and reaches the sites' host over SSH
+with the key that is pinned to the remote command guard. The host lays all sites out
+below EXPORT (``cast-tenants snapshot``); this runner knows no list of customers.
+
+In the bucket, below the target's name:
+- ``current/objects/<site>/<sha256>``: media and other files, stored once and shared
+  by all backups that name them;
+- ``<timestamp>/<site>.tar.gz``: a site's database, record and list of files;
+- ``<timestamp>/manifest.json``: the sites of this backup, written last.
+
+A restore concerns one site and needs its new name, which Echoport cannot pass. So
+the restore action refuses, and an operator runs this script with ``--fetch SITE``:
+it checks a site's copy and uploads it to INCOMING on the host, where
+``cast-tenants restore`` sets the site up.
+
+Deployed by ops-deploy (pyinfra) from ops-control.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Dict, Optional
+
+os.environ["PYTHONUNBUFFERED"] = "1"
+
+MC_PATH = "{{ echoport_backup_mc_install_path }}"
+MINIO_ALIAS = "{{ echoport_backup_minio_alias }}"
+DEFAULT_BUCKET = "{{ echoport_backup_default_bucket }}"
+TARGET = "{{ cast_tenants_backup_target }}"
+WORK_DIR = "{{ cast_tenants_backup_work_dir }}"
+WORK_MOUNT = "{{ cast_tenants_backup_work_mount }}"
+WORK_RETENTION_HOURS = 24
+RUN_DIR_PREFIXES = ("cast-tenants-",)
+WORK_OWNER_UID = os.geteuid()
+WORK_OWNER_LABEL = "the runner user"
+REMOTE = "{{ cast_tenants_backup_remote_user }}@{{ cast_tenants_backup_host }}"
+EXPORT = "{{ cast_tenants_backup_export_dir }}"
+INCOMING = "{{ cast_tenants_backup_incoming_dir }}"
+SNAPSHOT_UNIT = "{{ cast_tenants_backup_snapshot_unit }}"
+
+SSH = ["ssh", "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=30",
+       "-o", "ServerAliveInterval=30"]
+SITE = re.compile(r"[a-z][a-z0-9-]{1,30}[a-z0-9]")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+RUN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}")
+SITE_FILES = ("db.sqlite3", "files.json", "site.json")
+OBJECTS_PREFIX = f"{TARGET}/current"
+MANIFEST_MAX_BYTES = 65536
+CLOCK_DIFFERENCE = 300
+
+
+def _emit(obj: Dict) -> None:
+    print(json.dumps(obj, ensure_ascii=False), flush=True)
+
+
+def emit_step(name: str, state: str, message: str = "") -> None:
+    _emit({"name": name, "state": state, **({"message": message} if message else {})})
+
+
+def emit_result(success: bool, **values) -> None:
+    result = {"success": success, "bucket": "", "key": "", "size_bytes": 0, "checksum_sha256": "", "file_count": 0}
+    result.update(values)
+    emit_step("result", "success" if success else "failure", f"ECHOPORT_RESULT:{json.dumps(result)}")
+
+
+def finish_stdout(status: str, message: str = "") -> None:
+    _emit({"event": "finish", "status": status, **({"message": message} if message else {})})
+
+
+{% include '_work_dir.py.j2' %}
+
+
+{% include '_action.py.j2' %}
+
+
+def run_cmd(args: list) -> str:
+    result = subprocess.run(args, capture_output=True, text=True, errors="surrogateescape")
+    if result.returncode != 0:
+        tail = result.stderr.strip()[-500:]
+        raise RuntimeError(f"{Path(args[0]).name} failed ({result.returncode}): {tail}")
+    return result.stdout
+
+
+def ssh(command: str) -> str:
+    return run_cmd([*SSH, REMOTE, command])
+
+
+def rsync(options: list, source: str, target: str) -> None:
+    # The guard on the host accepts exactly the server options of these calls; rules
+    # (--include, --exclude) travel in the protocol, not on the command line.
+    run_cmd(["rsync", "-a", *options, "-e", shlex.join(SSH), source, target])
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def read_site_files(folder: Path) -> list:
+    """The checked list of a site's files besides its database."""
+    files = json.loads((folder / "files.json").read_text())
+    for file in files:
+        parts = file["path"].split("/")
+        if (
+            any(part in ("", ".", "..") for part in parts)
+            or "\0" in file["path"]
+            or parts[0].startswith("db.sqlite3")
+            or not SHA256.fullmatch(file["sha256"])
+            or type(file["size"]) is not int
+            or type(file["mtime_ns"]) is not int
+        ):
+            raise ValueError("The list of files of a site is not valid")
+    return files
+
+
+def store(path: str) -> str:
+    return f"{MINIO_ALIAS}/{path}"
+
+
+def listing(prefix: str) -> list:
+    """What is directly or deeper below a prefix: mc's JSON lines."""
+    lines = run_cmd([MC_PATH, "ls", "--recursive", "--json", store(prefix)]).splitlines()
+    entries = [json.loads(line) for line in lines if line.startswith("{")]
+    if any(entry.get("status") != "success" for entry in entries):
+        raise RuntimeError("The bucket cannot be listed")
+    return entries
+
+
+def stored_objects(bucket: str) -> dict:
+    """Sizes of all stored files, by (site, sha256)."""
+    found = {}
+    for entry in listing(f"{bucket}/{OBJECTS_PREFIX}/objects/"):
+        site, _, name = entry["key"].partition("/")
+        found[site, name] = entry["size"]
+    return found
+
+
+def fetch_objects(site: str, wanted: dict, folder: Path) -> None:
+    """Load the named files of a site from the host and check them."""
+    rules = folder.parent / f"{site}.rules"
+    rules.write_text("".join(f"+ /{name}\n" for name in sorted(wanted)) + "- *\n")
+    folder.mkdir()
+    rsync(["--safe-links", f"--include-from={rules}"], f"{REMOTE}:{EXPORT}/{site}/objects/", f"{folder}/")
+    for name in wanted:
+        if sha256(folder / name) != name:
+            raise RuntimeError(f"A file of {site} changed while it was copied")
+
+
+def backup(bucket: str, key_prefix: str, timestamp: str) -> None:
+    work = create_run_dir("cast-tenants-")
+    try:
+        started = time.time()
+        emit_step("snapshot", "running", "Copying the databases on the host")
+        ssh(f"systemctl start {SNAPSHOT_UNIT}")
+        export = work / "export"
+        export.mkdir()
+        rsync(["--safe-links", "--exclude=/.*", "--exclude=/*/objects/"], f"{REMOTE}:{EXPORT}/", f"{export}/")
+        sites = {}
+        for folder in sorted(export.iterdir()):
+            if not SITE.fullmatch(folder.name):
+                raise ValueError("The host exports something that is no site")
+            site = json.loads((folder / "site" / "site.json").read_text())
+            if site["taken_at"] < started - CLOCK_DIFFERENCE:
+                raise RuntimeError(f"The host has only an old copy of {folder.name}")
+            sites[folder.name] = {file["sha256"]: file["size"] for file in read_site_files(folder / "site")}
+        if not sites:
+            raise RuntimeError("The host has no copy of any site")
+        emit_step("snapshot", "success", f"{len(sites)} sites")
+
+        emit_step("files", "running", "Copying new files")
+        stored = stored_objects(bucket)
+        new = 0
+        for site, objects in sites.items():
+            missing = {name: size for name, size in objects.items() if stored.get((site, name)) != size}
+            if not missing:
+                continue
+            folder = work / "objects" / site
+            folder.parent.mkdir(exist_ok=True)
+            fetch_objects(site, missing, folder)
+            run_cmd([MC_PATH, "cp", "--quiet", "--recursive", f"{folder}/",
+                     store(f"{bucket}/{OBJECTS_PREFIX}/objects/{site}/")])
+            shutil.rmtree(folder)
+            new += len(missing)
+        stored = stored_objects(bucket)
+        for site, objects in sites.items():
+            lost = [name for name, size in objects.items() if stored.get((site, name)) != size]
+            if lost:
+                raise RuntimeError(f"{len(lost)} files of {site} did not arrive in the bucket")
+        emit_step("files", "success", f"{new} new files")
+
+        emit_step("upload", "running", "Storing the sites")
+        archives = {}
+        for site, objects in sites.items():
+            archive = work / f"{site}.tar.gz"
+            with tarfile.open(archive, "w:gz") as tar:
+                for name in SITE_FILES:
+                    tar.add(export / site / "site" / name, arcname=name)
+            run_cmd([MC_PATH, "cp", "--quiet", str(archive), store(f"{bucket}/{key_prefix}/{archive.name}")])
+            archives[site] = {"sha256": sha256(archive), "files": len(objects)}
+        # Echoport's checks compare count and bytes with everything below objects_prefix.
+        count, size = len(stored), sum(stored.values())
+        manifest = json.dumps(
+            {
+                "target": TARGET,
+                "timestamp": timestamp,
+                "storage_bucket": bucket,
+                "storage_prefix": key_prefix,
+                "objects_prefix": OBJECTS_PREFIX,
+                "bytes": size,
+                "count": count,
+                "sites": archives,
+            }
+        ).encode()
+        if len(manifest) > MANIFEST_MAX_BYTES:
+            raise RuntimeError("The manifest is too large")
+        path = work / "manifest.json"
+        path.write_bytes(manifest)
+        run_cmd([MC_PATH, "cp", "--quiet", str(path), store(f"{bucket}/{key_prefix}/manifest.json")])
+        emit_step("upload", "success", f"Stored {len(archives)} sites")
+        emit_result(True, bucket=bucket, key=key_prefix, size_bytes=size, file_count=count,
+                    checksum_sha256=hashlib.sha256(manifest).hexdigest())
+        finish_stdout("success", f"Backup of {len(archives)} sites, {new} new files")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def restore() -> None:
+    raise RuntimeError("One site is restored at a time, with its name: just cast-tenant-restore")
+
+
+# --- the copy of one site, for a restore -------------------------------------
+
+
+def runs_with(bucket: str, site: str) -> list:
+    """The backups that have the site, newest first."""
+    names = [entry["key"] for entry in listing(f"{bucket}/{TARGET}/") if entry["key"].endswith(f"/{site}.tar.gz")]
+    return sorted((name.split("/")[0] for name in names if RUN.fullmatch(name.split("/")[0])), reverse=True)
+
+
+def fetch(bucket: str, site: str, run: Optional[str], name: str) -> None:
+    work = create_run_dir("cast-tenants-")
+    try:
+        found = runs_with(bucket, site)
+        if not found or (run and run not in found):
+            raise RuntimeError(f"No such backup of {site}; there are: {', '.join(found[:40]) or 'none'}")
+        run = run or found[0]
+        prefix = f"{bucket}/{TARGET}/{run}"
+        manifest = json.loads(run_cmd([MC_PATH, "cat", store(f"{prefix}/manifest.json")]))
+        archive = work / "site.tar.gz"
+        run_cmd([MC_PATH, "cp", "--quiet", store(f"{prefix}/{site}.tar.gz"), str(archive)])
+        if sha256(archive) != manifest["sites"][site]["sha256"]:
+            raise RuntimeError("The archive differs from the manifest")
+        copy = work / "copy"
+        copy.mkdir()
+        with tarfile.open(archive, "r:gz") as tar:
+            for part in SITE_FILES:
+                with tar.extractfile(part) as source, open(copy / part, "wb") as target:
+                    shutil.copyfileobj(source, target)
+        files = read_site_files(copy)
+        objects = work / "objects"
+        objects.mkdir()
+        wanted = sorted({file["sha256"] for file in files})
+        for start in range(0, len(wanted), 100):
+            sources = [store(f"{bucket}/{OBJECTS_PREFIX}/objects/{site}/{item}") for item in wanted[start:start + 100]]
+            run_cmd([MC_PATH, "cp", "--quiet", *sources, f"{objects}/"])
+        for item in wanted:
+            if sha256(objects / item) != item:
+                raise RuntimeError("A stored file is damaged")
+        for file in files:
+            path = copy / "data" / file["path"]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(objects / file["sha256"], path)
+            os.utime(path, ns=(file["mtime_ns"], file["mtime_ns"]))
+        ssh(f"mkdir -p {INCOMING}/{name}")
+        rsync(["--no-D"], f"{copy}/", f"{REMOTE}:{INCOMING}/{name}/")
+        _emit({"site": site, "run": run, "files": len(files)})
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def read_config_file() -> Dict:
+    config_file = os.environ.get("DEPLOY_CONFIG_FILE")
+    if "--config" in sys.argv:
+        config_file = sys.argv[sys.argv.index("--config") + 1]
+    if not config_file:
+        raise RuntimeError("No configuration from FastDeploy")
+    return json.loads(Path(config_file).read_text())
+
+
+def operator() -> int:
+    """``--list SITE`` or ``--fetch SITE --as NAME [--run RUN]``, by hand or from ops-control."""
+    parser = argparse.ArgumentParser()
+    what = parser.add_mutually_exclusive_group(required=True)
+    what.add_argument("--list", metavar="SITE")
+    what.add_argument("--fetch", metavar="SITE")
+    parser.add_argument("--run")
+    parser.add_argument("--as", dest="name")
+    options = parser.parse_args()
+    if not SITE.fullmatch(options.list or options.fetch):
+        parser.error("not the name of a site")
+    try:
+        if options.list:
+            print("\n".join(runs_with(DEFAULT_BUCKET, options.list)))
+        else:
+            if not options.name or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,120}", options.name):
+                parser.error("--as needs a name for the upload")
+            fetch(DEFAULT_BUCKET, options.fetch, options.run, options.name)
+    except Exception as exc:
+        print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def main() -> int:
+    os.umask(0o077)
+    if "--list" in sys.argv or "--fetch" in sys.argv:
+        return operator()
+    try:
+        env = read_config_file().get("context", {}).get("env", {})
+        if requested_action(env) == "restore":
+            restore()
+            return 0
+        timestamp = env.get("ECHOPORT_TIMESTAMP") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%S")
+        # Fixed by this runner: --fetch looks for the backups here.
+        if not RUN.fullmatch(timestamp) or env.get("ECHOPORT_KEY_PREFIX", f"{TARGET}/{timestamp}") != f"{TARGET}/{timestamp}":
+            raise ValueError("Unexpected time or place of the backup")
+        backup(env.get("ECHOPORT_BUCKET") or DEFAULT_BUCKET, f"{TARGET}/{timestamp}", timestamp)
+    except Exception as exc:
+        message = f"{type(exc).__name__}: {exc}"[:1500]
+        emit_step("error", "failure", message)
+        emit_result(False, error=message)
+        finish_stdout("failure", message)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

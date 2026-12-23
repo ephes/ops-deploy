@@ -51,6 +51,9 @@ again later.
 | `cast-tenants run` | carries out one order from standard input |
 | `cast-tenants stale` | lists finished sites that another release or other settings were applied to |
 | `cast-tenants update` | brings those up to date; goes on after a failure and exits 1 |
+| `cast-tenants snapshot` | lays every finished site out for the backup, see [Backup](#backup-and-restore) |
+| `cast-tenants restore` | sets a site up from a copy, as the JSON on standard input says |
+| `cast-tenants status` | writes the report for the monitoring, see [Status](#status-for-the-monitoring) |
 | `cast-tenants agent` | fetches and carries out orders; `--once` (one after the other), `--url` and `--token-file` are for tests |
 
 ## Orders
@@ -82,6 +85,61 @@ refused. A removed site counts as removed when the order comes again.
 The messages in steps and results are for customers and name no paths. Details are
 in the journal of `cast-tenants-agent.service`.
 
+## Backup and restore
+
+The backup runner `cast_tenants_backup.py.j2` ([echoport_runner](echoport_runner.md)) runs
+on the Echoport host and has no list of customers: a new site is in the next backup.
+
+1. It starts `cast-tenants-snapshot.service`. For each finished site the site's own
+   account writes a consistent copy of the database and hard links to all other files
+   below `/srv/cast-tenants/export/<slug>`; then the directory becomes root's. Nothing
+   stops, and no media file is copied. Only new or changed files are read.
+2. It fetches databases, records and lists of files, and of the media only what the
+   bucket does not have yet. Files are stored by their SHA-256 as
+   `current/objects/<slug>/<sha256>`.
+3. It stores `<timestamp>/<slug>.tar.gz` per site (database, record, Django secret key,
+   list of files) and `manifest.json` last.
+
+A site whose copy fails is left out, the others are backed up, and the status report
+names it when its last good copy is older than 36 hours. The host needs `rsync`, and its
+command guard has to allow the unit and the two directories `export` and `incoming`
+(owner `cast-restore`, which only owns `incoming`).
+
+A retention that deletes old `<timestamp>` prefixes never touches `current/`: files that
+no backup names any more stay there. Delete `current/objects/<slug>/` by hand when a
+customer has left and the last backup with the site is gone.
+
+To restore, the runner's script checks one site's copy and uploads it
+(`--list SITE`, `--fetch SITE --as NAME [--run TIMESTAMP]`); then `cast-tenants restore`
+reads `{"source": NAME, "slug": SLUG, "replace": false}`:
+
+- **A free name:** a new site with the content of the copy. With the name of the original
+  it gets its record and secret key back; with another name it is a copy that counts as a
+  test site and has a key of its own.
+- **An existing name** is refused. With `"replace": true` a site goes back to its own
+  copy: it stops, its files move to `/srv/cast-tenants/replaced/<slug>-<time>` and stay
+  there until somebody deletes them.
+
+Should the set-up fail after the data is in place, send a `create` order for the site; it
+goes on from there and keeps the data. Move a copy only to a release that is at least as new.
+
+## Status for the monitoring
+
+`cast-tenants-status.timer` writes `/var/lib/cast-tenants-status/status.json` every five
+minutes. New sites are in it by their record. Each text is empty while all is well and
+otherwise names up to ten sites, so fifty dead sites are one entry:
+
+| Path | Not empty when |
+|---|---|
+| `$.sites.down` | the start page does not answer over the public address |
+| `$.feeds.broken` | the site answers, but its feed at `/show/` is no feed or its newest audio does not arrive |
+| `$.orders.stuck` | orders are open and nothing happened for 30 minutes, the oldest is older than 6 hours, or the management site does not answer |
+| `$.backup.old` | the last good copy of a site is older than 36 hours |
+
+`$.disk.used_percent` and `$.disk.free_gb` are numbers. What fails is looked at again
+after 20 seconds. With `status=StatusEndpointConfig(port=…)` metrics-httpd serves the
+report in the tailnet with a password and adds `$.meta.age_seconds`.
+
 ## Files
 
 | Path | Content |
@@ -92,6 +150,8 @@ in the journal of `cast-tenants-agent.service`.
 | `/etc/cast-tenants/config.json` | `HostSettings`: domain, commits, limits |
 | `/etc/cast-tenants/tenants/<slug>.json` | record of the site, written first and removed last |
 | `/etc/cast-tenants/tenants/<slug>.env` | its environment, `0640`, readable by the site only |
+| `/srv/cast-tenants/export`, `incoming`, `replaced` | the last copy of each site, uploads for a restore, files of replaced sites |
+| `/etc/cast-tenants/backups.json` | time of each site's last good copy |
 | `/etc/cast-tenants/names.json` | names with their first certificate order |
 
 Old releases and tools stay in place; delete them by hand when no unit names them.
@@ -132,8 +192,10 @@ sites only know the public one.
 | `cert_resolver` | `letsencrypt` | name in Traefik's static configuration |
 | `port_base`, `max_tenants` | `20000`, `200` | loopback ports of the sites |
 | `threads`, `memory_max` | `4`, `768M` | per site |
+| `status` | none | `StatusEndpointConfig`: `port`, metrics-httpd release, optionally `bind`, `path`, `auth_user` |
 
-Secrets: `agent_token` and `login_public_key` (32 raw bytes in base64).
+Secrets: `agent_token` and `login_public_key` (32 raw bytes in base64), with `status`
+also `endpoint_password`.
 
 The host needs `uv` in `/usr/local/bin`, Traefik with a file provider on
 `/etc/traefik/dynamic`, and Python 3 for pyinfra. ffmpeg is installed.

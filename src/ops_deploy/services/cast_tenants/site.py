@@ -160,6 +160,13 @@ def set_up(tenant: Tenant, settings: HostSettings, env: SecretContent) -> None:
     _site_address(tenant=tenant, settings=settings)
 
 
+@deploy("Set up")
+def set_up_account(tenant: Tenant, env: SecretContent) -> None:
+    """Only the account and its settings, for a restore that puts the data in between."""
+
+    _site_account(tenant=tenant, env=env)
+
+
 @deploy("Withdraw")
 def withdraw_route(tenant: Tenant) -> None:
     route_absent(name="Remove the route", path=str(route_path(tenant)))

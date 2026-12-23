@@ -89,6 +89,18 @@ class Api:
             raise ApiError("GET /agent/jobs/next: not a job")
         return job
 
+    def queue(self) -> dict[str, Any]:
+        """How the open jobs are doing, for the monitoring."""
+
+        _, body = self._request("GET", "/agent/jobs/status")
+        try:
+            queue = json.loads(body)
+        except ValueError:
+            queue = None
+        if not isinstance(queue, dict):
+            raise ApiError("GET /agent/jobs/status: not a status")
+        return queue
+
     def step(self, job: int, step: dict[str, Any]) -> None:
         self._request("POST", f"/agent/jobs/{job}/steps", step)
 

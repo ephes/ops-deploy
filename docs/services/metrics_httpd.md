@@ -17,6 +17,7 @@ These endpoints run Rust only; their Python servers were retired on
 | [`dns`](dns.md) | `ddns-status-endpoint` | `json-file` | `/usr/local/bin/ddns_status_httpd.py` |
 | [`thermal_monitoring`](thermal_monitoring.md) | `thermal-metrics-endpoint` | `json-file` | `/usr/local/bin/thermal_metrics_httpd.py` |
 | [`fractal_monitoring`](fractal_monitoring.md) | `storage-metrics-endpoint`, `backup-metrics-endpoint` | `json-file` | `/usr/local/bin/{storage,backup}_metrics_httpd.py` |
+| [`cast_tenants`](cast_tenants.md#status-for-the-monitoring) | `cast-tenants-status-endpoint` | `json-file` | none |
 | `infra.tailscale` | `tailscale-metrics-endpoint` | `json-file` | `/usr/local/bin/tailscale_metrics_httpd.py` |
 | [`openclaw`](openclaw.md) | `openclaw-metrics-endpoint` | `json-file` | `/usr/local/bin/openclaw_metrics_httpd.py` |
 | [`os_apt_maintenance`](os_apt_maintenance.md) | `os-apt-maintenance-endpoint` | `apt-state` | `/usr/local/bin/os_apt_maintenance_httpd.py` |

@@ -1,0 +1,161 @@
+"""``cast-tenants status``: one small report about all sites, read by the monitoring.
+
+Each part is a text that is empty while everything is fine, and otherwise names what is
+wrong, so fifty broken sites are one entry. New sites are in it by their record:
+
+- ``sites.down``: the start page does not answer over the public address;
+- ``feeds.broken``: the site answers, but its feed or the newest audio in it does not;
+- ``orders.stuck``: the management site has orders, and nothing happens with them;
+- ``backup.old``: sites whose last good copy is too old;
+- ``disk.used_percent`` of the file system with all sites.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import shutil
+import time
+import urllib.request
+import xml.etree.ElementTree as ElementTree
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
+from pathlib import Path
+from typing import Any
+
+from ops_deploy.services.cast_tenants import backup, site
+from ops_deploy.services.cast_tenants.agent import Api, ApiError
+from ops_deploy.services.cast_tenants.config import HostSettings, Tenant
+
+REPORT = Path("/var/lib/cast-tenants-status/status.json")
+FEED = "/show/feed/podcast/mp3/rss.xml"
+MAX_FEED = 32 * 1024 * 1024
+TIMEOUT = 15
+AGAIN_SECONDS = 20
+NAMES = 10
+# A new copy every night: one night may fail.
+BACKUP_MAX_AGE = 36 * 3600
+# The agent repeats its last step every five minutes, also while an import is at one long file.
+SILENT_MAX = 30 * 60
+ORDER_MAX_AGE = 6 * 3600
+
+Fetch = Callable[[str, dict[str, str]], bytes]
+
+
+def fetch(url: str, headers: dict[str, str]) -> bytes:
+    request = urllib.request.Request(url, headers={"User-Agent": "cast-tenants-status", **headers})
+    with urllib.request.urlopen(request, timeout=TIMEOUT) as answer:
+        return bytes(answer.read(MAX_FEED))
+
+
+def _answers(url: str, get: Fetch, headers: dict[str, str] | None = None) -> bytes | None:
+    try:
+        return get(url, headers or {})
+    except (OSError, ValueError, HTTPException):  # URLError and HTTPError are OSErrors
+        return None
+
+
+def feed_works(origin: str, get: Fetch) -> bool:
+    """A podcast with a title whose newest episode, if there is one, has audio that arrives."""
+
+    try:
+        channel = ElementTree.fromstring(_answers(f"{origin}{FEED}", get) or b"").find("channel")
+    except ElementTree.ParseError:
+        return False
+    if channel is None or not channel.findtext("title"):
+        return False
+    audio = channel.find("item/enclosure")
+    if audio is None:
+        return channel.find("item") is None  # a new podcast has no episode
+    url = audio.get("url") or ""
+    # Media in a bucket have another host; what a feed says must not lead this request elsewhere.
+    return not url.startswith(f"{origin}/") or bool(_answers(url, get, {"Range": "bytes=0-0"}))
+
+
+def check_site(origin: str, get: Fetch) -> str:
+    """``down``, ``feed`` or nothing."""
+
+    if not _answers(f"{origin}/", get):
+        return "down"
+    return "" if feed_works(origin, get) else "feed"
+
+
+def check_sites(
+    tenants: list[Tenant], settings: HostSettings, get: Fetch, sleep: Callable[[float], None]
+) -> dict[str, str]:
+    """What is wrong with which site, after a second look at those that did not answer."""
+
+    found: dict[str, str] = {}
+    with ThreadPoolExecutor(8) as pool:
+        for attempt in range(2):
+            again = [tenant for tenant in tenants if attempt == 0 or found.get(tenant.slug)]
+            if attempt and again:
+                sleep(AGAIN_SECONDS)  # a deploy restarts sites one after the other
+            results = pool.map(lambda tenant: check_site(tenant.url(settings), get), again)
+            found.update(zip([tenant.slug for tenant in again], results, strict=True))
+    return found
+
+
+def names(slugs: Iterable[str]) -> str:
+    """``3: a, b, c``, or nothing."""
+
+    found = sorted(slugs)
+    if not found:
+        return ""
+    more = f" and {len(found) - NAMES} more" if len(found) > NAMES else ""
+    return f"{len(found)}: {', '.join(found[:NAMES])}{more}"
+
+
+def orders(api: Api, sleep: Callable[[float], None]) -> str:
+    for attempt in range(2):
+        with contextlib.suppress(ApiError):
+            queue = api.queue()
+            break
+        if attempt == 0:
+            sleep(AGAIN_SECONDS)
+    else:
+        return "the management site does not answer"
+    waiting, silent = int(queue.get("open") or 0), int(queue.get("silent_seconds") or 0)
+    oldest = int(queue.get("oldest_seconds") or 0)
+    if waiting and (silent > SILENT_MAX or oldest > ORDER_MAX_AGE):
+        return f"{waiting} open, oldest {oldest // 60} minutes, no sign for {silent // 60} minutes"
+    return ""
+
+
+def old_copies(tenants: list[Tenant], state: dict[str, int], now: float) -> list[str]:
+    """Sites without a recent copy. One that is new is in ``state`` from the next snapshot on."""
+
+    slugs = {tenant.slug for tenant in tenants}
+    return [slug for slug, when in state.items() if slug in slugs and now - when > BACKUP_MAX_AGE]
+
+
+def collect(
+    store: Any,
+    api: Api,
+    *,
+    get: Fetch = fetch,
+    sleep: Callable[[float], None] = time.sleep,
+    disk: Path = Path(site.SRV),
+) -> dict[str, Any]:
+    settings: HostSettings = store.settings()
+    tenants = [tenant for tenant in store.all() if tenant.applied]
+    found = check_sites(tenants, settings, get, sleep)
+    # Not those that were removed meanwhile.
+    found = {slug: problem for slug, problem in found.items() if problem and store.load(slug) is not None}
+    usage = shutil.disk_usage(disk)
+    return {
+        "sites": {"total": len(tenants), "down": names(slug for slug, problem in found.items() if problem == "down")},
+        "feeds": {"broken": names(slug for slug, problem in found.items() if problem == "feed")},
+        "orders": {"stuck": orders(api, sleep)},
+        "backup": {"old": names(old_copies(tenants, backup.read_state(store.root), time.time()))},
+        "disk": {"used_percent": round(100 * usage.used / (usage.used + usage.free)), "free_gb": usage.free // 10**9},
+    }
+
+
+def write_status(store: Any, api: Api, path: Path = REPORT) -> None:
+    text = json.dumps(collect(store, api), indent=2) + "\n"
+    temporary = path.with_suffix(".new")
+    temporary.write_text(text)
+    temporary.chmod(0o644)
+    temporary.replace(path)

@@ -1,0 +1,23 @@
+# Managed by ops-deploy (cast_tenants). Local changes are overwritten.
+[Unit]
+Description=Podcast hosting: status for the monitoring
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User={{ cfg.user }}
+Group={{ cfg.group_name }}
+ExecStart={{ command }}
+Restart=always
+RestartSec=5
+{% for line in sandbox %}
+{{ line }}
+{% endfor %}
+IPAddressDeny=any
+{% for entry in allow %}
+IPAddressAllow={{ entry }}
+{% endfor %}
+
+[Install]
+WantedBy=multi-user.target

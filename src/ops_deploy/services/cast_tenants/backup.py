@@ -1,0 +1,259 @@
+"""``cast-tenants snapshot`` and ``restore``: what the backup of the sites needs on this host.
+
+``snapshot`` lays every finished site out below ``/srv/cast-tenants/export/<slug>``,
+where the backup runner fetches it (``_echoport_runner/templates/cast_tenants_backup.py.j2``):
+
+- ``site/db.sqlite3``, ``site/files.json`` and ``site/site.json`` (record, key, release);
+- ``objects/<sha256>``, a hard link for every other file, so nothing is copied.
+
+The account of the site makes its own copy (``files/snapshot_site.py``); then the
+directory becomes root's. A site that fails is left out and does not stop the others;
+``backups.json`` has the time of each site's last good copy for the monitoring.
+
+``restore`` sets a site up from such a copy that the runner has laid out below
+``/srv/cast-tenants/incoming``. It never touches an existing site, unless it is told to
+replace that very site, and then it keeps the replaced files.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Annotated, Any
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator
+
+from ops_deploy.services.cast_tenants import site
+from ops_deploy.services.cast_tenants.config import HostSettings, Order, Slug, Tenant
+
+SNAPSHOT = Path(__file__).parent / "files" / "snapshot_site.py"
+EXPORT = Path(site.SRV / "export")
+INCOMING = Path(site.SRV / "incoming")
+REPLACED = Path(site.SRV / "replaced")
+STATE = "backups.json"
+# The unit takes this as a success; a crash is none.
+SOME_FAILED = 3
+Sha256 = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class SiteFile(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    path: StrictStr
+    size: Annotated[StrictInt, Field(ge=0)]
+    mtime_ns: StrictInt
+    sha256: Sha256
+
+    @field_validator("path")
+    @classmethod
+    def _inside_the_site(cls, value: str) -> str:
+        parts = value.split("/")
+        if any(part in ("", ".", "..") for part in parts) or "\0" in value or parts[0].startswith("db.sqlite3"):
+            raise ValueError("not a file of the site")
+        return value
+
+
+class SiteCopy(BaseModel):
+    """``site.json``: what a site is, besides its files."""
+
+    model_config = ConfigDict(extra="ignore", frozen=True, hide_input_in_errors=True)
+
+    tenant: Tenant
+    secret_key: Annotated[StrictStr, Field(pattern=r"^\S{20,200}$")]
+    release: str
+    taken_at: StrictInt
+
+
+class Restore(BaseModel):
+    """The order for ``cast-tenants restore``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    # Name of the directory below INCOMING.
+    source: Annotated[StrictStr, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,120}$")]
+    slug: Slug
+    replace: StrictBool = False
+
+
+class RestoreError(Exception):
+    """Refused; the text is for the operator."""
+
+
+def read_files(path: Path) -> list[SiteFile]:
+    return [SiteFile.model_validate(item) for item in json.loads(path.read_text())]
+
+
+def read_state(root: Path) -> dict[str, int]:
+    path = root / STATE
+    return dict(json.loads(path.read_text())) if path.exists() else {}
+
+
+def _known(export: Path) -> dict[str, list[int | str]]:
+    """The files of the last copy, which need not be read again."""
+
+    try:
+        files = read_files(export / "site" / "files.json")
+    except (OSError, ValueError):
+        return {}
+    return {file.path: [file.size, file.mtime_ns, file.sha256] for file in files}
+
+
+def snapshot_site(tenant: Tenant, settings: HostSettings, key: str, now: int, *, export: Path = EXPORT) -> None:
+    """Replace the site's export by a new one, or leave none."""
+
+    final, work = export / tenant.slug, export / f".new-{tenant.slug}"
+    job = {"home": str(site.home(tenant)), "out": str(work), "known": _known(final)}
+    for old in (work, final):
+        shutil.rmtree(old, ignore_errors=True)
+    work.mkdir(mode=0o700)
+    shutil.chown(work, tenant.user, tenant.user)
+    python = f"{site.release_dir(settings)}/.venv/bin/python"
+    result = subprocess.run(
+        ["runuser", "-u", tenant.user, "--", "env", "-i", "LANG=C.UTF-8", python, "-I", "-c", SNAPSHOT.read_text()],
+        input=json.dumps(job),
+        stdout=subprocess.PIPE,
+        text=True,
+        check=True,
+        cwd="/",
+    )
+    # From here on the site's account cannot change what the backup reads.
+    os.chown(work, 0, 0)
+    files = [SiteFile.model_validate(item) for item in json.loads(result.stdout)]
+    folder = work / "site"
+    folder.mkdir(mode=0o700)
+    (work / "db.sqlite3").rename(folder / "db.sqlite3")
+    copy = SiteCopy(tenant=tenant, secret_key=key, release=settings.release, taken_at=now)
+    for name, text in (
+        ("files.json", json.dumps([file.model_dump() for file in files])),
+        ("site.json", copy.model_dump_json(indent=2)),
+    ):
+        with open(os.open(folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as target:
+            target.write(text)
+    work.rename(final)
+
+
+def snapshot(store: Any, *, export: Path = EXPORT) -> int:
+    """Copy every finished site; SOME_FAILED when a site could not be copied, the others are there then."""
+
+    settings: HostSettings = store.settings()
+    tenants = [tenant for tenant in store.all() if tenant.applied]
+    state = {slug: when for slug, when in read_state(store.root).items() if slug in {t.slug for t in tenants}}
+    for path in export.iterdir():
+        if path.name not in state:  # of a site that is gone, or left by a run that was stopped
+            shutil.rmtree(path, ignore_errors=True)
+    failed = []
+    for tenant in tenants:
+        now = int(time.time())
+        try:
+            snapshot_site(tenant, settings, store.secret_key(tenant), now, export=export)
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            shutil.rmtree(export / tenant.slug, ignore_errors=True)
+            shutil.rmtree(export / f".new-{tenant.slug}", ignore_errors=True)
+            if store.load(tenant.slug) is None:
+                state.pop(tenant.slug, None)
+                continue  # removed meanwhile
+            print(f"cast-tenants: no copy of {tenant.slug}: {type(error).__name__}: {error}", file=sys.stderr)
+            failed.append(tenant.slug)
+            # A site that never had a copy counts from the first attempt.
+            state.setdefault(tenant.slug, now)
+        else:
+            state[tenant.slug] = now
+    store.write(store.root / STATE, json.dumps(state, indent=2) + "\n")
+    print(f"cast-tenants: {len(tenants) - len(failed)} of {len(tenants)} sites copied", file=sys.stderr)
+    return SOME_FAILED if failed else 0
+
+
+# --- restore ---
+
+
+def take_in(source: str, *, incoming: Path = INCOMING) -> Path:
+    """Make a copy that the runner has uploaded root's and check it."""
+
+    folder = incoming / source
+    if folder.is_symlink() or not folder.is_dir():
+        raise RestoreError(f"There is no copy {source}.")
+    private = incoming.parent / f".restoring-{source}"
+    folder.rename(private)
+    try:
+        _check(private)
+    except BaseException:
+        clean_up(private)
+        raise
+    return private
+
+
+def _check(private: Path) -> None:
+    for directory, names, files in os.walk(private):
+        for path in (directory, *(os.path.join(directory, name) for name in (*names, *files))):
+            if os.path.islink(path) or not (os.path.isdir(path) or os.path.isfile(path)):
+                raise RestoreError("The copy contains something else than files.")
+            os.chown(path, 0, 0)
+    try:
+        SiteCopy.model_validate_json((private / "site.json").read_text())
+        files_wanted = read_files(private / "files.json")
+        if not (private / "db.sqlite3").is_file():
+            raise RestoreError("The copy has no database.")
+    except (OSError, ValueError) as error:
+        raise RestoreError(f"The copy cannot be read: {type(error).__name__}.") from None
+    for file in files_wanted:
+        wanted = private / "data" / file.path
+        if not wanted.is_file() or wanted.stat().st_size != file.size:
+            raise RestoreError(f"The copy is not complete: {file.path}")
+
+
+def put_in_place(private: Path, tenant: Tenant, home: Path) -> None:
+    """Move the copy's database and files into the empty directory of the site."""
+
+    if any(home.iterdir()):
+        raise RestoreError(f"{home} is not empty; nothing was changed there.")
+    os.rename(private / "db.sqlite3", home / "db.sqlite3")
+    if (private / "data").is_dir():
+        for entry in (private / "data").iterdir():
+            os.rename(entry, home / entry.name)
+    for directory, names, files in os.walk(home):
+        for name in names:
+            os.chmod(os.path.join(directory, name), 0o700)
+        for name in files:
+            os.chmod(os.path.join(directory, name), 0o600)
+        for name in (*names, *files):
+            shutil.chown(os.path.join(directory, name), tenant.user, tenant.user)
+
+
+def set_aside(tenant: Tenant, home: Path, *, replaced: Path = REPLACED) -> Path:
+    """Stop a site and keep its files; its account and address stay."""
+
+    subprocess.run(["systemctl", "stop", f"{tenant.import_unit}.service"], check=False, stderr=subprocess.DEVNULL)
+    subprocess.run(["systemctl", "stop", f"{tenant.unit}.service"], check=True)
+    replaced.mkdir(mode=0o700, exist_ok=True)
+    kept = replaced / f"{tenant.slug}-{time.strftime('%Y%m%dT%H%M%S')}"
+    home.rename(kept)
+    home.mkdir(mode=0o700)
+    shutil.chown(home, tenant.user, tenant.user)
+    return kept
+
+
+def order_for(copy: SiteCopy, slug: str) -> Order:
+    """The site as it was; under another name it is a copy to look at, which may be removed again."""
+
+    old = copy.tenant
+    return Order(
+        kind="create",
+        slug=slug,
+        title=old.title,
+        language=old.language,
+        theme=old.theme,
+        email=old.email,
+        test=old.test or slug != old.slug,
+    )
+
+
+def clean_up(private: Path | None) -> None:
+    if private is not None:
+        with contextlib.suppress(OSError):
+            shutil.rmtree(private)

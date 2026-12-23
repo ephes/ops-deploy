@@ -733,6 +733,36 @@ def test_host_deploy(cfg: CastTenantsConfig) -> None:
     assert "uv sync" not in commands
 
 
+def test_host_deploy_serves_the_status_with_a_password(cfg: CastTenantsConfig) -> None:
+    endpoint = {"port": 9115, "bind": "100.64.0.9", "httpd_rust_version": "0.1.3", "httpd_rust_sha256": "c" * 64}
+    with_status = CastTenantsConfig.model_validate({**cfg.model_dump(), "status": endpoint})
+    ready = {f"test -e /srv/cast-tenants/{kind}": ["ready"] for kind in ("releases", "tools")}
+    secrets = SecretValues(SecretRef("secrets/fixture.yml"), {**SECRETS, "endpoint_password": "fixture-password"})
+    run = run_deploy_fake(deploy_cast_tenants, with_status, secrets, responses={**fakehost.LINUX, **ready})
+    assert run.succeeded, run.error
+    unit = run.upload("/etc/systemd/system/cast-tenants-status-endpoint.service").decode()
+    assert "json-file --bind 100.64.0.9 --port 9115 --path /.well-known/cast-tenants" in unit
+    limits = [line for line in unit.splitlines() if line.startswith("IPAddress")]
+    assert limits == ["IPAddressDeny=any", "IPAddressAllow=localhost", "IPAddressAllow=100.64.0.0/10"]
+    assert "fixture-password" not in "\n".join([unit, *run.executed_commands])
+
+    without = run_deploy_fake(deploy_cast_tenants, with_status, SECRETS, responses={**fakehost.LINUX, **ready})
+    assert not without.succeeded
+
+
+def test_host_deploy_prepares_backup_and_status(cfg: CastTenantsConfig) -> None:
+    ready = {f"test -e /srv/cast-tenants/{kind}": ["ready"] for kind in ("releases", "tools")}
+    run = run_deploy_fake(deploy_cast_tenants, cfg, SECRETS, responses={**fakehost.LINUX, **ready})
+    units = {
+        name: run.upload(f"/etc/systemd/system/cast-tenants-{name}").decode()
+        for name in ("snapshot.service", "status.service", "status.timer")
+    }
+    assert "ExecStart=/usr/local/sbin/cast-tenants snapshot\n" in units["snapshot.service"]
+    assert "SuccessExitStatus=3\n" in units["snapshot.service"]
+    assert "ExecStart=/usr/local/sbin/cast-tenants status\n" in units["status.service"]
+    assert "OnUnitActiveSec=300s\n" in units["status.timer"]
+
+
 def test_the_only_key_on_a_command_line_is_no_key() -> None:
     # What the exception in test_become_environment_secrets.py stands for.
     source = (Path(cli.__file__).parent / "deploy.py").read_text()

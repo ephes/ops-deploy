@@ -895,6 +895,22 @@
         ]
       },
       "template": "fastdeploy_backup.py.j2"
+    },
+    "cast-tenants-backup": {
+      "inputs": {
+        "cast_tenants_backup_export_dir": "/srv/cast-tenants/export",
+        "cast_tenants_backup_host": "staging.example.invalid",
+        "cast_tenants_backup_incoming_dir": "/srv/cast-tenants/incoming",
+        "cast_tenants_backup_remote_user": "root",
+        "cast_tenants_backup_snapshot_unit": "cast-tenants-snapshot.service",
+        "cast_tenants_backup_target": "cast-tenants",
+        "cast_tenants_backup_work_dir": "/mnt/cryptdata/backups/tmp/cast-tenants-backup",
+        "cast_tenants_backup_work_mount": "/mnt/cryptdata",
+        "echoport_backup_default_bucket": "backups",
+        "echoport_backup_mc_install_path": "/usr/local/bin/mc",
+        "echoport_backup_minio_alias": "backup-cast-tenants"
+      },
+      "template": "cast_tenants_backup.py.j2"
     }
   },
   "service_cases": {

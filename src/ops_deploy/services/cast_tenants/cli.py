@@ -5,6 +5,8 @@
   line per step (``name``, ``state``, ``message``, ``current``, ``total``) and a
   last one ``{"finish": {"success", "url", "message"}}``.
 - ``agent`` fetches orders, two at a time, and hands each to its own ``run``.
+- ``snapshot`` and ``restore`` belong to the backup (:mod:`~ops_deploy.services.cast_tenants.backup`),
+  ``status`` to the monitoring (:mod:`~ops_deploy.services.cast_tenants.status`).
 - ``update`` brings every finished site to the installed release and settings;
   ``stale`` lists the sites that need it.
 
@@ -40,7 +42,7 @@ from pyinfra.api.exceptions import PyinfraError
 from pyinfra.api.operations import run_ops
 from pyinfra.api.state import BaseStateCallback
 
-from ops_deploy.services.cast_tenants import site
+from ops_deploy.services.cast_tenants import backup, site, status
 from ops_deploy.services.cast_tenants.agent import COMMAND, WORKERS, Api, serve_orders, serve_side_by_side
 from ops_deploy.services.cast_tenants.config import INTERRUPTED, HostSettings, Order, Tenant, check_agent_url
 
@@ -97,7 +99,7 @@ class Store:
         return [Tenant.model_validate_json(path.read_text()) for path in sorted(self.tenants.glob("*.json"))]
 
     def save(self, tenant: Tenant) -> None:
-        self._write(self.path(tenant.slug), tenant.model_dump_json(indent=2) + "\n")
+        self.write(self.path(tenant.slug), tenant.model_dump_json(indent=2) + "\n")
 
     def forget(self, tenant: Tenant) -> None:
         self.path(tenant.slug).unlink(missing_ok=True)
@@ -125,9 +127,9 @@ class Store:
         week_ago = today - datetime.timedelta(days=7)
         if sum(datetime.date.fromisoformat(day) > week_ago for day in names.values()) >= limit:
             raise OrderError("Too many new addresses this week. Please try again in a few days.")
-        self._write(self.root / "names.json", json.dumps({**names, name: today.isoformat()}, indent=2) + "\n")
+        self.write(self.root / "names.json", json.dumps({**names, name: today.isoformat()}, indent=2) + "\n")
 
-    def _write(self, path: Path, content: str) -> None:
+    def write(self, path: Path, content: str) -> None:
         temporary = path.with_name(f".{path.name}.new")
         temporary.unlink(missing_ok=True)
         with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
@@ -389,6 +391,40 @@ def update_sites(store: Store) -> int:
     return 1 if failed else 0
 
 
+def restore_site(store: Store, text: str, *, report: Reporter = lambda step: None) -> str:
+    """Set a site up from a copy of the backup and return its address."""
+
+    request = backup.Restore.model_validate_json(text)
+    private: Path | None = None
+    try:
+        with locked(path=site_lock(request.slug)), locked():
+            settings, existing = store.settings(), store.load(request.slug)
+            if existing is not None and not request.replace:
+                raise backup.RestoreError(f"{request.slug} exists; nothing was changed.")
+            private = backup.take_in(request.source)
+            copy = backup.SiteCopy.model_validate_json((private / "site.json").read_text())
+            if request.replace and (existing is None or copy.tenant.slug != request.slug):
+                raise backup.RestoreError("Only an existing site can be replaced, and only by its own copy.")
+            if existing is not None:
+                tenant = existing.model_copy(update={"applied": INTERRUPTED})
+                store.save(tenant)
+                print(
+                    f"The files until now are in {backup.set_aside(existing, Path(site.home(existing)))}",
+                    file=sys.stderr,
+                )
+            else:
+                tenant = reserve(backup.order_for(copy, request.slug), settings, store)
+                # The same site gets its key back, a copy of it one of its own.
+                key = copy.secret_key if copy.tenant.slug == request.slug else store.secret_key(tenant)
+                env = site.render_env(tenant, settings, key)
+                converge(site.set_up_account, report, FAILURES, tenant=tenant, env=env)
+            backup.put_in_place(private, tenant, Path(site.home(tenant)))
+            set_up(tenant, settings, store, report)
+            return f"{tenant.url(settings)}/"
+    finally:
+        backup.clean_up(private)
+
+
 def _terminate(_signal: int, _frame: Any) -> NoReturn:
     # systemd stops every process of the agent, and each one stops those it started: the second
     # signal must not cut the cleaning up short.
@@ -402,6 +438,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands.add_parser("run", help="carry out one order from standard input")
     commands.add_parser("stale", help="list the sites that need an update")
     commands.add_parser("update", help="update every finished site")
+    commands.add_parser("snapshot", help="lay every finished site out for the backup")
+    commands.add_parser("restore", help="set a site up from a copy, as the order on standard input says")
+    commands.add_parser("status", help="write the state of all sites for the monitoring")
     agent = commands.add_parser("agent", help="fetch and carry out orders")
     agent.add_argument("--url", type=check_agent_url, help="other address than the configured one, for a test")
     agent.add_argument("--token-file", type=Path, default=Path(site.ETC / "agent-token"))
@@ -417,6 +456,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if options.command == "update":
         return update_sites(store)
+    if options.command == "snapshot":
+        return backup.snapshot(store)
+    if options.command == "restore":
+        try:
+            print(restore_site(store, sys.stdin.read()))
+        except (backup.RestoreError, OrderError, ValidationError) as error:
+            print(f"cast-tenants: {error}", file=sys.stderr)
+            return 1
+        return 0
+    if options.command == "status":
+        token = Path(site.ETC / "agent-token").read_text().strip()
+        status.write_status(store, Api(store.settings().agent_url, token))
+        return 0
     if options.workers > 1 and not options.once:
         serve_side_by_side((*COMMAND, *(sys.argv[1:] if argv is None else argv), "--workers=1"), options.workers)
     api = Api(options.url or store.settings().agent_url, options.token_file.read_text().strip())

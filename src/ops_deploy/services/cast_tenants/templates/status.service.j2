@@ -1,0 +1,17 @@
+# Managed by ops-deploy (cast_tenants). Local changes are overwritten.
+[Unit]
+Description=Podcast hosting: write the status for the monitoring
+
+[Service]
+Type=oneshot
+ExecStart={{ command }} status
+TimeoutStartSec=600
+# Reads root's own records and writes one file; what it fetches comes from customers.
+StateDirectory=cast-tenants-status
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

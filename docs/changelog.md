@@ -23,6 +23,11 @@
   connector; an operator can hand the same command an order by hand. The agent works
   on two orders at a time and imports run one after the other, so a long import does
   not hold up a new site.
+- [cast_tenants](services/cast_tenants.md#backup-and-restore): backup of all sites
+  with the new runner template `cast_tenants_backup.py.j2` (new customers are in it
+  without a change, media files are stored once), restore of a single site under a
+  new or its own name, and a [status report](services/cast_tenants.md#status-for-the-monitoring)
+  that names dead sites, broken feeds, stuck orders and old backups in one entry each.
 - [Traefik transactions](traefik.md#acme-key-type): new action `acme_key_type`
   moves a transaction-managed host from RSA to ECDSA P-256 certificates. It
   renews a copy of the ACME store first against Let's Encrypt's staging

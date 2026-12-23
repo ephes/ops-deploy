@@ -1,0 +1,14 @@
+# Managed by ops-deploy (cast_tenants). Local changes are overwritten.
+# Started by the backup runner, which waits for it and then fetches {{ export }}.
+[Unit]
+Description=Podcast hosting: lay the sites out for the backup
+
+[Service]
+Type=oneshot
+ExecStart={{ command }} snapshot
+# A site without a copy is reported by the status; the others are backed up.
+SuccessExitStatus=3
+TimeoutStartSec=3000
+Nice=10
+IOSchedulingClass=idle
+PrivateTmp=true

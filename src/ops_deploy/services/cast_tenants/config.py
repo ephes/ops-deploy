@@ -15,6 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, Strict
 from ops_deploy.core.config import BaseServiceConfig, ServiceName, UnixUser
 from ops_deploy.core.git_source import CommitSha
 from ops_deploy.helpers.traefik import Hostname
+from ops_deploy.services._metrics_httpd import HttpdReleaseFields
+from ops_deploy.services.metrics_endpoint.common import Bind, EndpointConfig, Package, PlainPath, Port, UrlPath
 
 # pydantic's ``$`` matches at the very end only, not before a line break.
 SLUG_PATTERN = r"^[a-z][a-z0-9-]{1,30}[a-z0-9]$"
@@ -232,6 +234,20 @@ class SourceDir(_Model):
     commit: CommitSha
 
 
+class StatusEndpointConfig(EndpointConfig, HttpdReleaseFields):
+    """Serves the status report to the monitoring; its password is the secret ``endpoint_password``."""
+
+    # Part of CastTenantsConfig, which names the file; the deploy asks for the password.
+    required_secret_keys: ClassVar[tuple[str, ...]] = ()
+    service_name: ServiceName = "cast-tenants-status-endpoint"
+    bind: Bind = "tailscale"
+    port: Port
+    path: UrlPath = "/.well-known/cast-tenants"
+    auth_user: Annotated[str, Field(pattern=r"^[A-Za-z0-9._@-]{1,64}$")] = "nyxmon"
+    htpasswd_dir: PlainPath = PurePosixPath("/etc/cast-tenants-status")
+    packages: tuple[Package, ...] = ("apache2-utils",)
+
+
 class CastTenantsConfig(BaseServiceConfig):
     """The hosting host: the shared release, the ``cast-tenants`` command and its agent."""
 
@@ -250,6 +266,8 @@ class CastTenantsConfig(BaseServiceConfig):
     max_tenants: int = 200
     threads: int = 4
     memory_max: str = "768M"
+    # None: no report over HTTP; the report itself is always written.
+    status: StatusEndpointConfig | None = None
 
     @field_validator("site_path")
     @classmethod

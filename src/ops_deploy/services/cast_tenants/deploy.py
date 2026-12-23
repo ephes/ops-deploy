@@ -10,18 +10,27 @@ from pyinfra import host
 from pyinfra.api import deploy
 from pyinfra.api.operation import OperationMeta
 from pyinfra.facts.server import Command
-from pyinfra.operations import apt, files, server
+from pyinfra.operations import apt, files, server, systemd
+from pyinfra.operations.util import any_changed
 
 from ops_deploy.core.rsync import RsyncRunner, subprocess_rsync_runner
 from ops_deploy.core.secrets import SecretContent, SecretValues
 from ops_deploy.core.templates import render
-from ops_deploy.helpers import service_rollout, systemd_unit
+from ops_deploy.helpers import service_rollout, system_user, systemd_unit
 from ops_deploy.ops import secret_file, sync_tree
-from ops_deploy.services.cast_tenants.config import CastTenantsConfig, SourceDir
+from ops_deploy.services import _metrics_httpd as metrics_httpd
+from ops_deploy.services.cast_tenants.backup import EXPORT, INCOMING
+from ops_deploy.services.cast_tenants.config import CastTenantsConfig, SourceDir, StatusEndpointConfig
 from ops_deploy.services.cast_tenants.site import ETC, PACKAGE, PYTHON_STORE, RELEASES, SRV, TOOLS
+from ops_deploy.services.cast_tenants.status import REPORT
+from ops_deploy.services.metrics_endpoint import common
 
 COMMAND = PurePosixPath("/usr/local/sbin/cast-tenants")
 AGENT = "cast-tenants-agent"
+STATUS = "cast-tenants-status"
+SNAPSHOT_UNIT = "cast-tenants-snapshot.service"
+UPLOADER = "cast-restore"
+TAILNET = ("localhost", "100.64.0.0/10")
 # sync_tree neither transfers nor deletes ``.ops-deploy-*``.
 READY = ".ops-deploy-ready"
 
@@ -46,11 +55,66 @@ def _tree(name: str, source: SourceDir, root: PurePosixPath, *build: str, rsync:
     return path
 
 
+def _status_endpoint(cfg: StatusEndpointConfig, value: str) -> None:
+    """The report over HTTP with a password, in the tailnet only."""
+
+    bind = common.bind_address(cfg)
+    common.port_preflight(cfg, bind)
+    apt.packages(name="Install the endpoint's packages", packages=list(cfg.packages))
+    common.account(cfg)
+    login = common.credentials(cfg, value)
+    sandbox = ("NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes")
+    endpoint = metrics_httpd.Endpoint(
+        service_name=cfg.service_name,
+        argv=(
+            *("json-file", "--bind", bind, "--port", str(cfg.port), "--path", cfg.path),
+            *("--json-path", str(REPORT), "--htpasswd-file", str(cfg.htpasswd_path)),
+            *("--realm", "cast-tenants", "--server-name", "cast-tenants-status/1"),
+        ),
+        user=cfg.user,
+        group=cfg.group_name,
+        sandbox=sandbox,
+        probe_bind=bind,
+        probe_port=cfg.port,
+        probe_path=cfg.path,
+        probe_realm="cast-tenants",
+        ip_address_allow=TAILNET,
+    )
+    selection = metrics_httpd.select(endpoint, cfg)
+    unit = systemd_unit(
+        cfg.service_name,
+        render(
+            PACKAGE,
+            "status-endpoint.service.j2",
+            cfg=cfg,
+            command=metrics_httpd.exec_start(cfg, endpoint.argv),
+            sandbox=sandbox,
+            allow=TAILNET,
+        ),
+    )
+    service_rollout(cfg.service_name, units=[unit, selection.dropin], restart_when=login)
+    metrics_httpd.verify(selection)
+
+
+def _backup_and_status() -> None:
+    """What the backup runner starts and reads, and the report every five minutes."""
+
+    # The runner's uploads for a restore are written as this account; it owns nothing else.
+    files.directory(name=f"Ensure directory {EXPORT}", path=str(EXPORT), user="root", group="root", mode="0711")
+    system_user(UPLOADER, home=PurePosixPath(INCOMING), shell="/usr/sbin/nologin", mode="0700")
+    snapshot = systemd_unit(SNAPSHOT_UNIT, render(PACKAGE, "snapshot.service.j2", command=COMMAND, export=EXPORT))
+    status = systemd_unit(f"{STATUS}.service", render(PACKAGE, "status.service.j2", command=COMMAND))
+    timer = systemd_unit(f"{STATUS}.timer", render(PACKAGE, "status.timer.j2"))
+    systemd.daemon_reload(name="Reload systemd for the backup and the status", _if=any_changed(snapshot, status, timer))
+    service_rollout(f"{STATUS}.timer", restart_when=[timer])
+
+
 @deploy("Deploy cast_tenants")
 def deploy_cast_tenants(
     cfg: CastTenantsConfig, secrets: SecretValues, rsync: RsyncRunner = subprocess_rsync_runner
 ) -> None:
     secrets.require(cfg.required_secret_keys)
+    password = common.password(secrets) if cfg.status is not None else ""
     settings = cfg.settings(secrets["login_public_key"])
     apt.packages(name="Install ffmpeg", packages=["ffmpeg"])
     # Customers may enter, but not list, what holds the others' names.
@@ -92,6 +156,13 @@ def deploy_cast_tenants(
     ]
     unit = systemd_unit(AGENT, render(PACKAGE, "agent.service.j2", command=COMMAND))
     service_rollout(AGENT, units=[unit], restart_when=changed)
+    _backup_and_status()
+    if cfg.status is not None:
+        server.shell(
+            name="Write the first status",
+            commands=[f"test -e {REPORT} || systemctl start {STATUS}.service"],
+        )
+        _status_endpoint(cfg.status, password)
     # Last: a site that cannot be updated must not keep the agent on the old code.
     # An update that an earlier deploy did not finish is still owed.
     owed = host.get_fact(Command, command=f"if test -x {COMMAND}; then {COMMAND} stale; fi")
