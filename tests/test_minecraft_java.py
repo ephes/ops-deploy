@@ -356,6 +356,8 @@ def test_templates_match_golden(template: str, mode: str) -> None:
 def test_whitelist_switch_sets_both_properties_and_owns_the_list(enabled: bool) -> None:
     cfg = config(whitelist_enabled=enabled, whitelist_players=[PLAYER_1] if enabled else [])
     responses = converged(cfg)
+    if not enabled:
+        responses.update(fakehost.file(str(cfg.site_path / "whitelist.json"), json.dumps([PLAYER_1]), user=cfg.user))
     run = run_deploy_fake(deploy_minecraft_java, cfg, values(cfg), responses=responses)
     assert run.succeeded, run.error
     properties = rendered(cfg, "server.properties.j2", values(cfg)).splitlines()

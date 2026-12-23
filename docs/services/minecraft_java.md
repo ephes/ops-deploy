@@ -145,7 +145,9 @@ Each player needs the UUID of the account. The server drops entries without one
 when it loads the file (seen in 26.4.1), so a list of bare names would lock out
 everybody on it; the config refuses bare names. The deploy asks no network
 service: look the UUID up once, `https://api.mojang.com/users/profiles/minecraft/<name>`
-returns it as `id` (with or without dashes, both are accepted). Operators
+returns it as `id` (with or without dashes, both are accepted). That is the UUID
+for `online_mode=True`; an offline server derives its own from the name, take it
+from the server's `usercache.json`. Operators
 (`ops`, same entries) may join without being on the whitelist.
 
 ### Recovering a pending loader transition
