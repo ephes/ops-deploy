@@ -5,7 +5,22 @@ happens on the host itself, in the ``cast-tenants`` command
 (:mod:`ops_deploy.services.cast_tenants.cli`), whoever asks for it.
 """
 
-from ops_deploy.services.cast_tenants.config import CastTenantsConfig, HostSettings, Order, SourceDir, Tenant
+from ops_deploy.services.cast_tenants.config import (
+    CastTenantsConfig,
+    HostSettings,
+    Order,
+    SourceDir,
+    StatusEndpointConfig,
+    Tenant,
+)
 from ops_deploy.services.cast_tenants.deploy import deploy_cast_tenants
 
-__all__ = ["CastTenantsConfig", "HostSettings", "Order", "SourceDir", "Tenant", "deploy_cast_tenants"]
+__all__ = [
+    "CastTenantsConfig",
+    "HostSettings",
+    "Order",
+    "SourceDir",
+    "StatusEndpointConfig",
+    "Tenant",
+    "deploy_cast_tenants",
+]
