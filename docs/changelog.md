@@ -30,6 +30,10 @@
   connector; an operator can hand the same command an order by hand. The agent works
   on two orders at a time and imports run one after the other, so a long import does
   not hold up a new site.
+- [cast_tenants](services/cast_tenants.md): after a restart the agent goes on with its orders at
+  once instead of after 15 minutes. Slow downloads no longer keep the threads of a site (needs a
+  cast_hosting with `gunicorn.conf.py`; the unit names no worker class any more), and Traefik no longer
+  packs audio, which lost its length and byte ranges.
 - [cast_tenants](services/cast_tenants.md#shared-mode): a site can run as a copy of one
   parent process per release instead of a service of its own, switchable per site with
   `cast-tenants mode <slug> shared|own`; new fields `shared_max_awake` and `shared_idle`.

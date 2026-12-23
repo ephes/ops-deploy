@@ -4,11 +4,17 @@ Only outgoing requests. Two workers take one order each; the management site
 hands out one import at a time, so one worker is always left for the short
 orders. Each order runs in a process of its own (``cast-tenants run``), the same
 one an operator starts by hand.
+
+The order a worker has at the moment is also in a file. An agent that was stopped
+or crashed goes on with it as soon as it runs again, because the management site
+hands it out a second time only after 15 minutes. Every order may run again.
 """
 
 from __future__ import annotations
 
+import fcntl
 import json
+import os
 import queue
 import subprocess
 import sys
@@ -17,6 +23,8 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from pathlib import Path
 from typing import IO, Any, NoReturn
 
 WORKERS = 2
@@ -194,9 +202,76 @@ def _line(line: str) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def serve_orders(api: Api, *, once: bool = False, sleep: Sleep = time.sleep, work: Callable[..., None] = work) -> None:
-    """Ask for orders until the end of time, or with ``once`` until there is none."""
+class Desk:
+    """The orders the workers have, one file each, locked for as long as the worker lives."""
 
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+
+    def orders(self) -> list[int]:
+        return sorted(int(path.stem) for path in self.directory.glob("*.json"))
+
+    @contextmanager
+    def hold(self, number: int, job: dict[str, Any] | None = None) -> Iterator[dict[str, Any] | None]:
+        """Keep a new order, or without ``job`` get back the one that is there; nothing if another worker has it.
+
+        The file goes when the block ends, also with an error. It stays when this worker is stopped or killed.
+        """
+
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = self.directory / f"{number}.json"
+        try:
+            descriptor = os.open(path, os.O_RDWR | (0 if job is None else os.O_CREAT), 0o600)
+        except FileNotFoundError:
+            yield None
+            return
+        with open(descriptor, "r+") as file:
+            try:
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield None
+                return
+            try:
+                if job is None:
+                    try:
+                        job = json.load(file)
+                    except ValueError:
+                        log(f"job {number} was not written completely")  # the site hands it out again
+                else:
+                    file.truncate()
+                    json.dump(job, file)
+                    file.flush()
+                    os.fsync(file.fileno())
+                yield job
+            except Exception:
+                path.unlink(missing_ok=True)
+                raise
+            path.unlink(missing_ok=True)
+
+
+def goes_on(api: Api, job: dict[str, Any]) -> bool:
+    """Tell the site that an interrupted order goes on, which gives it 15 new minutes. False: it is over there."""
+
+    log(f"job {job['id']} was interrupted")
+    first = "address" if job.get("kind") == "remove" else "account"
+    try:
+        api.step(job["id"], {"name": first, "state": "running"})
+    except ApiError as error:
+        log(f"job {job['id']}: {error}")
+        return error.status not in {404, 409}
+    return True
+
+
+def serve_orders(
+    api: Api, desk: Desk, *, once: bool = False, sleep: Sleep = time.sleep, work: Callable[..., None] = work
+) -> None:
+    """Go on with the orders of workers that are gone, then ask for new ones: until the end of time, or with
+    ``once`` until there is none."""
+
+    for number in desk.orders():
+        with desk.hold(number) as job:
+            if job is not None and goes_on(api, job):
+                work(api, job)
     trouble = ""
     while True:
         try:
@@ -213,7 +288,9 @@ def serve_orders(api: Api, *, once: bool = False, sleep: Sleep = time.sleep, wor
             log("the site answers again")
             trouble = ""
         if job is not None:
-            work(api, job)
+            with desk.hold(job["id"], job) as mine:
+                if mine is not None:
+                    work(api, mine)
         elif once:
             return
         else:
@@ -224,7 +301,7 @@ def serve_side_by_side(command: Sequence[str], workers: int, *, sleep: Sleep = t
     """Keep ``workers`` processes of ``command`` running until this one is stopped.
 
     Processes and not threads: a stop ends each of them as if it were the only one, and an order it
-    works on stays without a result, so that the site hands it out again.
+    works on stays without a result, so that the next one goes on with it.
     """
 
     processes: list[subprocess.Popen[bytes]] = []

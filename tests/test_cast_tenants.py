@@ -279,6 +279,29 @@ def test_an_update_waits_for_the_import_of_its_site(
     assert held == [cli.site_lock("my-podcast"), cli.LOCK]
 
 
+def test_an_update_does_not_wait_for_an_import_that_brought_its_site_up_to_date(
+    store: cli.Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    updated: list[str] = []
+
+    @contextmanager
+    def lock(wait: Callable[[], None] = lambda: None, path: Path = cli.LOCK) -> Iterator[None]:
+        if path == cli.site_lock("my-podcast"):
+            wait()
+        yield
+
+    def order_goes_on(_seconds: float) -> None:
+        store.save(tenant(applied=settings().digest))
+
+    store.save(tenant(applied="0" * 16))
+    store.save(tenant(slug="other", port=20001, applied="0" * 16))
+    monkeypatch.setattr(cli, "locked", lock)
+    monkeypatch.setattr(cli, "set_up", lambda tenant, *_: updated.append(tenant.slug))
+    monkeypatch.setattr("time.sleep", order_goes_on)
+    assert cli.update_sites(store) == 0
+    assert updated == ["other"]
+
+
 def test_every_lock_has_a_file_of_its_own() -> None:
     paths = [cli.LOCK, cli.IMPORT_LOCK, *(cli.site_lock(slug) for slug in ("import", "demo", "demo-import"))]
     assert len(set(paths)) == len(paths)
@@ -417,7 +440,7 @@ def test_the_address_reaches_the_import_unchanged_and_on_no_command_line(
 def test_unit_and_environment() -> None:
     unit = site.render_unit(tenant(), settings())
     assert "User=cast-20000\n" in unit
-    assert "--bind 127.0.0.1:20000 --worker-class gthread --workers 1 --threads 4 " in unit
+    assert "--bind 127.0.0.1:20000 --workers 1 --threads 4 " in unit
     assert "MemoryMax=768M\n" in unit
     assert f"ReadWritePaths={site.SRV}/sites/my-podcast\n" in unit
     env = dict(
@@ -440,6 +463,10 @@ def test_route_is_noindex_and_keeps_login_links_out_of_the_log() -> None:
     assert http["routers"][f"unlogged-{name}"]["observability"] == {"accessLogs": False}
     headers = http["middlewares"][f"{name}-headers"]["headers"]
     assert headers["customResponseHeaders"]["X-Robots-Tag"].startswith("noindex")
+    # Packed audio would lose its length and its parts.
+    packed = http["middlewares"][f"{name}-gzip"]["compress"]["includedContentTypes"]
+    assert "text/html" in packed
+    assert not any(kind.startswith(("audio/", "video/")) for kind in packed)
     assert http["services"][name]["loadBalancer"]["servers"] == [{"url": "http://127.0.0.1:20000"}]
 
 
@@ -549,17 +576,78 @@ def _command(*lines: dict[str, Any], tail: str = "") -> tuple[str, ...]:
     return (sys.executable, "-c", script)
 
 
-def test_the_agent_passes_steps_and_result_on(queue: Callable[..., Queue]) -> None:
+@pytest.fixture
+def desk(tmp_path: Path) -> agent.Desk:
+    return agent.Desk(tmp_path / "desk")
+
+
+def test_the_agent_passes_steps_and_result_on(queue: Callable[..., Queue], desk: agent.Desk) -> None:
     httpd = queue(ORDER)
     step = {"name": "account", "state": "running"}
     done = {"success": True, "url": "https://my-podcast.staging.example.org/", "message": ""}
     command = _command(step, {"finish": done})
 
     agent.serve_orders(
-        agent.Api(httpd.origin, "token"), once=True, work=lambda api, job: agent.work(api, job, command=command)
+        agent.Api(httpd.origin, "token"), desk, once=True, work=lambda api, job: agent.work(api, job, command=command)
     )
 
     assert httpd.seen == [("POST", "/agent/jobs/7/steps", step), ("PUT", "/agent/jobs/7/finish", done)]
+    assert desk.orders() == []
+
+
+def test_an_interrupted_order_goes_on_first(queue: Callable[..., Queue], desk: agent.Desk) -> None:
+    httpd = queue({**ORDER, "id": 9})
+    api = agent.Api(httpd.origin, "token")
+    done: list[int] = []
+
+    def stopped(_api: agent.Api, job: dict[str, Any]) -> None:
+        assert desk.orders() == [9]
+        raise SystemExit(143)
+
+    with pytest.raises(SystemExit):
+        agent.serve_orders(api, desk, work=stopped)
+    assert (desk.directory / "9.json").stat().st_mode & 0o777 == 0o600
+
+    httpd.jobs.append({**ORDER, "id": 10})
+    agent.serve_orders(api, desk, once=True, work=lambda _api, job: done.append(job["id"]))
+    assert done == [9, 10]
+    # The first sign of life gives the order 15 new minutes on the site.
+    assert httpd.seen == [("POST", "/agent/jobs/9/steps", {"name": "account", "state": "running"})]
+    assert desk.orders() == []
+
+
+@pytest.mark.parametrize(("answer", "goes_on"), [(409, False), (404, False), (502, True)])
+def test_an_order_that_is_over_for_the_site_is_dropped(
+    queue: Callable[..., Queue], desk: agent.Desk, answer: int, goes_on: bool
+) -> None:
+    httpd = queue()
+    httpd.answers["POST"] = answer
+    with pytest.raises(SystemExit), desk.hold(7, ORDER):
+        raise SystemExit
+    done: list[dict[str, Any]] = []
+    agent.serve_orders(agent.Api(httpd.origin, "token"), desk, once=True, work=lambda _, job: done.append(job))
+    assert done == ([ORDER] if goes_on else [])
+    assert desk.orders() == []
+
+
+def test_two_workers_never_have_the_same_order(queue: Callable[..., Queue], desk: agent.Desk) -> None:
+    """Also not when the site hands an order out again that the other one has just gone on with."""
+
+    httpd = queue(ORDER)
+    with desk.hold(7, ORDER):
+        agent.serve_orders(agent.Api(httpd.origin, "token"), desk, once=True, work=lambda *_: pytest.fail("twice"))
+        assert desk.orders() == [7]
+    assert httpd.seen == []
+
+
+def test_an_order_that_breaks_the_worker_is_left_to_the_site(desk: agent.Desk) -> None:
+    with pytest.raises(BrokenPipeError), desk.hold(7, ORDER):
+        raise BrokenPipeError
+    assert desk.orders() == []
+    desk.directory.joinpath("8.json").write_text('{"id": 8, "ki')
+    with desk.hold(8) as job:
+        assert job is None
+    assert desk.orders() == []
 
 
 def _alive(pid: int) -> bool:
@@ -618,6 +706,7 @@ def run_order(store, text):
 cli.COMMAND = (sys.executable, __file__)
 cli.run_order = run_order
 agent.work.__kwdefaults__["command"] = (sys.executable, __file__, "run")
+cli.DESK = pathlib.Path({str(tmp_path / "desk")!r})
 raise SystemExit(cli.main())
 """
     )
@@ -632,6 +721,7 @@ raise SystemExit(cli.main())
         assert process.wait(30) == 143
     assert sorted(path for _, path, _ in httpd.seen) == ["/agent/jobs/7/steps", "/agent/jobs/8/steps"]
     assert len(list(tmp_path.glob("cleaned-*"))) == 2
+    assert agent.Desk(tmp_path / "desk" / "test").orders() == [7, 8]
 
 
 def test_the_agent_starts_its_workers_with_its_own_options(monkeypatch: pytest.MonkeyPatch) -> None:

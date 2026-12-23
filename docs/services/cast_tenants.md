@@ -43,8 +43,14 @@ until its time of 15 minutes is over. Locks below `/run` keep them apart, also f
   ordered it.
 
 A deploy that changes the tool, the settings or the token restarts the agent before it
-updates the sites. That stops the running orders; the management site hands them out
-again later.
+updates the sites. That stops the running orders, and the new agent goes on with them at
+once: each worker keeps its order in `/var/lib/cast-tenants-agent/<id>.json` until it has
+reported the result. The same holds after a crash or a restart of the host. First the
+agent reports a step, which starts the 15 minutes of the management site again; if the
+order is over there (404, 409), it is dropped. An interrupted import leaves out the episodes that
+are there. The update of the sites does not wait for an import that goes on: its order
+has brought the site up to date before. An order that breaks its worker is not kept, and the
+management site hands it out again after 15 minutes, three times at most.
 
 | Command | Does |
 |---|---|
@@ -181,6 +187,7 @@ service of their own.
 | `/etc/cast-tenants/tenants/<slug>.json` | record of the site, written first and removed last |
 | `/etc/cast-tenants/tenants/<slug>.env` | its environment, `0640`, readable by the site only |
 | `/srv/cast-tenants/export`, `incoming`, `replaced` | the last copy of each site, uploads for a restore, files of replaced sites |
+| `/var/lib/cast-tenants-agent/<id>.json` | orders the agent works on, root's alone |
 | `/etc/cast-tenants/backups.json` | time of each site's last good copy |
 | `/etc/cast-tenants/names.json` | names with their first certificate order |
 
@@ -206,8 +213,12 @@ sites only know the public one.
   the domain included. A wildcard needs a DNS challenge in Traefik's static
   configuration.
 - **One process with four threads and 768 MB** per site. The site serves its audio
-  itself, so four slow downloads at once keep others waiting; raise `threads` before
-  a site gets many listeners.
+  itself, but a download does not keep a thread: the worker class in the release's
+  `gunicorn.conf.py` sends files in the background. A web server for all sites would
+  have to read every customer's files, and a link that a taken-over site puts into its
+  directory could lead it to those of another. With a release without that file the
+  worker is `gthread`, and four slow downloads keep others waiting.
+- **Traefik packs only text.** Packed audio has no length and no byte ranges.
 - **The unit names the release** by its commit. An update therefore moves site by
   site, and a failed one does not affect the others. The failed one may already have the
   new unit or a migrated database; it stays listed as stale until an update of it
@@ -234,7 +245,9 @@ The host needs `uv` in `/usr/local/bin`, Traefik with a file provider on
 
 ## Going back
 
-Deploy with the previous commits. The deploy finds their directories complete and
+Deploy with the previous commits, best while no order runs: an older agent does not know the
+orders in `/var/lib/cast-tenants-agent`, and a newer one that comes later asks the management site before it
+goes on with them. The deploy finds their directories complete and
 updates the sites to them. Migrations are not undone. A tool from before the agent had
 two workers does not know the locks of a site and of the imports: before going back to
 one, let an import that was started by hand come to its end.

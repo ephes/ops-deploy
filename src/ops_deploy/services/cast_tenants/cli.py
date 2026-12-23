@@ -43,7 +43,7 @@ from pyinfra.api.operations import run_ops
 from pyinfra.api.state import BaseStateCallback
 
 from ops_deploy.services.cast_tenants import backup, shared, site, status
-from ops_deploy.services.cast_tenants.agent import COMMAND, WORKERS, Api, serve_orders, serve_side_by_side
+from ops_deploy.services.cast_tenants.agent import COMMAND, WORKERS, Api, Desk, serve_orders, serve_side_by_side
 from ops_deploy.services.cast_tenants.config import INTERRUPTED, HostSettings, Order, Tenant, check_agent_url
 
 # ``manage.py`` with one more argument from standard input, which then is on no command line.
@@ -59,6 +59,8 @@ Reporter = Callable[[dict[str, Any]], None]
 LOCK = Path("/run/cast-tenants.lock")
 # With a dot, so that it is never the lock of a site called "import".
 IMPORT_LOCK = LOCK.with_name("cast-tenants.import.lock")
+# Outlives a restart of the host, unlike the locks.
+DESK = Path("/var/lib/cast-tenants-agent")
 # What a customer reads when a step fails; the journal has the details.
 FAILURES = {
     "account": "The account for your podcast could not be created.",
@@ -376,16 +378,30 @@ def stale(store: Store) -> list[Tenant]:
 
 
 def update_sites(store: Store) -> int:
+    """Every finished site that needs it. An import holds its site for long, but has brought it up to date before."""
+
+    class Busy(Exception):
+        pass
+
+    def busy() -> NoReturn:
+        raise Busy
+
     failed = []
-    for slug in [tenant.slug for tenant in stale(store)]:
-        with locked(path=site_lock(slug)), locked():
-            tenant = store.load(slug)
-            if tenant is None:
-                continue
-            try:
+    waiting = [tenant.slug for tenant in stale(store)]
+    while waiting:
+        slug = waiting.pop(0)
+        try:
+            with locked(busy, site_lock(slug)), locked():
+                tenant = store.load(slug)
+                if tenant is None:
+                    continue
                 set_up(tenant, store.settings(), store, lambda step: None)
-            except OrderError:
-                failed.append(slug)
+        except Busy:
+            if slug in {tenant.slug for tenant in stale(store)}:
+                waiting.append(slug)
+                time.sleep(1)
+        except OrderError:
+            failed.append(slug)
     if failed:
         print(f"cast-tenants: not updated: {', '.join(failed)}", file=sys.stderr)
     return 1 if failed else 0
@@ -507,5 +523,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if options.workers > 1 and not options.once:
         serve_side_by_side((*COMMAND, *(sys.argv[1:] if argv is None else argv), "--workers=1"), options.workers)
     api = Api(options.url or store.settings().agent_url, options.token_file.read_text().strip())
-    serve_orders(api, once=options.once)
+    # The orders of another site have numbers of their own.
+    desk = Desk(DESK / "test" if options.url else DESK)
+    serve_orders(api, desk, once=options.once)
     return 0

@@ -37,7 +37,21 @@ http:
 {{- edge.request_headers(10) }}
 
     {{ tenant.unit }}-gzip:
-      compress: {}
+      compress:
+        # Not audio: it gets no smaller, and podcast apps would miss its length and the parts of a file.
+        includedContentTypes:
+          - application/atom+xml
+          - application/javascript
+          - application/json
+          - application/rss+xml
+          - application/xml
+          - image/svg+xml
+          - text/css
+          - text/html
+          - text/javascript
+          - text/plain
+          - text/vtt
+          - text/xml
 
   services:
     {{ tenant.unit }}:
