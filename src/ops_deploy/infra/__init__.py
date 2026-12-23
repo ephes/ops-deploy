@@ -9,6 +9,7 @@ passwords) are deploy arguments, never config fields.
 
 from typing import TYPE_CHECKING, Any
 
+from ops_deploy.infra.avahi import AvahiConfig, deploy_avahi
 from ops_deploy.infra.backup import (
     BackupRestoreAccessConfig,
     BackupSourceConfig,
@@ -87,6 +88,7 @@ from ops_deploy.infra.zfs_storage import (
 )
 
 __all__ = [
+    "AvahiConfig",
     "BackupRestoreAccessConfig",
     "BackupSourceConfig",
     "CertbotDnsBackupConfig",
@@ -143,6 +145,7 @@ __all__ = [
     "ZfsPoolConfig",
     "ZfsStorageConfig",
     "capture_traefik_health_probes",
+    "deploy_avahi",
     "deploy_backup_restore_access",
     "deploy_backup_restore_client",
     "deploy_backup_source",

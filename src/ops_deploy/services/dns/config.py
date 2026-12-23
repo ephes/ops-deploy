@@ -144,6 +144,9 @@ class DnsConfig(BaseServiceConfig):
     ddns_ipv6_source_url: str = "https://ipv6.icanhazip.com"
     ddns_verify_nameservers: tuple[str, ...] = ()
     ddns_static_records: tuple[DdnsStaticRecord, ...] = ()
+    # An mDNS name (``<host>.local``) every updater run looks up on the host and
+    # compares with the target's LAN address; None checks nothing.
+    ddns_local_name: Annotated[str, Field(pattern=r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.local$")] | None = None
     ddns_log_max_size_mb: Annotated[StrictInt, Field(ge=1)] = 10
     ddns_gandi_auth_scheme: Literal["bearer", "apikey"] = "bearer"
     ddns_rfc2136_server: ipaddress.IPv4Address | ipaddress.IPv6Address = IPv4("127.0.0.1")

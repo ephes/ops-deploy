@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import ipaddress
 import json
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -316,6 +317,69 @@ def test_status_history_across_mismatch_and_recovery(
     assert recovered["public_mismatch_since_epoch"] is None
     assert recovered["public_mismatch_seconds"] == 0
     assert recovered["last_success_epoch"] == 5000
+
+
+def test_local_name_mismatch_is_timed_and_never_fails_the_run(tmp_path: Path) -> None:
+    path = tmp_path / "status.json"
+    config = {"zone": ZONE, "names": ["home"], "ipv6": False, "verify_nameservers": ["ns-a"], "status_path": str(path),
+              "local_name": {"name": "box.local", "ipv4": "192.0.2.1"}}  # fmt: skip
+
+    def cycle(now: int, answer: list[str]) -> tuple[dict[str, Any], list[str]]:
+        lines: list[str] = []
+        code, status = ddns.run(
+            config,
+            {"GANDI_API_TOKEN": "t"},
+            http=FakeGandi({("home", "A"): [NEW4]}),
+            resolve=lambda *_: [NEW4],
+            log=lines.append,
+            now=lambda: now,
+            lookup=lambda name: answer if name == "box.local" else [],
+        )
+        ddns.write_status(str(path), status)
+        assert code == 0
+        summary = json.loads(path.read_text())["summary"]
+        assert (summary["run_ok"], summary["public_ok"], summary["consecutive_failures"]) == (True, True, 0)
+        return summary, lines
+
+    good, lines = cycle(1000, ["192.0.2.1"])
+    assert (good["local_name_ok"], good["local_name_mismatch_seconds"]) == (True, 0)
+    assert len(lines) == 1
+    # No answer (avahi renamed itself), a bridge address and an extra address are all wrong.
+    for now, answer in ((1060, []), (1120, ["172.25.0.1"]), (1960, ["172.25.0.1", "192.0.2.1"])):
+        bad, lines = cycle(now, answer)
+        assert bad["local_name_ok"] is False
+        assert bad["local_name_mismatch_seconds"] == now - 1060
+        assert any(line.startswith("local name box.local = ") for line in lines)
+    recovered, _ = cycle(2020, ["192.0.2.1"])
+    assert recovered["local_name_mismatch_since_epoch"] is None
+    assert recovered["local_name_mismatch_seconds"] == 0
+
+
+def test_without_a_local_name_nothing_is_looked_up() -> None:
+    def lookup(name: str) -> list[str]:
+        raise AssertionError(name)
+
+    _, status = ddns.run({"zone": ZONE, "names": []}, {"GANDI_API_TOKEN": "t"}, http=FakeGandi({}),
+                         resolve=lambda *_: [], log=lambda _: None, lookup=lookup)  # fmt: skip
+    assert "local_name" not in status
+    assert not [key for key in status["summary"] if key.startswith("local_name")]
+
+
+def test_system_lookup_reads_getent(monkeypatch: pytest.MonkeyPatch) -> None:
+    def answer(code: int, stdout: str) -> Any:
+        return lambda *_, **__: subprocess.CompletedProcess([], code, stdout, "")
+
+    output = "192.0.2.1      STREAM box.local\n192.0.2.1      DGRAM  \n192.0.2.1      RAW    \n"
+    monkeypatch.setattr(ddns.subprocess, "run", answer(0, output))
+    assert ddns.system_lookup("box.local") == ["192.0.2.1"]
+    monkeypatch.setattr(ddns.subprocess, "run", answer(2, ""))
+    assert ddns.system_lookup("box.local") == []
+
+    def hangs(*_: Any, **__: Any) -> None:
+        raise subprocess.TimeoutExpired("getent", 10)
+
+    monkeypatch.setattr(ddns.subprocess, "run", hangs)
+    assert ddns.system_lookup("box.local") == []
 
 
 def test_damaged_status_file_keeps_the_readable_history(tmp_path: Path) -> None:

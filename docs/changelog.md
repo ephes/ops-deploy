@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- New [avahi](avahi.md): `deploy_avahi` restricts avahi-daemon to chosen
+  interfaces (`allow_interfaces`), so a Docker host no longer announces its name
+  on every bridge and veth pair. The default leaves the packaged configuration as
+  it is.
+- [dns](services/dns.md): new `ddns_local_name` lets the DDNS updater look up the
+  host's mDNS name and report how long it has not pointed at the LAN address
+  (`summary.local_name_mismatch_seconds`). Not set by default; the next deploy
+  replaces the updater script and runs it once.
 - [fractal_monitoring](services/fractal_monitoring.md): new
   `ZedConfig.scrub_pool_on_calendar` gives single ZFS pools their own scrub
   calendar as a drop-in of their timer. The default is empty and changes

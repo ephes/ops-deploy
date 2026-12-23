@@ -50,6 +50,17 @@ owner to the key. The updater (ops-library `dns_deploy`'s, plus the quieter logg
 below) judges every `dig` answer by its header: SERVFAIL, REFUSED, a timeout or a
 missing `aa` flag at a named nameserver is a failed query, not an empty record set.
 
+`ddns_local_name` (default `None`) names the host in mDNS, e.g. `"box.local"`.
+Every updater run then looks it up on the host (`getent ahostsv4`, needs
+`libnss-mdns` and avahi) and expects exactly the target's LAN address. The status
+file gets `local_name` (name, wanted address, answer) and
+`summary.local_name_ok`, `local_name_mismatch_since_epoch` and
+`local_name_mismatch_seconds`; a check on the seconds stays quiet during a
+short gap such as an avahi restart. A mismatch is logged but never fails the run,
+touches no DNS record and does not count as a failed update. On a host with
+Docker bridges avahi may answer with a bridge address; restrict it to the LAN
+interface first ([avahi](../avahi.md)).
+
 Automatic public verification walks up to the parent only after a successful NS
 lookup finds no delegation. If a lookup fails, affected records report
 `public_ok=false` and `public_values=null`. A successful provider update keeps

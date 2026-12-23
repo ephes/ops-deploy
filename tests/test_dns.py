@@ -63,6 +63,21 @@ def test_ddns_rfc2136_config_has_no_secret() -> None:
         validate_secrets(cfg, SecretValues(SecretRef("fixture.yml"), {"tsig_secret": "invalid\nsecret"}))
 
 
+def test_ddns_local_name_renders_with_the_lan_address_only_when_set() -> None:
+    def data(cfg: DnsConfig) -> dict[str, Any]:
+        rendered: dict[str, Any] = json.loads(
+            render("ddns-config.json.j2", role_vars(cfg, "192.0.2.1", "100.64.0.1", 2))
+        )
+        return rendered
+
+    assert "local_name" not in data(DnsConfig(ddns_enabled=True))
+    cfg = DnsConfig(ddns_enabled=True, ddns_local_name="box.local")
+    assert data(cfg)["local_name"] == {"name": "box.local", "ipv4": "192.0.2.1"}
+    for bad in ("box", "box.home", "a.box.local", "-box.local", "box.local\n"):
+        with pytest.raises(ValueError, match="ddns_local_name"):
+            DnsConfig(ddns_enabled=True, ddns_local_name=bad)
+
+
 def test_ddns_static_records_render_and_validate() -> None:
     records = ({"name": "s3.home", "a": ["100.64.0.1"]}, {"name": "v6.home", "aaaa": ["2001:DB8::1"]})
     cfg = DnsConfig(ddns_enabled=True, ddns_static_records=records)

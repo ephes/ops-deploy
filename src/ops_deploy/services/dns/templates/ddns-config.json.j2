@@ -1,4 +1,4 @@
-{{ {
+{{ dict({
   "provider": dns_ddns_effective_providers[0],
   "providers": dns_ddns_effective_providers,
   "zone": dns_ddns_domain,
@@ -17,4 +17,4 @@
               "key_name": dns_ddns_rfc2136_key_name,
               "key_algorithm": dns_ddns_rfc2136_key_algorithm,
               "update_zone": dns_ddns_rfc2136_update_zone}
-} | to_nice_json }}
+}, **({"local_name": {"name": dns_ddns_local_name, "ipv4": dns_split_lan_ip}} if dns_ddns_local_name else {})) | to_nice_json }}

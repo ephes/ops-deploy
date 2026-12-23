@@ -13,6 +13,9 @@ run (exit 1). After the provider step it asks the zone's authoritative
 nameservers what the public sees and records that, plus how long a mismatch has
 lasted, in a status JSON file for monitoring.
 
+An optional ``local_name`` (an mDNS name and the LAN address it must have) is
+looked up on this host and reported the same way. It never fails a run.
+
 Several providers can be written in one run (``providers`` list), e.g. the old
 and the new DNS host while a delegation moves; the run fails if any of them fails.
 
@@ -42,9 +45,12 @@ HttpFunc = Callable[[str, str, dict, Optional[bytes]], "tuple[int, bytes]"]
 # (argv, stdin text) -> (exit code, combined output)
 CommandFunc = Callable[[list, Optional[str]], "tuple[int, str]"]
 ResolveFunc = Callable[[str, str, Optional[str]], "Optional[list[str]]"]
+LookupFunc = Callable[[str], "list[str]"]
 
 USER_AGENT = "ops-library-ddns/2"
 HTTP_TIMEOUT = 20
+# nss-mdns gives up on an unanswered name after 5 s.
+LOCAL_LOOKUP_TIMEOUT = 10
 
 
 class DdnsError(Exception):
@@ -437,8 +443,29 @@ def write_status(path: Optional[str], status: dict) -> None:
     os.replace(tmp, path)
 
 
+def system_lookup(name: str) -> list[str]:
+    """IPv4 addresses of ``name`` from the system resolver (mDNS for ``.local``), empty when it has none."""
+    try:
+        result = subprocess.run(["getent", "ahostsv4", name], capture_output=True, text=True,
+                                timeout=LOCAL_LOOKUP_TIMEOUT, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if result.returncode != 0:
+        return []
+    return sorted({line.split()[0] for line in result.stdout.splitlines() if line.strip()})
+
+
+def mismatch_start(ok: bool, previous: object, timestamp: int) -> Optional[int]:
+    """When the current mismatch began: carried over from the last status, else now; None while ``ok``."""
+    if ok:
+        return None
+    since = previous_integer(previous, timestamp)
+    return timestamp if since is None else since
+
+
 def run(config: dict, env: dict, http: HttpFunc = http_request, resolve: ResolveFunc = dig,
-        log: Callable[[str], None] = print, now: Callable[[], float] = time.time) -> tuple[int, dict]:
+        log: Callable[[str], None] = print, now: Callable[[], float] = time.time,
+        lookup: LookupFunc = system_lookup) -> tuple[int, dict]:
     providers = list(config.get("providers") or [config.get("provider", "gandi")])
     provider = providers[0]
     zone = idna_zone(config["zone"])
@@ -591,16 +618,18 @@ def run(config: dict, env: dict, http: HttpFunc = http_request, resolve: Resolve
             say(f"public {record['type']} {record['name']} = {seen or 'no answer'}"
                 f" (want {record['desired']}) via {','.join(nameservers) or 'no nameservers'}")
 
+    local = config.get("local_name")
+    if local:
+        local_values = lookup(local["name"])
+        local_ok = local_values == [local["ipv4"]]
+        if not local_ok:
+            say(f"local name {local['name']} = {local_values or 'no answer'} (want {local['ipv4']})")
+
     timestamp = int(now())
     previous = load_previous_status(config.get("status_path"))
     prev_summary = previous.get("summary", {}) if isinstance(previous.get("summary"), dict) else {}
     public_ok = bool(records) and all(r["public_ok"] for r in records.values())
-    if public_ok:
-        mismatch_since = None
-    else:
-        mismatch_since = previous_integer(prev_summary.get("public_mismatch_since_epoch"), timestamp)
-        if mismatch_since is None:
-            mismatch_since = timestamp
+    mismatch_since = mismatch_start(public_ok, prev_summary.get("public_mismatch_since_epoch"), timestamp)
     run_ok = not errors
     previous_failures = previous_integer(prev_summary.get("consecutive_failures"), sys.maxsize)
     consecutive = 0 if run_ok else min((previous_failures or 0) + 1, sys.maxsize)
@@ -628,6 +657,14 @@ def run(config: dict, env: dict, http: HttpFunc = http_request, resolve: Resolve
         },
     }
     summary = status["summary"]
+    if local:
+        local_since = mismatch_start(local_ok, prev_summary.get("local_name_mismatch_since_epoch"), timestamp)
+        status["local_name"] = {"name": local["name"], "desired": local["ipv4"], "values": local_values}
+        summary.update({
+            "local_name_ok": local_ok,
+            "local_name_mismatch_since_epoch": local_since,
+            "local_name_mismatch_seconds": 0 if local_since is None else timestamp - local_since,
+        })
     wan_label = ",".join(v for v in (wan["ipv4"], wan["ipv6"]) if v) or "none"
     out.log(
         f"DDNS result: run_ok={run_ok} updated={summary['records_updated']} "
