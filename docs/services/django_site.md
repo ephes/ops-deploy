@@ -275,6 +275,7 @@ reach the host only through `secret_file` (`.env`, the stamp) or stdin.
 | `admin` | `None` | `EnsureSuperuser(command="ensure_superuser", username/email/password secrets)` or `BootstrapSuperuser(username="admin", email, password=Secret("bootstrap_admin_password"), marker)` |
 | `workers` | `()` | `DbWorker` unit/backend/id/queue/interval/args, sharing app env and gated rollout |
 | `timers` | `()` | `ManageTimer(unit, description, argv, on_calendar, randomized_delay_sec=0, timeout_sec=900, frequent=false)`: [scheduled management commands](#scheduled-management-commands) |
+| `tasks_endpoint` | `None` | `TasksEndpoint(port, auth_user, password, httpd_rust_version, httpd_rust_sha256)`, PostgreSQL only: [background tasks for monitoring](#background-tasks-for-monitoring) |
 | `repair_cache_ownership` | `false` | Repair cache entry owner/group recursively, preserving modes |
 | `frontend` | `None` | `NextStandalone`, below |
 | `route` | required | `Route`: `fqdn`, `name` (the route file; default the unit), `host_rule`, `tls_host_rule` (default `host_rule`), `cert_resolver` (`letsencrypt`), `cert_domains` (empty; see "Retrying a certificate order"), `backend` (`localhost`), `canonical_redirect_regex` and `canonical_redirect_replacement` (both or neither: a permanent `redirect-canonical-host` middleware on the HTTPS router, heis's), exactly one of `public_reason` (a public website) and `auth` (`RouteAuth`, Wagtail routes only: Basic Auth outside `internal_ip_ranges`), `unlogged_path_prefixes` (empty: only Django's own secret links; see "Paths kept out of the access log") |
@@ -800,7 +801,8 @@ never runs the command itself. The command runs as the site's user with
   failure, but neither its standard output nor systemd's lines about each start
   and end (`LogLevelMax=notice`), so
   `systemctl show <unit>.service -p ExecMainExitTimestamp -p Result` tells when
-  it last ran.
+  it last ran. Every successful run also touches `/run/<unit>/last-success`,
+  which the [tasks endpoint](#background-tasks-for-monitoring) reads.
 - A timer that leaves the config is removed by the site's next deploy: timer,
   service, script and the time of the last run. The `.timer` file carries the
   site's name for that; a unit name that another site's timer has is refused. An
@@ -809,6 +811,55 @@ never runs the command itself. The command runs as the site's user with
 
 Run one by hand with `systemctl start <unit>.service`.
 Coverage: `tests/test_django_site_timers.py`.
+
+### Background tasks for monitoring
+
+A stuck db_worker fails quietly: the site answers, but its mails, image sizes
+and transcripts never come. `tasks_endpoint` gives monitoring the figures to
+notice that:
+
+```python
+TasksEndpoint(
+    port=9115,
+    auth_user="monitor",
+    password=Secret(secret="endpoint_password"),
+    httpd_rust_version="<release>",  # the fleet's metrics-httpd pin
+    httpd_rust_sha256="<sha256>",
+)
+```
+
+`<unit>-tasks-endpoint.service` serves
+`http://<Tailscale address>:<port>/.well-known/tasks` with Basic Auth (realm
+`tasks`) and accepts only localhost and the tailnet. It is
+[metrics-httpd](metrics_httpd.md) in `script` mode, running as the site's user:
+each request runs `/etc/ops-deploy/<unit>-tasks-endpoint.sh`, which asks
+PostgreSQL over the local socket (peer login, read-only, 5 s limit) without
+starting Django.
+
+```json
+{"due_wait_seconds": 0, "running_seconds": 0, "failed_last_6_hours": 0, "timers": {"publish_scheduled": 143}}
+```
+
+| Key | Meaning |
+|---|---|
+| `due_wait_seconds` | the longest wait of a task that is due. A task deferred with `run_after` waits from that time on |
+| `running_seconds` | the longest run so far of a task the current worker process took |
+| `failed_last_6_hours` | failed tasks, plus tasks still marked as running that an earlier worker process left behind (killed, or part of a restored copy). Nobody finishes those, so they count for six hours and then no more |
+| `timers.<name>` | seconds since the command of each [`frequent` timer](#scheduled-management-commands) last succeeded, `null` when it has not since the boot. `<name>` is its unit without the site's prefix, with `_` for `-` |
+
+Every task in the table counts, whatever its backend or queue: one that no
+worker takes is stuck, too.
+
+Without a database answer the request fails with status 502. The monitoring
+decides on the limits; allow for a deploy, which stops the worker and the
+timers for a moment.
+
+It needs a PostgreSQL site with exactly one worker, and `database.user` equal
+to `user`. The deploy sets the endpoint up last, after the site's own markers
+are cleared, so a failure there neither repeats site steps nor pauses the
+`frequent` timers. Taking `tasks_endpoint` out of the config leaves the unit on
+the host; disable and remove it by hand. Coverage:
+`tests/test_django_site_tasks_endpoint.py`.
 
 ## Optional Echoport backups
 

@@ -32,6 +32,7 @@ from ops_deploy.services.django_site.config import (
     SqliteDb,
     StepGroup,
     Steps,
+    TasksEndpoint,
     UrlCheck,
 )
 from ops_deploy.services.django_site.deploy import deploy_django_site
@@ -63,6 +64,7 @@ __all__ = [
     "SqliteDb",
     "StepGroup",
     "Steps",
+    "TasksEndpoint",
     "UrlCheck",
     "deploy_django_site",
 ]

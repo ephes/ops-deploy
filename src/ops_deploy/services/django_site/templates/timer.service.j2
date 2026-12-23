@@ -24,6 +24,10 @@ ExecCondition=+/bin/sh -c 'systemctl is-active --quiet {{ cfg.unit_name }}.servi
 ExecStart=/bin/sh {{ cfg.timer_script_path(timer) }}
 TimeoutStartSec={{ timer.timeout_sec }}
 {% if timer.frequent %}
+# For monitoring: when the command last succeeded.
+ExecStartPost=/usr/bin/touch {{ cfg.timer_success_path(timer) }}
+RuntimeDirectory={{ timer.unit }}
+RuntimeDirectoryPreserve=yes
 # No lines about a run that went well: neither the command's standard output (settings
 # that print) nor systemd's info lines. Standard error and failures stay.
 StandardOutput=null

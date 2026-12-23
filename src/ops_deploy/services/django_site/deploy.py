@@ -85,6 +85,7 @@ from ops_deploy.services.django_site.django import (
 )
 from ops_deploy.services.django_site.public import public_checks
 from ops_deploy.services.django_site.render import MANAGED, render, render_env, resolve
+from ops_deploy.services.django_site.tasks_endpoint import deploy_tasks_endpoint, tasks_endpoint_password
 
 PENDING = ".ops-deploy-pending"
 RESTART = ".ops-deploy-restart-{unit}"
@@ -533,6 +534,7 @@ def _deploy(cfg: DjangoSiteConfig, secrets: SecretValues, rsync: RsyncRunner) ->
     ]
     timer_texts = [(t, timer_files(cfg, t)) for t in cfg.timers]
     next_texts = (render("next.sh.j2", cfg), render("unit.service.j2", cfg, frontend_unit=True)) if front else ("", "")
+    endpoint_password = tasks_endpoint_password(cfg, secrets)
     # A stale certifi/pip lock fails here, before any operation.
     require_lock_floors(cfg.source.path / cfg.app.app_dir, f"{name} source", root=cfg.source.path)
 
@@ -892,6 +894,10 @@ def _deploy(cfg: DjangoSiteConfig, secrets: SecretValues, rsync: RsyncRunner) ->
         ],
         _if=lambda: any(op.did_change() for op in marks) or restarting_static(),
     )
+
+    # After the site is done: a failure here must not pause the frequent timers.
+    if cfg.tasks_endpoint is not None:
+        deploy_tasks_endpoint(cfg, cfg.tasks_endpoint, endpoint_password)
 
     if (echoport_target := cfg.echoport) is not None:
         upsert_target(

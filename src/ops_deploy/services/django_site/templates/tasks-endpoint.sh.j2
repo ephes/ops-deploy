@@ -1,0 +1,47 @@
+#!/bin/sh
+# {{ managed }}
+# One JSON object for monitoring, printed per request: numbers only, no task names or arguments.
+set -eu
+
+# The unit's last start, "" when it has not started since the boot.
+worker_started=$(systemctl show -P ActiveEnterTimestamp --timestamp=unix {{ worker.unit }}.service)
+{% for name, path in timers %}
+timer_{{ name }}=$(stat -c %Y {{ path }} 2>/dev/null || true)
+{% endfor %}
+
+PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5s'
+export PGOPTIONS
+exec psql -XqAt -w -v ON_ERROR_STOP=1 -p {{ cfg.database.port }} -U {{ cfg.database.user }} -d {{ cfg.database.name }} \
+    -v worker_started="${worker_started#@}" \
+{% for name, path in timers %}
+    -v timer_{{ name }}="$timer_{{ name }}" \
+{% endfor %}
+    -f - <<'SQL'
+WITH worker AS (
+    SELECT coalesce(to_timestamp(nullif(:'worker_started', '')::bigint), now()) AS started
+), task AS (
+    SELECT status, started_at, finished_at,
+           -- django-tasks-db stores a task without run_after as the year 9999.
+           CASE WHEN run_after >= '9999-01-01 00:00:00+00' THEN enqueued_at
+                ELSE greatest(run_after, enqueued_at) END AS due_at
+      FROM django_tasks_database_dbtaskresult
+)
+SELECT json_build_object(
+    -- The longest wait of a task that is due; a deferred task is not due yet.
+    'due_wait_seconds', coalesce(max(extract(epoch FROM now() - due_at))
+        FILTER (WHERE status = 'READY' AND due_at <= now()), 0)::bigint,
+    -- The longest run of a task the current worker process took.
+    'running_seconds', coalesce(max(extract(epoch FROM now() - started_at))
+        FILTER (WHERE status = 'RUNNING' AND started_at >= worker.started), 0)::bigint,
+    -- Failed tasks, and tasks an earlier worker process left behind (killed, or a restored copy).
+    'failed_last_6_hours', count(*) FILTER (WHERE
+        (status = 'FAILED' AND finished_at > now() - interval '6 hours')
+        OR (status = 'RUNNING' AND started_at < worker.started AND started_at > now() - interval '6 hours')),
+    -- Seconds since each frequent timer's command last succeeded, null when it has not since the boot.
+    'timers', json_build_object(
+{% for name, path in timers %}
+        '{{ name }}', extract(epoch FROM now())::bigint - nullif(:'timer_{{ name }}', '')::bigint{{ '' if loop.last else ',' }}
+{% endfor %}
+    ))
+  FROM worker LEFT JOIN task ON true;
+SQL

@@ -22,6 +22,10 @@ These endpoints run Rust only; their Python servers were retired on
 | [`os_apt_maintenance`](os_apt_maintenance.md) | `os-apt-maintenance-endpoint` | `apt-state` | `/usr/local/bin/os_apt_maintenance_httpd.py` |
 | [`logyard`](logyard.md) (core) | `logyard-health-endpoint` | `logyard-health` | `/usr/local/bin/logyard_health_httpd.py` |
 
+[`django_site`](django_site.md#background-tasks-for-monitoring) with
+`tasks_endpoint` adds `<site>-tasks-endpoint` (`script` mode), which never had a
+Python server.
+
 Three deploys still have a Python server of their own and choose with
 `httpd_impl`:
 

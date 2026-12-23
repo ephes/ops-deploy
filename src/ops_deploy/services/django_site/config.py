@@ -580,6 +580,21 @@ class ManageTimer(Part):
     frequent: bool = False
 
 
+class TasksEndpoint(Part):
+    """Figures about the db_worker's queue and the ``frequent`` timers, for monitoring.
+
+    JSON over HTTP with Basic Auth on the host's Tailscale address
+    (``tasks_endpoint.py``); it needs a PostgreSQL database and one worker.
+    """
+
+    port: int = Field(ge=1024, le=65535)
+    auth_user: Annotated[str, Field(pattern=r"^[A-Za-z0-9._@-]{1,64}$")]
+    password: Secret
+    # The pinned metrics-httpd release that serves it.
+    httpd_rust_version: Annotated[str, Field(min_length=1)]
+    httpd_rust_sha256: Annotated[str, Field(min_length=1)]
+
+
 # The prefixes Echoport accepts for a target's paths (its default
 # ``ECHOPORT_ALLOWED_PATH_PREFIXES``); checked here so a wrong path fails before any operation.
 ECHOPORT_PATH_PREFIXES = ("/home/", "/opt/", "/var/lib/", "/mnt/cryptdata/")
@@ -657,6 +672,7 @@ class DjangoSiteConfig(BaseServiceConfig):
     admin: Annotated[EnsureSuperuser | BootstrapSuperuser, Field(discriminator="kind")] | None = None
     workers: tuple[DbWorker, ...] = ()
     timers: tuple[ManageTimer, ...] = ()
+    tasks_endpoint: TasksEndpoint | None = None
     repair_cache_ownership: bool = False
     frontend: NextStandalone | None = None
     route: Route
@@ -691,6 +707,11 @@ class DjangoSiteConfig(BaseServiceConfig):
                 raise ValueError("restore_scrub requires a PostgreSQL database")
             if len(self.database.name) > 63 - len("_pre_restore"):
                 raise ValueError("restore_scrub needs a database name of at most 51 characters")
+        if self.tasks_endpoint is not None:
+            if not isinstance(self.database, PostgresDb) or len(self.workers) != 1:
+                raise ValueError("tasks_endpoint requires a PostgreSQL database and exactly one worker")
+            if self.database.user != self.user:
+                raise ValueError("tasks_endpoint logs in by peer: database.user must be the site's user")
         for group in self.steps.extra:
             if group.when == "first" and not group.marker:
                 raise ValueError("first step groups require a stable marker")
@@ -722,7 +743,7 @@ class DjangoSiteConfig(BaseServiceConfig):
             raise ValueError("object storage secret references must stay required")
         units = self.service_units
         if len(units) != len(set(units)):
-            raise ValueError("worker, timer, frontend, restore and web units must differ")
+            raise ValueError("worker, timer, endpoint, frontend, restore and web units must differ")
         if any(w.unit in {"gunicorn", "next"} for w in self.workers):
             raise ValueError("worker launcher collides with a reserved launcher")
         uv_keys = [e.key for e in self.app.uv_env]
@@ -808,6 +829,7 @@ class DjangoSiteConfig(BaseServiceConfig):
             *([self.frontend.unit] if self.frontend else []),
             *(w.unit for w in self.workers),
             *(t.unit for t in self.timers),
+            *([self.tasks_endpoint_unit] if self.tasks_endpoint else []),
             *(restore if self.restore_scrub else ()),
         )
 
@@ -878,6 +900,16 @@ class DjangoSiteConfig(BaseServiceConfig):
 
     def restore_switch_sql_path(self, unit: str) -> PurePosixPath:
         return PurePosixPath("/etc/ops-deploy") / f"{unit}.sql"
+
+    @property
+    def tasks_endpoint_unit(self) -> str:
+        return f"{self.unit_name}-tasks-endpoint"
+
+    @staticmethod
+    def timer_success_path(timer: ManageTimer) -> PurePosixPath:
+        """Touched after every successful run of a ``frequent`` timer."""
+
+        return PurePosixPath("/run") / timer.unit / "last-success"
 
     def timer_script_path(self, timer: ManageTimer) -> PurePosixPath:
         return PurePosixPath("/etc/ops-deploy") / f"{timer.unit}.sh"

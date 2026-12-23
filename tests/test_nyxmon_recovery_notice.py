@@ -147,6 +147,30 @@ def test_checks_that_return_together_share_a_message(watcher: Watcher) -> None:
     assert "fractal reachable" in watcher.sent[0]
 
 
+def test_only_the_chosen_checks_are_reported(watcher: Watcher, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RECOVERY_CHECKS", "fractal reachable|another check")
+    for check in (1, 2):
+        watcher.sample("error", "00:50:00", check=check, notified=DOWN)
+    watcher.run()
+    for check in (1, 2):
+        watcher.sample("ok", "01:00:00", check=check)
+    watcher.run()
+
+    assert len(watcher.sent) == 1
+    assert "fractal reachable" in watcher.sent[0]
+    assert "macmini reachable" not in watcher.sent[0]
+
+
+def test_a_check_left_out_during_its_outage_is_forgotten(watcher: Watcher, monkeypatch: pytest.MonkeyPatch) -> None:
+    watcher.sample("error", "00:50:00", notified=DOWN)
+    watcher.run()
+    monkeypatch.setenv("RECOVERY_CHECKS", "fractal reachable")
+    watcher.sample("ok", "01:00:00")
+    watcher.run()
+
+    assert watcher.sent == []
+
+
 @pytest.mark.parametrize("change", ["DELETE FROM health_check", "UPDATE health_check SET disabled = 1"])
 def test_a_removed_or_disabled_check_is_forgotten(watcher: Watcher, change: str) -> None:
     watcher.sample("error", "00:50:00", notified=DOWN)

@@ -1,0 +1,22 @@
+# {{ managed }}
+[Unit]
+Description={{ cfg.title }} background task figures for monitoring
+After=network-online.target tailscaled.service postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=exec
+User={{ cfg.user }}
+Group={{ cfg.group_name }}
+ExecStart={{ exec_start }}
+Restart=always
+RestartSec=5
+{% for property in sandbox %}
+{{ property }}
+{% endfor %}
+IPAddressDeny=any
+IPAddressAllow=localhost
+IPAddressAllow=100.64.0.0/10
+
+[Install]
+WantedBy=multi-user.target

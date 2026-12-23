@@ -5,7 +5,8 @@
 # the agent's notification state (read-only), remembers the open incidents that
 # alerted in its state file, and reports each one once when the check is ok
 # again. A failed send exits 1 and keeps the incident for the next run. A
-# deleted or disabled check is forgotten without a message.
+# deleted or disabled check is forgotten without a message. RECOVERY_CHECKS limits
+# it to the checks with these names, separated by "|".
 import json
 import os
 import pathlib
@@ -69,8 +70,17 @@ def main():
     uri = pathlib.Path(os.environ["NYXMON_DB_PATH"]).as_uri() + "?mode=ro"
     conn = sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)
     conn.execute("BEGIN")  # one snapshot for all reads
-    incidents = {str(i): {"name": name, "since": since} for i, name, since in conn.execute(ALERTED)}
-    enabled = {str(i) for (i,) in conn.execute("SELECT id FROM health_check WHERE disabled = 0")}
+    only = set(filter(None, os.environ.get("RECOVERY_CHECKS", "").split("|")))
+    incidents = {
+        str(i): {"name": name, "since": since}
+        for i, name, since in conn.execute(ALERTED)
+        if not only or name in only
+    }
+    enabled = {
+        str(i)
+        for i, name in conn.execute("SELECT id, name FROM health_check WHERE disabled = 0")
+        if not only or name in only
+    }
     recovered = {}
     for check_id in known.keys() - incidents.keys():
         if check_id in enabled:

@@ -114,13 +114,27 @@ def test_a_frequent_command_runs_only_beside_the_running_site_and_does_not_scrub
     # Tracebacks have to pass the filter that drops systemd's info lines.
     for setting in ("StandardOutput=null", "StandardError=journal", "SyslogLevel=notice", "LogLevelMax=notice"):
         assert setting in lines
+    # Monitoring reads the time of the last success; a failed or skipped run leaves it alone.
+    for setting in (
+        f"ExecStartPost=/usr/bin/touch /run/{UNIT}/last-success",
+        f"RuntimeDirectory={UNIT}",
+        "RuntimeDirectoryPreserve=yes",
+    ):
+        assert setting in lines
     # The switch still ends a run that is under way.
     assert f"systemctl stop {UNIT}.service || " in restore_units(cfg)["marina-restore-switch"]
 
 
 def test_other_commands_keep_their_unit(tmp_path: Path) -> None:
     service = timer_files(timed(tmp_path), CLEANUP)[1]
-    for setting in ("ExecCondition=", "LogLevelMax=", "SyslogLevel=", "Standard", "After=marina.service"):
+    for setting in (
+        "ExecCondition=",
+        "LogLevelMax=",
+        "SyslogLevel=",
+        "ExecStartPost=",
+        "Standard",
+        "After=marina.service",
+    ):
         assert setting not in service
 
 

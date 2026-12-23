@@ -52,6 +52,7 @@ Defaults follow the role's `defaults/main.yml`.
 | `warning_digest_on_calendar` | `Mon *-*-* 09:00:00` | systemd `OnCalendar` of that timer |
 | `notify_delivery_retry_seconds` | `0` | `NYXMON_NOTIFY_DELIVERY_RETRY_SECONDS`, written only when set (`60` to `3600`): an alert whose send failed is sent again with the next failing sample this much later. `0`: not before the reminder |
 | `notify_recovery` | `false` | `true` installs `nyxmon-recovery-notice.timer`, see [Recovery notice](#recovery-notice); `false` removes it |
+| `notify_recovery_checks` | `()` | with `notify_recovery`: the names of the only checks that get a notice; empty: every check |
 | `opsgate_submit_base_url` | `""` | empty disables the OpsGate producer and its check |
 | `opsgate_approval_base_url` | `""` | empty: the submit URL |
 | `opsgate_ticket_expires_seconds`, `opsgate_submit_timeout_seconds`, `opsgate_submit_include_warnings` | `14400`, `10`, `false` | |
@@ -87,7 +88,8 @@ the bot and chat of `.env` when such a check is ok again:
 Down since 2026-12-22 03:40, back since 2026-12-22 04:15 CET (35 min)
 ```
 
-A failure that never alerted sends nothing, and checks that return in the same
+With `notify_recovery_checks` only the checks with those names are reported. A
+failure that never alerted sends nothing, and checks that return in the same
 run share one message. A failed send makes the unit fail and is repeated by
 the next run; the log names the kind of error, never the token. A check that is deleted
 or disabled meanwhile is forgotten without a message. The open incidents are

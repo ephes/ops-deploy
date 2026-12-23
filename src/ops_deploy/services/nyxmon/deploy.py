@@ -66,6 +66,8 @@ RELEASE_URL = (
     "https://github.com/ephes/nyxmon/releases/download/agent-rs-v{version}/"
     "nyxmon-agent-{version}-x86_64-unknown-linux-gnu.tar.gz"
 )
+# Lands in a quoted systemd ``Environment=`` value, one name per ``|``.
+CheckName = Annotated[str, Field(pattern=r"^[A-Za-z0-9 ().:/_-]{1,255}$")]
 # A file name in /etc/traefik/dynamic (no directory part).
 RouteFileName = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*[.](yml|yaml|toml)$")]
 # Development values the role refuses (CHANGEME is refused everywhere).
@@ -137,6 +139,8 @@ class NyxmonConfig(BaseServiceConfig):
     # A timer that sends one message when a check that had alerted is ok again
     # (the agent itself clears the incident silently).
     notify_recovery: bool = False
+    # Only for the checks with these names; empty: for every check.
+    notify_recovery_checks: tuple[CheckName, ...] = ()
     processing_lease_seconds: int = Field(default=900, ge=30)
     check_batch_size: Count = 5
     # The role's nyxmon_agent_rust_*: the pinned Rust release installed below

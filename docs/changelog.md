@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- [django_site](services/django_site.md#background-tasks-for-monitoring): new
+  `tasks_endpoint` serves figures about the db_worker's queue and the `frequent`
+  timers on the tailnet: the longest wait of a due task, the longest run, recent
+  failures, and the time since a timer's last success. Not set by default.
+  Units of `frequent` timers now touch `/run/<unit>/last-success` after every
+  successful run; the next deploy rewrites them.
+- [nyxmon](services/nyxmon.md#recovery-notice): new `notify_recovery_checks`
+  limits the recovery notice to the named checks. Empty by default: every check,
+  as before.
 - [django_site](services/django_site.md#scheduled-management-commands): new
   `ManageTimer.frequent` for commands that run every few minutes. Such a run is
   skipped while the site is down or its deploy is unfinished, does not start the

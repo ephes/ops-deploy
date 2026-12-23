@@ -395,6 +395,11 @@ def test_recovery_notice_installs_script_and_timer(cfg: NyxmonConfig, secrets: S
         "StateDirectory=nyxmon-recovery-notice",
     ):
         assert line in unit.splitlines()
+    assert "RECOVERY_CHECKS" not in unit
+
+    chosen = deploy(notice.model_copy(update={"notify_recovery_checks": ("Site (a)", "Site (b)")}), secrets)
+    unit = chosen.upload("/etc/systemd/system/nyxmon-recovery-notice.service").decode()
+    assert 'Environment="RECOVERY_CHECKS=Site (a)|Site (b)"' in unit.splitlines()
 
 
 def test_without_recovery_notice_its_files_go(cfg: NyxmonConfig, secrets: SecretValues) -> None:
