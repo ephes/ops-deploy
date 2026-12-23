@@ -94,9 +94,19 @@ RELEASE_URL = "https://github.com/traefik/traefik/releases/download/v{version}/t
 ARCHITECTURES = {"x86_64": "amd64", "aarch64": "arm64"}
 MAX_ARCHIVE = 256 * 1024 * 1024
 MAX_JSON = 4 * 1024 * 1024
-STAGED_ACTIONS = ("enroll", "binary", "alias", "metrics_bind", "acme_storage", "resume", "rebaseline", "routine")
+STAGED_ACTIONS = (
+    "enroll",
+    "binary",
+    "alias",
+    "metrics_bind",
+    "acme_storage",
+    "acme_key_type",
+    "resume",
+    "rebaseline",
+    "routine",
+)
 # The actions whose engine replaces the static configuration; safe-restore puts the original back.
-CONFIG_ACTIONS = ("alias", "metrics_bind", "acme_storage")
+CONFIG_ACTIONS = ("alias", "metrics_bind", "acme_storage", "acme_key_type")
 ACTIVE = frozenset({"active", "activating", "deactivating", "reloading", "refreshing"})
 TRANSACTION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 
@@ -160,6 +170,8 @@ class Engine(Protocol):
     def restore_manifest(self, policy: dict[str, Any], directory: Path, expected_digest: str) -> None: ...
 
     def verify_tls_fingerprints(self, names: list[str], baseline: dict[str, str]) -> None: ...
+
+    def stop_shadow(self, policy: dict[str, Any]) -> None: ...
 
     def state_for(self, policy: dict[str, Any], phase: str, live: dict[str, Any], **fields: Any) -> dict[str, Any]: ...
 
@@ -643,6 +655,9 @@ def restore(engine: Engine, directory: Path, request: Any, transaction_id: str) 
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return skipped("lock_held")
+        if request["action"] == "acme_key_type":
+            # An engine that died while its shadow ran left the detour and the shadow behind.
+            engine.stop_shadow(policy)
         state = engine.load_state(state_path)
         if state is None:
             return skipped("no_record")
@@ -740,8 +755,9 @@ def restore_config(
     """Put the original static configuration back, as the engine's own rollback of ``replace_config`` does.
 
     Whether the running Traefik already loaded the candidate cannot be read from the file,
-    so it always restarts; for ``acme_storage`` the served certificates must then match
-    the transaction's ``acme-baseline.json`` again.
+    so it always restarts; for ``acme_key_type`` the original store goes back first. For it
+    and ``acme_storage`` the served certificates must then match the transaction's
+    ``acme-baseline.json`` again.
     """
 
     config = Path(policy["config_path"])
@@ -764,10 +780,13 @@ def restore_config(
             engine.check_probe(request["cleanup_probe"])
         except BaseException as exc:
             cleanup_failure = exc
+        if request["action"] == "acme_key_type":
+            engine.trusted_file(transaction / "acme-original.json")
+            engine.atomic(Path(policy["acme_paths"][0]), (transaction / "acme-original.json").read_bytes(), 0o600)
         if file_sha256(config) != expected:
             engine.atomic(config, original.read_bytes(), mode)
         engine.restart_verify(policy, state["identity"], request["baseline_probe"], request["cleanup_probe"])
-        if request["action"] == "acme_storage":
+        if request["action"] in ("acme_storage", "acme_key_type"):
             engine.trusted_file(transaction / "acme-baseline.json")
             baseline = json.loads((transaction / "acme-baseline.json").read_bytes())["tls_fingerprints"]
             engine.verify_tls_fingerprints(sorted(baseline), baseline)

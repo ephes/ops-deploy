@@ -2,8 +2,8 @@
 
 A port of ops-library's transaction engine (``roles/traefik_deploy/files/traefik_transaction.py``
 at 3110a0f1) for all its actions (``inspect``, ``enroll``, ``binary``, ``alias``,
-``metrics_bind``, ``acme_storage`` and ``resume``), plus ``rebaseline`` and ``routine``, which
-only this engine has. It runs on the host as
+``metrics_bind``, ``acme_storage`` and ``resume``), plus ``rebaseline``, ``routine`` and
+``acme_key_type``, which only this engine has. It runs on the host as
 root, with the standard library only, under ``/usr/bin/python3`` 3.11 or newer::
 
     python3 engine.py --request request.json
@@ -27,7 +27,13 @@ operator-reviewed candidate (``candidate_config_base64``) whose delta the engine
 from the live file: the alias header strategy on every entrypoint, the loopback metrics
 entrypoint, or the misplaced ACME resolver email/storage (which also copies the populated
 store to its new path and requires every stored certificate to be served unchanged
-afterwards). ``enroll`` writes the first ``clear`` record and never overwrites one.
+afterwards). ``acme_key_type`` sets the resolver's ``keyType`` to ``EC256`` and replaces the
+stored certificates, which Traefik would keep until their next renewal: a second Traefik
+on loopback (:func:`shadow_renewal`) renews a copy of the store first against Let's
+Encrypt's staging environment, then once for real, while the live Traefik keeps serving the
+old certificates; only a complete, verified new store is switched in, with one restart. With
+``rehearse_only`` it stops after the staging renewal and changes nothing. ``enroll`` writes
+the first ``clear`` record and never overwrites one.
 
 Where ``binary`` (and each static configuration change) keeps its full pre-change archive is
 the policy's choice: in the transaction
@@ -46,6 +52,7 @@ import contextlib
 import copy
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -60,6 +67,7 @@ import time
 import tomllib
 import uuid
 import zlib
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 
@@ -68,18 +76,31 @@ LOCK = Path("/run/lock/traefik-transaction.lock")
 # The reference engine's actions; all of them are ported.
 ACTIONS = ("inspect", "enroll", "binary", "alias", "metrics_bind", "acme_storage", "resume")
 PORTED = ACTIONS
-# The actions that replace the static configuration (the reference engine's non-binary branch).
-CONFIG_ACTIONS = ("alias", "metrics_bind", "acme_storage")
+# The actions that replace the static configuration (the reference engine's non-binary branch,
+# and ``acme_key_type``).
+CONFIG_ACTIONS = ("alias", "metrics_bind", "acme_storage", "acme_key_type")
 # Actions only this engine has; the reference engine refuses them as unknown.
 # Routine uses the same state/lock and adds a complete file/metadata restore manifest.
-OWN = ("rebaseline", "routine")
+OWN = ("rebaseline", "routine", "acme_key_type")
 # Per-file digests of the route tree at the last rebaseline, the basis for the next one's file list.
 ROUTE_INVENTORY = "route-inventory.json"
+# The last real renewal of acme_key_type, written before it starts; outside the prunable transactions.
+ISSUANCE = "acme-issuance.json"
 PHASES = frozenset({"clear", "pending", "recovery", "degraded"})
 # A plain absolute path: no empty or dot-led component (so no "." or ".."), no trailing slash.
 PLAIN_PATH = re.compile(r"(/[A-Za-z0-9_+@-][A-Za-z0-9._+@-]*)+")
 # Who must own the external archive disk's root and the directories below it.
 ARCHIVE_OWNER = 0
+# ``acme_key_type``: the second Traefik that renews a copy of the ACME store (shadow_renewal).
+ACME_DIRECTORIES = {
+    "staging": "https://acme-staging-v02.api.letsencrypt.org/directory",
+    "production": "https://acme-v02.api.letsencrypt.org/directory",
+}
+SHADOW_UNIT = "traefik-acme-shadow.service"
+SHADOW_HTTP, SHADOW_TLS = 18080, 18443  # loopback only
+SHADOW_MAX = 330  # the unit's hard limit; its end always removes the detour
+SHADOW_RENEWAL = 240  # seconds for all renewals of one run
+DETOUR = "acme-shadow-detour.yml"  # in the live dynamic directory while a shadow runs
 
 
 class Refused(RuntimeError):
@@ -425,16 +446,20 @@ def acme_preflight(policy: dict[str, Any]) -> tuple[bytes, list[tuple[tuple[str,
     return data, certificate_set(data)
 
 
-def tls_fingerprints(names: list[str]) -> dict[str, str]:
-    """Probe every stored hostname directly on local Traefik using SNI."""
+def tls_fingerprints(names: list[str], port: int = 443, trusted: bool = False) -> dict[str, str]:
+    """Probe every stored hostname directly on local Traefik using SNI.
 
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.check_hostname = False
-    context.verify_mode = ssl.CERT_NONE
+    ``trusted`` also requires a chain to the system's CAs and a certificate for the name.
+    """
+
+    context = ssl.create_default_context() if trusted else ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    if not trusted:
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
     result = {}
     for name in names:
         with (
-            socket.create_connection(("127.0.0.1", 443), timeout=10) as connection,
+            socket.create_connection(("127.0.0.1", port), timeout=10) as connection,
             context.wrap_socket(connection, server_hostname=name) as connection_tls,
         ):
             cert = connection_tls.getpeercert(binary_form=True)
@@ -457,6 +482,307 @@ def verify_tls_fingerprints(names: list[str], baseline: dict[str, str]) -> None:
             if attempt < 4:
                 time.sleep(2)
     raise Refused("TLS fingerprint verification failed") from last
+
+
+def validate_acme_key_type(before: bytes, after: bytes, rehearse: bool = False) -> None:
+    """The candidate is the live config with the resolver's ``keyType = "EC256"``, nothing else.
+
+    A rehearsal may also run the live config as it is, once that has EC256.
+    """
+
+    old, new = tomllib.loads(before.decode()), tomllib.loads(after.decode())
+    resolvers = old.get("certificatesResolvers", {})
+    require(set(resolvers) == {"letsencrypt"}, "expected one letsencrypt resolver")
+    expected = copy.deepcopy(old)
+    resolver = expected["certificatesResolvers"]["letsencrypt"].get("acme")
+    require(isinstance(resolver, dict), "expected one letsencrypt resolver")
+    entry = resolver.get("httpChallenge", {}).get("entryPoint")
+    require(
+        entry in old.get("entryPoints", {}) and "dnsChallenge" not in resolver and "tlsChallenge" not in resolver,
+        "only the HTTP challenge is supported",
+    )
+    require("caServer" not in resolver, "only the default ACME directory is supported")
+    # A long one would renew the new certificates again at the next start, as it does in the shadow.
+    require("certificatesDuration" not in resolver, "only the default certificatesDuration is supported")
+    require(rehearse or resolver.get("keyType") != "EC256", "the resolver already uses EC256")
+    resolver["keyType"] = "EC256"
+    require(new == expected, "key type candidate changes unrelated configuration")
+
+
+def acme_store(policy: dict[str, Any], static: dict[str, Any]) -> Path:
+    """The live store: the resolver's, relative to the unit's working directory, and the policy's only one."""
+
+    cwd = run(["systemctl", "show", "traefik.service", "-p", "WorkingDirectory", "--value"]).strip() or "/"
+    store = Path(cwd) / str(static["certificatesResolvers"]["letsencrypt"]["acme"].get("storage", "acme.json"))
+    require(policy["acme_paths"] == [str(store)], "the resolver's store is not the policy's ACME path")
+    require(str(store) in policy["backup_paths"], "source backup is required")
+    trusted_file(store)
+    require(stat.S_IMODE(store.stat().st_mode) == 0o600, "ACME source must be 0600")
+    return store
+
+
+def leaf_facts(item: dict[str, Any]) -> dict[str, Any]:
+    """Public facts of one stored certificate; its key must be the leaf's, on P-256. Keys only pass through stdin."""
+
+    pem = base64.b64decode(item["certificate"], validate=True).decode("ascii")
+    public = run(["openssl", "x509", "-noout", "-pubkey"], input=pem)
+    require("prime256v1" in run(["openssl", "pkey", "-pubin", "-noout", "-text"], input=public), "not a P-256 key")
+    key = base64.b64decode(item["key"], validate=True).decode("ascii")
+    require(run(["openssl", "pkey", "-pubout"], input=key) == public, "stored key does not match its certificate")
+    names = re.findall(r"DNS:([^,\s]+)", run(["openssl", "x509", "-noout", "-ext", "subjectAltName"], input=pem))
+    fields = run(["openssl", "x509", "-noout", "-nameopt", "RFC2253", "-issuer", "-enddate"], input=pem).splitlines()
+    leaf = pem[: pem.index("-----END CERTIFICATE-----")] + "-----END CERTIFICATE-----\n"
+    return {
+        "names": sorted(names),
+        "issuer": fields[0].removeprefix("issuer="),
+        "not_after": fields[1].removeprefix("notAfter="),
+        "sha256": hashlib.sha256(ssl.PEM_cert_to_DER_cert(leaf)).hexdigest(),
+    }
+
+
+def stored_certificates(data: bytes) -> dict[tuple[str, ...], dict[str, Any]]:
+    """The letsencrypt resolver's entries by their domains; a domain set must not repeat."""
+
+    entries = json.loads(data)["letsencrypt"]["Certificates"]
+    result = {tuple(sorted({e["domain"]["main"], *e["domain"].get("sans", [])})): e for e in entries}
+    require(result and len(result) == len(entries), "empty certificate store or repeated domains")
+    return result
+
+
+def shadow_settings(static: dict[str, Any], workdir: Path, ca: str) -> dict[str, Any]:
+    """The candidate as the shadow runs it: same resolver, loopback addresses, everything due for renewal.
+
+    ``certificatesDuration`` of a year makes Traefik renew whatever expires within 120 days,
+    so its own renewal runs at once; ``delay`` leaves time for the detour to become active.
+    """
+
+    resolver = copy.deepcopy(static["certificatesResolvers"]["letsencrypt"]["acme"])
+    web = resolver["httpChallenge"]["entryPoint"]
+    entries = copy.deepcopy(static["entryPoints"])
+    ports = iter(range(SHADOW_TLS, SHADOW_TLS + len(entries)))
+    https = [name for name, entry in entries.items() if str(entry["address"]).endswith(":443")]
+    require(len(https) == 1 and https[0] != web, "expected one HTTPS entrypoint")
+    for name in [web, *https, *sorted(set(entries) - {web, *https})]:
+        require("redirections" not in entries[name].get("http", {}), "entrypoint redirections are unsupported")
+        entries[name]["address"] = f"127.0.0.1:{SHADOW_HTTP if name == web else next(ports)}"
+    resolver.update(caServer=ACME_DIRECTORIES[ca], storage=str(workdir / "acme.json"), certificatesDuration=8760)
+    resolver["httpChallenge"]["delay"] = "10s"
+    return {
+        "global": {"checkNewVersion": False, "sendAnonymousUsage": False},
+        "log": {"level": "INFO", "format": "json", "filePath": str(workdir / "traefik.log")},
+        "api": {"dashboard": True},
+        "ping": {"manualRouting": True},
+        "entryPoints": entries,
+        "providers": {"file": {"directory": str(workdir / "dynamic"), "watch": False}},
+        "certificatesResolvers": {"letsencrypt": {"acme": resolver}},
+    }
+
+
+def refuse_second_issuance() -> None:
+    """Refuse a real renewal within a week of the last one started here, whatever became of that.
+
+    A lost answer may have issued certificates that no store shows; a second run must not
+    spend another issuance (and Let's Encrypt's weekly limit) on the same names.
+    """
+
+    marker = STATE_ROOT / ISSUANCE
+    if not os.path.lexists(marker):
+        return
+    trusted_file(marker)
+    started = json.loads(marker.read_text())
+    require(
+        time.time() - started["started_at"] > 7 * 86400,
+        f"transaction {started['transaction']} already ordered real certificates; reconcile it first",
+    )
+
+
+def answers(port: int, path: str) -> bool | None:
+    """Whether the shadow answers its marker ``path`` on this local port; ``None`` without any HTTP answer."""
+
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        connection.request("GET", path)
+        response = connection.getresponse()
+        return response.status == 200 and response.read(16) == b"OK"
+    except (OSError, http.client.HTTPException):
+        return None
+    finally:
+        connection.close()
+
+
+def wait_for(ready: Callable[[], bool | None], seconds: int, message: str) -> None:
+    for _ in range(seconds * 2):
+        if ready():
+            return
+        time.sleep(0.5)
+    raise Refused(message)
+
+
+def shadow_log_failure(workdir: Path) -> str | None:
+    """Why the shadow could not renew, as ACME error types only; ``None`` while there is no error."""
+
+    try:
+        log = (workdir / "traefik.log").read_text(errors="replace")
+    except OSError:
+        return None
+    if "Error renewing ACME certificate" not in log:
+        return None
+    kinds = sorted(set(re.findall(r"urn:ietf:params:acme:error:([A-Za-z]+)", log)))
+    return ", ".join(kinds) or "see the shadow's log"
+
+
+def renewed_store(workdir: Path, before: dict[tuple[str, ...], dict[str, Any]]) -> bytes | None:
+    """The shadow's store once every certificate in it was replaced; ``None`` until then."""
+
+    failure = shadow_log_failure(workdir)
+    require(failure is None, f"ACME renewal failed: {failure}")
+    try:
+        data = (workdir / "acme.json").read_bytes()
+        after = stored_certificates(data)
+    except ValueError:  # Traefik is writing it
+        return None
+    require(set(after) == set(before), "the shadow changed the certificates' domains")
+    return data if all(after[names]["certificate"] != before[names]["certificate"] for names in before) else None
+
+
+def end_detour(detour: Path, port: int, marker: str) -> None:
+    """Remove the detour and see the live Traefik answer HTTP itself, while the shadow still runs."""
+
+    detour.unlink(missing_ok=True)
+    try:
+        wait_for(lambda: answers(port, marker) is False, 10, "the HTTP challenge detour is still active")
+    except Refused:
+        # The live Traefik missed the removal: a start reads the routes without the detour.
+        run(["systemctl", "restart", "traefik.service"], timeout=60)
+        wait_for(lambda: answers(port, marker) is False, 10, "the live Traefik does not answer HTTP")
+
+
+def stop_shadow(policy: dict[str, Any]) -> None:
+    """End a detour that is left, then the shadow; safe to repeat, and without either."""
+
+    detour = Path(policy["dynamic_path"]) / DETOUR
+    if os.path.lexists(detour):
+        detour.unlink()
+        time.sleep(4)  # the file provider throttles 2 s; port 80 needs the shadow until then
+    subprocess.run(["systemctl", "stop", SHADOW_UNIT], capture_output=True, timeout=60, check=False)
+
+
+def shadow_renewal(
+    policy: dict[str, Any], directory: Path, candidate: bytes, stored: bytes, ca: str
+) -> tuple[bytes, dict[str, str], dict[str, Any]]:
+    """Renew a copy of the store with a second Traefik: its new store, the leaf it serves per name, a report.
+
+    The installed executable runs the candidate resolver on loopback in its own transient
+    unit, on copies of the store and the routes. A catch-all TCP router in the live dynamic
+    directory (:data:`DETOUR`) hands port 80 to it meanwhile, so it answers the HTTP
+    challenge and the usual redirects; HTTPS stays with the live Traefik throughout. The
+    unit's ``ExecStopPost`` removes the detour however it ends. Every new certificate must
+    be on P-256, match its key and name exactly the stored domains; for ``production`` the
+    shadow must also serve each name with a chain the system trusts.
+    """
+
+    static = tomllib.loads(candidate.decode())
+    dynamic = Path(policy["dynamic_path"])
+    detour = dynamic / DETOUR
+    require(not os.path.lexists(detour), "a detour of another run is active")
+    before, routes = stored_certificates(stored), inventory_tree(dynamic)
+    names = sorted({name for domains in before for name in domains})
+    workdir = directory / f"shadow-{ca}"
+    workdir.mkdir(mode=0o700)
+    settings = shadow_settings(static, workdir, ca)
+    for entry in settings["entryPoints"].values():
+        with socket.socket() as free:
+            free.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            free.bind(("127.0.0.1", int(entry["address"].rpartition(":")[2])))
+    web = settings["certificatesResolvers"]["letsencrypt"]["acme"]["httpChallenge"]["entryPoint"]
+    port = int(str(static["entryPoints"][web]["address"]).rpartition(":")[2])
+    marker = f"/acme-shadow-{uuid.uuid4().hex}"
+    shutil.copytree(dynamic, workdir / "dynamic")
+    router = {"rule": f"Path(`{marker}`)", "entryPoints": [web], "service": "ping@internal"}
+    # JSON is YAML; Traefik reads neither from a .json file.
+    save(workdir / "dynamic" / "acme-shadow-marker.yml", {"http": {"routers": {"acme-shadow-marker": router}}})
+    atomic(workdir / "acme.json", stored)
+    save(workdir / "traefik.yml", settings)
+    tcp = {
+        "routers": {"acme-shadow": {"entryPoints": [web], "rule": "HostSNI(`*`)", "service": "acme-shadow"}},
+        "services": {"acme-shadow": {"loadBalancer": {"servers": [{"address": f"127.0.0.1:{SHADOW_HTTP}"}]}}},
+    }
+    started = time.time()
+    try:
+        run(
+            [
+                "systemd-run",
+                f"--unit={SHADOW_UNIT}",
+                "--description=Traefik ACME renewal on a copy of the store",
+                "--collect",
+                "--quiet",
+                "--property=Type=exec",
+                f"--property=RuntimeMaxSec={SHADOW_MAX}",
+                "--property=TimeoutStopSec=15",
+                "--property=UMask=0077",
+                "--property=ProtectSystem=strict",
+                f"--property=ReadWritePaths={workdir}",
+                f"--property=WorkingDirectory={workdir}",
+                f"--property=ExecStopPost=+/usr/bin/rm -f {detour}",
+                "--",
+                policy["binary_path"],
+                f"--configFile={workdir / 'traefik.yml'}",
+            ],
+            timeout=60,
+        )
+        wait_for(lambda: answers(SHADOW_HTTP, marker), 8, "the shadow Traefik did not start")
+        atomic(detour, json.dumps({"tcp": tcp}).encode(), 0o644)
+        wait_for(lambda: answers(port, marker), 10, "the HTTP challenge detour did not become active")
+        found: list[bytes] = []
+
+        def complete() -> bool:
+            data = renewed_store(workdir, before)
+            if data is not None:
+                found.append(data)
+            return data is not None
+
+        wait_for(complete, SHADOW_RENEWAL, "ACME renewal did not finish in time")
+        issued = found[0]
+        facts = {domains: leaf_facts(item) for domains, item in stored_certificates(issued).items()}
+        require(
+            all(fact["names"] == list(domains) for domains, fact in facts.items()),
+            "a new certificate does not name exactly its stored domains",
+        )
+        leaves = {fact["sha256"] for fact in facts.values()}
+        served: dict[str, str] = {}
+
+        def serving() -> bool:
+            served.update(tls_fingerprints(names, SHADOW_TLS))
+            return set(served.values()) <= leaves
+
+        wait_for(serving, 10, "the shadow does not serve the new certificates")
+        if ca == "production":
+            require(
+                tls_fingerprints(names, SHADOW_TLS, trusted=True) == served, "the new certificates changed while served"
+            )
+    finally:
+        try:
+            end_detour(detour, port, marker)
+        finally:
+            stop_shadow(policy)
+    require(inventory_tree(dynamic) == routes, "route tree changed during the shadow renewal")
+    if ca != "production":
+        shutil.rmtree(workdir)
+    report = {"ca": ca, "certificates": list(facts.values()), "seconds": round(time.time() - started)}
+    return issued, served, report
+
+
+def issued_acceptance(probe: dict[str, Any], directory: Path, served: dict[str, str]) -> dict[str, Any]:
+    """The acceptance probe with a copy of its baseline that expects the new leaves, everything else unchanged."""
+
+    baseline = Path(probe["argv"][-1])
+    trusted_file(baseline)
+    config = json.loads(baseline.read_text())
+    for item, observation in zip(config["probes"], config["observations"], strict=True):
+        if observation.get("tls_sha256") is not None and item["host"] in served:
+            observation["tls_sha256"] = served[item["host"]]
+    save(directory / "acceptance.json", config)
+    return {**probe, "argv": [*probe["argv"][:-1], str(directory / "acceptance.json")]}
 
 
 def candidate_binary(archive: Path, checksum: str, destination: Path, target: str) -> Path:
@@ -950,6 +1276,8 @@ def config_candidate(request: dict[str, Any], policy: dict[str, Any], action: st
         validate_alias(before, after, policy["alias_policy"])
     elif action == "acme_storage":
         validate_acme_storage(before, after, policy)
+    elif action == "acme_key_type":
+        validate_acme_key_type(before, after, request.get("rehearse_only") is True)
     else:
         validate_metrics_bind(before, after, policy["alias_policy"])
     return after
@@ -963,9 +1291,10 @@ def replace_config(
     state_path: Path,
     action: str,
 ) -> dict[str, Any]:
-    """Replace only the static configuration (``alias``, ``metrics_bind``, ``acme_storage``); roll back on failure.
+    """Replace only the static configuration (:data:`CONFIG_ACTIONS`); roll back on failure.
 
-    The reference engine's non-binary branch, step for step.
+    The reference engine's non-binary branch, step for step; ``acme_key_type`` also switches
+    the ACME store to the one its shadow renewed, and back on failure.
     """
 
     require(state["phase"] == "clear" and state["identity"] == live, "active recovery or unreviewed baseline drift")
@@ -1006,6 +1335,16 @@ def replace_config(
         "alias candidate differs from isolated test",
     )
     destination = Path(policy["config_path"])
+    if action == "acme_key_type":
+        require(type(request.get("rehearse_only", False)) is bool, "rehearse_only must be true or false")
+        if not request.get("rehearse_only"):
+            refuse_second_issuance()
+        store = acme_store(policy, tomllib.loads(after.decode()))
+        stored = store.read_bytes()
+        _, _, rehearsal = shadow_renewal(policy, directory, after, stored, "staging")
+        require(identity(policy) == live, "identity changed during the rehearsal")
+        if request.get("rehearse_only") is True:
+            return {"changed": False, "state": state, "rehearsal": rehearsal}
     if expected == live:
         try:
             check_probe(request["acceptance_probe"])
@@ -1028,6 +1367,20 @@ def replace_config(
             directory / "acme-baseline.json",
             {"source_sha256": source_hash, "certificates": certificates, "tls_fingerprints": fingerprints},
         )
+    report: dict[str, Any] = {}
+    acceptance = request["acceptance_probe"]
+    if action == "acme_key_type":
+        names = sorted({name for domains in stored_certificates(stored) for name in domains})
+        fingerprints = tls_fingerprints(names)
+        require(store.read_bytes() == stored, "ACME store changed during the rehearsal")
+        save(directory / "acme-baseline.json", {"tls_fingerprints": fingerprints, "store": str(store)})
+        atomic(directory / "acme-original.json", stored)
+        save(STATE_ROOT / ISSUANCE, {"started_at": int(time.time()), "transaction": directory.name})
+        issued, served, issuance = shadow_renewal(policy, directory, after, stored, "production")
+        atomic(directory / "acme-issued.json", issued)
+        shutil.rmtree(directory / "shadow-production")
+        acceptance = issued_acceptance(acceptance, directory, served)
+        report = {"rehearsal": rehearsal, "issuance": issuance}
     backup(policy, directory)
     original = directory / "original"
     shutil.copy2(destination, original)
@@ -1056,9 +1409,16 @@ def replace_config(
             target.parent.chmod(0o700)
             atomic(target, source_bytes, 0o600)
             require(digest(target) == source_hash, "ACME copy hash mismatch")
+        if action == "acme_key_type":
+            require(store.read_bytes() == stored, "ACME store changed before the switch")
         replaced = True
+        if action == "acme_key_type":
+            atomic(store, issued)
         atomic(destination, candidate.read_bytes(), mode)
-        accepted = restart_verify(policy, expected, request["acceptance_probe"], request["cleanup_probe"])
+        accepted = restart_verify(policy, expected, acceptance, request["cleanup_probe"])
+        if action == "acme_key_type":
+            verify_tls_fingerprints(names, served)
+            require(tls_fingerprints(names, trusted=True) == served, "served certificate fingerprint changed")
         if action == "acme_storage":
             require(digest(Path(policy["acme_source"])) == source_hash, "ACME source changed since copy")
             require(
@@ -1068,7 +1428,7 @@ def replace_config(
             verify_tls_fingerprints(names, fingerprints)
         complete = state_for(policy, "clear", accepted, owner=request["evidence"]["owner"], transaction=str(directory))
         save(state_path, complete)
-        return {"changed": True, "state": complete}
+        return {"changed": True, "state": complete, **report}
     except BaseException as failure:
         # Interrupted operations are recovered too; the journal stays active for review.
         recovery = state_for(
@@ -1087,9 +1447,11 @@ def replace_config(
             except BaseException as exc:
                 cleanup_failure = exc
             if replaced:
+                if action == "acme_key_type":
+                    atomic(store, stored)
                 atomic(destination, original.read_bytes(), mode)
                 restart_verify(policy, live, request["baseline_probe"], request["cleanup_probe"])
-                if action == "acme_storage":
+                if action in ("acme_storage", "acme_key_type"):
                     verify_tls_fingerprints(names, fingerprints)
             if cleanup_failure is not None:
                 raise cleanup_failure

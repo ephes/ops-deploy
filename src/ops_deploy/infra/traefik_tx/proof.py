@@ -21,8 +21,9 @@ written. Inside the unit this same program starts Traefik, reads ``/api/rawdata`
 the routers settle and stops it.
 
 With ``candidate_config_base64`` in the request (the static config of an ``alias``
-transaction, which must differ from the live one by exactly the engine's alias delta) the
-candidate pair starts that config instead of the live one; the proof then also reports
+transaction, which must differ from the live one by exactly the engine's alias delta; with
+``candidate_action`` ``acme_key_type`` by exactly that action's delta) the candidate pair
+starts that config instead of the live one; the proof then also reports
 ``candidate_config_sha256``, which :func:`compatibility` passes on.
 
 A pair passes when the API answered, the routers settled while Traefik kept running,
@@ -735,13 +736,15 @@ def run_proof(request: dict[str, Any]) -> dict[str, Any]:
         static_text = Path(policy["config_path"]).read_text()
         static = tomllib.loads(static_text)
         config_text, override = isolated_config(static_text)
-        # An alias candidate (the static config of an ``alias`` transaction): the candidate pair
-        # starts it instead of the live config; only the engine's alias delta is accepted.
+        # A static config candidate (of an ``alias`` or ``acme_key_type`` transaction): the candidate
+        # pair starts it instead of the live config; only the engine's delta for it is accepted.
         alias_candidate: bytes | None = None
         if request.get("candidate_config_base64") is not None:
             require(routine is None, "a candidate config and routine files are separate proofs")
             alias_candidate = base64.b64decode(request["candidate_config_base64"], validate=True)
-            engine.validate_alias(static_text.encode(), alias_candidate, policy["alias_policy"])
+            action = request.get("candidate_action", "alias")
+            require(action in ("alias", "acme_key_type"), "unsupported candidate action")
+            engine.config_candidate(request, policy, action, static_text.encode())
         url = api_url(static)
         cwd = working_directory()
         dynamic = Path(policy["dynamic_path"])

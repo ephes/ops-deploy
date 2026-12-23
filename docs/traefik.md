@@ -164,9 +164,9 @@ ported (see [Health probes](#health-probes)) and are allowed on these hosts.
 `ops_deploy.infra.traefik_tx.engine` is the host side of that workflow: a port
 of ops-library's `roles/traefik_deploy/files/traefik_transaction.py` at
 `3110a0f1` for all its actions (`inspect`, `enroll`, `binary`, `alias`,
-`metrics_bind`, `acme_storage`, `resume`), plus the `rebaseline` and
-`routine` actions of its own. It is one program,
-standard library only (under 1,500 lines), that runs as root under
+`metrics_bind`, `acme_storage`, `resume`), plus the `rebaseline`,
+`routine` and `acme_key_type` actions of its own. It is one program,
+standard library only (under 1,800 lines), that runs as root under
 `/usr/bin/python3` 3.11 or newer:
 
 ```sh
@@ -189,6 +189,7 @@ drive it through that transport; nothing runs the reference engine any more.
 | `alias` | replaces only the static config with the reviewed candidate that sets `aliasHeadersStrategy = "delete"` on every entrypoint (`policy.alias_policy` must name each, all `delete`; no UDP entrypoint, no legacy `underscoreHeadersStrategy`) and changes nothing else |
 | `metrics_bind` | replaces only the static config with the candidate that adds the loopback entrypoint `traefik` (`127.0.0.1:8080`, alias strategy `delete`) and binds `metrics.prometheus.entryPoint` to it; refused when the entrypoint exists, Prometheus is not enabled or already bound, or an existing entrypoint lacks the alias strategy |
 | `acme_storage` | replaces only the static config with the candidate that moves the misplaced top-level `[acme]` email/storage into `certificatesResolvers.letsencrypt.acme` (storage `policy.acme_target`, only `/acme.json` to `/etc/traefik/acme/acme.json`), copies the populated store to the target first and requires the same certificate set and every stored name served with the same leaf afterwards |
+| `acme_key_type` | sets the letsencrypt resolver's `keyType` to `EC256`, nothing else in the static config, and replaces the stored certificates with renewed ones on the new key type ([below](#acme-key-type)); with `rehearse_only: true` only the renewal rehearsal against Let's Encrypt's staging environment; ops-deploy only |
 
 **Same state, same records.** State directory `/var/lib/traefik-transactions`
 (`state.json`, one directory per transaction and, after a `rebaseline`,
@@ -266,6 +267,64 @@ set the same and the served leaves the same (five tries, two seconds apart). A
 failure restores the original config, restarts and, for `acme_storage`,
 requires the served leaves again; the copied store stays (a retry accepts the
 exact copy).
+
+### ACME key type
+
+A new `keyType` alone changes nothing: Traefik keeps serving the stored
+certificates and uses the new type only when it renews them, up to 60 days
+later. Deleting them from the store would leave the site with Traefik's
+self-signed default certificate until the new ones arrive. `acme_key_type`
+therefore renews them first and then switches, with the same steps, request
+and refusals as `alias` (`candidate_config_base64` with exactly the key type
+added or changed, `approved_binary_sha256`, a compatibility proof with
+`candidate_action: "acme_key_type"`). The resolver must be the only one, named
+`letsencrypt`, with the HTTP challenge and the default ACME directory; its
+store must be the policy's only `acme_paths` entry, in `backup_paths`, `0600`.
+A `certificatesDuration` is refused, and so is a run (not a rehearsal) within a
+week of the last one that began to order real certificates, whatever became of
+it: `/var/lib/traefik-transactions/acme-issuance.json` names it, written before
+the order. What it got is in its transaction directory (`acme-issued.json` or
+`shadow-production/acme.json`); remove the file only after a review of that.
+
+**Shadow renewal.** The installed Traefik runs a second time as
+`traefik-acme-shadow.service` on `127.0.0.1:18080` and `127.0.0.1:18443`, with
+copies of the store and the routes in the transaction directory and
+`certificatesDuration = 8760`, so that it renews every certificate at once with
+Traefik's own renewal. Meanwhile `acme-shadow-detour.yml` in the live dynamic
+directory, a TCP router for everything on the HTTP entrypoint, hands port 80 to
+it: it answers the HTTP challenge and the usual redirects. HTTPS stays with the
+live Traefik and the old certificates. The unit's `ExecStopPost` removes the
+detour however the unit ends, at the latest after 330 seconds
+(`RuntimeMaxSec`). The engine removes it first and waits until the live Traefik answers port 80
+itself, restarting it when it missed the removal. If it does not answer even
+then, the run fails with `the live Traefik does not answer HTTP` and the shadow
+stops all the same: check the live service at once.
+Entrypoint redirections and a route set that another run left
+a detour in are refused.
+
+1. The renewal runs against the staging directory. Every stored certificate
+   must be replaced, be on P-256, match its key and name exactly the stored
+   domains. The staging store is deleted. `rehearse_only` ends here, with
+   `changed: false` and the report as `rehearsal`; it also accepts the live
+   config unchanged once that has `EC256`, as a dry run of the renewal.
+2. The same against the production directory: one issuance per stored
+   certificate, those without a route included. The shadow must also serve every
+   name with a chain the system's CAs verify.
+3. Backup, `original`, `acme-original.json` (the old store), `acme-issued.json`,
+   `acme-baseline.json`, `pending`; then the new store and the config are put in
+   place and Traefik restarts once. The acceptance probe runs with
+   `acceptance.json`, the captured baseline with the new leaves. Every name
+   must be served with its new leaf and a verified chain.
+
+A failure in 1 or 2 is a refusal (exit 2) with the ACME error types; nothing
+live has changed, and the shadow's log and store stay in the transaction
+directory. A failure in 3, and the safe-restore after a killed engine, put the
+old store and config back and require the old leaves. The old certificates and
+keys stay in the transaction directory after success. Runs take about a minute
+per environment and three certificates; give the unit 1,200 seconds.
+
+Afterwards the captured probe baseline still names the old leaves: capture and
+install the probes again.
 
 ### Route-only rebaseline
 
@@ -476,7 +535,7 @@ transaction's `runner.py safe-restore <id>`, holding the transaction's lock. It
 acts only when, under the engine lock:
 
 - the host record is `pending` for a `binary`, `alias`, `metrics_bind`,
-  `acme_storage` or `routine` operation (a routine one restores its manifest instead);
+  `acme_storage`, `acme_key_type` or `routine` operation (a routine one restores its manifest instead);
 - its transaction directory is below `/var/lib/traefik-transactions` and holds
   exactly this transport's request (with this transport's archive path, none
   for a static config action), and
@@ -489,7 +548,8 @@ acts only when, under the engine lock:
 
 Then it does what the engine's rollback does: cleanup probe, `original` put
 back (if the installed binary differs), restart, the pre-transaction identity
-within 15 tries, baseline and cleanup probes, and for `acme_storage` the served
+within 15 tries, baseline and cleanup probes, and for `acme_storage` and
+`acme_key_type` (whose old store goes back first) the served
 leaves of its `acme-baseline.json` again. That gives `recovery` (`reason:
 EngineInterrupted`, `safe_restore: <id>`, `review_due` an hour later), or
 `degraded` with `recovery_error` when any of it failed, a stop or the unit's
@@ -704,7 +764,9 @@ candidate (with the same `api.insecure` override) and the release from the
 archive, which for an alias proof is the installed release again. The proof
 adds `candidate_config_sha256`, and `proof.compatibility()` puts it into the
 engine's block, whose alias branch requires it to be the candidate's hash.
-Routine files and an alias candidate are separate proofs.
+Routine files and an alias candidate are separate proofs. With
+`candidate_action: "acme_key_type"` the candidate must carry that action's delta
+instead.
 
 **Pass criteria.** A pair passes when the API answered, the routers settled
 while Traefik kept running, every router (HTTP, TCP, UDP, `@internal`

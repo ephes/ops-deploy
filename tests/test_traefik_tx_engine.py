@@ -112,5 +112,6 @@ def test_engine_runs_on_the_hosts_python() -> None:
     ast.parse(ENGINE_PATH.read_text(), feature_version=(3, 11))
 
 
-def test_engine_stays_below_1500_lines() -> None:
-    assert len(ENGINE_PATH.read_text().splitlines()) <= 1500
+def test_engine_stays_below_1800_lines() -> None:
+    # One file on the host; 1500 until acme_key_type brought its shadow renewal (2026-12-23).
+    assert len(ENGINE_PATH.read_text().splitlines()) <= 1800

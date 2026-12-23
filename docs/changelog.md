@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- [Traefik transactions](traefik.md#acme-key-type): new action `acme_key_type`
+  moves a transaction-managed host from RSA to ECDSA P-256 certificates. It
+  renews a copy of the ACME store first against Let's Encrypt's staging
+  environment, then once for real, and switches with one restart; the old
+  certificates stay live until then and are kept afterwards. With
+  `rehearse_only` it only rehearses the renewal. Existing actions are
+  unchanged.
 - New [avahi](avahi.md): `deploy_avahi` restricts avahi-daemon to chosen
   interfaces (`allow_interfaces`), so a Docker host no longer announces its name
   on every bridge and veth pair. The default leaves the packaged configuration as

@@ -64,7 +64,17 @@ STATUSES: frozenset[str] = frozenset(
 )
 FINAL: frozenset[str] = frozenset({"absent", "finished", "interrupted"})
 # The engine actions that run detached (every one but the read-only ``inspect``).
-STAGED_ACTIONS = ("enroll", "binary", "alias", "metrics_bind", "acme_storage", "resume", "rebaseline", "routine")
+STAGED_ACTIONS = (
+    "enroll",
+    "binary",
+    "alias",
+    "metrics_bind",
+    "acme_storage",
+    "acme_key_type",
+    "resume",
+    "rebaseline",
+    "routine",
+)
 
 
 class TransportError(RuntimeError):

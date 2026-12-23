@@ -914,4 +914,4 @@ def test_the_actions() -> None:
         == PORT.ACTIONS
         == ("inspect", "enroll", "binary", "alias", "metrics_bind", "acme_storage", "resume")
     )
-    assert set(PORT.CONFIG_ACTIONS) == {"alias", "metrics_bind", "acme_storage"}
+    assert set(PORT.CONFIG_ACTIONS) == {"alias", "metrics_bind", "acme_storage", "acme_key_type"}

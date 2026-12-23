@@ -498,6 +498,27 @@ def test_an_alias_candidate_config_is_what_the_candidate_pair_starts(host: Proof
     assert block["baseline"] == live
 
 
+def test_a_key_type_candidate_is_checked_against_its_own_delta(host: ProofHost) -> None:
+    challenge = '[certificatesResolvers.letsencrypt.acme.httpChallenge]\n  entryPoint = "web"\n'
+    key_type = '[certificatesResolvers.letsencrypt.acme]\n  keyType = "EC256"\n'
+    text = host.config.read_text()
+    tables = tomllib.loads(text)["certificatesResolvers"]["letsencrypt"]["acme"]
+    assert "keyType" not in tables, "the fixture's resolver must not name a key type"
+    header = "[certificatesResolvers.letsencrypt.acme]\n"
+    candidate = text.replace(header, key_type, 1) if header in text else text.replace(challenge, key_type + challenge)
+    request = host.request()
+    request["candidate_config_base64"] = base64.b64encode(candidate.encode()).decode()
+
+    refused, printed = host.main(request)
+    assert (refused, "alias" in printed["error"]) == (2, True)
+
+    code, printed, seen = started_configs(host, {**request, "candidate_action": "acme_key_type"})
+    assert code == 0
+    assert 'keyType = "EC256"' in seen["candidate"]
+    assert "keyType" not in seen["baseline"]
+    assert printed["candidate_config_sha256"] == sha256(candidate.encode())
+
+
 def test_a_candidate_config_beyond_the_alias_delta_is_refused(host: ProofHost) -> None:
     changed = alias_candidate(host.config.read_text()).replace("checkNewVersion = true", "checkNewVersion = false")
     request = host.request()
