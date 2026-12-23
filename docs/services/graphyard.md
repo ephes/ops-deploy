@@ -38,10 +38,11 @@ and, on request, [`uv_install`](../base.md).
 
 The files are byte-identical to what the retired roles wrote
 (`tests/test_graphyard_golden.py` keeps them so, against goldens in
-`tests/golden/graphyard`), with two exceptions: the compose file, whose Grafana
-service also reads the optional Flux token env file (2026-11-24), and with basic
+`tests/golden/graphyard`), with three exceptions: the compose file, whose Grafana
+service also reads the optional Flux token env file (2026-11-24), with basic
 auth the ingress route, which adds `graphyard-ingest-ext` and its
-connection-closing middleware (2026-12-12). Unlike the roles, steps
+connection-closing middleware (2026-12-12), and the Vector fragment's
+`max_events` (2026-12-23). Unlike the roles, steps
 that would change nothing are skipped. The core, Vector, ingress and auth
 configuration paths retain their existing no-file-write/no-restart repeat proof.
 The separate conditions deployment below distinguishes zero managed changes

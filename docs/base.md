@@ -126,7 +126,9 @@ user manager next starts: it starts with a root login and stops about 10 s
 ([`root_linger`](#root-linger)).
 The deploy's own SSH session keeps it running until then. To apply it to a
 manager that stays up (lingering, or overlapping logins), reload it:
-`systemctl --user -M root@ daemon-reload`.
+`systemctl --user -M root@ daemon-reload`. The condition is only checked when a
+unit starts, so stop a newly excluded unit that is already running:
+`systemctl --user -M root@ stop <unit>`.
 
 Use it for packaged user units that fail under root. Example: on Ubuntu,
 `pipewire.service`, `pipewire.socket` and `pipewire-pulse.*` already carry
@@ -148,7 +150,8 @@ slower login). With `root_linger=True` the manager starts at boot and stays
 up. Before enabling it, compare what the manager starts by itself
 (`systemctl --user -M root@ list-dependencies default.target`, `list-timers`)
 with what root should run all day; `root_excluded_user_units` keeps single
-units out. A changed drop-in then needs the `daemon-reload` above.
+units out. A changed drop-in then needs the `daemon-reload` above, and a newly
+excluded unit that is running a `stop`: no logout ends it any more.
 
 The deploy applies linger after the drop-ins and changes nothing when
 `/var/lib/systemd/linger/root` already matches. To go back, set `False`:

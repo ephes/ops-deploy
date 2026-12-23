@@ -6,7 +6,8 @@ comes from its apt channel (``vector_apt_install``), shares ``config.d``, the
 global ``data_dir`` fragment and ``/etc/default/vector`` with the Logyard
 producer, and the Graphyard fragment is validated together with the other
 fragments before it replaces the live one. The template is shipped unchanged,
-so the fragment is byte-identical to the retired role's (goldens:
+so the fragment is byte-identical to the retired role's but for
+``batch_max_events`` (500 instead of 50 since 2026-12-23; goldens:
 ``tests/test_graphyard_golden.py``).
 
 The fragment holds the ingest bearer token: it is written with
