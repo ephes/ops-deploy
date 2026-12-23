@@ -578,7 +578,7 @@ def _command(*lines: dict[str, Any], tail: str = "") -> tuple[str, ...]:
 
 @pytest.fixture
 def desk(tmp_path: Path) -> agent.Desk:
-    return agent.Desk(tmp_path / "desk")
+    return agent.Desk(tmp_path / "desk", "https://example.org")
 
 
 def test_the_agent_passes_steps_and_result_on(queue: Callable[..., Queue], desk: agent.Desk) -> None:
@@ -616,16 +616,27 @@ def test_an_interrupted_order_goes_on_first(queue: Callable[..., Queue], desk: a
     assert desk.orders() == []
 
 
-@pytest.mark.parametrize(("answer", "goes_on"), [(409, False), (404, False), (502, True)])
-def test_an_order_that_is_over_for_the_site_is_dropped(
+@pytest.mark.parametrize(("answer", "goes_on"), [(409, False), (404, False), (204, True)])
+def test_an_interrupted_order_waits_for_the_word_of_the_site(
     queue: Callable[..., Queue], desk: agent.Desk, answer: int, goes_on: bool
 ) -> None:
     httpd = queue()
-    httpd.answers["POST"] = answer
+    httpd.answers["POST"] = 502
     with pytest.raises(SystemExit), desk.hold(7, ORDER):
         raise SystemExit
     done: list[dict[str, Any]] = []
-    agent.serve_orders(agent.Api(httpd.origin, "token"), desk, once=True, work=lambda _, job: done.append(job))
+    api = agent.Api(httpd.origin, "token")
+    with pytest.raises(SystemExit):
+        agent.serve_orders(api, desk, once=True, work=lambda _, job: done.append(job))
+    assert (done, desk.orders()) == ([], [7])
+
+    def sleep(_seconds: float) -> None:
+        httpd.answers["POST"] = answer
+        if len(httpd.seen) > 2:  # no order any more
+            raise SystemExit
+
+    with pytest.raises(SystemExit):
+        agent.serve_orders(api, desk, sleep=sleep, work=lambda _, job: done.append(job))
     assert done == ([ORDER] if goes_on else [])
     assert desk.orders() == []
 
@@ -721,7 +732,8 @@ raise SystemExit(cli.main())
         assert process.wait(30) == 143
     assert sorted(path for _, path, _ in httpd.seen) == ["/agent/jobs/7/steps", "/agent/jobs/8/steps"]
     assert len(list(tmp_path.glob("cleaned-*"))) == 2
-    assert agent.Desk(tmp_path / "desk" / "test").orders() == [7, 8]
+    assert agent.Desk(tmp_path / "desk", httpd.origin).orders() == [7, 8]
+    assert agent.Desk(tmp_path / "desk", "https://example.org").orders() == []
 
 
 def test_the_agent_starts_its_workers_with_its_own_options(monkeypatch: pytest.MonkeyPatch) -> None:

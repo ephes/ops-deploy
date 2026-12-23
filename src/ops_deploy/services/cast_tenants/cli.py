@@ -94,8 +94,10 @@ class Store:
         return self.tenants / f"{slug}.json"
 
     def load(self, slug: str) -> Tenant | None:
-        path = self.path(slug)
-        return Tenant.model_validate_json(path.read_text()) if path.exists() else None
+        try:
+            return Tenant.model_validate_json(self.path(slug).read_text())
+        except FileNotFoundError:
+            return None
 
     def all(self) -> list[Tenant]:
         return [Tenant.model_validate_json(path.read_text()) for path in sorted(self.tenants.glob("*.json"))]
@@ -397,7 +399,8 @@ def update_sites(store: Store) -> int:
                     continue
                 set_up(tenant, store.settings(), store, lambda step: None)
         except Busy:
-            if slug in {tenant.slug for tenant in stale(store)}:
+            tenant = store.load(slug)
+            if tenant is not None and tenant.applied != store.settings().digest:
                 waiting.append(slug)
                 time.sleep(1)
         except OrderError:
@@ -523,7 +526,5 @@ def main(argv: Sequence[str] | None = None) -> int:
     if options.workers > 1 and not options.once:
         serve_side_by_side((*COMMAND, *(sys.argv[1:] if argv is None else argv), "--workers=1"), options.workers)
     api = Api(options.url or store.settings().agent_url, options.token_file.read_text().strip())
-    # The orders of another site have numbers of their own.
-    desk = Desk(DESK / "test" if options.url else DESK)
-    serve_orders(api, desk, once=options.once)
+    serve_orders(api, Desk(DESK, api.origin), once=options.once)
     return 0

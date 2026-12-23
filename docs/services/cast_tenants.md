@@ -44,10 +44,11 @@ until its time of 15 minutes is over. Locks below `/run` keep them apart, also f
 
 A deploy that changes the tool, the settings or the token restarts the agent before it
 updates the sites. That stops the running orders, and the new agent goes on with them at
-once: each worker keeps its order in `/var/lib/cast-tenants-agent/<id>.json` until it has
-reported the result. The same holds after a crash or a restart of the host. First the
+once: each worker keeps its order in `/var/lib/cast-tenants-agent/<management site>/<id>.json`
+while it works on it. The same holds after a crash or a restart of the host. First the
 agent reports a step, which starts the 15 minutes of the management site again; if the
-order is over there (404, 409), it is dropped. An interrupted import leaves out the episodes that
+order is over there (404, 409), it is dropped, and without an answer the agent waits. When
+the result cannot be reported for four minutes, the order goes back too: the site hands it out again. An interrupted import leaves out the episodes that
 are there. The update of the sites does not wait for an import that goes on: its order
 has brought the site up to date before. An order that breaks its worker is not kept, and the
 management site hands it out again after 15 minutes, three times at most.
@@ -187,7 +188,7 @@ service of their own.
 | `/etc/cast-tenants/tenants/<slug>.json` | record of the site, written first and removed last |
 | `/etc/cast-tenants/tenants/<slug>.env` | its environment, `0640`, readable by the site only |
 | `/srv/cast-tenants/export`, `incoming`, `replaced` | the last copy of each site, uploads for a restore, files of replaced sites |
-| `/var/lib/cast-tenants-agent/<id>.json` | orders the agent works on, root's alone |
+| `/var/lib/cast-tenants-agent/<management site>/<id>.json` | orders the agent works on, root's alone |
 | `/etc/cast-tenants/backups.json` | time of each site's last good copy |
 | `/etc/cast-tenants/names.json` | names with their first certificate order |
 

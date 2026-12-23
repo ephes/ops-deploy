@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -203,13 +204,32 @@ def _line(line: str) -> dict[str, Any] | None:
 
 
 class Desk:
-    """The orders the workers have, one file each, locked for as long as the worker lives."""
+    """The orders the workers have, one file each, locked for as long as the worker lives.
 
-    def __init__(self, directory: Path) -> None:
-        self.directory = directory
+    Every management site has its own directory, because each counts its orders from 1.
+    """
+
+    def __init__(self, root: Path, origin: str) -> None:
+        self.directory = root / urllib.parse.quote(origin, safe="")
 
     def orders(self) -> list[int]:
         return sorted(int(path.stem) for path in self.directory.glob("*.json"))
+
+    def _open(self, path: Path, *, new: bool) -> IO[str] | None:
+        """The file, locked; nothing if it is not there or another worker has it."""
+
+        with (self.directory / "lock").open("w") as together:
+            fcntl.flock(together, fcntl.LOCK_EX)  # so nobody finds a new file before it is locked
+            try:
+                file = os.fdopen(os.open(path, os.O_RDWR | (os.O_CREAT if new else 0), 0o600), "r+")
+            except FileNotFoundError:
+                return None
+            try:
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                file.close()
+                return None
+            return file
 
     @contextmanager
     def hold(self, number: int, job: dict[str, Any] | None = None) -> Iterator[dict[str, Any] | None]:
@@ -220,17 +240,11 @@ class Desk:
 
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         path = self.directory / f"{number}.json"
-        try:
-            descriptor = os.open(path, os.O_RDWR | (0 if job is None else os.O_CREAT), 0o600)
-        except FileNotFoundError:
+        file = self._open(path, new=job is not None)
+        if file is None:
             yield None
             return
-        with open(descriptor, "r+") as file:
-            try:
-                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                yield None
-                return
+        with file:
             try:
                 if job is None:
                     try:
@@ -249,17 +263,26 @@ class Desk:
             path.unlink(missing_ok=True)
 
 
-def goes_on(api: Api, job: dict[str, Any]) -> bool:
-    """Tell the site that an interrupted order goes on, which gives it 15 new minutes. False: it is over there."""
+def goes_on(api: Api, job: dict[str, Any], *, once: bool = False, sleep: Sleep = time.sleep) -> bool:
+    """Tell the site that an interrupted order goes on, which gives it 15 new minutes. False: it is over there.
+
+    Without an answer nothing happens: the site may have given the order to somebody else long ago.
+    """
 
     log(f"job {job['id']} was interrupted")
     first = "address" if job.get("kind") == "remove" else "account"
-    try:
-        api.step(job["id"], {"name": first, "state": "running"})
-    except ApiError as error:
-        log(f"job {job['id']}: {error}")
-        return error.status not in {404, 409}
-    return True
+    while True:
+        try:
+            api.step(job["id"], {"name": first, "state": "running"})
+        except ApiError as error:
+            log(f"job {job['id']}: {error}")
+            if error.status in {404, 409}:
+                return False
+            if once:
+                raise SystemExit(1) from None
+            sleep(ERROR_SECONDS)
+        else:
+            return True
 
 
 def serve_orders(
@@ -270,7 +293,7 @@ def serve_orders(
 
     for number in desk.orders():
         with desk.hold(number) as job:
-            if job is not None and goes_on(api, job):
+            if job is not None and goes_on(api, job, once=once, sleep=sleep):
                 work(api, job)
     trouble = ""
     while True:
