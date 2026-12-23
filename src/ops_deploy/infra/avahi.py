@@ -20,11 +20,10 @@ from typing import Annotated
 from pydantic import Field
 from pyinfra import host
 from pyinfra.api import DeployError, deploy
-from pyinfra.facts.files import Directory, FileContents
-from pyinfra.operations import files
+from pyinfra.facts.files import FileContents
+from pyinfra.operations import files, systemd
 
-from ops_deploy.base._common import RoleConfig, require_linux, require_systemd
-from ops_deploy.helpers.systemd import service_rollout
+from ops_deploy.base._common import RoleConfig, output, require_linux, require_systemd
 
 SERVICE = "avahi-daemon.service"
 CONF = "/etc/avahi/avahi-daemon.conf"
@@ -62,7 +61,8 @@ def deploy_avahi(cfg: AvahiConfig) -> None:
         raise DeployError(f"{CONF} is missing: this deploy configures an installed avahi-daemon")
     for name in cfg.allow_interfaces:
         # With only unknown names avahi would run but answer nobody.
-        if not host.get_fact(Directory, path=f"/sys/class/net/{name}"):
+        # A symlink into /sys/devices, which pyinfra's Directory fact rejects.
+        if output(f"test -d /sys/class/net/{name} && echo present") != "present":
             raise DeployError(f"avahi: the host has no interface {name}")
     conf = files.put(
         name=f"Set allow-interfaces in {CONF}",
@@ -72,4 +72,5 @@ def deploy_avahi(cfg: AvahiConfig) -> None:
         group="root",
         mode="0644",
     )
-    service_rollout(SERVICE, restart_when=(conf,))
+    # Restarts a running avahi only; one that is stopped or disabled stays so.
+    systemd.service(name=f"Restart {SERVICE}", service=SERVICE, running=None, restarted=True, _if=conf.did_change)

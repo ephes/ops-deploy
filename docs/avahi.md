@@ -40,7 +40,8 @@ avahi probe again. Watch the name with `ddns_local_name` of
   no such line or more than one it refuses.
 - It refuses an interface the host does not have: avahi would run but answer
   nobody.
-- avahi restarts only when the line changed. Its name is gone for about a
+- A running avahi restarts, and only when the line changed; a stopped or disabled one
+  stays that way. Its name is gone for about a
   second. Programs that publish through avahi (CUPS, for example) register
   again; programs with an mDNS responder of their own (Home Assistant, the
   Matter server, OpenThread's border router) are not involved.

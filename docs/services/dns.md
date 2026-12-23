@@ -74,8 +74,8 @@ update. A wrong-family answer fails the provider check or marks the public
 record as mismatched, even when the desired set is empty.
 
 A run that changes nothing, fails nothing and finds every record at the public
-nameservers logs one line, `DDNS result: run_ok=True updated=0 public_ok=N/N
-errors=0 wan=<IPv4>,<IPv6>`. Any update, error or public mismatch logs the full
+nameservers (and `ddns_local_name`, if set, at the LAN address) logs one line, `DDNS result: run_ok=True updated=0 public_ok=N/N
+errors=0 wan=<IPv4>,<IPv6>`. Any update, error, public or local mismatch logs the full
 run: the held-back `DDNS run`, `WAN IPv4/6` and `unchanged` lines first, then
 everything else as it happens. `status.json` always holds every record, so a short
 `ddns_interval` does not flood the journal (and Loki) with unchanged records.

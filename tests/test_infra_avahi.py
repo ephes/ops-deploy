@@ -27,13 +27,19 @@ LAN = AvahiConfig(allow_interfaces=("enp4s0",))
 RESTART = f"systemctl restart {SERVICE}"
 
 
-def host(content: str) -> dict[str, Any]:
+def interface(name: str) -> dict[str, Any]:
+    # As on a real host: the entry is a symlink into /sys/devices.
+    path = f"/sys/class/net/{name}"
+    return {**fakehost.symlink(path, f"../../devices/{name}"), f"test -d {path} ": ["present"]}
+
+
+def host(content: str, *, running: bool = True) -> dict[str, Any]:
     return {
         **fakehost.UBUNTU,
-        **fakehost.service(SERVICE),
+        **fakehost.service(SERVICE, running=running, enabled=running),
         **fakehost.file(CONF, content),
         **fakehost.directory("/etc/avahi"),
-        **fakehost.directory("/sys/class/net/enp4s0"),
+        **interface("enp4s0"),
     }
 
 
@@ -56,9 +62,16 @@ def test_a_converged_host_changes_nothing(cfg: AvahiConfig, content: str) -> Non
     assert run.executed_commands == []
 
 
+def test_a_stopped_avahi_stays_stopped() -> None:
+    run = run_deploy_fake(deploy_avahi, LAN, responses=host(PACKAGED, running=False))
+    assert run.succeeded, run.error
+    assert run.written(CONF) == RESTRICTED.encode()
+    assert not [c for c in run.executed_commands if c.startswith("systemctl")]
+
+
 def test_several_interfaces_share_the_line() -> None:
     cfg = AvahiConfig(allow_interfaces=("enp4s0", "wlan0"))
-    responses = {**host(PACKAGED), **fakehost.directory("/sys/class/net/wlan0")}
+    responses = {**host(PACKAGED), **interface("wlan0")}
     run = run_deploy_fake(deploy_avahi, cfg, responses=responses)
     assert b"\nallow-interfaces=enp4s0,wlan0\n" in run.written(CONF)
 
