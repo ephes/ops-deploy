@@ -29,7 +29,7 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator
 
-from ops_deploy.services.cast_tenants import site
+from ops_deploy.services.cast_tenants import shared, site
 from ops_deploy.services.cast_tenants.config import HostSettings, Order, Slug, Tenant
 
 SNAPSHOT = Path(__file__).parent / "files" / "snapshot_site.py"
@@ -234,7 +234,7 @@ def set_aside(tenant: Tenant, home: Path, *, replaced: Path = REPLACED) -> Path:
     """Stop a site and keep its files; its account and address stay."""
 
     subprocess.run(["systemctl", "stop", f"{tenant.import_unit}.service"], check=False, stderr=subprocess.DEVNULL)
-    subprocess.run(["systemctl", "stop", f"{tenant.unit}.service"], check=True)
+    shared.stop(tenant)
     replaced.mkdir(mode=0o700, exist_ok=True)
     kept = replaced / f"{tenant.slug}-{time.strftime('%Y%m%dT%H%M%S')}"
     home.rename(kept)

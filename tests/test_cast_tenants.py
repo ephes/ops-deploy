@@ -766,7 +766,7 @@ def test_host_deploy_prepares_backup_and_status(cfg: CastTenantsConfig) -> None:
 def test_the_only_key_on_a_command_line_is_no_key() -> None:
     # What the exception in test_become_environment_secrets.py stands for.
     source = (Path(cli.__file__).parent / "deploy.py").read_text()
-    assert source.count("SECRET_KEY") == source.count("DJANGO_SECRET_KEY=unused ") == 1
+    assert source.count("SECRET_KEY") == source.count("DJANGO_SECRET_KEY=unused ") == 2
 
 
 def test_host_deploy_refuses_another_directory(cfg: CastTenantsConfig) -> None:

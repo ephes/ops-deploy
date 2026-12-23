@@ -2,7 +2,7 @@
 
 Podcast hosting: one [cast_hosting](https://github.com/ephes/cast_hosting) site
 per customer on one host. All sites share one read-only release of the code;
-each has its own Linux user, directory, database, systemd unit, route and
+each has its own Linux user, directory, database, process, route and
 certificate. Sites are set up by *orders* that an agent on the host fetches
 from the management site. The management site never gets access to the host.
 
@@ -49,6 +49,7 @@ again later.
 | Command | Does |
 |---|---|
 | `cast-tenants run` | carries out one order from standard input |
+| `cast-tenants mode <slug> shared` or `own` | moves a site into its release's parent process or back, see [Shared mode](#shared-mode) |
 | `cast-tenants stale` | lists finished sites that another release or other settings were applied to |
 | `cast-tenants update` | brings those up to date; goes on after a failure and exits 1 |
 | `cast-tenants snapshot` | lays every finished site out for the backup, see [Backup](#backup-and-restore) |
@@ -144,6 +145,29 @@ after 20 seconds. With `status=StatusEndpointConfig(port=…)` metrics-httpd ser
 report in the tailnet with a password and adds `$.meta.age_seconds`; taking `status` out
 again leaves `cast-tenants-status-endpoint.service` running until you disable it.
 
+## Shared mode
+
+A site normally has a service of its own. `cast-tenants mode <slug> shared` moves it into the
+parent process of its release instead (cast_hosting's `packages/django-shared-parent`, whose
+README says what a taken-over site cannot do): the site is a copy of a warm process, needs a
+fraction of the memory, sleeps after `shared_idle` seconds without a visitor and wakes in well
+under a second. `cast-tenants mode <slug> own` moves it back. User, directory, port, address,
+imports and backups stay the same, and both modes run side by side. New sites start with a
+service of their own.
+
+- `cast-parent@<commit>.service` runs only while its release has sites in shared mode. Its sites are
+  the records in `/etc/cast-tenants/parents/<commit>/<port>.json`.
+- **Changing the mode** interrupts the site for less than a second into shared mode, and for the
+  start of its service (some seconds) back. If the site does not answer in the new mode, it goes
+  back by itself and the command exits 1.
+- **An update** starts the parent of the new release first, then moves site by site without turning
+  a visitor away (`net.ipv4.tcp_migrate_req` is set for that). The parent without sites stops.
+- **The parent restarts or crashes:** systemd keeps the ports open, visitors wait some seconds. This
+  concerns all sites of the parent.
+- At most `shared_max_awake` sites of a parent run at the same time; in the worst case each takes
+  `memory_max`. During an update there are two parents for a while.
+- Logs: `journalctl -t cast-<port>` for a site, `journalctl -u 'cast-parent@*'` for the parents.
+
 ## Files
 
 | Path | Content |
@@ -151,6 +175,8 @@ again leaves `cast-tenants-status-endpoint.service` running until you disable it
 | `/srv/cast-tenants/releases/<commit>` | code, virtual environment and static files, root's and never changed once complete |
 | `/srv/cast-tenants/tools/<commit>` | this package with its locked dependencies |
 | `/srv/cast-tenants/sites/<slug>` | home of the site, `0700`: database, media, cache |
+| `/srv/cast-tenants/releases/<commit>/template-site` | an empty site; the parent process warms up with a copy of it |
+| `/etc/cast-tenants/parents/<commit>/<port>.json` | sites in shared mode: user, directory and environment file, root's alone |
 | `/etc/cast-tenants/config.json` | `HostSettings`: domain, commits, limits |
 | `/etc/cast-tenants/tenants/<slug>.json` | record of the site, written first and removed last |
 | `/etc/cast-tenants/tenants/<slug>.env` | its environment, `0640`, readable by the site only |
@@ -197,6 +223,7 @@ sites only know the public one.
 | `cert_resolver` | `letsencrypt` | name in Traefik's static configuration |
 | `port_base`, `max_tenants` | `20000`, `200` | loopback ports of the sites |
 | `threads`, `memory_max` | `4`, `768M` | per site |
+| `shared_max_awake`, `shared_idle` | `20`, `120` | sites in shared mode: how many run at once, seconds until one sleeps |
 | `status` | none | `StatusEndpointConfig`: `port`, metrics-httpd release, optionally `bind`, `path`, `auth_user` |
 
 Secrets: `agent_token` and `login_public_key` (32 raw bytes in base64), with `status`
@@ -211,3 +238,8 @@ Deploy with the previous commits. The deploy finds their directories complete an
 updates the sites to them. Migrations are not undone. A tool from before the agent had
 two workers does not know the locks of a site and of the imports: before going back to
 one, let an import that was started by hand come to its end.
+
+Before going back to a tool without shared mode, or to a cast_hosting without
+`hosting/shared.py`, move every site to a service of its own (`cast-tenants mode <slug> own`):
+such a tool cannot read the record of a site in shared mode. Deploy the old tool from its own
+checkout, as with every pin: the controller writes the settings that its tool knows.

@@ -1,0 +1,38 @@
+# Managed by ops-deploy (cast_tenants). Local changes are overwritten.
+# One parent process for each release that has sites in shared mode; %i is its commit.
+[Unit]
+Description=Podcast sites of release %i
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify-reload
+Restart=always
+RestartSec=2
+WorkingDirectory={{ releases }}/%i
+ExecStart={{ releases }}/%i/.venv/bin/python -m sharedparent --project hosting.shared --sites {{ parents }}/%i --data {{ data }} --template {{ releases }}/%i/{{ template_site }} --hide {{ sites }} --hide {{ etc }} --max-awake {{ settings.shared_max_awake }} --idle {{ settings.shared_idle }} --threads {{ settings.threads }} --memory-max {{ settings.memory_max }}
+Environment=DJANGO_SETTINGS_MODULE=config.settings DJANGO_READ_DOT_ENV_FILE=false PYTHONDONTWRITEBYTECODE=1 LANG=C.UTF-8
+Environment=SITE_URL=https://template.invalid DJANGO_SECRET_KEY=template DATA_DIR={{ data }}
+Environment=DJANGO_LANGUAGE_CODE=de DJANGO_TIME_ZONE=Europe/Berlin
+# Each site gets a cgroup, a user and a view of the files of its own from the parent.
+Delegate=cpu memory pids
+DelegateSubgroup=parent
+KillMode=mixed
+TimeoutStopSec=45
+FileDescriptorStoreMax=1000
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_SYS_ADMIN CAP_KILL CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths={{ sites }}
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+RestrictRealtime=yes
+
+[Install]
+WantedBy=multi-user.target

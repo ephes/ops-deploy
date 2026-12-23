@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from ops_deploy.services.cast_tenants import backup, cli, site
+from ops_deploy.services.cast_tenants import backup, cli, shared, site
 from tests.test_cast_tenants import _no_lock, settings, tenant
 from tests.test_echoport_runner_fresh_install import load_runner
 
@@ -210,7 +210,10 @@ def test_a_lost_site_comes_back_as_it_was(world: World) -> None:
     assert "key-of-site-one" in (world.store.tenants / "site-one.env").read_text()
 
 
-def test_an_existing_site_is_only_replaced_on_demand_and_kept(world: World) -> None:
+def test_an_existing_site_is_only_replaced_on_demand_and_kept(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(shared, "PARENTS", tmp_path / "parents")  # no site of this machine
     home = world.add("site-one", 20000)
     world.add("site-two", 20001)
     world.back_up()

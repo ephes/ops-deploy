@@ -7,10 +7,11 @@ the steps a customer sees; each may run again at any time.
 from __future__ import annotations
 
 import shlex
+from io import StringIO
 from pathlib import PurePosixPath
 
 from pyinfra.api import deploy
-from pyinfra.operations import server
+from pyinfra.operations import files, server
 
 from ops_deploy.core.secrets import SecretContent
 from ops_deploy.core.templates import render
@@ -19,6 +20,7 @@ from ops_deploy.helpers.systemd import UNIT_DIR
 from ops_deploy.helpers.traefik import DYNAMIC_DIR
 from ops_deploy.ops import secret_file
 from ops_deploy.services._traefik_routes import route_absent, route_put
+from ops_deploy.services.cast_tenants import shared
 from ops_deploy.services.cast_tenants.config import HostSettings, Tenant
 from ops_deploy.services.django_site.django import stdin_env
 
@@ -135,11 +137,45 @@ def _site_database(tenant: Tenant, settings: HostSettings) -> None:
     )
 
 
+def _drop_unit(tenant: Tenant) -> list[str]:
+    unit, path = f"{tenant.unit}.service", UNIT_DIR / f"{tenant.unit}.service"
+    return [
+        f"if test -e {path}; then systemctl disable --now {unit} && rm -f {path} && systemctl daemon-reload; fi",
+        f"systemctl reset-failed {unit} 2>/dev/null || true",
+    ]
+
+
 @deploy("service")
 def _site_service(tenant: Tenant, settings: HostSettings) -> None:
-    unit = systemd_unit(tenant.unit, render_unit(tenant, settings))
-    # Anything the process reads may have changed since the last complete setup.
-    service_rollout(tenant.unit, units=[unit], always_restart=tenant.applied != settings.digest)
+    if tenant.shared:
+        record = shared.record_path(tenant, settings.release)
+        files.directory(
+            name="Ensure the directory of the parent process",
+            path=str(record.parent),
+            user="root",
+            group="root",
+            mode="0700",
+        )
+        # It gets warm while the site still runs elsewhere.
+        server.shell(name="Start the parent process", commands=[shared.start(settings.release)])
+        # Its port has to be free before the parent opens it.
+        server.shell(name="Remove the service of its own", commands=_drop_unit(tenant))
+        files.put(
+            name="Write the record for the parent process",
+            src=StringIO(shared.record(tenant, data=home(tenant), env=env_path(tenant))),
+            dest=str(record),
+            user="root",
+            group="root",
+            mode="0600",
+        )
+        # First the new parent, then the old one goes: both may hold the port, so no visitor is turned away.
+        server.shell(name="Hand it to the parent process", commands=shared.join(tenant, settings.release))
+        server.shell(name="Leave the parents before", commands=[shared.leave(tenant, but=settings.release)])
+    else:
+        server.shell(name="Leave the parent process", commands=[shared.leave(tenant)])
+        unit = systemd_unit(tenant.unit, render_unit(tenant, settings))
+        # Anything the process reads may have changed since the last complete setup.
+        service_rollout(tenant.unit, units=[unit], always_restart=tenant.applied != settings.digest)
     http_check(
         f"http://127.0.0.1:{tenant.port}/health/", host_header=tenant.host(settings), retries=60, name="Wait for it"
     )
@@ -179,13 +215,12 @@ def _drop_site_address(tenant: Tenant) -> None:
 
 @deploy("service")
 def _drop_site_service(tenant: Tenant) -> None:
-    unit, path = f"{tenant.unit}.service", UNIT_DIR / f"{tenant.unit}.service"
     server.shell(
         name="Stop and remove the service",
         commands=[
             f"systemctl stop {tenant.import_unit}.service 2>/dev/null || true",
-            f"if test -e {path}; then systemctl disable --now {unit} && rm -f {path} && systemctl daemon-reload; fi",
-            f"systemctl reset-failed {unit} 2>/dev/null || true",
+            shared.leave(tenant),
+            *_drop_unit(tenant),
         ],
     )
 

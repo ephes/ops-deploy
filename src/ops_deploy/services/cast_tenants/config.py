@@ -7,10 +7,21 @@ import binascii
 import hashlib
 import re
 from pathlib import Path, PurePosixPath
-from typing import Annotated, ClassVar, Literal
+from typing import Annotated, Any, ClassVar, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from ops_deploy.core.config import BaseServiceConfig, ServiceName, UnixUser
 from ops_deploy.core.git_source import CommitSha
@@ -148,6 +159,9 @@ class HostSettings(_Model):
     max_tenants: Annotated[int, Field(ge=1, le=1000)] = 200
     threads: Annotated[int, Field(ge=1, le=64)] = 4
     memory_max: Annotated[str, Field(pattern=r"^[1-9][0-9]*[MG]$")] = "768M"
+    # Sites in shared mode: how many run at the same time, and how many quiet seconds until one sleeps.
+    shared_max_awake: Annotated[int, Field(ge=1, le=1000)] = 20
+    shared_idle: Annotated[int, Field(ge=1)] = 120
     # Let's Encrypt gives a registered domain 50 new names in 7 days, all its other names included.
     new_names_per_week: Annotated[int, Field(ge=1, le=50)] = 40
     # The 32 raw bytes of the Ed25519 key in base64; the private half stays with the site that signs.
@@ -174,7 +188,9 @@ class HostSettings(_Model):
     def digest(self) -> str:
         """Changes when an existing site has to be brought up to date."""
 
-        return hashlib.sha256(self.model_dump_json().encode()).hexdigest()[:16]
+        # Only the parents of sites in shared mode read these; the deploy restarts them.
+        parents = {"shared_max_awake", "shared_idle"}
+        return hashlib.sha256(self.model_dump_json(exclude=parents).encode()).hexdigest()[:16]
 
 
 def check_agent_url(value: str) -> str:
@@ -202,9 +218,19 @@ class Tenant(_Model):
     email: Email
     # Only sites that were ordered as a test may ever be removed.
     test: StrictBool
+    # A copy of the release's parent process instead of a service of its own (``cast-tenants mode``).
+    shared: StrictBool = False
     # HostSettings.digest of the last complete setup; empty: never finished; INTERRUPTED: finished once,
     # and a later run has not come to its end.
     applied: str = ""
+
+    @model_serializer(mode="wrap")
+    def _as_before(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # A tool without shared mode refuses fields that it does not know.
+        data: dict[str, Any] = handler(self)
+        if not self.shared:
+            data.pop("shared", None)
+        return data
 
     @property
     def user(self) -> str:
@@ -266,6 +292,8 @@ class CastTenantsConfig(BaseServiceConfig):
     max_tenants: int = 200
     threads: int = 4
     memory_max: str = "768M"
+    shared_max_awake: int = 20
+    shared_idle: int = 120
     # None: no report over HTTP; the report itself is always written.
     status: StatusEndpointConfig | None = None
 
@@ -287,6 +315,8 @@ class CastTenantsConfig(BaseServiceConfig):
             max_tenants=self.max_tenants,
             threads=self.threads,
             memory_max=self.memory_max,
+            shared_max_awake=self.shared_max_awake,
+            shared_idle=self.shared_idle,
             login_public_key=login_public_key,
             agent_url=self.agent_url,
         )

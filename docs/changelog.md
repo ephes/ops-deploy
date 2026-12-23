@@ -23,6 +23,11 @@
   connector; an operator can hand the same command an order by hand. The agent works
   on two orders at a time and imports run one after the other, so a long import does
   not hold up a new site.
+- [cast_tenants](services/cast_tenants.md#shared-mode): a site can run as a copy of one
+  parent process per release instead of a service of its own, switchable per site with
+  `cast-tenants mode <slug> shared|own`; new fields `shared_max_awake` and `shared_idle`.
+  Existing and new sites keep a service of their own. The deploy sets
+  `net.ipv4.tcp_migrate_req=1`. Before pinning an older commit, move all sites back.
 - [cast_tenants](services/cast_tenants.md#backup-and-restore): backup of all sites
   with the new runner template `cast_tenants_backup.py.j2` (new customers are in it
   without a change, media files are stored once), restore of a single site under a

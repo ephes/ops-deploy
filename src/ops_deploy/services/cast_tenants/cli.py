@@ -42,7 +42,7 @@ from pyinfra.api.exceptions import PyinfraError
 from pyinfra.api.operations import run_ops
 from pyinfra.api.state import BaseStateCallback
 
-from ops_deploy.services.cast_tenants import backup, site, status
+from ops_deploy.services.cast_tenants import backup, shared, site, status
 from ops_deploy.services.cast_tenants.agent import COMMAND, WORKERS, Api, serve_orders, serve_side_by_side
 from ops_deploy.services.cast_tenants.config import INTERRUPTED, HostSettings, Order, Tenant, check_agent_url
 
@@ -391,6 +391,26 @@ def update_sites(store: Store) -> int:
     return 1 if failed else 0
 
 
+def set_mode(store: Store, slug: str, mode: str) -> None:
+    """Move a finished site into the parent process of its release, or back into a service of its own.
+
+    If it does not answer there, it goes back to where it was.
+    """
+
+    with locked(path=site_lock(slug)), locked():
+        settings, before = store.settings(), store.load(slug)
+        if before is None or not before.applied:
+            raise OrderError(f"There is no finished site {slug}.")
+        if mode == "shared" and not shared.available(site.release_dir(settings)):
+            raise OrderError("The installed release cannot run many sites in one process.")
+        after = before.model_copy(update={"shared": mode == "shared"})
+        try:
+            set_up(after, settings, store, lambda step: None)
+        except OrderError:
+            set_up(before.model_copy(update={"applied": INTERRUPTED}), settings, store, lambda step: None)
+            raise OrderError(f"{slug} did not work as {mode} and is back in its old mode.") from None
+
+
 def restore_site(store: Store, text: str, *, report: Reporter = lambda step: None) -> str:
     """Set a site up from a copy of the backup and return its address."""
 
@@ -443,6 +463,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands.add_parser("run", help="carry out one order from standard input")
     commands.add_parser("stale", help="list the sites that need an update")
     commands.add_parser("update", help="update every finished site")
+    mode = commands.add_parser("mode", help="run a site alone or as a copy of its release's parent process")
+    mode.add_argument("slug")
+    mode.add_argument("mode", choices=("own", "shared"))
     commands.add_parser("snapshot", help="lay every finished site out for the backup")
     commands.add_parser("restore", help="set a site up from a copy, as the order on standard input says")
     commands.add_parser("status", help="write the state of all sites for the monitoring")
@@ -461,6 +484,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if options.command == "update":
         return update_sites(store)
+    if options.command == "mode":
+        try:
+            set_mode(store, options.slug, options.mode)
+        except OrderError as error:
+            print(f"cast-tenants: {error}", file=sys.stderr)
+            return 1
+        return 0
     if options.command == "snapshot":
         return backup.snapshot(store)
     if options.command == "restore":

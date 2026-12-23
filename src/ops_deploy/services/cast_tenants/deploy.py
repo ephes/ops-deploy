@@ -19,8 +19,9 @@ from ops_deploy.core.templates import render
 from ops_deploy.helpers import service_rollout, system_user, systemd_unit
 from ops_deploy.ops import secret_file, sync_tree
 from ops_deploy.services import _metrics_httpd as metrics_httpd
+from ops_deploy.services.cast_tenants import shared
 from ops_deploy.services.cast_tenants.backup import EXPORT, INCOMING
-from ops_deploy.services.cast_tenants.config import CastTenantsConfig, SourceDir, StatusEndpointConfig
+from ops_deploy.services.cast_tenants.config import CastTenantsConfig, HostSettings, SourceDir, StatusEndpointConfig
 from ops_deploy.services.cast_tenants.site import ETC, PACKAGE, PYTHON_STORE, RELEASES, SRV, TOOLS
 from ops_deploy.services.cast_tenants.status import REPORT
 from ops_deploy.services.metrics_endpoint import common
@@ -31,6 +32,8 @@ STATUS = "cast-tenants-status"
 SNAPSHOT_UNIT = "cast-tenants-snapshot.service"
 UPLOADER = "cast-restore"
 TAILNET = ("localhost", "100.64.0.0/10")
+HOST_LOCK = "/run/cast-tenants.lock"
+MIGRATE_REQUESTS = "net.ipv4.tcp_migrate_req"
 # sync_tree neither transfers nor deletes ``.ops-deploy-*``.
 READY = ".ops-deploy-ready"
 
@@ -109,6 +112,63 @@ def _backup_and_status() -> None:
     service_rollout(f"{STATUS}.timer", restart_when=[timer])
 
 
+def _template_site(release: PurePosixPath) -> None:
+    """The empty site that ``cast-parent@`` warms up with. A release before that package gets none."""
+
+    site = release / shared.TEMPLATE_SITE
+    needed = f"test -e {release}/hosting/shared.py && ! test -e {site}"
+    # Now a new release is not there yet, so the script looks again.
+    if host.get_fact(Command, command=f"test -e {release / READY} && ! ({needed}) && echo done || true") == "done":
+        return
+    script = (
+        f"if {needed}; then cd {release} && rm -rf {site}.new && mkdir {site}.new && umask 022 && "
+        "export SITE_URL=https://template.invalid DJANGO_SECRET_KEY=unused DJANGO_READ_DOT_ENV_FILE=false "
+        f"PYTHONDONTWRITEBYTECODE=1 DATA_DIR={site}.new && "
+        ".venv/bin/python manage.py migrate --noinput && "
+        ".venv/bin/python manage.py setup_instance --title=Template --username=editor && "
+        f"mv {site}.new {site}; fi"
+    )
+    server.shell(name="Set up the empty site for the parent process", commands=[shlex.join(["sh", "-c", script])])
+
+
+def _parents(settings: HostSettings) -> None:
+    """What the parents of sites in shared mode need; they start with their first site."""
+
+    for path, mode in ((shared.PARENTS, "0700"), (shared.DATA, "0755")):
+        files.directory(name=f"Ensure directory {path}", path=str(path), user="root", group="root", mode=mode)
+    sysctl = files.put(
+        name="Keep connections when a site moves to another parent",
+        src=StringIO(f"# Managed by ops-deploy (cast_tenants).\n{MIGRATE_REQUESTS} = 1\n"),
+        dest="/etc/sysctl.d/60-cast-tenants.conf",
+        user="root",
+        group="root",
+        mode="0644",
+    )
+    server.shell(name="Apply it", commands=[f"sysctl -w {MIGRATE_REQUESTS}=1"], _if=sysctl.did_change)
+    unit = systemd_unit(
+        f"{shared.UNIT}.service",
+        render(
+            PACKAGE,
+            "parent@.service.j2",
+            settings=settings,
+            releases=RELEASES,
+            parents=shared.PARENTS,
+            data=shared.DATA,
+            template_site=shared.TEMPLATE_SITE,
+            sites=SRV / "sites",
+            etc=ETC,
+        ),
+    )
+    systemd.daemon_reload(name="Reload systemd for the parents", _if=unit.did_change)
+    # Their sites wait meanwhile: systemd holds the ports.
+    server.shell(
+        name="Restart running parents with the new unit",
+        # Not while a site moves between two of them (cli.locked).
+        commands=[f"flock {HOST_LOCK} systemctl try-restart '{shared.UNIT}*.service'"],
+        _if=unit.did_change,
+    )
+
+
 @deploy("Deploy cast_tenants")
 def deploy_cast_tenants(
     cfg: CastTenantsConfig, secrets: SecretValues, rsync: RsyncRunner = subprocess_rsync_runner
@@ -128,6 +188,8 @@ def deploy_cast_tenants(
         mode="0711",
     )
     _tree("cast_hosting", cfg.source, RELEASES, UV_SYNC, COLLECT_STATIC, rsync=rsync)
+    # Before the settings and the command, whose change restarts the agent.
+    _template_site(RELEASES / settings.release)
     tool = _tree("the site tool", cfg.tool, TOOLS, UV_SYNC, rsync=rsync)
     changed: list[OperationMeta] = [
         files.put(
@@ -154,6 +216,7 @@ def deploy_cast_tenants(
             mode="0755",
         ),
     ]
+    _parents(settings)
     unit = systemd_unit(AGENT, render(PACKAGE, "agent.service.j2", command=COMMAND))
     service_rollout(AGENT, units=[unit], restart_when=changed)
     _backup_and_status()
