@@ -29,17 +29,29 @@ deploy_cast_tenants(cfg, secrets)  # agent_token, login_public_key
   with pyinfra's local connector. The agent starts the same command for every
   order it fetches, so an order typed by hand and one from the browser do the same.
 
-A lock (`/run/cast-tenants.lock`) lets one change of the host happen at a time; an
-import holds it to its end. A deploy that changes the tool, the settings or the
-token restarts the agent before it updates the sites. That stops a running order; the
-management site hands it out again later.
+The agent works on two orders at a time (`--workers`), each in a process of its own.
+The management site hands out only one import at a time, so a long import never holds
+up a new site. (With a management site that hands out two, the second import waits on
+the host and keeps its worker busy.) An import that went silent keeps its turn there
+until its time of 15 minutes is over. Locks below `/run` keep them apart, also from an operator and a deploy:
+
+- `cast-tenants-<slug>.lock` for a whole order: nothing else touches the site, not
+  even an update, until its import is done.
+- `cast-tenants.lock` while the host changes (users, ports, units, routes): sites are
+  set up, updated and removed one after the other.
+- `cast-tenants.import.lock` during an import: the disk gets one at a time, whoever
+  ordered it.
+
+A deploy that changes the tool, the settings or the token restarts the agent before it
+updates the sites. That stops the running orders; the management site hands them out
+again later.
 
 | Command | Does |
 |---|---|
 | `cast-tenants run` | carries out one order from standard input |
 | `cast-tenants stale` | lists finished sites that another release or other settings were applied to |
 | `cast-tenants update` | brings those up to date; goes on after a failure and exits 1 |
-| `cast-tenants agent` | fetches and carries out orders; `--once`, `--url` and `--token-file` are for tests |
+| `cast-tenants agent` | fetches and carries out orders; `--once` (one after the other), `--url` and `--token-file` are for tests |
 
 ## Orders
 
@@ -129,4 +141,6 @@ The host needs `uv` in `/usr/local/bin`, Traefik with a file provider on
 ## Going back
 
 Deploy with the previous commits. The deploy finds their directories complete and
-updates the sites to them. Migrations are not undone.
+updates the sites to them. Migrations are not undone. A tool from before the agent had
+two workers does not know the locks of a site and of the imports: before going back to
+one, let an import that was started by hand come to its end.

@@ -4,7 +4,7 @@
   (:class:`~ops_deploy.services.cast_tenants.config.Order`). It writes one JSON
   line per step (``name``, ``state``, ``message``, ``current``, ``total``) and a
   last one ``{"finish": {"success", "url", "message"}}``.
-- ``agent`` fetches orders and hands each to its own ``run``.
+- ``agent`` fetches orders, two at a time, and hands each to its own ``run``.
 - ``update`` brings every finished site to the installed release and settings;
   ``stale`` lists the sites that need it.
 
@@ -41,7 +41,7 @@ from pyinfra.api.operations import run_ops
 from pyinfra.api.state import BaseStateCallback
 
 from ops_deploy.services.cast_tenants import site
-from ops_deploy.services.cast_tenants.agent import Api, serve_orders
+from ops_deploy.services.cast_tenants.agent import COMMAND, WORKERS, Api, serve_orders, serve_side_by_side
 from ops_deploy.services.cast_tenants.config import INTERRUPTED, HostSettings, Order, Tenant, check_agent_url
 
 # ``manage.py`` with one more argument from standard input, which then is on no command line.
@@ -53,7 +53,10 @@ MANAGE_WITH_STDIN = (
 
 Reporter = Callable[[dict[str, Any]], None]
 
+# For changes of the host: users, ports, units, routes.
 LOCK = Path("/run/cast-tenants.lock")
+# With a dot, so that it is never the lock of a site called "import".
+IMPORT_LOCK = LOCK.with_name("cast-tenants.import.lock")
 # What a customer reads when a step fails; the journal has the details.
 FAILURES = {
     "account": "The account for your podcast could not be created.",
@@ -136,9 +139,10 @@ class Store:
 
 @contextmanager
 def locked(wait: Callable[[], None] = lambda: None, path: Path = LOCK) -> Iterator[None]:
-    """One change of the host at a time: the agent, an operator and a deploy wait for each other.
+    """One at a time: the agent's orders, an operator and a deploy wait for each other.
 
-    ``wait`` is called before waiting for somebody else.
+    ``wait`` is called before waiting for somebody else. Always taken in this order: the site, then the host
+    or the imports.
     """
 
     with path.open("w") as file:
@@ -148,6 +152,12 @@ def locked(wait: Callable[[], None] = lambda: None, path: Path = LOCK) -> Iterat
             wait()
             fcntl.flock(file, fcntl.LOCK_EX)
         yield
+
+
+def site_lock(slug: str) -> Path:
+    """Held for a whole order, so that nothing else touches the site during its import."""
+
+    return LOCK.with_name(f"cast-tenants-{slug}.lock")
 
 
 def port_free(port: int) -> bool:
@@ -317,17 +327,23 @@ def carry_out(order: Order, store: Store, report: Reporter) -> str:
     """Do what the order says and return the site's address; raises :class:`OrderError`."""
 
     # The agent keeps its job with a step; without one it would lose it while another order runs.
+    def waiting(step: str) -> Callable[[], None]:
+        return lambda: report({"name": step, "state": "running"})
+
     first = "address" if order.kind == "remove" else "account"
-    with locked(lambda: report({"name": first, "state": "running"})):
-        settings = store.settings()
-        if order.kind == "remove":
-            remove_site(order, store, report)
-            return ""
-        tenant = reserve(order, settings, store)
-        set_up(tenant, settings, store, report)
+    with locked(waiting(first), site_lock(order.slug)):
+        with locked(waiting(first)):
+            settings = store.settings()
+            if order.kind == "remove":
+                remove_site(order, store, report)
+                return ""
+            tenant = reserve(order, settings, store)
+            set_up(tenant, settings, store, report)
         if order.kind == "import" and order.feed_url is not None:
             command = import_command(tenant, settings, order.limit)
-            import_feed(command, order.feed_url, tenant.import_unit, report)
+            # An import can take long: others may change the host meanwhile, but the disk gets one import at a time.
+            with locked(waiting("feed"), IMPORT_LOCK):
+                import_feed(command, order.feed_url, tenant.import_unit, report)
     return f"{tenant.url(settings)}/"
 
 
@@ -360,7 +376,7 @@ def stale(store: Store) -> list[Tenant]:
 def update_sites(store: Store) -> int:
     failed = []
     for slug in [tenant.slug for tenant in stale(store)]:
-        with locked():
+        with locked(path=site_lock(slug)), locked():
             tenant = store.load(slug)
             if tenant is None:
                 continue
@@ -374,6 +390,9 @@ def update_sites(store: Store) -> int:
 
 
 def _terminate(_signal: int, _frame: Any) -> NoReturn:
+    # systemd stops every process of the agent, and each one stops those it started: the second
+    # signal must not cut the cleaning up short.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
     raise SystemExit(143)
 
 
@@ -386,7 +405,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     agent = commands.add_parser("agent", help="fetch and carry out orders")
     agent.add_argument("--url", type=check_agent_url, help="other address than the configured one, for a test")
     agent.add_argument("--token-file", type=Path, default=Path(site.ETC / "agent-token"))
-    agent.add_argument("--once", action="store_true", help="stop when there is no order left")
+    agent.add_argument("--once", action="store_true", help="one after the other, and stop when there is none left")
+    agent.add_argument("--workers", type=int, default=WORKERS, help="orders at the same time (default: %(default)s)")
     options = parser.parse_args(argv)
     signal.signal(signal.SIGTERM, _terminate)
     store = Store()
@@ -397,6 +417,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if options.command == "update":
         return update_sites(store)
+    if options.workers > 1 and not options.once:
+        serve_side_by_side((*COMMAND, *(sys.argv[1:] if argv is None else argv), "--workers=1"), options.workers)
     api = Api(options.url or store.settings().agent_url, options.token_file.read_text().strip())
     serve_orders(api, once=options.once)
     return 0

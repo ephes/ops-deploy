@@ -5,8 +5,12 @@ from __future__ import annotations
 import base64
 import datetime
 import json
+import os
+import signal
+import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -97,7 +101,7 @@ def host(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
 
 
 @contextmanager
-def _no_lock(wait: Callable[[], None] = lambda: None) -> Iterator[None]:
+def _no_lock(wait: Callable[[], None] = lambda: None, path: Path = cli.LOCK) -> Iterator[None]:
     yield
 
 
@@ -234,20 +238,50 @@ def test_a_failed_update_is_owed_to_the_old_release_too(
     assert cli.stale(store) == []
 
 
-def test_an_import_keeps_the_host_locked(store: cli.Store, host: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
-    held: list[bool] = []
+def test_an_import_leaves_the_host_to_others_but_not_its_site(
+    store: cli.Store, host: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held: list[Path] = []
 
     @contextmanager
-    def lock(wait: Callable[[], None] = lambda: None) -> Iterator[None]:
-        held.append(True)
+    def lock(wait: Callable[[], None] = lambda: None, path: Path = cli.LOCK) -> Iterator[None]:
+        held.append(path)
         yield
-        held.append(False)
+        held.remove(path)
+
+    seen: list[list[Path]] = []
+
+    def import_feed(*_: Any) -> None:
+        seen.append(list(held))
+        cli.carry_out(order(slug="other"), store, lambda step: None)
 
     monkeypatch.setattr(cli, "locked", lock)
-    seen: list[bool] = []
-    monkeypatch.setattr(cli, "import_feed", lambda *_: seen.append(held[-1]))
+    monkeypatch.setattr(cli, "set_up", lambda *_: seen.append(list(held)))
+    monkeypatch.setattr(cli, "import_feed", import_feed)
     cli.carry_out(order(kind="import", feed_url="https://example.org/"), store, lambda step: None)
-    assert seen == [True]
+    mine, other = cli.site_lock("my-podcast"), cli.site_lock("other")
+    assert seen == [[mine, cli.LOCK], [mine, cli.IMPORT_LOCK], [mine, cli.IMPORT_LOCK, other, cli.LOCK]]
+
+
+def test_an_update_waits_for_the_import_of_its_site(
+    store: cli.Store, host: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held: list[Path] = []
+
+    @contextmanager
+    def lock(wait: Callable[[], None] = lambda: None, path: Path = cli.LOCK) -> Iterator[None]:
+        held.append(path)
+        yield
+
+    store.save(tenant(applied="0" * 16))
+    monkeypatch.setattr(cli, "locked", lock)
+    assert cli.update_sites(store) == 0
+    assert held == [cli.site_lock("my-podcast"), cli.LOCK]
+
+
+def test_every_lock_has_a_file_of_its_own() -> None:
+    paths = [cli.LOCK, cli.IMPORT_LOCK, *(cli.site_lock(slug) for slug in ("import", "demo", "demo-import"))]
+    assert len(set(paths)) == len(paths)
 
 
 def test_waiting_for_the_host_is_announced(tmp_path: Path) -> None:
@@ -526,6 +560,92 @@ def test_the_agent_passes_steps_and_result_on(queue: Callable[..., Queue]) -> No
     )
 
     assert httpd.seen == [("POST", "/agent/jobs/7/steps", step), ("PUT", "/agent/jobs/7/finish", done)]
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_two_workers_run_until_the_agent_is_stopped(tmp_path: Path) -> None:
+    script = "import os, pathlib, sys, time; pathlib.Path(sys.argv[1], str(os.getpid())).touch(); time.sleep(60)"
+    killed: list[int] = []
+    deadline = time.monotonic() + 20
+
+    def started() -> set[int]:
+        return {int(path.name) for path in tmp_path.iterdir()}
+
+    def sleep(_seconds: float) -> None:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+        if len(started()) == 2 and not killed:
+            killed.append(min(started()))
+            os.kill(killed[0], signal.SIGKILL)
+        if len(started()) == 3:  # the killed one is replaced, and the other one went on
+            assert [pid for pid in started() if not _alive(pid)] == killed
+            raise SystemExit(143)
+
+    with pytest.raises(SystemExit):
+        agent.serve_side_by_side((sys.executable, "-c", script, str(tmp_path)), 2, sleep=sleep)
+    assert len(started()) == 3
+    assert not any(_alive(pid) for pid in started())
+
+
+def test_a_stop_of_all_processes_leaves_the_orders_without_a_result(
+    queue: Callable[..., Queue], tmp_path: Path
+) -> None:
+    """systemd signals the agent, its workers and their orders at the same time."""
+
+    httpd = queue(ORDER, {**ORDER, "id": 8})
+    (tmp_path / "token").write_text("token")
+    program = tmp_path / "program.py"
+    program.write_text(
+        f"""
+import os, pathlib, sys, time
+from ops_deploy.services.cast_tenants import agent, cli
+
+def run_order(store, text):
+    cli.emit({{"name": "account", "state": "running"}})
+    try:
+        time.sleep(60)
+    finally:
+        time.sleep(0.5)
+        pathlib.Path({str(tmp_path)!r}, f"cleaned-{{os.getpid()}}").touch()
+
+cli.COMMAND = (sys.executable, __file__)
+cli.run_order = run_order
+agent.work.__kwdefaults__["command"] = (sys.executable, __file__, "run")
+raise SystemExit(cli.main())
+"""
+    )
+    options = ("agent", "--url", httpd.origin, "--token-file", str(tmp_path / "token"))
+    with subprocess.Popen([sys.executable, program, *options], start_new_session=True) as process:
+        try:
+            deadline = time.monotonic() + 30
+            while len(httpd.seen) < 2 and time.monotonic() < deadline:
+                time.sleep(0.05)
+        finally:
+            os.killpg(process.pid, signal.SIGTERM)
+        assert process.wait(30) == 143
+    assert sorted(path for _, path, _ in httpd.seen) == ["/agent/jobs/7/steps", "/agent/jobs/8/steps"]
+    assert len(list(tmp_path.glob("cleaned-*"))) == 2
+
+
+def test_the_agent_starts_its_workers_with_its_own_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list[tuple[Any, int]] = []
+
+    def side_by_side(command: Any, workers: int) -> None:
+        started.append((command, workers))
+        raise SystemExit
+
+    monkeypatch.setattr(cli, "serve_side_by_side", side_by_side)
+    monkeypatch.setattr(signal, "signal", lambda *_: None)
+    with pytest.raises(SystemExit):
+        cli.main(["agent", "--url", "http://127.0.0.1:1"])
+    assert started == [((*agent.COMMAND, "agent", "--url", "http://127.0.0.1:1", "--workers=1"), 2)]
 
 
 def test_a_crashed_run_is_reported(queue: Callable[..., Queue]) -> None:

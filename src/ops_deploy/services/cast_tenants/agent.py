@@ -1,7 +1,9 @@
 """Fetches orders from the management site and reports what became of them.
 
-Only outgoing requests, one order at a time. Each order runs in a process of
-its own (``cast-tenants run``), the same one an operator starts by hand.
+Only outgoing requests. Two workers take one order each; the management site
+hands out one import at a time, so one worker is always left for the short
+orders. Each order runs in a process of its own (``cast-tenants run``), the same
+one an operator starts by hand.
 """
 
 from __future__ import annotations
@@ -14,16 +16,18 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterator
-from typing import IO, Any
+from collections.abc import Callable, Iterator, Sequence
+from typing import IO, Any, NoReturn
 
+WORKERS = 2
 POLL_SECONDS = 5
 ERROR_SECONDS = 30
 # A job is handed out again after 15 minutes without a step.
 RENEW_SECONDS = 300
 FINISH_WAITS = (5, 15, 30, 60, 120)
 MAX_ANSWER = 64 * 1024
-RUN = (sys.executable, "-m", "ops_deploy.services.cast_tenants", "run")
+COMMAND = (sys.executable, "-m", "ops_deploy.services.cast_tenants")
+RUN = (*COMMAND, "run")
 CRASHED = {"success": False, "url": "", "message": "Something went wrong on the server. Please try again."}
 
 Sleep = Callable[[float], None]
@@ -202,3 +206,26 @@ def serve_orders(api: Api, *, once: bool = False, sleep: Sleep = time.sleep, wor
             return
         else:
             sleep(POLL_SECONDS)
+
+
+def serve_side_by_side(command: Sequence[str], workers: int, *, sleep: Sleep = time.sleep) -> NoReturn:
+    """Keep ``workers`` processes of ``command`` running until this one is stopped.
+
+    Processes and not threads: a stop ends each of them as if it were the only one, and an order it
+    works on stays without a result, so that the site hands it out again.
+    """
+
+    processes: list[subprocess.Popen[bytes]] = []
+    try:
+        while True:
+            for process in [process for process in processes if process.poll() is not None]:
+                log(f"a worker ended with status {process.returncode}")
+                processes.remove(process)
+            while len(processes) < workers:
+                processes.append(subprocess.Popen(command))
+            sleep(POLL_SECONDS)
+    finally:
+        for process in processes:
+            process.terminate()
+        for process in processes:
+            process.wait()
