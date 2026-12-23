@@ -268,7 +268,7 @@ reach the host only through `secret_file` (`.env`, the stamp) or stdin.
 | `apt_packages` | `()` | Debian packages installed first, before the user (heis: `fish`, `rsync`, `sqlite3`; no cache update) |
 | `fish` | `false` | fish config and the `<app>/venv` link to `.venv` (excluded from the sync) |
 | `source` | required | `SourceSpec`: `path`, `commit` ([git source](../concepts/git-source.md)), `excludes`, `delete` (default `false`), `required_files` (checked in the app directory), `repair_ownership` (default `true`). The sync always also excludes, anchored at the site root, `.env`, the cache, `staticfiles`, the SQLite database with everything SQLite keeps next to it (`<db>*`: `-wal`, `-shm`, `-journal`), the media root and `media.private_root`, the bootstrap admin's marker, the launchers (including worker launchers), the `venv` link and the frontend's installed middleware, purged public directories, `node_modules` (anywhere) and `<app_dir>/.next` when they are inside the site: rsync neither overwrites nor deletes them |
-| `app` | required | `AppSpec`: `app_dir`, `env_dir` (`.env` and the cache, relative to the site; default the app directory), `settings_module`, `wsgi_app` (`config.wsgi`), `port`, `workers` (4), `timeout` (3600), `python` (`uv sync --python`), `uv_args` (`--frozen --no-dev`), `uv_env` (empty), `assert_python_version` (false), `install_python` (false; below), `accept_forwarder_headers` (true; false adds `--forwarder-headers ''`, below) |
+| `app` | required | `AppSpec`: `app_dir`, `env_dir` (`.env` and the cache, relative to the site; default the app directory), `settings_module`, `wsgi_app` (`config.wsgi`), `port`, `workers` (4), `preload` (`()`: [preloading](#preloading)), `timeout` (3600), `python` (`uv sync --python`), `uv_args` (`--frozen --no-dev`), `uv_env` (empty), `assert_python_version` (false), `install_python` (false; below), `accept_forwarder_headers` (true; false adds `--forwarder-headers ''`, below) |
 | `database` | `SqliteDb()` | `path` (default `<app>/db.sqlite3`) |
 | `media` | `LocalMedia()` | `root` (default `<app>/media`), `private_root` (optional) |
 | `env` | `EnvSpec()` | `secret_key` (`Secret("django_secret_key")`), `admin_url` (literal or `Secret`), `allowed_hosts` (default `<fqdn>,localhost`), `extra` (ordered `EnvEntry(key, value)`), `url_paths` (`PathSecrets`, below) |
@@ -365,8 +365,8 @@ right after the migrations (heis's content reconcilers), the default
    `uv sync --dry-run` does not say "Would make no changes"; then, on every
    run, the read-only `verify_trust` of the venv (certifi/pip floors, no
    distrusted root in their bundles); the `venv` link.
-6. `.ops-deploy-restart-<unit>` is written when `.env`, the launcher or the
-   unit will change, or one is left over. Then `.env` through `secret_file`.
+6. `.ops-deploy-restart-<unit>` is written when `.env`, the launcher, gunicorn's
+   configuration or the unit will change, or one is left over. Then `.env` through `secret_file`.
 7. `migrate` when the source or the dependencies changed or a read-only
    `migrate --check` finds unapplied migrations (it reports nothing to
    [Sentry](#sentry-and-the-migration-probe)); `collectstatic` when the
@@ -388,7 +388,7 @@ right after the migrations (heis's content reconcilers), the default
    directory under a symlinked parent (`public` linked elsewhere) is never
    followed: nothing is removed and the deploy fails. Then the legacy guard
    runs (read-only).
-8. Launcher, unit, `service_rollout`: systemd is reloaded when the unit
+8. Gunicorn's configuration (with `app.preload`), launcher, unit, `service_rollout`: systemd is reloaded when the unit
    changed (or a restart marker was left over); the unit restarts once when
    the source or the dependencies changed, something it reads changed, or a
    marker says a restart is owed (and after `collectstatic` with
@@ -751,7 +751,8 @@ this module adds no object-storage provider or lifecycle behavior.
 By default every gunicorn worker loads the site for itself. With `app.preload`, a list of paths, the parent
 process loads it once, calls each path twice and only then forks the workers. They share that memory until
 they write to it. Choose one address per kind of page (list, post, feed, the CMS login), none that a
-visitor counter in the application counts, and prefer pages that stay:
+visitor counter in the application counts, and prefer pages that stay. The paths land in a world-readable file and
+in the journal, so a secret admin address does not belong there:
 
 ```python
 app = AppSpec(..., workers=4, preload=("/", "/blog/", "/blog/feed/rss.xml", "/cms/login/"))
@@ -763,7 +764,8 @@ app = AppSpec(..., workers=4, preload=("/", "/blog/", "/blog/feed/rss.xml", "/cm
   statistics (`pass header HTTP_X_WARM_UP`). Every connection the pages opened, to the database or to S3, is closed before the
   first fork, so each worker opens its own.
 - **The journal shows the result:** `Loaded in 2.4 s, warmed up in 0.8 s: / 200, /blog/ 200`. A page that fails
-  does not stop the site, for example while PostgreSQL is still starting: the workers then share less. A site that
+  does not stop the site, for example while PostgreSQL is still starting: the workers then share less, and the line says `/ 500`, or
+  `/ 500 then 200` if only the first of the two calls failed. A site that
   does not load at all ends the process, and systemd tries again after 5 s.
 - **New code needs a restart,** which every deploy does. A reload (`SIGHUP`, `gunicornc reload`) would keep the
   code loaded at the start, so the parent stops instead and systemd starts the site again.

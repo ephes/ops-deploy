@@ -13,6 +13,7 @@ import socket
 import stat
 import sys
 import time
+from urllib.parse import unquote
 from wsgiref.util import setup_testing_defaults
 
 HOST = "{{ cfg.route.fqdn }}"
@@ -53,9 +54,8 @@ def warm_up(app):
     logging.disable(logging.CRITICAL)  # error mails are sent by a log handler
     try:
         # Twice: the first round fills what Django builds on demand, the second one runs what reads it.
-        for _ in range(2):
-            result = [f"{path} {request(app, path)}" for path in PATHS]
-        return ", ".join(result)
+        rounds = [[request(app, path) for path in PATHS] for _ in range(2)]
+        return ", ".join(f"{path} {' then '.join(dict.fromkeys(seen))}" for path, *seen in zip(PATHS, *rounds))
     finally:
         logging.disable(logging.NOTSET)
         if scope:
@@ -85,9 +85,10 @@ def open_sockets():
 def request(app, path):
     """The status, or what went wrong: a site whose database is still starting has to start, too."""
     environ = {
-        "PATH_INFO": path,
+        "PATH_INFO": unquote(path, "latin-1"),  # as WSGI wants it
         "HTTP_HOST": HOST,
         "HTTP_X_FORWARDED_PROTO": "https",
+        "wsgi.url_scheme": "https",
         "HTTP_X_WARM_UP": "1",  # wagtail-guestcache keeps away from requests with unknown headers
         "REMOTE_ADDR": "127.0.0.1",
     }

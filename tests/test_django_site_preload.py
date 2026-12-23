@@ -66,7 +66,7 @@ class Site:
 @pytest.fixture
 def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Site]:
     config: dict[str, Any] = {}
-    exec(render("gunicorn.py.j2", preloading(tmp_path, "/", "/blog/")), config)
+    exec(render("gunicorn.py.j2", preloading(tmp_path, "/", "/caf%C3%A9/")), config)
     site = Site(config)
     monkeypatch.setitem(sys.modules, "sentry_sdk", types.SimpleNamespace(get_global_scope=lambda: site))
     monkeypatch.setitem(sys.modules, "django", types.ModuleType("django"))
@@ -83,9 +83,10 @@ def test_the_parent_warms_up_without_sentry_and_error_mail(site: Site) -> None:
 
     site.config["when_ready"](site)
 
-    assert [call["PATH_INFO"] for call in site.calls] == ["/", "/blog/"] * 2
+    assert [call["PATH_INFO"] for call in site.calls] == ["/", "/caf\xc3\xa9/"] * 2
     # As Traefik would ask, so the site neither refuses the host nor redirects to HTTPS.
-    assert {(call["HTTP_HOST"], call["HTTP_X_FORWARDED_PROTO"]) for call in site.calls} == {(FQDN, "https")}
+    asked = {(call["HTTP_HOST"], call["HTTP_X_FORWARDED_PROTO"], call["wsgi.url_scheme"]) for call in site.calls}
+    assert asked == {(FQDN, "https", "https")}
     assert all(site.muted)
     assert site.client == "the site's client"
     assert logging.getLogger("django.request").isEnabledFor(logging.ERROR)
@@ -93,12 +94,12 @@ def test_the_parent_warms_up_without_sentry_and_error_mail(site: Site) -> None:
     # The workers inherit the state of the garbage collector.
     assert gc.isenabled()
     assert gc.get_freeze_count() > 0
-    assert site.logged[-1].endswith("/ 200, /blog/ 200")
+    assert site.logged[-1].endswith("/ 200, /caf%C3%A9/ 200")
 
 
 @pytest.mark.parametrize(
     ("answer", "logged"),
-    [("500 Internal Server Error", "/ 500, /blog/ 500"), (OSError(), "/ OSError, /blog/ OSError")],
+    [("500 Internal Server Error", "/ 500, /caf%C3%A9/ 500"), (OSError(), "/ OSError, /caf%C3%A9/ OSError")],
 )
 def test_a_failing_page_does_not_stop_the_site(site: Site, answer: Any, logged: str) -> None:
     site.answer = answer
@@ -108,6 +109,21 @@ def test_a_failing_page_does_not_stop_the_site(site: Site, answer: Any, logged: 
     assert site.logged[-1].endswith(logged)
     assert site.closed == 1
     assert site.client == "the site's client"
+
+
+def test_a_failure_of_the_first_round_is_reported(site: Site) -> None:
+    answers = iter(["503 Service Unavailable", "200 OK", "200 OK", "200 OK"])
+    plain = site.wsgi
+
+    def recovering(environ: dict[str, Any], start_response: Any) -> list[bytes]:
+        site.answer = next(answers)
+        return plain(environ, start_response)
+
+    site.app = types.SimpleNamespace(wsgi=lambda: recovering)
+
+    site.config["when_ready"](site)
+
+    assert site.logged[-1].endswith("/ 503 then 200, /caf%C3%A9/ 200")
 
 
 def test_a_site_that_does_not_load_stops_the_start(site: Site) -> None:
@@ -127,6 +143,7 @@ def test_systemd_gets_the_open_port(site: Site, tmp_path: Path, monkeypatch: pyt
         socket.create_server(("127.0.0.1", 0)) as port,
     ):
         systemd.bind("notify")
+        systemd.settimeout(5)
         monkeypatch.setenv("NOTIFY_SOCKET", "notify")
         site.LISTENERS = [port]
 
