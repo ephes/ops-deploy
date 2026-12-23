@@ -44,6 +44,7 @@ class Site:
         self.log = types.SimpleNamespace(info=self.note, warning=self.note)
         self.app = types.SimpleNamespace(wsgi=lambda: self.wsgi)
         self.LISTENERS: list[socket.socket] = []
+        self.systemd = False
 
     def note(self, text: str, *args: object) -> None:
         self.logged.append(text % args)
@@ -175,6 +176,22 @@ def test_no_connection_of_a_page_reaches_the_workers(site: Site) -> None:
                 peer.settimeout(5)
                 assert peer.recv(1) == b""  # closed
         assert s3.getsockname()  # opened before: untouched
+
+
+def test_a_port_that_came_from_systemd_is_not_stored_again(
+    site: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as systemd:
+        systemd.bind("notify")
+        systemd.setblocking(False)
+        monkeypatch.setenv("NOTIFY_SOCKET", "notify")
+        site.systemd = True
+
+        site.config["when_ready"](site)
+
+        with pytest.raises(BlockingIOError):
+            systemd.recv(100)
 
 
 def test_a_connection_from_loading_the_site_is_closed_too(site: Site) -> None:

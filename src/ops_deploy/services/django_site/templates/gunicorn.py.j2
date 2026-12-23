@@ -113,7 +113,7 @@ def keep_port(server):
     Stopping the unit closes the port.
     """
     address = os.environ.get("NOTIFY_SOCKET")
-    if not address:
+    if not address or server.systemd:  # it came from there
         return
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as systemd:
