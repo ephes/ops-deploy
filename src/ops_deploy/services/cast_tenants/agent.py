@@ -178,7 +178,7 @@ def _line(line: str) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def serve(api: Api, *, once: bool = False, sleep: Sleep = time.sleep, work: Callable[..., None] = work) -> None:
+def serve_orders(api: Api, *, once: bool = False, sleep: Sleep = time.sleep, work: Callable[..., None] = work) -> None:
     """Ask for orders until the end of time, or with ``once`` until there is none."""
 
     trouble = ""

@@ -14,12 +14,14 @@ Messages in these lines are for customers. Details go to standard error.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import fcntl
 import json
 import os
 import re
 import secrets
+import shlex
 import signal
 import socket
 import subprocess
@@ -39,9 +41,8 @@ from pyinfra.api.exceptions import PyinfraError
 from pyinfra.api.operations import run_ops
 from pyinfra.api.state import BaseStateCallback
 
-from ops_deploy.core.secrets import SecretContent
 from ops_deploy.services.cast_tenants import site
-from ops_deploy.services.cast_tenants.agent import Api, serve
+from ops_deploy.services.cast_tenants.agent import Api, serve_orders
 from ops_deploy.services.cast_tenants.config import INTERRUPTED, HostSettings, Order, Tenant, check_agent_url
 
 Reporter = Callable[[dict[str, Any]], None]
@@ -128,11 +129,18 @@ class Store:
 
 
 @contextmanager
-def locked(path: Path = LOCK) -> Iterator[None]:
-    """One change of the host at a time: the agent, an operator and a deploy wait for each other."""
+def locked(wait: Callable[[], None] = lambda: None, path: Path = LOCK) -> Iterator[None]:
+    """One change of the host at a time: the agent, an operator and a deploy wait for each other.
+
+    ``wait`` is called before waiting for somebody else.
+    """
 
     with path.open("w") as file:
-        fcntl.flock(file, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            wait()
+            fcntl.flock(file, fcntl.LOCK_EX)
         yield
 
 
@@ -226,12 +234,12 @@ def set_up(tenant: Tenant, settings: HostSettings, store: Store, report: Reporte
     if tenant.applied:
         # Should this run stop half-way, the site counts as stale for every release, the old one included.
         store.save(tenant.model_copy(update={"applied": INTERRUPTED}))
-    env = SecretContent(site.render_env(tenant, settings, store.secret_key(tenant)))
+    env = site.render_env(tenant, settings, store.secret_key(tenant))
     converge(site.set_up, report, FAILURES, tenant=tenant, settings=settings, env=env)
     store.save(tenant.model_copy(update={"applied": settings.digest}))
 
 
-def remove(order: Order, store: Store, report: Reporter) -> None:
+def remove_site(order: Order, store: Store, report: Reporter) -> None:
     tenant = store.load(order.slug)
     if tenant is None:
         return  # done by an earlier run of the same order, or never there
@@ -243,15 +251,19 @@ def remove(order: Order, store: Store, report: Reporter) -> None:
     store.forget(tenant)
 
 
-def import_command(tenant: Tenant, settings: HostSettings, feed_url: str, limit: int | None) -> list[str]:
-    """``import_feed`` in a unit of its own with the account, limits and sandbox of the site."""
+def import_command(tenant: Tenant, settings: HostSettings, limit: int | None) -> list[str]:
+    """``import_feed`` in a unit of its own with the account, limits and sandbox of the site.
+
+    The feed address comes on standard input: everybody on the host can read the
+    command line of a unit from systemd, and a private feed has its key in the address.
+    """
 
     properties = [f"--property={name}={value}" for name, value in site.unit_properties(tenant, settings)]
     unit = ["systemd-run", "--quiet", "--pipe", "--wait", "--collect", "--expand-environment=no"]
     manage = [f"{site.release_dir(settings)}/.venv/bin/python", "manage.py", "import_feed", "--progress-json"]
-    # Without the option systemd would replace ${NAME} in the feed address, the site's secret key included.
     unit += [f"--unit={tenant.import_unit}", *properties]
-    return [*unit, *manage, *([f"--limit={limit}"] if limit is not None else []), "--", feed_url]
+    command = shlex.join([*manage, *([f"--limit={limit}"] if limit is not None else [])])
+    return [*unit, "sh", "-c", f'IFS= read -r url && exec {command} -- "$url"']
 
 
 def import_step(line: str) -> dict[str, Any] | None:
@@ -268,7 +280,7 @@ def import_step(line: str) -> dict[str, Any] | None:
     return {key: data[key] for key in ("name", "state", "message", "current", "total") if data.get(key) is not None}
 
 
-def import_feed(command: Sequence[str], unit: str, report: Reporter) -> None:
+def import_feed(command: Sequence[str], feed_url: str, unit: str, report: Reporter) -> None:
     def stop() -> None:
         subprocess.run(["systemctl", "stop", f"{unit}.service"], check=False, stderr=subprocess.DEVNULL)
 
@@ -276,9 +288,12 @@ def import_feed(command: Sequence[str], unit: str, report: Reporter) -> None:
     reason = ""
     try:
         with subprocess.Popen(
-            command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, errors="replace"
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, errors="replace"
         ) as process:
+            assert process.stdin is not None
             assert process.stdout is not None
+            with contextlib.suppress(BrokenPipeError), process.stdin:
+                process.stdin.write(f"{feed_url}\n")
             for line in process.stdout:
                 if (step := import_step(line)) is None:
                     print(line, end="", file=sys.stderr)
@@ -295,16 +310,18 @@ def import_feed(command: Sequence[str], unit: str, report: Reporter) -> None:
 def carry_out(order: Order, store: Store, report: Reporter) -> str:
     """Do what the order says and return the site's address; raises :class:`OrderError`."""
 
-    with locked():
+    # The agent keeps its job with a step; without one it would lose it while another order runs.
+    first = "address" if order.kind == "remove" else "account"
+    with locked(lambda: report({"name": first, "state": "running"})):
         settings = store.settings()
         if order.kind == "remove":
-            remove(order, store, report)
+            remove_site(order, store, report)
             return ""
         tenant = reserve(order, settings, store)
         set_up(tenant, settings, store, report)
         if order.kind == "import" and order.feed_url is not None:
-            command = import_command(tenant, settings, order.feed_url, order.limit)
-            import_feed(command, tenant.import_unit, report)
+            command = import_command(tenant, settings, order.limit)
+            import_feed(command, order.feed_url, tenant.import_unit, report)
     return f"{tenant.url(settings)}/"
 
 
@@ -312,7 +329,7 @@ def emit(line: dict[str, Any]) -> None:
     print(json.dumps(line), flush=True)
 
 
-def run(store: Store, text: str) -> int:
+def run_order(store: Store, text: str) -> int:
     try:
         url = carry_out(Order.model_validate_json(text), store, emit)
     except ValidationError as error:
@@ -334,7 +351,7 @@ def stale(store: Store) -> list[Tenant]:
     return [tenant for tenant in store.all() if tenant.applied and tenant.applied != digest]
 
 
-def update(store: Store) -> int:
+def update_sites(store: Store) -> int:
     failed = []
     for slug in [tenant.slug for tenant in stale(store)]:
         with locked():
@@ -368,12 +385,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, _terminate)
     store = Store()
     if options.command == "run":
-        return run(store, sys.stdin.read())
+        return run_order(store, sys.stdin.read())
     if options.command == "stale":
         print("\n".join(tenant.slug for tenant in stale(store)))
         return 0
     if options.command == "update":
-        return update(store)
+        return update_sites(store)
     api = Api(options.url or store.settings().agent_url, options.token_file.read_text().strip())
-    serve(api, once=options.once)
+    serve_orders(api, once=options.once)
     return 0

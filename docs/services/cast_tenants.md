@@ -30,8 +30,9 @@ deploy_cast_tenants(cfg, secrets)  # agent_token, login_public_key
   order it fetches, so an order typed by hand and one from the browser do the same.
 
 A lock (`/run/cast-tenants.lock`) lets one change of the host happen at a time; an
-import holds it to its end. A deploy restarts the agent before it updates the sites,
-which stops a running order; the management site hands it out again later.
+import holds it to its end. A deploy that changes the tool, the settings or the
+token restarts the agent before it updates the sites. That stops a running order; the
+management site hands it out again later.
 
 | Command | Does |
 |---|---|
@@ -105,7 +106,9 @@ sites only know the public one.
   itself, so four slow downloads at once keep others waiting; raise `threads` before
   a site gets many listeners.
 - **The unit names the release** by its commit. An update therefore moves site by
-  site: a failed one stays on the old code, and the others are not affected.
+  site, and a failed one does not affect the others. The failed one may already have the
+  new unit or a migrated database; it stays listed as stale until an update of it
+  succeeds, also when the deploy goes back to the release before.
 
 ## Configuration (`CastTenantsConfig`)
 

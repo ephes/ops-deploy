@@ -97,7 +97,7 @@ def host(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
 
 
 @contextmanager
-def _no_lock() -> Iterator[None]:
+def _no_lock(wait: Callable[[], None] = lambda: None) -> Iterator[None]:
     yield
 
 
@@ -209,7 +209,7 @@ def test_updates_reach_finished_sites_only(store: cli.Store, host: list[str]) ->
     store.save(tenant(slug="unfinished", port=20002))
 
     assert [t.slug for t in cli.stale(store)] == ["old"]
-    assert cli.update(store) == 0
+    assert cli.update_sites(store) == 0
     assert host == ["set_up"]
     assert cli.stale(store) == []
 
@@ -226,11 +226,11 @@ def test_a_failed_update_is_owed_to_the_old_release_too(
 
     with monkeypatch.context() as patch:
         patch.setattr(cli, "converge", fail)
-        assert cli.update(store) == 1
+        assert cli.update_sites(store) == 1
     # Back to the release before: its files on the host may be the new ones.
     (store.root / "config.json").write_text(old.model_dump_json())
     assert [t.slug for t in cli.stale(store)] == ["my-podcast"]
-    assert cli.update(store) == 0
+    assert cli.update_sites(store) == 0
     assert cli.stale(store) == []
 
 
@@ -238,7 +238,7 @@ def test_an_import_keeps_the_host_locked(store: cli.Store, host: list[str], monk
     held: list[bool] = []
 
     @contextmanager
-    def lock() -> Iterator[None]:
+    def lock(wait: Callable[[], None] = lambda: None) -> Iterator[None]:
         held.append(True)
         yield
         held.append(False)
@@ -248,6 +248,32 @@ def test_an_import_keeps_the_host_locked(store: cli.Store, host: list[str], monk
     monkeypatch.setattr(cli, "import_feed", lambda *_: seen.append(held[-1]))
     cli.carry_out(order(kind="import", feed_url="https://example.org/"), store, lambda step: None)
     assert seen == [True]
+
+
+def test_waiting_for_the_host_is_announced(tmp_path: Path) -> None:
+    waits: list[str] = []
+    lock = tmp_path / "lock"
+    with cli.locked(lambda: waits.append("first"), lock):
+        pass
+    held = threading.Event()
+
+    def other() -> None:
+        with cli.locked(path=lock):
+            held.set()
+            released.wait(5)
+
+    released = threading.Event()
+    thread = threading.Thread(target=other)
+    thread.start()
+    held.wait(5)
+
+    def announce() -> None:
+        waits.append("second")
+        released.set()
+
+    with cli.locked(announce, lock):
+        thread.join(5)
+    assert waits == ["second"]
 
 
 # --- steps ---
@@ -289,7 +315,7 @@ def test_a_failed_step_tells_the_customer_nothing_internal() -> None:
 
 
 def test_run_reports_refused_orders(store: cli.Store, capsys: pytest.CaptureFixture[str]) -> None:
-    assert cli.run(store, json.dumps({**ORDER, "slug": "../etc"})) == 1
+    assert cli.run_order(store, json.dumps({**ORDER, "slug": "../etc"})) == 1
     captured = capsys.readouterr()
     assert json.loads(captured.out) == {"finish": {"success": False, "url": "", "message": "This order is not valid."}}
     assert "slug" in captured.err
@@ -299,7 +325,7 @@ def test_run_reports_refused_orders(store: cli.Store, capsys: pytest.CaptureFixt
 def _import(script: str, steps: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     stopped: list[Any] = []
     monkeypatch.setattr("subprocess.run", lambda command, **_: stopped.append(command))
-    cli.import_feed([sys.executable, "-c", script], "cast-import-x", steps.append)
+    cli.import_feed([sys.executable, "-c", script], "https://example.org/", "cast-import-x", steps.append)
     return stopped
 
 
@@ -319,14 +345,24 @@ def test_a_failed_import_names_its_reason(monkeypatch: pytest.MonkeyPatch) -> No
         _import("raise SystemExit(1)", [], monkeypatch)
 
 
-def test_the_import_runs_as_the_customer_and_the_address_is_no_option() -> None:
-    command = cli.import_command(tenant(), settings(), "https://example.org/feed.xml", 3)
+def test_the_import_runs_as_the_customer_and_reads_the_address_from_stdin() -> None:
+    command = cli.import_command(tenant(), settings(), 3)
     assert command[0] == "systemd-run"
     assert "--property=User=cast-20000" in command
     assert "--property=ProtectSystem=strict" in command
-    # Else systemd would put the site's own variables into the address.
     assert "--expand-environment=no" in command
-    assert command[-3:] == ["--limit=3", "--", "https://example.org/feed.xml"]
+    assert command[-3:-1] == ["sh", "-c"]
+    assert command[-1].endswith(' manage.py import_feed --progress-json --limit=3 -- "$url"')
+
+
+def test_the_address_reaches_the_import_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("subprocess.run", lambda *_, **__: None)
+    steps: list[dict[str, Any]] = []
+    url = "https://example.org/${DJANGO_SECRET_KEY}/$HOME/%25?a='1'&b=`id`"
+    show = "import json, sys; print(json.dumps({'name': 'feed', 'state': 'ok', 'message': sys.argv[1]}))"
+    command = ["sh", "-c", f'IFS= read -r url && exec {sys.executable} -c "{show}" "$url"']
+    cli.import_feed(command, url, "cast-import-x", steps.append)
+    assert steps[0]["message"] == url
 
 
 # --- files on the host ---
@@ -338,7 +374,9 @@ def test_unit_and_environment() -> None:
     assert "--bind 127.0.0.1:20000 --worker-class gthread --workers 1 --threads 4 " in unit
     assert "MemoryMax=768M\n" in unit
     assert f"ReadWritePaths={site.SRV}/sites/my-podcast\n" in unit
-    env = dict(line.split("=", 1) for line in site.render_env(tenant(), settings(), "secret").splitlines())
+    env = dict(
+        line.split("=", 1) for line in site.render_env(tenant(), settings(), "secret").reveal().decode().splitlines()
+    )
     assert env["SITE_URL"] == "https://my-podcast.staging.example.org"
     assert env["DATA_DIR"] == "/srv/cast-tenants/sites/my-podcast"
     assert env["PDCST_LOGIN_PUBLIC_KEY"] == KEY
@@ -471,7 +509,7 @@ def test_the_agent_passes_steps_and_result_on(queue: Callable[..., Queue]) -> No
     done = {"success": True, "url": "https://my-podcast.staging.example.org/", "message": ""}
     command = _command(step, {"finish": done})
 
-    agent.serve(
+    agent.serve_orders(
         agent.Api(httpd.origin, "token"), once=True, work=lambda api, job: agent.work(api, job, command=command)
     )
 

@@ -20,6 +20,7 @@ from ops_deploy.helpers.traefik import DYNAMIC_DIR
 from ops_deploy.ops import secret_file
 from ops_deploy.services._traefik_routes import route_absent, route_put
 from ops_deploy.services.cast_tenants.config import HostSettings, Tenant
+from ops_deploy.services.django_site.django import stdin_env
 
 PACKAGE = "ops_deploy.services.cast_tenants"
 ETC = PurePosixPath("/etc/cast-tenants")
@@ -75,20 +76,21 @@ def unit_properties(tenant: Tenant, settings: HostSettings) -> tuple[tuple[str, 
     )
 
 
-def render_env(tenant: Tenant, settings: HostSettings, secret_key: str) -> str:
+def render_env(tenant: Tenant, settings: HostSettings, secret_key: str) -> SecretContent:
     """Read by systemd and by ``sh``: every value is plain, none needs quotes."""
 
-    values = {
-        "SITE_URL": tenant.url(settings),
-        "DJANGO_SECRET_KEY": secret_key,
-        "DATA_DIR": str(home(tenant)),
-        "DJANGO_LANGUAGE_CODE": tenant.language,
-        "DJANGO_TIME_ZONE": "Europe/Berlin",
-        "DJANGO_READ_DOT_ENV_FILE": "false",
-        "PDCST_LOGIN_PUBLIC_KEY": settings.login_public_key,
-        "PYTHONDONTWRITEBYTECODE": "1",
-    }
-    return "".join(f"{key}={value}\n" for key, value in values.items())
+    return stdin_env(
+        {
+            "SITE_URL": tenant.url(settings),
+            "DJANGO_SECRET_KEY": secret_key,
+            "DATA_DIR": str(home(tenant)),
+            "DJANGO_LANGUAGE_CODE": tenant.language,
+            "DJANGO_TIME_ZONE": "Europe/Berlin",
+            "DJANGO_READ_DOT_ENV_FILE": "false",
+            "PDCST_LOGIN_PUBLIC_KEY": settings.login_public_key,
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+    )
 
 
 def render_unit(tenant: Tenant, settings: HostSettings) -> str:
@@ -117,7 +119,7 @@ def manage_command(tenant: Tenant, settings: HostSettings, *arguments: str) -> s
 
 
 @deploy("account")
-def _account(tenant: Tenant, env: SecretContent) -> None:
+def _site_account(tenant: Tenant, env: SecretContent) -> None:
     system_user(tenant.user, home=home(tenant), shell="/usr/sbin/nologin", mode="0700")
     secret_file(
         name="Write the settings", path=env_path(tenant), content=env, user="root", group=tenant.user, mode="0640"
@@ -125,7 +127,7 @@ def _account(tenant: Tenant, env: SecretContent) -> None:
 
 
 @deploy("database")
-def _database(tenant: Tenant, settings: HostSettings) -> None:
+def _site_database(tenant: Tenant, settings: HostSettings) -> None:
     server.shell(name="Migrate", commands=[manage_command(tenant, settings, "migrate", "--noinput")])
     setup = (f"--title={tenant.title}", f"--theme={tenant.theme}", f"--username={EDITOR}", f"--email={tenant.email}")
     server.shell(
@@ -134,7 +136,7 @@ def _database(tenant: Tenant, settings: HostSettings) -> None:
 
 
 @deploy("service")
-def _service(tenant: Tenant, settings: HostSettings) -> None:
+def _site_service(tenant: Tenant, settings: HostSettings) -> None:
     unit = systemd_unit(tenant.unit, render_unit(tenant, settings))
     # Anything the process reads may have changed since the last complete setup.
     service_rollout(tenant.unit, units=[unit], always_restart=tenant.applied != settings.digest)
@@ -144,7 +146,7 @@ def _service(tenant: Tenant, settings: HostSettings) -> None:
 
 
 @deploy("address")
-def _address(tenant: Tenant, settings: HostSettings) -> None:
+def _site_address(tenant: Tenant, settings: HostSettings) -> None:
     route_put(name="Write the route", src=render_route(tenant, settings), dest=str(route_path(tenant)))
     # From outside, with a valid certificate: Traefik orders it when the route appears.
     http_check(f"{tenant.url(settings)}/health/", retries=60, delay=2, name="Open it over HTTPS")
@@ -152,10 +154,10 @@ def _address(tenant: Tenant, settings: HostSettings) -> None:
 
 @deploy("Set up")
 def set_up(tenant: Tenant, settings: HostSettings, env: SecretContent) -> None:
-    _account(tenant=tenant, env=env)
-    _database(tenant=tenant, settings=settings)
-    _service(tenant=tenant, settings=settings)
-    _address(tenant=tenant, settings=settings)
+    _site_account(tenant=tenant, env=env)
+    _site_database(tenant=tenant, settings=settings)
+    _site_service(tenant=tenant, settings=settings)
+    _site_address(tenant=tenant, settings=settings)
 
 
 @deploy("Withdraw")
@@ -164,12 +166,12 @@ def withdraw_route(tenant: Tenant) -> None:
 
 
 @deploy("address")
-def _no_address(tenant: Tenant) -> None:
+def _drop_site_address(tenant: Tenant) -> None:
     route_absent(name="Remove the route", path=str(route_path(tenant)))
 
 
 @deploy("service")
-def _no_service(tenant: Tenant) -> None:
+def _drop_site_service(tenant: Tenant) -> None:
     unit, path = f"{tenant.unit}.service", UNIT_DIR / f"{tenant.unit}.service"
     server.shell(
         name="Stop and remove the service",
@@ -182,7 +184,7 @@ def _no_service(tenant: Tenant) -> None:
 
 
 @deploy("data")
-def _no_data(tenant: Tenant) -> None:
+def _drop_site_data(tenant: Tenant) -> None:
     user, where = tenant.user, shlex.quote(str(home(tenant)))
     # userdel refuses while a process of the account is left; nothing is deleted then.
     server.shell(
@@ -200,6 +202,6 @@ def _no_data(tenant: Tenant) -> None:
 def take_down(tenant: Tenant) -> None:
     if not tenant.test:
         raise ValueError("only test sites may be removed")
-    _no_address(tenant=tenant)
-    _no_service(tenant=tenant)
-    _no_data(tenant=tenant)
+    _drop_site_address(tenant=tenant)
+    _drop_site_service(tenant=tenant)
+    _drop_site_data(tenant=tenant)

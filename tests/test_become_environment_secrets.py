@@ -115,7 +115,12 @@ _SWITCH_ASSIGNMENT = re.compile(r"(?<![\w-])[\"']?(" + _NAME + r")=")
 
 # (path relative to src/ops_deploy, variable name) -> why it is not a secret.
 # Keep empty unless a finding is provably not a secret.
-ALLOWED: dict[tuple[str, str], str] = {}
+ALLOWED: dict[tuple[str, str], str] = {
+    (
+        "services/cast_tenants/deploy.py",
+        "DJANGO_SECRET_KEY",
+    ): "the word 'unused', for collectstatic of a shared release",
+}
 # Path relative to src/ops_deploy -> what its module loader loads instead of a host script under files/.
 LOADS_NO_HOST_SCRIPT: dict[str, str] = {
     "infra/traefik_tx/runner.py": "the staged copy of infra/traefik_tx/engine.py (a package module)",
