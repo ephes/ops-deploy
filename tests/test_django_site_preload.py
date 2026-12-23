@@ -138,6 +138,28 @@ def test_systemd_gets_the_open_port(site: Site, tmp_path: Path, monkeypatch: pyt
             assert kept.getsockname() == port.getsockname()
 
 
+def test_no_connection_of_a_page_reaches_the_workers(site: Site) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as s3:
+        opened: list[socket.socket] = []
+        plain = site.wsgi
+
+        def page(environ: dict[str, Any], start_response: Any) -> list[bytes]:
+            opened.append(socket.create_connection(s3.getsockname()))
+            return plain(environ, start_response)
+
+        site.app = types.SimpleNamespace(wsgi=lambda: page)
+
+        site.config["when_ready"](site)
+
+        assert len(opened) == 4
+        for connection in opened:
+            peer, _ = s3.accept()
+            with peer, connection:
+                peer.settimeout(5)
+                assert peer.recv(1) == b""  # closed
+        assert s3.getsockname()  # opened before: untouched
+
+
 def test_a_reload_becomes_a_restart(site: Site, monkeypatch: pytest.MonkeyPatch) -> None:
     killed: list[tuple[int, int]] = []
     monkeypatch.setattr(os, "kill", lambda pid, sig: killed.append((pid, sig)))

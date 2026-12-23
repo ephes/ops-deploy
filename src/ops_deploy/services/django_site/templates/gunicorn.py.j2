@@ -10,6 +10,7 @@ import logging
 import os
 import signal
 import socket
+import stat
 import sys
 import time
 from wsgiref.util import setup_testing_defaults
@@ -48,6 +49,7 @@ def warm_up(app):
     client = scope.client if scope else None
     if scope:
         scope.set_client(None)
+    before = open_sockets()
     logging.disable(logging.CRITICAL)  # error mails are sent by a log handler
     try:
         # Twice: the first round fills what Django builds on demand, the second one runs what reads it.
@@ -61,9 +63,23 @@ def warm_up(app):
         from django.db import connections
 
         connections.close_all()  # two processes must not use one connection
+        for left in open_sockets() - before:  # to S3, for example; its client finds it closed and connects again
+            with open(os.devnull) as nothing:
+                os.dup2(nothing.fileno(), left)
         gc.collect()
         gc.freeze()  # the garbage collector of a worker would write to all shared memory
         gc.enable()
+
+
+def open_sockets():
+    found = set()
+    for fd in map(int, os.listdir("/dev/fd")):
+        try:
+            if stat.S_ISSOCK(os.fstat(fd).st_mode):
+                found.add(fd)
+        except OSError:  # the one that listed the directory
+            pass
+    return found
 
 
 def request(app, path):

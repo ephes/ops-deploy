@@ -760,8 +760,8 @@ app = AppSpec(..., workers=4, preload=("/", "/blog/", "/blog/feed/rss.xml", "/cm
 - **The warm-up stays inside.** Its requests are not in the access log, Sentry has no client meanwhile and
   logging is off, so a failing page sends neither a report nor an error mail. They carry the header
   `X-Warm-Up: 1`; `wagtail-guestcache` keeps such requests out of its cache and names them once per worker in its
-  statistics (`pass header HTTP_X_WARM_UP`). Database connections are closed before the first fork. A path whose view
-  opens other connections (S3, Redis) does not belong into the list.
+  statistics (`pass header HTTP_X_WARM_UP`). Every connection the pages opened, to the database or to S3, is closed before the
+  first fork, so each worker opens its own.
 - **The journal shows the result:** `Loaded in 2.4 s, warmed up in 0.8 s: / 200, /blog/ 200`. A page that fails
   does not stop the site, for example while PostgreSQL is still starting: the workers then share less. A site that
   does not load at all ends the process, and systemd tries again after 5 s.
