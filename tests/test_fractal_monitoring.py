@@ -94,7 +94,19 @@ def test_tls_false_preserves_unowned_tls_level() -> None:
 
 @pytest.mark.parametrize(
     "value",
-    [dict(scrub_pools=("pool/child",)), dict(email_to="a\nZED_EMAIL_PROG=evil"), dict(scrub_spindown_enabled=True)],
+    [
+        dict(scrub_pools=("pool/child",)),
+        dict(email_to="a\nZED_EMAIL_PROG=evil"),
+        dict(scrub_spindown_enabled=True),
+        dict(scrub_pools=("fast",), scrub_pool_on_calendar={"tank": "monthly"}),
+        dict(scrub_pools=("tank",), scrub_pool_on_calendar={"tank": " "}),
+        dict(
+            scrub_pools=("tank",),
+            scrub_pool_on_calendar={"tank": "monthly"},
+            scrub_timer_template="zpool-scrub@tank.timer",
+        ),
+        dict(scrub_pools=("tank",), scrub_pool_on_calendar={"tank": "monthly\nPersistent=false"}),
+    ],
 )
 def test_zed_rejects_invalid_policy_before_operations(value: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):

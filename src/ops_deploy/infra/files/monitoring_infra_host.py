@@ -16,6 +16,8 @@ import sys
 import tempfile
 
 STATE = Path('/var/lib/ops-deploy/monitoring-infra')
+RUN = '/run'
+UNITS = '/etc/systemd/system/'
 KINDS = {'relay', 'smartd', 'zed'}
 
 
@@ -77,6 +79,8 @@ def matches(row):
 
 def write(row):
     path = Path(row['path']);safe(path, optional=True)
+    if row['content'] is None:
+        path.unlink(missing_ok=True);return
     info = path.stat() if path.exists() else None
     mode = row['mode'] if row['mode'] is not None else (stat.S_IMODE(info.st_mode) if info else 0o644)
     owner = (0, 0) if row['mode'] is not None or info is None else (info.st_uid, info.st_gid)
@@ -141,14 +145,27 @@ def pending(v):
     return any(not matches(row) for row in rows(v)) or bool(postfix_changes(v)) or get_debt(v) is not None or pending_units(v)
 
 
-def validate_units(desired):
-    units = [row for row in desired if row['path'].startswith('/etc/systemd/system/')]
+def validate_units(changes, desired):
+    units = [row for row in changes if row['path'].startswith(UNITS) and row['content'] is not None]
     if units:
-        with tempfile.TemporaryDirectory(prefix='monitoring-units-', dir='/run') as directory:
+        contents = {row['path']: row['content'] for row in desired}
+        with tempfile.TemporaryDirectory(prefix='monitoring-units-', dir=RUN) as directory:
             paths = []
             for row in units:
-                path = Path(directory) / Path(row['path']).name
-                path.write_text(row['content']);paths.append(str(path))
+                source = Path(row['path'])
+                path = Path(directory) / source.name
+                if source.parent.suffix == '.d':
+                    # verify takes units, not drop-ins: the instance with its
+                    # template's content, and the drop-in beside it.
+                    unit = source.parent.stem
+                    template = re.sub(r'@[^@]*\.', '@.', unit)
+                    path = Path(directory) / unit
+                    path.write_text(contents[str(source.parent.with_name(template))])
+                    dropin = Path(directory) / source.parent.name / source.name
+                    dropin.parent.mkdir();dropin.write_text(row['content'])
+                else:
+                    path.write_text(row['content'])
+                paths.append(str(path))
             run(['systemd-analyze', 'verify', *paths])
 
 
@@ -163,9 +180,9 @@ def apply(v):
     reload_needed = bool(previous and previous['reload'])
     if postfix or any(row.get('restart', True) for row in changes):
         restart.update(v['restart_units'])
-    reload_needed = reload_needed or any(row['path'].startswith('/etc/systemd/system/') for row in changes)
+    reload_needed = reload_needed or any(row['path'].startswith(UNITS) for row in changes)
     if changes or postfix:
-        validate_units(changes)
+        validate_units(changes, desired)
         STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
         write({'path': str(debt_path(v)), 'content': json.dumps({'restart_units': sorted(restart), 'reload': reload_needed})+'\n', 'mode': 0o600})
         for row in changes:write(row)

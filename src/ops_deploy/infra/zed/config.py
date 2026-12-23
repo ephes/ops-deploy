@@ -2,10 +2,17 @@ from __future__ import annotations
 
 import re
 
-from pydantic import StrictBool, field_validator, model_validator
+from pydantic import Field, StrictBool, field_validator, model_validator
 
 from ops_deploy.base._common import AbsolutePath, RoleConfig
 from ops_deploy.infra.mail_relay_client.config import line
+
+
+def _safe(value: str) -> str:
+    line(value)
+    if '"' in value or "`" in value or "$" in value or "\\" in value:
+        raise ValueError("unsafe ZED configuration value")
+    return value
 
 
 class ZedConfig(RoleConfig):
@@ -19,6 +26,9 @@ class ZedConfig(RoleConfig):
     scrub_pools: tuple[str, ...] = ()
     scrub_timer_on_calendar: str = "weekly"
     scrub_timer_randomized_delay_sec: str = "6h"
+    # A pool's own OnCalendar, written as a drop-in of its timer; pools without
+    # an entry keep scrub_timer_on_calendar.
+    scrub_pool_on_calendar: dict[str, str] = Field(default_factory=dict)
     scrub_service_template: str = "zpool-scrub@.service"
     scrub_timer_template: str = "zpool-scrub@.timer"
     scrub_wait_for_completion: StrictBool = False
@@ -36,10 +46,15 @@ class ZedConfig(RoleConfig):
     )
     @classmethod
     def _line(cls, value: str) -> str:
-        line(value)
-        if '"' in value or "`" in value or "$" in value or "\\" in value:
-            raise ValueError("unsafe ZED configuration value")
-        return value
+        return _safe(value)
+
+    @field_validator("scrub_pool_on_calendar")
+    @classmethod
+    def _pool_calendars(cls, values: dict[str, str]) -> dict[str, str]:
+        for value in values.values():
+            if not _safe(value).strip():
+                raise ValueError("empty scrub calendar")
+        return values
 
     @field_validator("scrub_pools")
     @classmethod
@@ -55,6 +70,10 @@ class ZedConfig(RoleConfig):
                 raise ValueError("invalid ZED unit name")
         if ".." in self.rc_path.split("/"):
             raise ValueError("invalid ZED configuration path")
+        if not set(self.scrub_pool_on_calendar) <= set(self.scrub_pools):
+            raise ValueError("scrub calendar for a pool that is not in scrub_pools")
+        if self.scrub_pool_on_calendar and self.scrub_timer_template != "zpool-scrub@.timer":
+            raise ValueError("a pool's scrub calendar needs the default scrub_timer_template")
         if self.enabled and not self.email_to:
             raise ValueError("ZED requires a mail recipient")
         if (

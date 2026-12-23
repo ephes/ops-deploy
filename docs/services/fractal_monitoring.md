@@ -69,6 +69,21 @@ fit their specification; devices without overrides render unchanged.
 handler still restarts on an actual configuration change. ZED preserves unowned
 RC lines and settings, scrub calendar/jitter/Persistent semantics and optional
 existing post-scrub helper. No helper is invented or installed for that policy.
+`ZedConfig.scrub_pool_on_calendar` (default empty) gives single pools their own
+calendar, e.g. `{"tank": "Sat *-*-01..07 00:00"}` for the first Saturday of the
+month. It is written as the drop-in
+`zpool-scrub@<pool>.timer.d/ops-deploy-schedule.conf`, which replaces only
+`OnCalendar` and the description; random delay and `Persistent` stay as in the
+shared timer. Removing the entry removes the drop-in; do that before the pool
+leaves `scrub_pools`, because a deploy does not touch the units of a pool it no
+longer knows.
+
+The deploy itself starts no scrub and restarts no scrub timer, but after its
+`daemon-reload` systemd counts the new calendar from the timer's last trigger (a
+scrub started by hand does not count). If a date of the new calendar has passed
+since then, the timer catches up, after at most the random delay. A less frequent
+calendar usually has no such date; going back from monthly to weekly more than a
+week after the last trigger does.
 Small component-specific restart debt preserves failed rollouts for a retry.
 
 ## Cached monitoring

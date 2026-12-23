@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- [fractal_monitoring](services/fractal_monitoring.md): new
+  `ZedConfig.scrub_pool_on_calendar` gives single ZFS pools their own scrub
+  calendar as a drop-in of their timer. The default is empty and changes
+  nothing. Before pinning an older commit, empty the setting and deploy once:
+  older code neither knows the setting nor removes the drop-in.
 - [graphyard](services/graphyard.md#vector-graphyardvectorconfig): Vector sends
   up to 500 metrics per request to Graphyard instead of 50
   (`batch_max_events`), so a host needs one or two requests a minute instead of
