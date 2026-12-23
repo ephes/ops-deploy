@@ -177,6 +177,24 @@ def test_no_connection_of_a_page_reaches_the_workers(site: Site) -> None:
         assert s3.getsockname()  # opened before: untouched
 
 
+def test_a_connection_from_loading_the_site_is_closed_too(site: Site) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as s3:
+        opened: list[socket.socket] = []
+
+        def load() -> Any:
+            opened.append(socket.create_connection(s3.getsockname()))
+            return site.wsgi
+
+        site.app = types.SimpleNamespace(wsgi=load)
+
+        site.config["when_ready"](site)
+
+        peer, _ = s3.accept()
+        with peer, opened[0]:
+            peer.settimeout(5)
+            assert peer.recv(1) == b""
+
+
 def test_a_reload_becomes_a_restart(site: Site, monkeypatch: pytest.MonkeyPatch) -> None:
     killed: list[tuple[int, int]] = []
     monkeypatch.setattr(os, "kill", lambda pid, sig: killed.append((pid, sig)))

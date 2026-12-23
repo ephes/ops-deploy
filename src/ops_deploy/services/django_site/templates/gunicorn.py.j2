@@ -31,9 +31,10 @@ gc.disable()  # what it moves around while loading would not be shared; ``warm_u
 def when_ready(server):
     """In the parent process: the port is open, no worker runs yet. An exception stops the start."""
     started = time.monotonic()
+    own = open_sockets()  # the port and the journal
     app = server.app.wsgi()  # gunicorn keeps it for the workers
     loaded = time.monotonic()
-    result = warm_up(app)
+    result = warm_up(app, own)
     keep_port(server)
     server.log.info("Loaded in %.1f s, warmed up in %.1f s: %s", loaded - started, time.monotonic() - loaded, result)
 
@@ -44,13 +45,12 @@ def on_reload(server):
     os.kill(os.getpid(), signal.SIGTERM)
 
 
-def warm_up(app):
+def warm_up(app, own):
     sentry = sys.modules.get("sentry_sdk")
     scope = sentry.get_global_scope() if sentry else None
     client = scope.client if scope else None
     if scope:
         scope.set_client(None)
-    before = open_sockets()
     logging.disable(logging.CRITICAL)  # error mails are sent by a log handler
     try:
         # Twice: the first round fills what Django builds on demand, the second one runs what reads it.
@@ -63,7 +63,7 @@ def warm_up(app):
         from django.db import connections
 
         connections.close_all()  # two processes must not use one connection
-        for left in open_sockets() - before:  # to S3, for example; its client finds it closed and connects again
+        for left in open_sockets() - own:  # to S3, for example; its client finds it closed and connects again
             with open(os.devnull) as nothing:
                 os.dup2(nothing.fileno(), left)
         gc.collect()
