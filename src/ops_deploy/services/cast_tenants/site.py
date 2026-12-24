@@ -180,7 +180,11 @@ def _site_service(tenant: Tenant, settings: HostSettings) -> None:
         # Anything the process reads may have changed since the last complete setup.
         service_rollout(tenant.unit, units=[unit], always_restart=tenant.applied != settings.digest)
         # An enabled unit keeps its old place in the boot when only the file changes.
-        server.shell(name="Put it in its place after a boot", commands=[f"systemctl reenable --quiet {tenant.unit}"])
+        old = UNIT_DIR / f"multi-user.target.wants/{tenant.unit}.service"
+        server.shell(
+            name="Put it in its place after a boot",
+            commands=[f"if test -L {old}; then systemctl reenable --quiet {tenant.unit}; fi"],
+        )
     http_check(
         f"http://127.0.0.1:{tenant.port}/health/", host_header=tenant.host(settings), retries=60, name="Wait for it"
     )

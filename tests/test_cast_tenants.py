@@ -587,7 +587,9 @@ def test_a_boot_starts_the_sites_through_the_command(cfg: CastTenantsConfig) -> 
     assert "WantedBy=cast-tenants.target\n" in site.render_unit(tenant(), settings()) + "\n"
     # A site from before leaves its old place in the boot.
     moved = run_deploy_fake(site.set_up, tenant(), settings(), SecretContent("A=b\n"), responses=_host(user=True))
-    assert any("systemctl reenable --quiet cast-tenant-my-podcast" in command for command in moved.executed_commands)
+    old = "/etc/systemd/system/multi-user.target.wants/cast-tenant-my-podcast.service"
+    move = f"if test -L {old}; then systemctl reenable --quiet cast-tenant-my-podcast; fi"
+    assert any(move in command for command in moved.executed_commands)
 
 
 def _host(*, user: bool) -> dict[str, Any]:
