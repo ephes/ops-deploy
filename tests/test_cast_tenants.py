@@ -7,10 +7,13 @@ import datetime
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -25,7 +28,7 @@ from pyinfra.operations import server
 
 from ops_deploy.core.config import ConfigValidationError
 from ops_deploy.core.secrets import SecretContent, SecretRef, SecretValues
-from ops_deploy.services.cast_tenants import agent, cli, site
+from ops_deploy.services.cast_tenants import agent, busy, cli, site
 from ops_deploy.services.cast_tenants.config import (
     CastTenantsConfig,
     HostSettings,
@@ -482,6 +485,109 @@ def test_route_is_noindex_and_keeps_login_links_out_of_the_log() -> None:
     assert "text/html" in packed
     assert not any(kind.startswith(("audio/", "video/")) for kind in packed)
     assert http["services"][name]["loadBalancer"]["servers"] == [{"url": "http://127.0.0.1:20000"}]
+
+
+def test_routes_share_the_page_for_sites_that_do_not_answer(cfg: CastTenantsConfig) -> None:
+    ready = {f"test -e /srv/cast-tenants/{kind}": ["ready"] for kind in ("releases", "tools")}
+    run = run_deploy_fake(deploy_cast_tenants, cfg, SECRETS, responses={**fakehost.LINUX, **ready})
+    shared = yaml.safe_load(run.upload("/etc/traefik/dynamic/cast-tenants-busy.yml"))["http"]
+    http = yaml.safe_load(site.render_route(tenant(), settings()))["http"]
+    for router in http["routers"].values():
+        assert router["middlewares"][-1] in shared["middlewares"]
+    assert http["services"]["cast-tenant-my-podcast"]["loadBalancer"]["serversTransport"] in shared["serversTransports"]
+    errors = shared["middlewares"]["cast-tenants-busy"]["errors"]
+    assert errors["errorRequestHeaders"] == []
+    url = shared["services"][errors["service"]]["loadBalancer"]["servers"][0]["url"]
+    socket_unit = run.upload("/etc/systemd/system/cast-tenants-busy.socket").decode()
+    assert f"ListenStream={url.removeprefix('http://')}\n" in socket_unit
+    script = f"/srv/cast-tenants/tools/{'b' * 40}/src/ops_deploy/services/cast_tenants/busy.py"
+    assert script in run.upload("/etc/systemd/system/cast-tenants-busy.service").decode()
+    assert Path(busy.__file__).as_posix().endswith(script.split("b" * 40)[1])
+
+
+def test_who_meets_a_site_that_does_not_answer_is_told_to_come_back() -> None:
+    listener = socket.create_server(("127.0.0.1", 0))
+    server = busy.serve(listener)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    with pytest.raises(urllib.error.HTTPError) as error:
+        urllib.request.urlopen(f"http://127.0.0.1:{listener.getsockname()[1]}/any/")
+    assert error.value.code == 503
+    assert error.value.headers["Retry-After"] == "5"
+    assert "neu laden" in error.value.read().decode()
+    server.shutdown()
+    server.server_close()
+
+
+def test_after_a_boot_the_sites_start_a_few_at_a_time(store: cli.Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    for number in range(12):
+        changes = {"applied": "x"} if number < 10 else {"applied": "x", "shared": True} if number == 10 else {}
+        store.save(tenant(slug=f"site-{number}", port=20000 + number, **changes))
+    started, running, most = [], 0, 0
+    lock = threading.Lock()
+
+    def start(tenant: Tenant, settings: HostSettings) -> None:
+        nonlocal running, most
+        with lock:
+            running += 1
+            most = max(most, running)
+        time.sleep(0.02)
+        with lock:
+            running -= 1
+            started.append(tenant.slug)
+
+    monkeypatch.setattr(cli, "start_site", start)
+    monkeypatch.setattr("os.cpu_count", lambda: 3)
+    cli.start_sites(store)
+    assert sorted(started) == [f"site-{number}" for number in range(10)]
+    assert most == 3
+
+
+def test_a_site_opens_no_port_but_its_own() -> None:
+    unit = site.render_unit(tenant(), settings()).splitlines()
+    assert [line for line in unit if line.startswith("SocketBind")] == [
+        "SocketBindDeny=any",
+        "SocketBindAllow=ipv4:tcp:20000",
+    ]
+
+
+def test_a_start_ends_with_the_first_answer_or_without_patience(monkeypatch: pytest.MonkeyPatch) -> None:
+    commands: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "run", lambda command, check: commands.append(command))
+    hosts = []
+
+    class Site(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            hosts.append(self.headers["Host"])
+            self.send_response(302)
+            self.send_header("Location", "/elsewhere/")
+            self.end_headers()
+
+    server = HTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    there = tenant(port=server.server_port)
+    cli.start_site(there, settings())
+    assert hosts == ["my-podcast.staging.example.org"]
+    server.shutdown()
+    server.server_close()
+    assert len(commands) == 1
+    cli.start_site(there, settings(), patience=0.1)
+    assert commands == [["systemctl", "start", "cast-tenant-my-podcast.service"]] * 2
+
+
+def test_a_boot_starts_the_sites_through_the_command(cfg: CastTenantsConfig) -> None:
+    ready = {f"test -e /srv/cast-tenants/{kind}": ["ready"] for kind in ("releases", "tools")}
+    run = run_deploy_fake(deploy_cast_tenants, cfg, SECRETS, responses={**fakehost.LINUX, **ready})
+    commands = "\n".join(run.executed_commands)
+    start = run.upload("/etc/systemd/system/cast-tenants-start.service").decode()
+    assert "ExecStart=/usr/local/sbin/cast-tenants start\n" in start
+    assert "systemctl start --no-block cast-tenants.target\n" in start
+    # Now the sites run, so the command only has to be there for the next boot.
+    assert "systemctl enable cast-tenants-start.service" in commands
+    assert "systemctl start cast-tenants-start.service" not in commands
+    assert "WantedBy=cast-tenants.target\n" in site.render_unit(tenant(), settings()) + "\n"
+    # A site from before leaves its old place in the boot.
+    moved = run_deploy_fake(site.set_up, tenant(), settings(), SecretContent("A=b\n"), responses=_host(user=True))
+    assert any("systemctl reenable --quiet cast-tenant-my-podcast" in command for command in moved.executed_commands)
 
 
 def _host(*, user: bool) -> dict[str, Any]:

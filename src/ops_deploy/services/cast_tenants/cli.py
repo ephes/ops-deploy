@@ -7,6 +7,7 @@
 - ``agent`` fetches orders, two at a time, and hands each to its own ``run``.
 - ``snapshot`` and ``restore`` belong to the backup (:mod:`~ops_deploy.services.cast_tenants.backup`),
   ``status`` to the monitoring (:mod:`~ops_deploy.services.cast_tenants.status`).
+- ``start`` starts the sites after a boot, a few at a time.
 - ``update`` brings every finished site to the installed release and settings;
   ``stale`` lists the sites that need it.
 
@@ -28,7 +29,10 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,7 +47,15 @@ from pyinfra.api.operations import run_ops
 from pyinfra.api.state import BaseStateCallback
 
 from ops_deploy.services.cast_tenants import backup, shared, site, status
-from ops_deploy.services.cast_tenants.agent import COMMAND, WORKERS, Api, Desk, serve_orders, serve_side_by_side
+from ops_deploy.services.cast_tenants.agent import (
+    COMMAND,
+    WORKERS,
+    Api,
+    Desk,
+    NoRedirect,
+    serve_orders,
+    serve_side_by_side,
+)
 from ops_deploy.services.cast_tenants.config import INTERRUPTED, HostSettings, Order, Tenant, check_agent_url
 
 # ``manage.py`` with one more argument from standard input, which then is on no command line.
@@ -412,6 +424,38 @@ def update_sites(store: Store) -> int:
     return 1 if failed else 0
 
 
+def start_site(tenant: Tenant, settings: HostSettings, patience: float = 60) -> None:
+    """Start the service of a site and wait until it has loaded, so that it answers."""
+
+    subprocess.run(["systemctl", "start", f"{tenant.unit}.service"], check=False)
+    headers = {"Host": tenant.host(settings), "X-Forwarded-Proto": "https"}
+    request = urllib.request.Request(f"http://127.0.0.1:{tenant.port}/health/", headers=headers)
+    opener = urllib.request.build_opener(NoRedirect)
+    end = time.monotonic() + patience
+    while time.monotonic() < end:
+        try:
+            opener.open(request, timeout=patience).close()
+        except urllib.error.HTTPError:
+            return  # an answer, too
+        except OSError:
+            time.sleep(0.2)
+        else:
+            return
+
+
+def start_sites(store: Store) -> None:
+    """After a boot: every site with a service of its own, as many at once as there are processors.
+
+    All at once would take just as long, but nobody would get a page before the last one has loaded.
+    """
+
+    settings = store.settings()
+    own = [tenant for tenant in store.all() if tenant.applied and not tenant.shared]
+    with ThreadPoolExecutor(os.cpu_count() or 1) as pool:
+        for _ in pool.map(lambda tenant: start_site(tenant, settings), own):
+            pass
+
+
 def set_mode(store: Store, slug: str, mode: str) -> None:
     """Move a finished site into the parent process of its release, or back into a service of its own.
 
@@ -484,6 +528,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands.add_parser("run", help="carry out one order from standard input")
     commands.add_parser("stale", help="list the sites that need an update")
     commands.add_parser("update", help="update every finished site")
+    commands.add_parser("start", help="start the services of all sites after a boot, a few at a time")
     mode = commands.add_parser("mode", help="run a site alone or as a copy of its release's parent process")
     mode.add_argument("slug")
     mode.add_argument("mode", choices=("own", "shared"))
@@ -505,6 +550,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if options.command == "update":
         return update_sites(store)
+    if options.command == "start":
+        start_sites(store)
+        return 0
     if options.command == "mode":
         try:
             set_mode(store, options.slug, options.mode)

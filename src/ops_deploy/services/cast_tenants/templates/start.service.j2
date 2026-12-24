@@ -1,0 +1,14 @@
+# Managed by ops-deploy (cast_tenants). Local changes are overwritten.
+[Unit]
+Description=Podcast hosting: start the sites after a boot, a few at a time
+After=network.target
+
+[Service]
+Type=exec
+ExecStart={{ command }} start
+# Whatever went wrong above, in the end every site runs.
+ExecStopPost=/usr/bin/systemctl start --no-block cast-tenants.target
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

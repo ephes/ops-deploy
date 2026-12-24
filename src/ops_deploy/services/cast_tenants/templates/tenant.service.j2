@@ -14,4 +14,5 @@ ExecStart={{ release }}/.venv/bin/gunicorn config.wsgi:application --bind 127.0.
 {% endfor %}
 
 [Install]
-WantedBy=multi-user.target
+# Not multi-user.target: hundreds of sites that load at once keep all visitors waiting.
+WantedBy=cast-tenants.target

@@ -193,5 +193,5 @@ def test_unit_of_the_parents(cfg: CastTenantsConfig) -> None:
     run = run_deploy_fake(deploy.deploy_cast_tenants, cfg, SECRETS, rsync=rsync, responses=responses)
     unit = run.upload("/etc/systemd/system/cast-parent@.service").decode()
     assert "--hide /srv/cast-tenants/sites --hide /etc/cast-tenants " in unit
-    assert "--max-awake 20 --idle 120 --threads 4 --memory-max 768M\n" in unit
+    assert "--max-awake 60 --idle 120 --threads 4 --memory-max 768M\n" in unit
     assert "Type=notify-reload\n" in unit

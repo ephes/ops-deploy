@@ -59,6 +59,7 @@ management site hands it out again after 15 minutes, three times at most.
 | `cast-tenants mode <slug> shared` or `own` | moves a site into its release's parent process or back, see [Shared mode](#shared-mode) |
 | `cast-tenants stale` | lists finished sites that another release or other settings were applied to |
 | `cast-tenants update` | brings those up to date; goes on after a failure and exits 1 |
+| `cast-tenants start` | starts the sites after a boot, see [Many sites at once](#many-sites-at-once) |
 | `cast-tenants snapshot` | lays every finished site out for the backup, see [Backup](#backup-and-restore) |
 | `cast-tenants restore` | sets a site up from a copy, as the JSON on standard input says |
 | `cast-tenants status` | writes the report for the monitoring, see [Status](#status-for-the-monitoring) |
@@ -175,6 +176,33 @@ service of their own.
   `memory_max`. During an update there are two parents for a while.
 - Logs: `journalctl -t cast-<port>` for a site, `journalctl -u 'cast-parent@*'` for the parents.
 
+- More visited sites than places wait in turn for a place. Whoever waits longer than ten seconds gets
+  a 503 with `Retry-After` from the parent (needs a cast_hosting with `--patience`). Listeners who load audio
+  keep the place of their site, so choose `shared_max_awake` above the number of sites that have listeners at
+  the same moment: with fewer places the other sites show only the 503 while the listeners stay. An awake site takes
+  30 to 50 MB, `memory_max` at worst, so 60 places fit a host with 4 GB, and 200 took 8 GB.
+
+## Many sites at once
+
+Nothing here computes the pages of all sites in advance: each visitor's page is rendered when it is asked for, and
+the processors are shared equally among the sites. What needs an order is the start of the processes:
+
+- **After a boot** `cast-tenants-start.service` runs `cast-tenants start`: it starts the sites with a service of
+  their own, as many at once as there are processors, and goes on with the next one when a site answers. All at once
+  would take a little longer, and no site would answer before nearly all have loaded. Their units belong to
+  `cast-tenants.target`, not to `multi-user.target`; when the command has ended, also with an error, systemd starts
+  that target and with it every site that is not running. The parents of sites in shared mode start by themselves.
+- **An update** goes site by site (`cast-tenants update`), also with hundreds of them.
+- **A site that does not answer** (it still waits for its start, restarts or is broken) shows a page with status 503 and
+  `Retry-After: 5` instead of a 502. Traefik takes it from `cast-tenants-busy.service`, a small server that systemd starts
+  with the first visitor who needs it; `cast-tenants-busy.socket` holds its port, the one below `port_base`. It gets
+  neither cookies nor other headers of the visitor. The page does not reload by itself, because
+  whoever sent a form would lose it.
+- **An answer that takes longer than two minutes** after the end of the request ends with the same page.
+  For the upload itself the limit is Traefik's `readTimeout` of the entry point, as before.
+- **Nobody takes the port of a site that is still down.** A service of its own may only open the port of its site
+  (`SocketBindAllow`), like a copy of the parent process.
+
 ## Files
 
 | Path | Content |
@@ -184,6 +212,7 @@ service of their own.
 | `/srv/cast-tenants/sites/<slug>` | home of the site, `0700`: database, media, cache |
 | `/srv/cast-tenants/releases/<commit>/template-site` | an empty site; the parent process warms up with a copy of it |
 | `/etc/cast-tenants/parents/<commit>/<port>.json` | sites in shared mode: user, directory and environment file, root's alone |
+| `/etc/traefik/dynamic/cast-tenants-busy.yml` | what the routes of all sites share: the page for a site that does not answer, the longest wait |
 | `/etc/cast-tenants/config.json` | `HostSettings`: domain, commits, limits |
 | `/etc/cast-tenants/tenants/<slug>.json` | record of the site, written first and removed last |
 | `/etc/cast-tenants/tenants/<slug>.env` | its environment, `0640`, readable by the site only |
@@ -233,9 +262,9 @@ sites only know the public one.
 | `domain` | required | parent of all sites; a wildcard record has to point to the host |
 | `agent_url` | required | origin of the management site, `https` (or `http` on the host itself) |
 | `cert_resolver` | `letsencrypt` | name in Traefik's static configuration |
-| `port_base`, `max_tenants` | `20000`, `200` | loopback ports of the sites |
+| `port_base`, `max_tenants` | `20000`, `200` | loopback ports of the sites; the port below them is that of `cast-tenants-busy.socket`. After a change it must not be the port of an existing site: the socket would not start and the deploy fail |
 | `threads`, `memory_max` | `4`, `768M` | per site |
-| `shared_max_awake`, `shared_idle` | `20`, `120` | sites in shared mode: how many run at once, seconds until one sleeps |
+| `shared_max_awake`, `shared_idle` | `60`, `120` | sites in shared mode: how many run at once, seconds until one sleeps |
 | `status` | none | `StatusEndpointConfig`: `port`, metrics-httpd release, optionally `bind`, `path`, `auth_user` |
 
 Secrets: `agent_token` and `login_public_key` (32 raw bytes in base64), with `status`
@@ -252,6 +281,9 @@ goes on with them. The deploy finds their directories complete and
 updates the sites to them. Migrations are not undone. A tool from before the agent had
 two workers does not know the locks of a site and of the imports: before going back to
 one, let an import that was started by hand come to its end.
+
+A tool from before `cast-tenants start` leaves `cast-tenants-start.service` enabled and its command unknown: the
+service fails at boot, and `cast-tenants.target` starts all sites at once, as before.
 
 Before going back to a tool without shared mode, or to a cast_hosting without
 `hosting/shared.py`, move every site to a service of its own (`cast-tenants mode <slug> own`):

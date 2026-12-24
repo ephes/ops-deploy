@@ -34,6 +34,12 @@
   once instead of after 15 minutes. Slow downloads no longer keep the threads of a site (needs a
   cast_hosting with `gunicorn.conf.py`; the unit names no worker class any more), and Traefik no longer
   packs audio, which lost its length and byte ranges.
+- [cast_tenants](services/cast_tenants.md#many-sites-at-once): after a boot the sites start a few at a time
+  instead of all at once, and a site that does not answer shows a page with 503 and `Retry-After` instead of a
+  502. An answer that takes longer than two minutes ends the same way. New command `cast-tenants start`,
+  new units `cast-tenants-start.service`, `cast-tenants.target` and `cast-tenants-busy.socket`. The port below
+  `port_base` is used now (19999 by default), so the smallest `port_base` is 1025. A site can no longer open
+  another port than its own. `shared_max_awake` is 60 by default, not 20: sites with listeners keep their place.
 - [cast_tenants](services/cast_tenants.md): the service of a site starts gunicorn with
   `--forwarder-headers=` like the other gunicorn units, a
   [second layer](traefik.md#second-layer-gunicorn-ignores-forwarder-headers) behind Traefik, which

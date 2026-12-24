@@ -1,0 +1,15 @@
+# Managed by ops-deploy (cast_tenants). Local changes are overwritten.
+[Unit]
+Description=Podcast hosting: answers for sites that do not answer
+Requires=cast-tenants-busy.socket
+
+[Service]
+ExecStart=/usr/bin/python3 -I {{ script }}
+Restart=on-failure
+DynamicUser=yes
+MemoryMax=64M
+# The socket is all it needs.
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectHome=yes
+CapabilityBoundingSet=

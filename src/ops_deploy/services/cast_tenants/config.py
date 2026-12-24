@@ -155,12 +155,12 @@ class HostSettings(_Model):
     tool: CommitSha
     cert_resolver: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]+$")]
     # Sites get the ports from here on, one each.
-    port_base: Annotated[int, Field(ge=1024, le=64000)] = 20000
+    port_base: Annotated[int, Field(ge=1025, le=64000)] = 20000
     max_tenants: Annotated[int, Field(ge=1, le=1000)] = 200
     threads: Annotated[int, Field(ge=1, le=64)] = 4
     memory_max: Annotated[str, Field(pattern=r"^[1-9][0-9]*[MG]$")] = "768M"
     # Sites in shared mode: how many run at the same time, and how many quiet seconds until one sleeps.
-    shared_max_awake: Annotated[int, Field(ge=1, le=1000)] = 20
+    shared_max_awake: Annotated[int, Field(ge=1, le=1000)] = 60
     shared_idle: Annotated[int, Field(ge=1)] = 120
     # Let's Encrypt gives a registered domain 50 new names in 7 days, all its other names included.
     new_names_per_week: Annotated[int, Field(ge=1, le=50)] = 40
@@ -183,6 +183,12 @@ class HostSettings(_Model):
     @classmethod
     def _agent_origin(cls, value: str) -> str:
         return check_agent_url(value)
+
+    @property
+    def busy_port(self) -> int:
+        """Next to the ports of the sites: answers for those that do not."""
+
+        return self.port_base - 1
 
     @property
     def digest(self) -> str:
@@ -292,7 +298,7 @@ class CastTenantsConfig(BaseServiceConfig):
     max_tenants: int = 200
     threads: int = 4
     memory_max: str = "768M"
-    shared_max_awake: int = 20
+    shared_max_awake: int = 60
     shared_idle: int = 120
     # None: no report over HTTP; the report itself is always written.
     status: StatusEndpointConfig | None = None

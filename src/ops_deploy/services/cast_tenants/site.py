@@ -73,6 +73,9 @@ def unit_properties(tenant: Tenant, settings: HostSettings) -> tuple[tuple[str, 
         ("ProtectKernelModules", "yes"),
         ("ProtectControlGroups", "yes"),
         ("RestrictAddressFamilies", "AF_INET AF_INET6 AF_UNIX"),
+        # No site can take the port of another one that has not started yet, and get its visitors.
+        ("SocketBindDeny", "any"),
+        ("SocketBindAllow", f"ipv4:tcp:{tenant.port}"),
         ("LockPersonality", "yes"),
         ("RestrictRealtime", "yes"),
     )
@@ -176,6 +179,8 @@ def _site_service(tenant: Tenant, settings: HostSettings) -> None:
         unit = systemd_unit(tenant.unit, render_unit(tenant, settings))
         # Anything the process reads may have changed since the last complete setup.
         service_rollout(tenant.unit, units=[unit], always_restart=tenant.applied != settings.digest)
+        # An enabled unit keeps its old place in the boot when only the file changes.
+        server.shell(name="Put it in its place after a boot", commands=[f"systemctl reenable --quiet {tenant.unit}"])
     http_check(
         f"http://127.0.0.1:{tenant.port}/health/", host_header=tenant.host(settings), retries=60, name="Wait for it"
     )

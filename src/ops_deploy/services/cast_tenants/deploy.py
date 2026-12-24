@@ -17,8 +17,10 @@ from ops_deploy.core.rsync import RsyncRunner, subprocess_rsync_runner
 from ops_deploy.core.secrets import SecretContent, SecretValues
 from ops_deploy.core.templates import render
 from ops_deploy.helpers import service_rollout, system_user, systemd_unit
+from ops_deploy.helpers.traefik import DYNAMIC_DIR
 from ops_deploy.ops import secret_file, sync_tree
 from ops_deploy.services import _metrics_httpd as metrics_httpd
+from ops_deploy.services._traefik_routes import route_put
 from ops_deploy.services.cast_tenants import shared
 from ops_deploy.services.cast_tenants.backup import EXPORT, INCOMING
 from ops_deploy.services.cast_tenants.config import CastTenantsConfig, HostSettings, SourceDir, StatusEndpointConfig
@@ -29,6 +31,8 @@ from ops_deploy.services.metrics_endpoint import common
 COMMAND = PurePosixPath("/usr/local/sbin/cast-tenants")
 AGENT = "cast-tenants-agent"
 STATUS = "cast-tenants-status"
+BUSY = "cast-tenants-busy"
+START = "cast-tenants-start"
 SNAPSHOT_UNIT = "cast-tenants-snapshot.service"
 UPLOADER = "cast-restore"
 TAILNET = ("localhost", "100.64.0.0/10")
@@ -97,6 +101,30 @@ def _status_endpoint(cfg: StatusEndpointConfig, value: str) -> None:
     )
     service_rollout(cfg.service_name, units=[unit, selection.dropin], restart_when=login)
     metrics_httpd.verify(selection)
+
+
+def _visitors(settings: HostSettings, tool: PurePosixPath) -> None:
+    """What the routes and services of all sites build on: a page for visitors who wait, and the start after a boot."""
+
+    script = tool / "src/ops_deploy/services/cast_tenants/busy.py"
+    socket = systemd_unit(f"{BUSY}.socket", render(PACKAGE, "busy.socket.j2", port=settings.busy_port))
+    service = systemd_unit(f"{BUSY}.service", render(PACKAGE, "busy.service.j2", script=script))
+    start = systemd_unit(f"{START}.service", render(PACKAGE, "start.service.j2", command=COMMAND))
+    sites = systemd_unit("cast-tenants.target", render(PACKAGE, "sites.target.j2"))
+    systemd.daemon_reload(name="Reload systemd for the visitors", _if=any_changed(socket, service, start, sites))
+    server.shell(
+        name="Let go of an older version of the page",
+        commands=[f"systemctl stop {BUSY}.service"],
+        _if=any_changed(socket, service),
+    )
+    service_rollout(f"{BUSY}.socket", restart_when=[socket])
+    # Only for the next boot: now the sites run.
+    systemd.service(name=f"Enable {START}", service=f"{START}.service", running=None, enabled=True)
+    route_put(
+        name="Write what all routes share",
+        src=render(PACKAGE, "busy.traefik.yml.j2", port=settings.busy_port),
+        dest=str(DYNAMIC_DIR / f"{BUSY}.yml"),
+    )
 
 
 def _backup_and_status() -> None:
@@ -217,6 +245,7 @@ def deploy_cast_tenants(
         ),
     ]
     _parents(settings)
+    _visitors(settings, tool)
     unit = systemd_unit(AGENT, render(PACKAGE, "agent.service.j2", command=COMMAND))
     service_rollout(AGENT, units=[unit], restart_when=changed)
     _backup_and_status()

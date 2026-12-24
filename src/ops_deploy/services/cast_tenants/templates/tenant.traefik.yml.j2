@@ -5,6 +5,7 @@
       middlewares:
         - {{ tenant.unit }}-headers
         - {{ tenant.unit }}-gzip
+        - cast-tenants-busy
       service: {{ tenant.unit }}
       tls:
         certResolver: {{ settings.cert_resolver }}
@@ -56,5 +57,6 @@ http:
   services:
     {{ tenant.unit }}:
       loadBalancer:
+        serversTransport: cast-tenants
         servers:
           - url: "http://127.0.0.1:{{ tenant.port }}"

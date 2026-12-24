@@ -1,0 +1,24 @@
+# Managed by ops-deploy (cast_tenants). Local changes are overwritten.
+# For the routes of all sites: what visitors get when a site does not answer.
+http:
+  middlewares:
+    cast-tenants-busy:
+      errors:
+        status: ["502", "504"]
+        statusRewrites:
+          "502-504": 503
+        service: cast-tenants-busy
+        query: /
+        # Cookies and passwords are none of its business.
+        errorRequestHeaders: []
+  services:
+    cast-tenants-busy:
+      loadBalancer:
+        servers:
+          - url: "http://127.0.0.1:{{ port }}"
+  serversTransports:
+    cast-tenants:
+      maxIdleConnsPerHost: 200
+      forwardingTimeouts:
+        # Counts from the end of the upload. An answer that takes longer never comes.
+        responseHeaderTimeout: 120s
