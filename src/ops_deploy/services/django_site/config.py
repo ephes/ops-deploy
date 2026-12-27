@@ -575,6 +575,12 @@ class ManageTimer(Part):
     # systemd's calendar format, in the host's time zone: ``*-*-* 04:40:00``.
     on_calendar: Annotated[str, Field(pattern=r"^[A-Za-z0-9*:/ ,.~-]{1,64}$")]
     randomized_delay_sec: int = Field(default=0, ge=0)
+    # systemd may start a timer up to a minute late (AccuracySec=1min), so a schedule of seconds
+    # needs a smaller value here. None keeps systemd's default.
+    accuracy_sec: int | None = Field(default=None, ge=1)
+    # False installs the units and keeps the timer stopped and disabled, for a command that is
+    # not ready yet; ``systemctl start <unit>.service`` still runs it once.
+    enabled: bool = True
     # A oneshot has no start timeout by default, so a hanging command would never fail.
     timeout_sec: int = Field(default=900, ge=1)
     # For a schedule of minutes. A run is skipped while the web unit is down or a deploy

@@ -5,6 +5,9 @@ Description=Schedule of {{ timer.unit }}.service
 
 [Timer]
 OnCalendar={{ timer.on_calendar }}
+{% if timer.accuracy_sec is not none %}
+AccuracySec={{ timer.accuracy_sec }}
+{% endif %}
 {% if timer.randomized_delay_sec %}
 RandomizedDelaySec={{ timer.randomized_delay_sec }}
 {% endif %}

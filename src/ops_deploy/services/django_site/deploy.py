@@ -307,6 +307,14 @@ def _retired_timers(cfg: DjangoSiteConfig) -> None:
         )
 
 
+def _timer_off(timer: ManageTimer, units: list[OperationMeta]) -> None:
+    """Keep the timer of an ``enabled=False`` entry stopped and disabled; a run under way ends by itself."""
+
+    unit = f"{timer.unit}.timer"
+    systemd.daemon_reload(name=f"Reload systemd for {unit}", _if=any_changed(*units))
+    systemd.service(name=f"Stop and disable {unit}", service=unit, running=False, enabled=False)
+
+
 def _restore_units(cfg: DjangoSiteConfig, unit_texts: Mapping[str, str]) -> None:
     """The scrub's and the switch's files and oneshot units (never enabled or started here)."""
 
@@ -836,7 +844,10 @@ def _deploy(cfg: DjangoSiteConfig, secrets: SecretValues, rsync: RsyncRunner) ->
             name=f"Write {timer_path}", src=StringIO(script), dest=timer_path, user="root", group="root", mode="0644"
         )
         timer_units[timer.unit] += [systemd_unit(timer.unit, service), systemd_unit(f"{timer.unit}.timer", schedule)]
-        service_rollout(f"{timer.unit}.timer", units=[*timer_units[timer.unit], mark])
+        if timer.enabled:
+            service_rollout(f"{timer.unit}.timer", units=[*timer_units[timer.unit], mark])
+        else:
+            _timer_off(timer, units=[*timer_units[timer.unit], mark])
     if front is not None and next_unit is not None and next_mark is not None and built is not None:
         service_rollout(
             front.unit,

@@ -835,6 +835,12 @@ never runs the command itself. The command runs as the site's user with
   `systemctl show <unit>.service -p ExecMainExitTimestamp -p Result` tells when
   it last ran. Every successful run also touches `/run/<unit>/last-success`,
   which the [tasks endpoint](#background-tasks-for-monitoring) reads.
+- systemd starts a timer up to a minute late to bundle wake-ups, so a schedule of
+  seconds (`*:*:0/30`) runs only about once a minute. `accuracy_sec=1` writes
+  `AccuracySec=1` for such a schedule; without it systemd's default applies.
+- `enabled=False` writes the script and both units but keeps the timer stopped and
+  disabled, for a command that is not ready yet. `systemctl start <unit>.service`
+  runs it once by hand.
 - A timer that leaves the config is removed by the site's next deploy: timer,
   service, script and the time of the last run. The `.timer` file carries the
   site's name for that; a unit name that another site's timer has is refused. An

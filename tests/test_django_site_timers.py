@@ -155,6 +155,30 @@ def test_a_converged_timer_changes_nothing(tmp_path: Path) -> None:
     assert not deploy(cfg, values(cfg), installed(cfg)).mutating_changed_ops
 
 
+def test_a_schedule_of_seconds_can_ask_for_accuracy(tmp_path: Path) -> None:
+    cfg = timed(tmp_path)
+    exact = FREQUENT.model_copy(update={"on_calendar": "*:*:0/30", "accuracy_sec": 1})
+    assert "AccuracySec=1" in timer_files(cfg, exact)[2].splitlines()
+    assert "AccuracySec" not in timer_files(cfg, FREQUENT)[2]
+
+
+def test_a_timer_that_is_off_is_installed_and_stopped(tmp_path: Path) -> None:
+    cfg = timed(tmp_path, timers=(CLEANUP.model_copy(update={"enabled": False}),))
+    first = "\n".join(deploy(cfg, values(cfg), converged(cfg, values(cfg))).executed_commands)
+    assert TIMER in first
+    assert "systemctl daemon-reload" in first
+    assert f"systemctl start {UNIT}" not in first
+    assert f"systemctl enable {UNIT}" not in first
+
+    # Switched off later: the running timer stops and does not come back at boot.
+    off = "\n".join(deploy(cfg, values(cfg), installed(cfg)).executed_commands)
+    assert f"systemctl stop {UNIT}.timer" in off
+    assert f"systemctl disable {UNIT}.timer" in off
+
+    stopped = {**installed(cfg), **fakehost.service(f"{UNIT}.timer", running=False, enabled=False)}
+    assert not deploy(cfg, values(cfg), stopped).mutating_changed_ops
+
+
 def test_a_new_schedule_reloads_and_restarts_the_timer(tmp_path: Path) -> None:
     cfg = timed(tmp_path)
     run = deploy(cfg, values(cfg), {**installed(cfg), **fakehost.file(TIMER, "old")})
