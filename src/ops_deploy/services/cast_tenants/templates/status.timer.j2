@@ -3,7 +3,8 @@
 Description=Podcast hosting: write the status every five minutes
 
 [Timer]
-OnActiveSec=30s
+# After a boot "cast-tenants publish" has to run first, which takes up to a minute.
+OnActiveSec=90s
 OnUnitActiveSec=300s
 AccuracySec=10s
 
