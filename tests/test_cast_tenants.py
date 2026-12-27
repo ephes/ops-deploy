@@ -6,6 +6,7 @@ import base64
 import datetime
 import json
 import os
+import shlex
 import signal
 import socket
 import subprocess
@@ -77,6 +78,41 @@ def tenant(**changes: Any) -> Tenant:
     return Tenant(**{**values, "port": 20000, **changes})
 
 
+# The same lists are in the tests of the management site and of cast_hosting: what one takes, all take.
+ADDRESSES = [
+    "info@bäckerei.de",
+    "info@xn--bckerei-5wa.de",
+    "info@straße.example",
+    "a&b@example.org",
+    "o'neil+pod_cast%x@mail.example.co.uk",
+    "!#$%&'*+/=?^_`{|}~-@example.org",
+    "-x@example.org",
+    "info@例え.テスト",
+    "info@example.xn--p1ai",
+]
+NO_ADDRESSES = [
+    "info",
+    "info@",
+    "@example.org",
+    "info@example",
+    "jürgen@example.org",
+    "a..b@example.org",
+    ".a@example.org",
+    "a b@example.org",
+    "a@b@example.org",
+    "info@-example.org",
+    "info@example-.org",
+    "info@example..org",
+    "info@example.org\n",
+    "info@example.org ",
+    '"a b"@example.org',
+    "info@[127.0.0.1]",
+    "info@localhost",
+    "a;b@example.org",
+    "a\x1b@example.org",
+]
+
+
 @pytest.fixture
 def store(tmp_path: Path) -> cli.Store:
     (tmp_path / "tenants").mkdir()
@@ -132,6 +168,7 @@ def _no_lock(wait: Callable[[], None] = lambda: None, path: Path = cli.LOCK) -> 
         {"theme": "/etc"},
         {"email": "nobody"},
         {"email": "-x y@example.org"},
+        *({"email": address} for address in NO_ADDRESSES),
         {"kind": "import"},
         {"kind": "import", "feed_url": "file:///etc/passwd"},
         {"kind": "import", "feed_url": "--dry-run"},
@@ -146,6 +183,24 @@ def _no_lock(wait: Callable[[], None] = lambda: None, path: Path = cli.LOCK) -> 
 def test_orders_are_checked_again(changes: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         order(**changes)
+
+
+@pytest.mark.parametrize("address", ADDRESSES)
+def test_every_real_mail_address_reaches_the_site(store: cli.Store, host: list[str], address: str) -> None:
+    cli.carry_out(order(email=address), store, lambda step: None)
+    record = store.load("my-podcast")
+    assert record is not None
+    assert record.email == address
+    # What the shell makes of the command is the address again.
+    echo = f"printf %s {shlex.quote(site.manage_command(record, settings(), f'--email={address}'))}"
+    script = subprocess.run(["sh", "-c", echo], capture_output=True, text=True, check=True).stdout
+    inner = shlex.split(script)[-1]
+    assert shlex.split(inner)[-1] == f"--email={address}"
+
+
+def test_a_record_with_an_address_of_another_rule_stays_readable(store: cli.Store) -> None:
+    store.save(tenant(email="a..b@example.org"))
+    assert [t.email for t in store.all()] == ["a..b@example.org"]
 
 
 def test_a_new_site_gets_a_record_a_port_and_a_key_of_its_own(store: cli.Store, host: list[str]) -> None:
@@ -986,6 +1041,17 @@ def test_host_deploy_prepares_backup_and_status(cfg: CastTenantsConfig) -> None:
     assert "SuccessExitStatus=3\n" in units["snapshot.service"]
     assert "ExecStart=/usr/local/sbin/cast-tenants status\n" in units["status.service"]
     assert "OnUnitActiveSec=300s\n" in units["status.timer"]
+
+
+def test_host_deploy_publishes_every_minute(cfg: CastTenantsConfig) -> None:
+    ready = {f"test -e /srv/cast-tenants/{kind}": ["ready"] for kind in ("releases", "tools")}
+    run = run_deploy_fake(deploy_cast_tenants, cfg, SECRETS, responses={**fakehost.LINUX, **ready})
+    unit = "/etc/systemd/system/cast-tenants-publish"
+    assert "ExecStart=/usr/local/sbin/cast-tenants publish\n" in run.upload(f"{unit}.service").decode()
+    assert "OnCalendar=minutely\n" in run.upload(f"{unit}.timer").decode()
+    commands = "\n".join(run.executed_commands)
+    # The new timer runs before a site that cannot be updated ends the deploy.
+    assert commands.index("cast-tenants-publish.timer") < commands.index("cast-tenants update")
 
 
 def test_the_only_key_on_a_command_line_is_no_key() -> None:

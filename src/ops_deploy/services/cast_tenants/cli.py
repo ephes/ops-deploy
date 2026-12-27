@@ -8,6 +8,7 @@
 - ``snapshot`` and ``restore`` belong to the backup (:mod:`~ops_deploy.services.cast_tenants.backup`),
   ``status`` to the monitoring (:mod:`~ops_deploy.services.cast_tenants.status`).
 - ``start`` starts the sites after a boot, a few at a time.
+- ``publish`` publishes what customers gave a date (:mod:`~ops_deploy.services.cast_tenants.publish`).
 - ``update`` brings every finished site to the installed release and settings;
   ``stale`` lists the sites that need it.
 
@@ -46,7 +47,7 @@ from pyinfra.api.exceptions import PyinfraError
 from pyinfra.api.operations import run_ops
 from pyinfra.api.state import BaseStateCallback
 
-from ops_deploy.services.cast_tenants import backup, shared, site, status
+from ops_deploy.services.cast_tenants import backup, publish, shared, site, status
 from ops_deploy.services.cast_tenants.agent import (
     COMMAND,
     WORKERS,
@@ -131,19 +132,21 @@ class Store:
         return secrets.token_urlsafe(50)
 
     def names(self) -> dict[str, str]:
-        """Every name that ever got a certificate order, with the day of the first one."""
+        """Every name that ever got a certificate order, with the day of the first one or, restored, an old one."""
 
         path = self.root / "names.json"
         return dict(json.loads(path.read_text())) if path.exists() else {}
 
-    def add_name(self, name: str, today: datetime.date, limit: int) -> None:
+    def add_name(self, name: str, today: datetime.date, limit: int, *, had_certificate: bool = False) -> None:
         """Count a new name against Let's Encrypt's weekly limit; Traefik keeps the certificates of old ones."""
 
         names = self.names()
         if name in names:
             return
         week_ago = today - datetime.timedelta(days=7)
-        if sum(datetime.date.fromisoformat(day) > week_ago for day in names.values()) >= limit:
+        if had_certificate:
+            today = week_ago  # on another host: Let's Encrypt does not count it as new
+        elif sum(datetime.date.fromisoformat(day) > week_ago for day in names.values()) >= limit:
             raise OrderError("Too many new addresses this week. Please try again in a few days.")
         self.write(self.root / "names.json", json.dumps({**names, name: today.isoformat()}, indent=2) + "\n")
 
@@ -190,7 +193,7 @@ def port_free(port: int) -> bool:
     return True
 
 
-def reserve(order: Order, settings: HostSettings, store: Store) -> Tenant:
+def reserve(order: Order, settings: HostSettings, store: Store, *, had_certificate: bool = False) -> Tenant:
     """The site's record: the existing one unchanged, else a new one with a port of its own."""
 
     existing = store.load(order.slug)
@@ -204,7 +207,8 @@ def reserve(order: Order, settings: HostSettings, store: Store) -> Tenant:
     if port is None:
         raise OrderError("There is no room for another podcast at the moment.")
     tenant = Tenant(port=port, **order.model_dump(include={"slug", "title", "language", "theme", "email", "test"}))
-    store.add_name(tenant.host(settings), datetime.date.today(), settings.new_names_per_week)
+    today, limit = datetime.date.today(), settings.new_names_per_week
+    store.add_name(tenant.host(settings), today, limit, had_certificate=had_certificate)
     store.save(tenant)
     return tenant
 
@@ -501,9 +505,12 @@ def restore_site(store: Store, text: str, *, report: Reporter = lambda step: Non
                     file=sys.stderr,
                 )
             else:
-                tenant = reserve(backup.order_for(copy, request.slug), settings, store)
+                # After the loss of a host all its sites come back at once. Let's Encrypt does not count names
+                # that had a certificate before.
+                back = copy.tenant.slug == request.slug
+                tenant = reserve(backup.order_for(copy, request.slug), settings, store, had_certificate=back)
                 # The same site gets its key back, a copy of it one of its own.
-                key = copy.secret_key if copy.tenant.slug == request.slug else store.secret_key(tenant)
+                key = copy.secret_key if back else store.secret_key(tenant)
                 env = site.render_env(tenant, settings, key)
                 converge(site.set_up_account, report, FAILURES, tenant=tenant, env=env)
             backup.put_in_place(private, tenant, Path(site.home(tenant)))
@@ -534,6 +541,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     mode.add_argument("mode", choices=("own", "shared"))
     commands.add_parser("snapshot", help="lay every finished site out for the backup")
     commands.add_parser("restore", help="set a site up from a copy, as the order on standard input says")
+    commands.add_parser("publish", help="publish on every site what has a date that has come")
     commands.add_parser("status", help="write the state of all sites for the monitoring")
     agent = commands.add_parser("agent", help="fetch and carry out orders")
     agent.add_argument("--url", type=check_agent_url, help="other address than the configured one, for a test")
@@ -560,6 +568,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"cast-tenants: {error}", file=sys.stderr)
             return 1
         return 0
+    if options.command == "publish":
+        return publish.publish(store, locked)
     if options.command == "snapshot":
         return backup.snapshot(store)
     if options.command == "restore":

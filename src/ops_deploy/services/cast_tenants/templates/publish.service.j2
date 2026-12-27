@@ -1,0 +1,12 @@
+# Managed by ops-deploy (cast_tenants). Local changes are overwritten.
+[Unit]
+Description=Podcast hosting: publish what customers gave a date
+
+[Service]
+Type=oneshot
+ExecStart={{ command }} publish
+TimeoutStartSec=1800
+PrivateTmp=true
+# What it says itself, but not a line of systemd for every start and end.
+SyslogLevel=notice
+LogLevelMax=notice

@@ -37,6 +37,12 @@
   connector; an operator can hand the same command an order by hand. The agent works
   on two orders at a time and imports run one after the other, so a long import does
   not hold up a new site.
+- [cast_tenants](services/cast_tenants.md#episodes-with-a-date): episodes with a date go online on all sites, new
+  ones included. New command `cast-tenants publish`, started every minute by the new
+  `cast-tenants-publish.timer`; the status report has `$.schedule.late`. Orders take every mail address that
+  Django takes except quoted names, IP addresses and `localhost`: `info@bäckerei.de` and `a&b@example.org` were
+  refused. A restored site no longer counts against `new_names_per_week` under its own name. Before pinning
+  an older commit for long, stop and disable the timer.
 - [cast_tenants](services/cast_tenants.md): after a restart the agent goes on with its orders at
   once instead of after 15 minutes. Slow downloads no longer keep the threads of a site (needs a
   cast_hosting with `gunicorn.conf.py`; the unit names no worker class any more), and Traefik no longer

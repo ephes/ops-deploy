@@ -7,6 +7,7 @@ wrong, so fifty broken sites are one entry. New sites are in it by their record:
 - ``feeds.broken``: the site answers, but its feed or the newest audio in it does not;
 - ``orders.stuck``: the management site has orders, and nothing happens with them;
 - ``backup.old``: sites whose last good copy is too old;
+- ``schedule.late``: sites whose episodes with a date did not go online, or nobody looks at the dates any more;
 - ``disk.used_percent`` of the file system with all sites.
 """
 
@@ -25,7 +26,7 @@ from http.client import HTTPException
 from pathlib import Path
 from typing import Any
 
-from ops_deploy.services.cast_tenants import backup, site
+from ops_deploy.services.cast_tenants import backup, publish, site
 from ops_deploy.services.cast_tenants.agent import Api, ApiError, NoRedirect
 from ops_deploy.services.cast_tenants.config import HostSettings, Tenant
 
@@ -41,6 +42,8 @@ BACKUP_MAX_AGE = 36 * 3600
 # The agent repeats its last step every five minutes, also while an import is at one long file.
 SILENT_MAX = 30 * 60
 ORDER_MAX_AGE = 6 * 3600
+# It looks every minute.
+PUBLISH_MAX_AGE = 15 * 60
 
 Fetch = Callable[[str, dict[str, str]], bytes]
 
@@ -143,6 +146,18 @@ def old_copies(tenants: list[Tenant], state: dict[str, int], now: float) -> list
     return [slug for slug, when in state.items() if slug in slugs and now - when > BACKUP_MAX_AGE]
 
 
+def late(report: Path, now: float) -> str:
+    """Sites that did not publish what was due, or that ``cast-tenants publish`` does not run."""
+
+    try:
+        last = json.loads(report.read_text())
+    except (OSError, ValueError):
+        return "nobody has looked at the dates yet"
+    if now - last["finished"] > PUBLISH_MAX_AGE:
+        return f"nobody has looked at the dates for {int(now - last['finished']) // 60} minutes"
+    return names(last["late"])
+
+
 def collect(
     store: Any,
     api: Api,
@@ -150,6 +165,7 @@ def collect(
     get: Fetch = fetch,
     sleep: Callable[[float], None] = time.sleep,
     disk: Path = Path(site.SRV),
+    published: Path = publish.REPORT,
 ) -> dict[str, Any]:
     settings: HostSettings = store.settings()
     tenants = [tenant for tenant in store.all() if tenant.applied]
@@ -162,6 +178,7 @@ def collect(
         "feeds": {"broken": names(slug for slug, problem in found.items() if problem == "feed")},
         "orders": {"stuck": orders(api, sleep)},
         "backup": {"old": names(old_copies(tenants, backup.read_state(store.root), time.time()))},
+        "schedule": {"late": late(published, time.time())},
         "disk": {"used_percent": round(100 * usage.used / (usage.used + usage.free)), "free_gb": usage.free // 10**9},
     }
 

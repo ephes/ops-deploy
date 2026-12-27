@@ -11,6 +11,7 @@ from typing import Annotated, Any, ClassVar, Literal
 from urllib.parse import urlsplit
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -92,7 +93,26 @@ _PLAIN = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]*$"
 
 Slug = Annotated[StrictStr, Field(pattern=SLUG_PATTERN)]
 Title = Annotated[StrictStr, Field(min_length=1, max_length=200, pattern=_PLAIN)]
-Email = Annotated[StrictStr, Field(max_length=254, pattern=r"^[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")]
+# Mail addresses as the management site and the podcast sites check them: Django's EmailValidator, without quoted
+# names, IP addresses and "localhost", which the management site does not take either.
+_ATOM = r"[-!#$%&'*+/=?^_`{}|~0-9A-Z]+"
+_LETTER = "a-z\u00a1-\uffff"
+_EMAIL = re.compile(
+    rf"{_ATOM}(\.{_ATOM})*@"
+    rf"[{_LETTER}0-9](?:[{_LETTER}0-9-]{{0,61}}[{_LETTER}0-9])?"
+    rf"(?:\.(?!-)[{_LETTER}0-9-]{{1,63}}(?<!-))*"
+    rf"\.(?!-)(?:[{_LETTER}-]{{2,63}}|xn--[a-z0-9]{{1,59}})(?<!-)",
+    re.IGNORECASE,
+)
+
+
+def _mail_address(value: str) -> str:
+    if not _EMAIL.fullmatch(value):
+        raise ValueError("this is no mail address")
+    return value
+
+
+Email = Annotated[StrictStr, Field(max_length=254), AfterValidator(_mail_address)]
 Language = Literal["de", "en"]
 Theme = Literal["bootstrap5", "vue", "react", "plain"]
 
@@ -221,7 +241,8 @@ class Tenant(_Model):
     title: Title
     language: Language
     theme: Theme
-    email: Email
+    # Checked when it was ordered. A record that cannot be read would stop the work for all sites.
+    email: Annotated[StrictStr, Field(max_length=254, pattern=_PLAIN)]
     # Only sites that were ordered as a test may ever be removed.
     test: StrictBool
     # A copy of the release's parent process instead of a service of its own (``cast-tenants mode``).

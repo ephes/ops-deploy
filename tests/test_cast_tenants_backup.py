@@ -6,6 +6,7 @@ accounts, systemd, ssh and mc are stand-ins.
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import shutil
@@ -208,6 +209,25 @@ def test_a_lost_site_comes_back_as_it_was(world: World) -> None:
     assert record is not None
     assert not record.test
     assert "key-of-site-one" in (world.store.tenants / "site-one.env").read_text()
+
+
+def test_a_lost_host_gets_all_its_sites_back_in_one_week(world: World) -> None:
+    (world.store.root / "config.json").write_text(settings(new_names_per_week=1).model_dump_json())
+    for number, slug in enumerate(("site-one", "site-two", "site-three")):
+        world.add(slug, 20000 + number)
+    world.back_up()
+    for slug in ("site-one", "site-two", "site-three"):
+        shutil.rmtree(world.srv / "sites" / slug)
+        world.store.forget(tenant(slug=slug))
+
+    for slug in ("site-one", "site-two", "site-three"):
+        world.restore(slug, slug)
+    # They are known now: removed and ordered again they are no new names either.
+    world.store.add_name("site-two.staging.example.org", datetime.date.today(), 0)
+    # A copy has a new name, which needs a new certificate.
+    world.restore("site-one", "copy-one")
+    with pytest.raises(cli.OrderError, match="this week"):
+        world.restore("site-one", "copy-two")
 
 
 def test_an_existing_site_is_only_replaced_on_demand_and_kept(

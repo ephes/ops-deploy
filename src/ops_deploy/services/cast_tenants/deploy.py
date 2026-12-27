@@ -33,6 +33,7 @@ AGENT = "cast-tenants-agent"
 STATUS = "cast-tenants-status"
 BUSY = "cast-tenants-busy"
 START = "cast-tenants-start"
+PUBLISH = "cast-tenants-publish"
 SNAPSHOT_UNIT = "cast-tenants-snapshot.service"
 UPLOADER = "cast-restore"
 TAILNET = ("localhost", "100.64.0.0/10")
@@ -138,6 +139,15 @@ def _backup_and_status() -> None:
     timer = systemd_unit(f"{STATUS}.timer", render(PACKAGE, "status.timer.j2"))
     systemd.daemon_reload(name="Reload systemd for the backup and the status", _if=any_changed(snapshot, status, timer))
     service_rollout(f"{STATUS}.timer", restart_when=[timer])
+
+
+def _publish() -> None:
+    """Episodes with a date, on all sites."""
+
+    service = systemd_unit(f"{PUBLISH}.service", render(PACKAGE, "publish.service.j2", command=COMMAND))
+    timer = systemd_unit(f"{PUBLISH}.timer", render(PACKAGE, "publish.timer.j2"))
+    systemd.daemon_reload(name="Reload systemd for the publications", _if=any_changed(service, timer))
+    service_rollout(f"{PUBLISH}.timer", restart_when=[timer])
 
 
 def _template_site(release: PurePosixPath) -> None:
@@ -248,6 +258,7 @@ def deploy_cast_tenants(
     _visitors(settings, tool)
     unit = systemd_unit(AGENT, render(PACKAGE, "agent.service.j2", command=COMMAND))
     service_rollout(AGENT, units=[unit], restart_when=changed)
+    _publish()
     _backup_and_status()
     if cfg.status is not None:
         server.shell(

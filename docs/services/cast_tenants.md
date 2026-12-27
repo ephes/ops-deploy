@@ -60,6 +60,7 @@ management site hands it out again after 15 minutes, three times at most.
 | `cast-tenants stale` | lists finished sites that another release or other settings were applied to |
 | `cast-tenants update` | brings those up to date; goes on after a failure and exits 1 |
 | `cast-tenants start` | starts the sites after a boot, see [Many sites at once](#many-sites-at-once) |
+| `cast-tenants publish` | publishes on every site what has a date that has come, see [Episodes with a date](#episodes-with-a-date) |
 | `cast-tenants snapshot` | lays every finished site out for the backup, see [Backup](#backup-and-restore) |
 | `cast-tenants restore` | sets a site up from a copy, as the JSON on standard input says |
 | `cast-tenants status` | writes the report for the monitoring, see [Status](#status-for-the-monitoring) |
@@ -74,7 +75,9 @@ management site hands it out again after 15 minutes, three times at most.
 
 The fields and the HTTP interface are those of the management site's agent API:
 `GET /agent/jobs/next`, `POST /agent/jobs/<id>/steps`, `PUT /agent/jobs/<id>/finish`,
-each with a bearer token. Everything in an order is checked again on the host.
+each with a bearer token. Everything in an order is checked again on the host. Mail
+addresses follow the rule of Django's `EmailValidator`, which the sites use too: also
+`info@bäckerei.de` and `a&b@example.org`, but no quoted names, IP addresses or `localhost`.
 
 - `create` sets the site up. The steps are `account`, `database`, `service` and
   `address`. The last one waits until the site answers over HTTPS with a valid
@@ -93,6 +96,21 @@ refused. A removed site counts as removed when the order comes again.
 
 The messages in steps and results are for customers and name no paths. Details are
 in the journal of `cast-tenants-agent.service`.
+
+## Episodes with a date
+
+Customers can give an episode a date for its publication, and one for its end. Wagtail then waits for its command
+`publish_scheduled`. `cast-tenants-publish.timer` starts `cast-tenants publish` every minute. It goes
+through the records of all finished sites, in both modes, so there is nothing to set up for a new site.
+
+- **It is cheap:** the command of Wagtail needs about three seconds of a processor to load, for each site. So the
+  account of the site first asks its database whether a date has come (`files/schedule_due.py`). If this question
+  fails, for example because a new Wagtail has other tables, the command runs anyway.
+- **Nothing is lost:** what became due while the timer or the host was down is published by the next run.
+- It waits while another command changes the host, and the other way round. An import does not hold it up.
+- A site that fails does not stop the others and is tried again a minute later. `$.schedule.late` in the
+  [status](#status-for-the-monitoring) names it, and says so when there was no run for 15 minutes.
+- Log: `journalctl -u cast-tenants-publish`.
 
 ## Backup and restore
 
@@ -123,7 +141,8 @@ To restore, the runner's script checks one site's copy and uploads it
 reads `{"source": NAME, "slug": SLUG, "replace": false}`:
 
 - **A free name:** a new site with the content of the copy. With the name of the original
-  it gets its record and secret key back; with another name it is a copy that counts as a
+  it gets its record and secret key back and does not count against `new_names_per_week`, so a
+  lost host gets all its sites back at once (below the same `domain`: another one needs new certificates); with another name it is a copy that counts as a
   test site and has a key of its own.
 - **An existing name** is refused. With `"replace": true` a site goes back to its own
   copy, and only to one of the same customer: it stops, its files move to `/srv/cast-tenants/replaced/<slug>-<time>` and stay
@@ -144,6 +163,7 @@ otherwise names up to ten sites, so fifty dead sites are one entry:
 | `$.feeds.broken` | the site answers, but its feed at `/show/` is no feed or its newest audio does not arrive |
 | `$.orders.stuck` | orders are open and nothing happened for 30 minutes, the oldest is older than 6 hours, or the management site does not answer |
 | `$.backup.old` | the last good copy of a site is older than 36 hours |
+| `$.schedule.late` | an episode with a date did not go online on time, or nobody looked at the dates for 15 minutes |
 
 `$.backup.old` is about the copy on the host. Whether it reached the bucket only Echoport
 knows: watch the age of the target's last run there as well.
@@ -218,8 +238,9 @@ the processors are shared equally among the sites. What needs an order is the st
 | `/etc/cast-tenants/tenants/<slug>.env` | its environment, `0640`, readable by the site only |
 | `/srv/cast-tenants/export`, `incoming`, `replaced` | the last copy of each site, uploads for a restore, files of replaced sites |
 | `/var/lib/cast-tenants-agent/<management site>/<id>.json` | orders the agent works on, root's alone |
+| `/run/cast-tenants-publish.json` | time of the last `cast-tenants publish` and the sites that failed |
 | `/etc/cast-tenants/backups.json` | time of each site's last good copy |
-| `/etc/cast-tenants/names.json` | names with their first certificate order |
+| `/etc/cast-tenants/names.json` | names with their first certificate order; a name that came back on a new host has a date a week before its return |
 
 Old releases and tools stay in place; delete them by hand when no unit names them.
 
@@ -281,6 +302,12 @@ goes on with them. The deploy finds their directories complete and
 updates the sites to them. Migrations are not undone. A tool from before the agent had
 two workers does not know the locks of a site and of the imports: before going back to
 one, let an import that was started by hand come to its end.
+
+A tool from before `cast-tenants publish` leaves `cast-tenants-publish.timer` running, whose command it does not
+know: the service fails every minute without harm. Stop and disable the timer until the newer tool is back; episodes with a
+date wait until then. Such a tool also refuses to read the record of a site whose mail address it does not know
+(`&` or umlauts), and then works for no site any more. Look at them before with
+`grep email /etc/cast-tenants/tenants/*.json`. With one of them keep the present tool and go back only with cast_hosting.
 
 A tool from before `cast-tenants start` leaves `cast-tenants-start.service` enabled and its command unknown: the
 service fails at boot, and `cast-tenants.target` starts all sites at once, as before.
