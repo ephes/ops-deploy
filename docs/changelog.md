@@ -6,7 +6,9 @@
   `ManageTimer.accuracy_sec` for schedules of seconds, which systemd otherwise
   runs about once a minute, and `ManageTimer.enabled`: `False` installs the units
   and keeps the timer stopped. The defaults change nothing. Before pinning an
-  older commit, take the two settings out of the config.
+  older commit, take every timer with `enabled=False` out of the config and deploy
+  once, because an older ops-deploy would start it; then drop `accuracy_sec` and
+  `enabled` from the others.
 - [django_site](services/django_site.md#preloading): new `app.preload` loads a site once and forks the
   gunicorn workers from that process, so they share its memory. The open port survives a restart: visitors
   wait instead of getting a 502. Empty by default, which changes nothing.

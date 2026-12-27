@@ -275,7 +275,7 @@ reach the host only through `secret_file` (`.env`, the stamp) or stdin.
 | `steps` | `Steps()` | `migrate_args` (none), `collectstatic_args` (`--noinput`), `restart_after_collectstatic`, `extra` (`StepGroup`s) |
 | `admin` | `None` | `EnsureSuperuser(command="ensure_superuser", username/email/password secrets)` or `BootstrapSuperuser(username="admin", email, password=Secret("bootstrap_admin_password"), marker)` |
 | `workers` | `()` | `DbWorker` unit/backend/id/queue/interval/args, sharing app env and gated rollout |
-| `timers` | `()` | `ManageTimer(unit, description, argv, on_calendar, randomized_delay_sec=0, timeout_sec=900, frequent=false)`: [scheduled management commands](#scheduled-management-commands) |
+| `timers` | `()` | `ManageTimer(unit, description, argv, on_calendar, randomized_delay_sec=0, accuracy_sec=None, enabled=true, timeout_sec=900, frequent=false)`: [scheduled management commands](#scheduled-management-commands) |
 | `tasks_endpoint` | `None` | `TasksEndpoint(port, auth_user, password, httpd_rust_version, httpd_rust_sha256)`, PostgreSQL only: [background tasks for monitoring](#background-tasks-for-monitoring) |
 | `repair_cache_ownership` | `false` | Repair cache entry owner/group recursively, preserving modes |
 | `frontend` | `None` | `NextStandalone`, below |

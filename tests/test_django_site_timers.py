@@ -171,8 +171,9 @@ def test_a_timer_that_is_off_is_installed_and_stopped(tmp_path: Path) -> None:
     assert f"systemctl enable {UNIT}" not in first
 
     # Switched off later: the running timer stops and does not come back at boot.
-    off = "\n".join(deploy(cfg, values(cfg), installed(cfg)).executed_commands)
-    assert f"systemctl stop {UNIT}.timer" in off
+    old = {**installed(cfg), **fakehost.file(SCRIPT, "old")}
+    off = "\n".join(deploy(cfg, values(cfg), old).executed_commands)
+    assert off.index(f"systemctl stop {UNIT}.timer") < off.index(SCRIPT)
     assert f"systemctl disable {UNIT}.timer" in off
 
     stopped = {**installed(cfg), **fakehost.service(f"{UNIT}.timer", running=False, enabled=False)}

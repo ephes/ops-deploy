@@ -307,14 +307,6 @@ def _retired_timers(cfg: DjangoSiteConfig) -> None:
         )
 
 
-def _timer_off(timer: ManageTimer, units: list[OperationMeta]) -> None:
-    """Keep the timer of an ``enabled=False`` entry stopped and disabled; a run under way ends by itself."""
-
-    unit = f"{timer.unit}.timer"
-    systemd.daemon_reload(name=f"Reload systemd for {unit}", _if=any_changed(*units))
-    systemd.service(name=f"Stop and disable {unit}", service=unit, running=False, enabled=False)
-
-
 def _restore_units(cfg: DjangoSiteConfig, unit_texts: Mapping[str, str]) -> None:
     """The scrub's and the switch's files and oneshot units (never enabled or started here)."""
 
@@ -838,6 +830,10 @@ def _deploy(cfg: DjangoSiteConfig, secrets: SecretValues, rsync: RsyncRunner) ->
             server.shell(name=f"Check worker {worker.unit} stays active", commands=[shlex.join(["sh", "-c", health])])
         )
     for (timer, (script, service, schedule)), mark in zip(timer_texts, timer_marks, strict=True):
+        unit_name = f"{timer.unit}.timer"
+        if not timer.enabled:
+            # First, so that no run starts with a half-written or new command; one under way ends by itself.
+            systemd.service(name=f"Stop and disable {unit_name}", service=unit_name, running=False, enabled=False)
         # The command itself waits for its schedule.
         timer_path = str(cfg.timer_script_path(timer))
         files.put(
@@ -845,9 +841,10 @@ def _deploy(cfg: DjangoSiteConfig, secrets: SecretValues, rsync: RsyncRunner) ->
         )
         timer_units[timer.unit] += [systemd_unit(timer.unit, service), systemd_unit(f"{timer.unit}.timer", schedule)]
         if timer.enabled:
-            service_rollout(f"{timer.unit}.timer", units=[*timer_units[timer.unit], mark])
+            service_rollout(unit_name, units=[*timer_units[timer.unit], mark])
         else:
-            _timer_off(timer, units=[*timer_units[timer.unit], mark])
+            changed = any_changed(*timer_units[timer.unit], mark)
+            systemd.daemon_reload(name=f"Reload systemd for {unit_name}", _if=changed)
     if front is not None and next_unit is not None and next_mark is not None and built is not None:
         service_rollout(
             front.unit,
