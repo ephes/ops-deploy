@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -378,11 +379,13 @@ def test_claude_code_runs_every_command_in_claudes_sandbox(prog: ModuleType) -> 
     assert {f"HOME={ws}/home", f"CLAUDE_CODE_TMPDIR={ws}/.agent-run/tmp"} <= set(command)
     assert command[command.index("--permission-mode") + 1] == "dontAsk"
     assert command[command.index("--setting-sources") + 1] == ""
-    assert command[command.index("--add-dir") + 1] == ws + "/home"
+    assert command[command.index("--add-dir") + 1] == ws + "/cache"
     settings = json.loads(command[command.index("--settings") + 1])
     box = settings["sandbox"]
     assert (box["enabled"], box["failIfUnavailable"], box["allowUnsandboxedCommands"]) == (True, True, False)
     assert box["excludedCommands"] == []
+    # Claude's own zsh runs $HOME/.zshenv outside the sandbox: no command may write there.
+    assert box["filesystem"]["denyWrite"] == [ws + "/home"]
     assert box["credentials"]["envVars"] == [{"name": "CLAUDE_CODE_OAUTH_TOKEN", "mode": "deny"}]
     assert box["network"]["strictAllowlist"] is True
     assert "pypi.org" in box["network"]["allowedDomains"]
@@ -450,6 +453,35 @@ def test_commits_come_back_as_a_bundle_and_the_clones_configuration_runs_nothing
     git(source, "fetch", "--quiet", str(bundle), "refs/heads/impl/x")
     assert git(source, "rev-parse", "FETCH_HEAD") == out["head"]
     assert prog.collect_bundle({**cfg, "max_bundle_bytes": 10}, str(ws), code)["state"] == "failed"
+
+
+def test_a_stop_while_cloning_ends_git_too(prog: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pid_file = tmp_path / "pid"
+    script = f"sleep 60 & echo $! > {pid_file}; wait"
+    monkeypatch.setattr(prog, "helper", lambda *args: ["/bin/sh", "-c", script])
+
+    class Stop(dict[str, Any]):
+        def __getitem__(self, key: str) -> Any:
+            return signal.SIGTERM if pid_file.exists() and pid_file.read_text().strip() else None
+
+    cfg = starter_cfg(uid=os.getuid())
+    prog.clone(cfg, json.loads(spec(**CODE)), str(tmp_path), Stop(), {}, str(tmp_path))
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pid_file.read_text()), 0)
+
+
+def test_cleanup_removes_a_folder_without_write_permission(prog: ModuleType, tmp_path: Path) -> None:
+    ws, outside = tmp_path / "ws-x", tmp_path / "outside"
+    locked = ws / "repo/a/locked"
+    locked.mkdir(parents=True)
+    outside.mkdir(mode=0o500)
+    (ws / "repo/link").symlink_to(outside)
+    (locked / "file").write_text("x")
+    locked.chmod(0o000)
+    (ws / "repo/a").chmod(0o500)
+    assert prog.helper_cleanup({}, str(ws)) == 0
+    assert not ws.exists()
+    assert outside.stat().st_mode & 0o777 == 0o500
 
 
 def test_token_store(prog: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -489,18 +489,20 @@ def workspace(cfg, run, attempt):
 CODE_TOOLS = "Bash,Read,Edit,Write,Grep,Glob,WebSearch,WebFetch"
 
 
-def code_settings(cfg):
+def code_settings(cfg, ws):
     """Claude's own command sandbox for claude-code. Every command the worker runs (tests, hooks and
-    build scripts of the repository included) may read and write only the workspace's clone and home,
+    build scripts of the repository included) may read and write only the workspace's clone and cache,
     reach only the listed hosts, and not look at other processes: the token sits in the environment
     of the Claude process, which any unsandboxed process of the account could read. No command
-    may leave the sandbox, and Claude does not start without it."""
+    may leave the sandbox, and Claude does not start without it. They may read HOME but not write there:
+    Claude starts zsh outside the sandbox too, token included, and that runs $HOME/.zshenv."""
     return {
         "sandbox": {
             "enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
             "allowUnsandboxedCommands": False, "excludedCommands": [],
             "credentials": {"envVars": [{"name": "CLAUDE_CODE_OAUTH_TOKEN", "mode": "deny"}]},
             "network": {"allowedDomains": list(cfg.get("code_domains", ())), "strictAllowlist": True},
+            "filesystem": {"allowRead": [ws + "/home"], "denyWrite": [ws + "/home"]},
         },
         # The file tools run outside that sandbox: these keep them in the same two folders, and off the
         # clone's git configuration and hooks, which Claude's own git calls would act on outside it.
@@ -528,14 +530,16 @@ def profile_argv(cfg, spec, ws):
         return argv, {"CLAUDE_CONFIG_DIR": ws + "/.agent-run/claude", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"}
     if profile == "claude-code":
         argv = [cfg["claude"], "-p", "--model", spec["model"], "--effort", spec["effort"],
-                "--tools", CODE_TOOLS, "--allowedTools", CODE_TOOLS, "--add-dir", ws + "/home",
-                "--settings", json.dumps(code_settings(cfg), sort_keys=True),
+                "--tools", CODE_TOOLS, "--allowedTools", CODE_TOOLS, "--add-dir", ws + "/cache",
+                "--settings", json.dumps(code_settings(cfg, ws), sort_keys=True),
                 "--permission-mode", "dontAsk", "--setting-sources", "", "--strict-mcp-config",
                 "--disable-slash-commands", "--no-session-persistence", "--output-format", "text"]
-        # HOME is a folder of the workspace: tool caches (uv, npm, prek) land there and go with it.
+        # HOME is an empty folder of the workspace that nothing writes to (code_settings). Tool caches
+        # (uv, prek, npm) get a folder of their own there and go with it.
         # The certificate file: uv's default asks a macOS service that the sandbox does not reach.
         return argv, {"CLAUDE_CONFIG_DIR": ws + "/.agent-run/claude", "CLAUDE_CODE_TMPDIR": ws + "/.agent-run/tmp",
-                      "HOME": ws + "/home", "SSL_CERT_FILE": "/etc/ssl/cert.pem"}
+                      "HOME": ws + "/home", "XDG_CACHE_HOME": ws + "/cache", "XDG_DATA_HOME": ws + "/cache/data",
+                      "npm_config_cache": ws + "/cache/npm", "SSL_CERT_FILE": "/etc/ssl/cert.pem"}
     if profile == "selfcheck":
         return ["/bin/sh", "-c", SELFCHECK, "selfcheck", cfg["user"], cfg["owner_home"]], {}
     if profile == "selfcheck-sleep":
@@ -671,16 +675,13 @@ def clone(cfg, spec, ws, stop, record, rdir):
     branch = "impl/" + spec["run"] if "author" in spec else ""
     job = {"repo": spec["repo"], "base": spec.get("base", ""), "branch": branch, "author": spec.get("author")}
     with tempfile.TemporaryFile(dir=rdir) as out:
-        child = subprocess.Popen(helper(cfg, "_clone", ws, job), cwd="/", stdin=subprocess.DEVNULL, stdout=out)
+        child = subprocess.Popen(helper(cfg, "_clone", ws, job), cwd="/", stdin=subprocess.DEVNULL, stdout=out,
+                                 start_new_session=True)
+        leader = {"pgid": child.pid, "leader_start": start_time(child.pid)}
         end = time.monotonic() + float(cfg.get("clone_timeout_s", 900))
         while child.poll() is None:
             if stop["signal"] or time.monotonic() > end:
-                child.terminate()  # sudo passes it on
-                try:
-                    child.wait(10)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait()
+                end_worker(cfg, leader, child, 10)  # git with it: cleanup must find nothing that still writes
                 break
             time.sleep(0.1)
         out.seek(0)
@@ -906,7 +907,8 @@ def helper_clone(cfg, ws, job):
     nothing of its own yet. Prints the commit the work starts from."""
     repo, git = os.path.join(ws, "repo"), cfg["git"]
     os.umask(0o077)
-    os.mkdir(os.path.join(ws, "home"), 0o700)
+    for name in ("home", "cache"):
+        os.mkdir(os.path.join(ws, name), 0o700)
     url = "%s/%s.git" % (cfg.get("clone_base", "https://github.com"), job["repo"])
 
     def run(*args):
@@ -990,6 +992,11 @@ def helper_cleanup(cfg, ws):
     if os.path.islink(ws):
         os.unlink(ws)
     elif os.path.lexists(ws):
+        # A test or tool of the worker may leave a folder without write permission.
+        for root, folders, _files in os.walk(ws):
+            for folder in folders:
+                if not os.path.islink(os.path.join(root, folder)):
+                    os.chmod(os.path.join(root, folder), 0o700)
         shutil.rmtree(ws)
     return 0
 

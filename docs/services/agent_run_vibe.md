@@ -64,12 +64,14 @@ echo <attempt> | sudo -n .../agent-run-vibe cleanup
   public repository. Before the worker starts, the account clones
   `https://github.com/<repo>` (an owner from `repo_owners`; branch `base` or
   the default one) into `<ws>/repo` with no login, no git configuration and no
-  prompt, so a private repository fails (exit 69). `HOME` is `<ws>/home`: tool
-  caches start empty and go with the workspace. Claude gets its file, search
+  prompt, so a private repository fails (exit 69). `HOME` is `<ws>/home`, empty
+  and closed to commands: Claude also starts `zsh` outside the sandbox, with
+  the token, and that would run a planted `.zshenv`. Tool caches are in
+  `<ws>/cache`, start empty and go with the workspace. Claude gets its file, search
   and web tools and `Bash`, with fixed `--settings`:
   - Commands run only in Claude Code's sandbox (macOS Seatbelt); Claude does
     not start without it, no command may leave it. They read and write the
-    clone, `<ws>/home` and `$TMPDIR`, read the system's files but nothing else
+    clone, `<ws>/cache` and `$TMPDIR`, read the system's files but nothing else
     below `/Users`, reach only `code_domains` (package registries, GitHub's
     public files), open no local port and cannot look at other processes.
   - The file tools are bound to the same two folders and may not touch the
@@ -111,7 +113,9 @@ echo <attempt> | sudo -n .../agent-run-vibe cleanup
   worker's output. `claude-scout` gets `CLAUDE_CONFIG_DIR` and
   `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` instead of `CODEX_HOME`, its token from
   stdin (above), and its stdout goes to `report.out`; `claude-code` likewise,
-  with its own `HOME`, started in the clone. The workspace is
+  but without that variable (it would switch the permission mode) and with its
+  own `HOME`, cache folder and certificate file, started in the clone; there
+  the sandbox keeps the token from the commands. The workspace is
   `<home>/workspaces/ws-<run>-<attempt[:8]>`.
 - **Root never touches the account's files.** A child running as the account
   (`sudo -u <user> /usr/bin/python3 -I <program> _mkws|_clone|_collect|_cleanup`)
@@ -194,7 +198,8 @@ by `stop` with nothing left; an oversized input is refused, and, when
   that sandbox a security boundary, so a hole in it (or in macOS Seatbelt)
   would expose the account's inference tokens, no GitHub or other login. The
   answer then is to revoke and renew the token (`agent-auth setup`).
-- `$TMPDIR` of the commands is `/tmp/claude-<uid>`, shared with the account's
+- `$TMPDIR` of the commands is `/tmp/claude-<uid>` (Claude Code sets it,
+  `CLAUDE_CODE_TMPDIR` does not change it), shared with the account's
   other Claude sessions; they may see each other's temporary files.
 - `WebFetch` fetches from this Mac, so a Claude worker can also reach pages in
   the local network that need no login, as every process of the account can.
