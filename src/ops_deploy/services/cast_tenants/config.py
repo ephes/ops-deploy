@@ -114,7 +114,7 @@ def _mail_address(value: str) -> str:
 
 Email = Annotated[StrictStr, Field(max_length=254), AfterValidator(_mail_address)]
 Language = Literal["de", "en"]
-Theme = Literal["bootstrap5", "vue", "react", "plain"]
+Theme = Literal["bootstrap5", "react", "vue", "svelte", "webcomponents", "plain"]
 
 
 class _Model(BaseModel):

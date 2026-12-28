@@ -218,6 +218,15 @@ def test_a_new_site_gets_a_record_a_port_and_a_key_of_its_own(store: cli.Store, 
     assert len(store.secret_key(tenant())) >= 50
 
 
+# The management site offers these; what one takes, all take (cast_hosting's CAST_CUSTOM_THEMES has them too).
+@pytest.mark.parametrize("theme", ["bootstrap5", "react", "vue", "svelte", "webcomponents", "plain"])
+def test_every_theme_of_the_management_site_reaches_the_site(store: cli.Store, host: list[str], theme: str) -> None:
+    cli.carry_out(order(theme=theme), store, lambda step: None)
+    record = store.load("my-podcast")
+    assert record is not None
+    assert record.theme == theme
+
+
 def test_the_same_order_again_changes_nothing(store: cli.Store, host: list[str]) -> None:
     cli.carry_out(order(), store, lambda step: None)
     before, key = store.load("my-podcast"), store.secret_key(tenant())
