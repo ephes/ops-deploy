@@ -584,3 +584,78 @@ def test_only_values_written_to_the_env_file_must_fit_its_quoting(cfg: RecorderC
     assert "old" not in str(caught.value)
     with pytest.raises(ValueError, match="secret mail_token must be a single line"):
         render_env(cfg, values(cfg, mail_token='to"ken'))
+
+
+# Synthetic: the reserved .invalid domain and an invented password.
+ACCEPTANCE = {
+    "acceptance_email": "acceptance@recorder.invalid",
+    "acceptance_password": "synthetic-acceptance-password-0123456789",
+}
+
+
+def test_acceptance_account_is_written_only_when_configured(cfg: RecorderConfig, secrets: SecretValues) -> None:
+    plain = render_env(cfg, secrets).reveal().decode()
+    assert "ACCEPTANCE" not in plain
+    # Present but empty is the same as absent: the file, and so the service, stays as it is.
+    empty = values(cfg, acceptance_email="", acceptance_password="")
+    assert render_env(cfg, empty).reveal().decode() == plain
+
+    configured = render_env(cfg, values(cfg, **ACCEPTANCE)).reveal().decode()
+
+    added = [line for line in configured.splitlines() if line not in plain.splitlines()]
+    assert added == [
+        f'RECORDER_ACCEPTANCE_EMAIL="{ACCEPTANCE["acceptance_email"]}"',
+        f'RECORDER_ACCEPTANCE_PASSWORD="{ACCEPTANCE["acceptance_password"]}"',
+    ]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"acceptance_password": ""},
+        {"acceptance_email": ""},
+        {"acceptance_email": "acceptance@example.com"},
+        {"acceptance_email": "acceptance@invalid"},
+        {"acceptance_email": "acceptance@.invalid"},
+        {"acceptance_email": "Acceptance@recorder.invalid"},
+        {"acceptance_email": "acceptance@recorder.invalid\n"},
+        {"acceptance_email": "a@recorder.invalid,b@recorder.invalid"},
+        {"acceptance_password": "x" * 31},
+        {"acceptance_password": "x" * 73},
+        {"acceptance_password": "with a space in it 0123456789 0123456789"},
+        {"acceptance_password": "x" * 40 + "\n"},
+        {"acceptance_password": "x" * 40 + '"'},
+        {"acceptance_password": "x" * 40 + "\\"},
+        {"acceptance_password": "x" * 40 + "ü"},
+        {"admin_emails": "admin@example.com, Acceptance@Recorder.invalid"},
+    ],
+)
+def test_wrong_acceptance_account_stops_before_building(cfg: RecorderConfig, changes: dict[str, str]) -> None:
+    wrong = {**ACCEPTANCE, **changes}
+    toolchain = FakeToolchain()
+
+    with pytest.raises(ValueError, match="acceptance_") as caught:
+        run_deploy_fake(deploy_recorder, cfg, values(cfg, **wrong), runner=toolchain)
+
+    assert toolchain.calls == []
+    assert not [value for value in wrong.values() if value and value in str(caught.value)]
+
+
+def test_acceptance_account_reaches_only_the_env_file(
+    cfg: RecorderConfig, secrets: SecretValues, caplog: pytest.LogCaptureFixture, capfd: pytest.CaptureFixture[str]
+) -> None:
+    configured = values(cfg, **ACCEPTANCE)
+    toolchain = FakeToolchain()
+
+    run = deploy(cfg, configured, converged(cfg, secrets), runner=toolchain)
+
+    assert sorted(run.mutating_changed_ops) == [
+        "Deploy recorder | Restart recorder.service",
+        "Deploy recorder | Write recorder.env",
+    ]
+    assert run.secret_files == [(ENV, render_env(cfg, configured).reveal())]
+    streams = capfd.readouterr()
+    seen = "\n".join([run.all_text(), repr(run.ops), repr(toolchain.calls), caplog.text, streams.out, streams.err])
+    for value in ACCEPTANCE.values():
+        assert value not in seen
+    assert deploy(cfg, configured, converged(cfg, configured)).mutating_changed_ops == []

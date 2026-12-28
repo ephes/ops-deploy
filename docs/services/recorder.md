@@ -32,12 +32,32 @@ ops-control registers it with secrets from two SOPS files (see its
 | `s3_access_key`, `s3_secret_key` | when `s3_endpoint` is set | `RECORDER_S3_*` |
 | `livekit_api_key` | no | enables the live path (`RECORDER_LIVEKIT_*`) |
 | `livekit_url`, `livekit_api_secret` | with `livekit_api_key` | |
+| `acceptance_email`, `acceptance_password` | no; both or neither | `RECORDER_ACCEPTANCE_*`, see "Acceptance account" |
 | any other key | no | ignored; only values that are written to the env file must fit its quoting |
 | `livekit_host_url` | no | empty or missing: `http://127.0.0.1:7880` |
 
 Values are written inside double quotes into a systemd `EnvironmentFile`, so
 double quotes, backslashes and line breaks are refused. Errors name keys,
 never values.
+
+### Acceptance account
+
+With `acceptance_email` and `acceptance_password` recorderd creates one activated
+staff account for acceptance runs at its next start, without sending mail. Without
+them (or with both empty) the env file is unchanged. The deploy refuses, before it
+builds anything:
+
+- only one of the two values,
+- an address that is not one lower-case address in the reserved `.invalid` domain
+  (`acceptance@recorder.invalid`),
+- a password that is not 32 to 72 printable ASCII characters without spaces, double
+  quotes and backslashes,
+- an address that is also in `admin_emails`.
+
+recorderd never changes the account once it exists: another password here has no
+effect on it. Another address, or one that belongs to another account, makes
+recorderd refuse to start; the deploy cannot see that in advance and fails at the
+health check. A recorderd that does not know the variables ignores them.
 
 ## Configuration (`RecorderConfig`)
 

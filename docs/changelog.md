@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- [recorder](services/recorder.md#acceptance-account): the optional secrets `acceptance_email`
+  and `acceptance_password` make recorderd create one activated staff account for acceptance
+  runs. Without them the env file is unchanged. Wrong values stop the deploy before it builds.
+  Needs a recorderd that knows the variables; an older one ignores them. Before pinning an
+  older commit nothing needs to change, it ignores the two secrets.
 - New service [timer_watch](services/timer_watch.md): one report per host about its own
   systemd timers (failed, overdue, running too long, not active), an authenticated
   endpoint and the Nyxmon checks. A new timer is watched without being listed.

@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import os
+import re
 import shlex
 import subprocess
 from collections.abc import Generator, Mapping, Sequence
@@ -53,11 +54,18 @@ ENV_NAMES = {
     "livekit_api_secret": "RECORDER_LIVEKIT_API_SECRET",
     "session_secret": "RECORDER_SESSION_SECRET",
     "admin_emails": "RECORDER_ADMIN_EMAILS",
+    "acceptance_email": "RECORDER_ACCEPTANCE_EMAIL",
+    "acceptance_password": "RECORDER_ACCEPTANCE_PASSWORD",
     "mail_api_url": "RECORDER_MAIL_API_URL",
     "mail_domain": "RECORDER_MAIL_DOMAIN",
     "mail_token": "RECORDER_MAIL_TOKEN",
     "mail_from": "RECORDER_MAIL_FROM",
 }
+
+# The same rules as recorderd's (internal/app/acceptance.go), checked here so that
+# wrong values stop the deploy and not the running service.
+ACCEPTANCE_EMAIL = re.compile(r"[a-z0-9][a-z0-9._+-]*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+invalid")
+ACCEPTANCE_PASSWORD = re.compile(r"[!-~]{32,72}")
 
 
 @dataclass(frozen=True)
@@ -213,6 +221,24 @@ def build(cfg: RecorderConfig, runner: CommandRunner) -> Path:
     return cfg.artifact_path
 
 
+def acceptance_lines(secrets: SecretValues) -> list[tuple[str, str]]:
+    """The optional staff account for acceptance runs: both values or neither."""
+
+    email = secrets.get("acceptance_email", "")
+    password = secrets.get("acceptance_password", "")
+    if not email and not password:
+        return []
+    if not email or not password:
+        raise ValueError("secrets acceptance_email and acceptance_password must be set together")
+    if not ACCEPTANCE_EMAIL.fullmatch(email):
+        raise ValueError("secret acceptance_email must be one lower-case address in the reserved .invalid domain")
+    if not ACCEPTANCE_PASSWORD.fullmatch(password):
+        raise ValueError("secret acceptance_password must be 32 to 72 printable ASCII characters without spaces")
+    if email in (admin.strip().lower() for admin in secrets.get("admin_emails", "").split(",")):
+        raise ValueError("secret acceptance_email must not be one of admin_emails")
+    return [("RECORDER_ACCEPTANCE_EMAIL", email), ("RECORDER_ACCEPTANCE_PASSWORD", password)]
+
+
 def env_lines(cfg: RecorderConfig, secrets: SecretValues) -> list[tuple[str, str]]:
     """``recorder.env`` as (name, value) pairs, in the role template's order."""
 
@@ -250,6 +276,7 @@ def env_lines(cfg: RecorderConfig, secrets: SecretValues) -> list[tuple[str, str
         out.append(("RECORDER_SESSION_SECRET", opt("session_secret")))
         if opt("admin_emails"):
             out.append(("RECORDER_ADMIN_EMAILS", opt("admin_emails")))
+    out += acceptance_lines(secrets)
     if opt("mail_token"):
         out += [
             ("RECORDER_MAIL_API_URL", opt("mail_api_url", cfg.mail_api_url)),
