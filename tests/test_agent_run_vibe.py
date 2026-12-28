@@ -764,7 +764,8 @@ def start_env(prog: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(prog, "start_time", lambda pid: "t")
     monkeypatch.setattr(prog, "audit", lambda cfg, **fields: None)
     monkeypatch.setattr(prog, "read_job", lambda limit: (spec(), b""))
-    monkeypatch.setattr(prog.os, "read", lambda fd, count: b"")
+    real_read = os.read  # only stdin: subprocess reads its own pipe to wait for the exec
+    monkeypatch.setattr(prog.os, "read", lambda fd, count: b"" if fd == 0 else real_read(fd, count))
     monkeypatch.setattr(prog.os, "getgrouplist", lambda user, gid: [600, 12])
     monkeypatch.setattr(prog, "forbidden_gids", lambda cfg: {20, 80})
     yield {"cfg": starter_cfg(), "tmp": tmp_path}
