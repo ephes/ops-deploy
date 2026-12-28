@@ -7,7 +7,6 @@ import json
 import re
 import shlex
 from collections.abc import Generator
-from functools import partial
 from io import StringIO
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, ClassVar, Literal, Self
@@ -293,14 +292,18 @@ def _config_file(cfg: MinecraftJavaConfig, name: str, content: str, kind: str, m
     )
     if current == "unsupported":
         raise ValueError("Minecraft configuration uses unsupported file syntax; no changes scheduled")
-    write = secret_file(
-        name="Write Minecraft " + name,
-        path=cfg.site_path / name,
-        content=SecretContent(content),
-        user=cfg.user,
-        group=cfg.group,
-        mode=mode,
-        _if=lambda: current != "current",
+    # Decided while planning, so a dry run shows an unchanged file as unchanged, not as "conditional".
+    write = (
+        server.shell(name="Write Minecraft " + name, commands=[])
+        if current == "current"
+        else secret_file(
+            name="Write Minecraft " + name,
+            path=cfg.site_path / name,
+            content=SecretContent(content),
+            user=cfg.user,
+            group=cfg.group,
+            mode=mode,
+        )
     )
     verify_probe(command, name="Minecraft " + name, expect="current", stdin=request)
     return write
@@ -484,11 +487,7 @@ install -o root -g root -m 0755 "$build_dir/mcrcon" /usr/local/bin/mcrcon"""
     for command in rules:
         # UFW's own duplicate rule handling is idempotent, but inspect first to
         # avoid scheduling changes on an already converged firewall.
-        server.shell(
-            name="Ensure Minecraft firewall rule",
-            commands=[command],
-            _if=partial(_firewall_missing, command),
-        )
+        server.shell(name=f"Ensure rule: {command}", commands=[command] if _firewall_missing(command) else [])
     unit = systemd_unit(cfg.service_name, rendered(cfg, "minecraft-java.service.j2", secrets))
     if cfg.service_state == "stopped":
         systemd.daemon_reload(name="Reload stopped Minecraft unit", _if=any_changed(unit))

@@ -208,7 +208,9 @@ Configurable MOTD/seed values are printable ASCII without backslashes or
 leading spaces (Java otherwise strips unescaped leading value whitespace). Player
 JSON compares names, UUIDs and managed fields, not their order. All
 managed text writes reuse the descriptor-pinned installer; comparison requests
-carry their contents on redacted stdin and run as the service user. Run twice to prove real
+carry their contents on redacted stdin and run as the service user. Files and UFW
+rules are compared while planning: a dry run lists an unchanged `server.properties`,
+`whitelist.json` or rule as no change. Run twice to prove real
 convergence before switching an engine.
 
 ## Removal

@@ -762,6 +762,14 @@ def test_started_without_active_ufw_converges_without_changes() -> None:
     assert run.succeeded, run.error
     assert not run.mutating_changed_ops, run.mutating_changed_ops
     assert not any(FIREWALL_WRITE.search(command) for command in run.executed_commands)
+    # A dry run already says so: these are planned as no change, not as "conditional".
+    for name in (
+        "Write Minecraft server.properties",
+        "Write Minecraft whitelist.json",
+        "Ensure rule: ufw deny 25575/tcp",
+        "Ensure rule: ufw allow from 192.0.2.0/24 to any port 25565 proto tcp",
+    ):
+        assert run.op(f"Deploy Minecraft Java | {name}").planned is None, name
 
 
 def test_update_without_active_ufw_restarts_and_leaves_access_control_alone() -> None:
