@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- New service [timer_watch](services/timer_watch.md): one report per host about its own
+  systemd timers (failed, overdue, running too long, not active), an authenticated
+  endpoint and the Nyxmon checks. A new timer is watched without being listed.
 - Our own oneshot units have a time limit, so that a hanging run ends as a failure
   instead of blocking every later one: `sanoid` 2 h (new `SanoidConfig.timeout_start_sec`), the
   Mastodon maintenance 3 h, the mail monitoring cleanup and the weekly OpenClaw restart 1 h, the
