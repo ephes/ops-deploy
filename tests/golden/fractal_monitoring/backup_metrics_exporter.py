@@ -20,6 +20,8 @@ from backup_metrics_usb_health import (
 
 UNITS = json.loads(r'''[{"id": "sanoid", "timer": "sanoid-ops-library.timer", "service": "sanoid-ops-library.service", "required": true}, {"id": "syncoid_local", "timer": "zfs-syncoid-replication.timer", "service": "zfs-syncoid-replication.service", "required": true}, {"id": "syncoid_usb", "timer": "zfs-usb-replication.timer", "service": "zfs-usb-replication.service", "required": false}]''')
 LOCAL_DATASETS = json.loads(r'''["tank/replica/fast/general", "tank/replica/fast/timemachine"]''')
+# Snapshots sanoid takes itself; probed at any hour, so only on pools that never sleep.
+SANOID_DATASETS = json.loads(r'''[]''')
 USB_DATASETS = json.loads(r'''["vault/replica/fast/general", "vault/replica/fast/timemachine", "vault/photos", "vault/videos", "vault/backups"]''')
 USB_ENABLED = False
 USB_POOL = "vault"
@@ -139,19 +141,23 @@ def _snapshot_age(creation_epoch: int | None, now_epoch: int) -> tuple[int | Non
     return age_seconds, round(age_seconds / 3600, 2)
 
 
-def _usec_to_epoch(raw: str | None) -> int | None:
+def _systemd_epoch(raw: str | None) -> int | None:
+    """``@1766000000`` or, for the timers' own times, ``Mon 2026-12-28 01:07:51 UTC``; None for never."""
+
     if not raw:
         return None
-    if not raw.isdigit():
+    try:
+        if raw.startswith("@"):
+            return int(float(raw[1:])) or None
+        parsed = datetime.strptime(raw.split(" ", 1)[1], "%Y-%m-%d %H:%M:%S UTC")
+    except (IndexError, ValueError):
         return None
-    usec = int(raw)
-    if usec <= 0:
-        return None
-    return usec // 1_000_000
+    return int(parsed.replace(tzinfo=timezone.utc).timestamp())
 
 
 def _systemctl_show(unit: str, properties: list[str]) -> dict[str, str]:
-    args = ["systemctl", "show", unit]
+    # systemctl prints times as text; TZ covers the properties --timestamp leaves in the host's zone.
+    args = ["env", "TZ=UTC", "LC_ALL=C", "systemctl", "show", "--timestamp=unix", unit]
     for prop in properties:
         args.extend(["-p", prop])
     rc, stdout, stderr = _run(args, SYSTEMCTL_TIMEOUT)
@@ -186,8 +192,8 @@ def _timer_status(name: str) -> dict[str, Any]:
     ]
     raw = _systemctl_show(name, props)
     exists = raw.get("exists") == "true"
-    last_trigger_epoch = _usec_to_epoch(raw.get("LastTriggerUSec"))
-    next_elapse_epoch = _usec_to_epoch(raw.get("NextElapseUSecRealtime"))
+    last_trigger_epoch = _systemd_epoch(raw.get("LastTriggerUSec"))
+    next_elapse_epoch = _systemd_epoch(raw.get("NextElapseUSecRealtime"))
 
     return {
         "unit": name,
@@ -214,17 +220,17 @@ def _service_status(name: str) -> dict[str, Any]:
         "Result",
         "ExecMainCode",
         "ExecMainStatus",
-        "ExecMainStartTimestampUSec",
-        "ExecMainExitTimestampUSec",
-        "ActiveEnterTimestampUSec",
-        "ActiveExitTimestampUSec",
+        "ExecMainStartTimestamp",
+        "ExecMainExitTimestamp",
+        "ActiveEnterTimestamp",
+        "ActiveExitTimestamp",
     ]
     raw = _systemctl_show(name, props)
     exists = raw.get("exists") == "true"
-    start_epoch = _usec_to_epoch(raw.get("ExecMainStartTimestampUSec"))
-    exit_epoch = _usec_to_epoch(raw.get("ExecMainExitTimestampUSec"))
-    active_enter_epoch = _usec_to_epoch(raw.get("ActiveEnterTimestampUSec"))
-    active_exit_epoch = _usec_to_epoch(raw.get("ActiveExitTimestampUSec"))
+    start_epoch = _systemd_epoch(raw.get("ExecMainStartTimestamp"))
+    exit_epoch = _systemd_epoch(raw.get("ExecMainExitTimestamp"))
+    active_enter_epoch = _systemd_epoch(raw.get("ActiveEnterTimestamp"))
+    active_exit_epoch = _systemd_epoch(raw.get("ActiveExitTimestamp"))
 
     exec_main_status = raw.get("ExecMainStatus")
     return {
@@ -285,7 +291,7 @@ def _unit_ok(unit: dict[str, Any], required: bool) -> tuple[bool, list[str]]:
     return len(issues) == 0, issues
 
 
-def _latest_snapshot(dataset: str) -> dict[str, Any]:
+def _latest_snapshot(dataset: str, prefix: str = "") -> dict[str, Any]:
     rc, stdout, stderr, attempts = _run_with_retries(
         [
             "zfs",
@@ -321,7 +327,9 @@ def _latest_snapshot(dataset: str) -> dict[str, Any]:
             "error": stderr or stdout or f"zfs list failed ({rc})",
         }
 
-    line = next((item for item in stdout.splitlines() if item.strip()), "")
+    line = next(
+        (item for item in stdout.splitlines() if item.strip() and item.partition("@")[2].startswith(prefix)), ""
+    )
     if not line:
         return {
             "dataset": dataset,
@@ -375,6 +383,13 @@ def _latest_snapshot(dataset: str) -> dict[str, Any]:
         "probe_retries_used": max(0, attempts - 1),
         "error": None if creation_epoch is not None else "invalid creation timestamp",
     }
+
+
+def _oldest_age_hours(snapshots: list[dict[str, Any]]) -> float | None:
+    """The age of the newest snapshot, for the dataset where it is oldest; None when one is unknown."""
+
+    ages = [item.get("age_hours") for item in snapshots]
+    return max(ages) if ages and None not in ages else None
 
 
 def _load_cache(path: str) -> dict[str, Any]:
@@ -630,6 +645,7 @@ def main() -> int:
         "units": {},
         "snapshots": {
             "local": [],
+            "sanoid": [],
             "usb": [],
         },
         "file_backups": [],
@@ -693,6 +709,9 @@ def main() -> int:
                 file=sys.stderr,
             )
         payload["snapshots"]["local"].append(_latest_snapshot(dataset))
+
+    for dataset in SANOID_DATASETS:
+        payload["snapshots"]["sanoid"].append(_latest_snapshot(dataset, "autosnap_"))
 
     for item in FILE_BACKUPS:
         if isinstance(item, dict):
@@ -840,6 +859,8 @@ def main() -> int:
     payload["summary"] = {
         "required_units_ok": required_units_ok,
         "local_snapshots_ok": local_snapshots_ok,
+        "local_snapshot_age_hours": _oldest_age_hours(payload["snapshots"]["local"]),
+        "sanoid_snapshot_age_hours": _oldest_age_hours(payload["snapshots"]["sanoid"]),
         "file_backups_ok": file_backups_ok,
         "required_file_backups_ok": required_file_backups_ok,
         "usb_snapshots_ok": usb_snapshots_ok,

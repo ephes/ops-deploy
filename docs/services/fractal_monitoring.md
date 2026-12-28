@@ -173,6 +173,19 @@ runs a live ZFS probe for each dataset missing that evidence. An unreadable or
 malformed report is rebuilt on the next collection. Damage confined to one
 dataset or to the USB fields leaves other usable observations available.
 
+The report's summary carries two ages for a rule such as "younger than 30 hours":
+`local_snapshot_age_hours` for `local_datasets` and `sanoid_snapshot_age_hours`
+for the snapshots sanoid takes itself (`autosnap_…`) on `sanoid_datasets`
+(default empty). Each is the age of the newest snapshot of the dataset where
+that is oldest, and `null`, which fails such a rule, as soon as one is unknown.
+Unlike the state of the sanoid unit they also notice a sanoid that hangs or
+finishes without taking snapshots. `sanoid_datasets` are probed during quiet
+hours too, so name only datasets on a pool that never sleeps.
+
+The times of timers and services (`last_trigger_epoch`, `exec_main_start_epoch`
+and the others) were always `null` before, because the collector could not read
+the text systemd prints.
+
 The collector discards cached USB samples whose observation time is invalid or in
 the future, so a valid durable capacity reading remains visible.
 

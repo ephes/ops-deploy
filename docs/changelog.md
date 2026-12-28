@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [fractal_monitoring](services/fractal_monitoring.md): new `BackupEndpointConfig.sanoid_datasets`
+  and the summary ages `sanoid_snapshot_age_hours` and `local_snapshot_age_hours`. The times
+  of timers and services in the backup report are filled in; they were always `null`. Before pinning
+  an older commit, take rules on the two ages and `sanoid_datasets` out.
 - [recorder](services/recorder.md#guests-from-the-internet): with `guest_basic_auth`
   guests also reach `/fonts/InterVariable.woff2` and `/api/transcription/notice`, by exact
   path, with `GET` and `HEAD` only and behind the same basic auth. The recording page loads

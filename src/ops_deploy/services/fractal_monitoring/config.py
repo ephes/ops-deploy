@@ -236,6 +236,9 @@ class BackupEndpointConfig(EndpointConfig):
         },
     )
     local_datasets: tuple[str, ...] = ("tank/replica/fast/general", "tank/replica/fast/timemachine")
+    # Datasets sanoid snapshots itself (autosnap_*). Probed in quiet hours too:
+    # name only datasets on a pool that never sleeps.
+    sanoid_datasets: tuple[str, ...] = ()
     usb_enabled: StrictBool = False
     usb_pool: str = "vault"
     usb_device: str = ""

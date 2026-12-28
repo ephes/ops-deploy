@@ -197,7 +197,7 @@ def test_backup_collector_recovers_and_reuses_report(
     probes: list[str] = []
 
     def run(argv: list[str], timeout: int) -> tuple[int, str, str]:
-        if argv[:2] == ["systemctl", "show"]:
+        if "systemctl" in argv:
             return 0, "LoadState=loaded\nActiveState=active", ""
         assert argv[:2] == ["zfs", "list"]
         dataset = argv[-1]
@@ -222,6 +222,86 @@ def test_backup_collector_recovers_and_reuses_report(
             assert report["usb"]["last_known_used_ratio"] == (0.97 if future_sample else 0.25)
             assert report["usb"]["last_known_size_bytes"] is None
         cache.write_text(output)
+
+
+@pytest.mark.parametrize(
+    ("raw", "epoch"),
+    [
+        ("@1798459200", 1798459200),
+        ("Mon 2026-12-28 12:00:00 UTC", 1798459200),
+        ("", None),
+        (None, None),
+        ("@0", None),
+        ("n/a", None),
+        # A zone it did not ask for is unknown, not wrong by an hour.
+        ("Mon 2026-12-28 13:00:00 CET", None),
+    ],
+)
+def test_backup_collector_reads_systemd_times(monkeypatch: pytest.MonkeyPatch, raw: str | None, epoch: int) -> None:
+    collector = ModuleType("backup_collector")
+    monkeypatch.syspath_prepend(str(FILES))
+    exec(render(BackupEndpointConfig(), "backup_metrics_exporter.py"), collector.__dict__)
+
+    assert collector._systemd_epoch(raw) == epoch
+
+
+@pytest.mark.parametrize("quiet", [False, True])
+def test_backup_collector_reports_the_age_of_snapshots_and_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], quiet: bool
+) -> None:
+    cfg = BackupEndpointConfig(
+        local_datasets=("tank/a", "tank/b"),
+        sanoid_datasets=("fast/a", "fast/b"),
+        cache_json_path=str(tmp_path / "cache.json"),
+        quiet_hours_enabled=True,
+    )
+    collector = ModuleType("backup_collector")
+    monkeypatch.syspath_prepend(str(FILES))
+    exec(render(cfg, "backup_metrics_exporter.py"), collector.__dict__)
+    now = 1798459200
+    snapshots = {
+        "tank/a": f"tank/a@syncoid_x\t{now - 2 * 3600}",
+        "tank/b": f"tank/b@autosnap_x\t{now - 5 * 3600}",
+        # Newest first; sanoid's own is the second.
+        "fast/a": f"fast/a@syncoid_x\t{now - 60}\nfast/a@autosnap_x\t{now - 31 * 3600}",
+        "fast/b": f"fast/b@autosnap_x\t{now - 3600}",
+    }
+    units: list[list[str]] = []
+
+    def run(argv: list[str], timeout: int) -> tuple[int, str, str]:
+        if argv[:2] == ["zfs", "list"]:
+            return 0, snapshots[argv[-1]], ""
+        units.append(argv)
+        times = "LastTriggerUSec=Mon 2026-12-28 11:00:00 UTC\nExecMainStartTimestamp=@1798455600"
+        return 0, f"LoadState=loaded\nActiveState=active\n{times}", ""
+
+    monkeypatch.setattr(collector, "_run", run)
+    monkeypatch.setattr(collector, "_now_epoch", lambda: now)
+    monkeypatch.setattr(collector, "_in_quiet_hours", lambda: quiet)
+
+    def summary() -> dict[str, Any]:
+        assert collector.main() == 0
+        report = json.loads(capsys.readouterr().out)
+        assert [item["snapshot"] for item in report["snapshots"]["sanoid"]][1:] == ["fast/b@autosnap_x"]
+        epochs = {
+            value
+            for unit in report["units"].values()
+            for part in unit.values()
+            if isinstance(part, dict)
+            for key, value in part.items()
+            if key in {"last_trigger_epoch", "exec_main_start_epoch"}
+        }
+        assert epochs == {1798455600}
+        result: dict[str, Any] = report["summary"]
+        return result
+
+    first = summary()
+    assert (first["local_snapshot_age_hours"], first["sanoid_snapshot_age_hours"]) == (5.0, 31.0)
+    assert all(argv[:2] == ["env", "TZ=UTC"] for argv in units)
+
+    # Only foreign snapshots left: unknown, which fails an age rule.
+    snapshots["fast/a"] = f"fast/a@syncoid_x\t{now - 60}"
+    assert summary()["sanoid_snapshot_age_hours"] is None
 
 
 def test_backup_collector_drops_unusable_cache_rows(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -687,8 +767,8 @@ def test_backup_collector_isolates_corrupt_replication_results(
             return 0, "tank/a@latest\t200", ""
         if argv[:2] == ["zpool", "list"]:
             return 1, "", "pool offline"
-        assert argv[:2] == ["systemctl", "show"]
-        active = "failed" if device.exists() and argv[2] == "zfs-usb-replication.service" else "active"
+        assert "systemctl" in argv
+        active = "failed" if device.exists() and "zfs-usb-replication.service" in argv else "active"
         return 0, f"LoadState=loaded\nActiveState={active}", ""
 
     monkeypatch.setattr(collector, "_run", run)
