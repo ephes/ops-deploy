@@ -6,6 +6,7 @@ import base64
 import datetime
 import json
 import os
+import runpy
 import shlex
 import signal
 import socket
@@ -27,9 +28,10 @@ from pydantic import ValidationError
 from pyinfra.api import deploy
 from pyinfra.operations import server
 
+import ops_deploy
 from ops_deploy.core.config import ConfigValidationError
 from ops_deploy.core.secrets import SecretContent, SecretRef, SecretValues
-from ops_deploy.services.cast_tenants import agent, busy, cli, site
+from ops_deploy.services.cast_tenants import agent, cli, site
 from ops_deploy.services.cast_tenants.config import (
     CastTenantsConfig,
     HostSettings,
@@ -42,6 +44,7 @@ from ops_deploy.services.cast_tenants.deploy import deploy_cast_tenants
 from ops_deploy.testing import run_deploy_fake
 from tests import fakehost
 
+BUSY = Path(ops_deploy.__file__).parent / "services/cast_tenants/files/busy.py"
 KEY = base64.b64encode(bytes(range(32))).decode()
 ORDER: dict[str, Any] = {
     "id": 7,
@@ -555,14 +558,14 @@ def test_routes_share_the_page_for_sites_that_do_not_answer(cfg: CastTenantsConf
     url = shared["services"][errors["service"]]["loadBalancer"]["servers"][0]["url"]
     socket_unit = run.upload("/etc/systemd/system/cast-tenants-busy.socket").decode()
     assert f"ListenStream={url.removeprefix('http://')}\n" in socket_unit
-    script = f"/srv/cast-tenants/tools/{'b' * 40}/src/ops_deploy/services/cast_tenants/busy.py"
+    script = f"/srv/cast-tenants/tools/{'b' * 40}/src/ops_deploy/services/cast_tenants/files/busy.py"
     assert script in run.upload("/etc/systemd/system/cast-tenants-busy.service").decode()
-    assert Path(busy.__file__).as_posix().endswith(script.split("b" * 40)[1])
+    assert BUSY.as_posix().endswith(script.split("b" * 40)[1])
 
 
 def test_who_meets_a_site_that_does_not_answer_is_told_to_come_back() -> None:
     listener = socket.create_server(("127.0.0.1", 0))
-    server = busy.serve(listener)
+    server = runpy.run_path(str(BUSY))["serve"](listener)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     with pytest.raises(urllib.error.HTTPError) as error:
         urllib.request.urlopen(f"http://127.0.0.1:{listener.getsockname()[1]}/any/")

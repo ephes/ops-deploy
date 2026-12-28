@@ -78,6 +78,7 @@ SERVERS: dict[str, Server] = {
         lambda port, tmp: ["127.0.0.1", str(port), str(tmp), str(tmp / "jobs.json"), "600"],
     ),
     "static_site": Server("services/static_site/templates/static-site-httpd.py.j2", lambda port, tmp: []),
+    "cast_tenants_busy": Server("services/cast_tenants/files/busy.py", lambda port, tmp: []),
     "obs_daily_status": Server("services/obs_daily/files/obs_status.py", lambda port, tmp: _obs_status_args(port, tmp)),
     "voice_session_proxy": Server(
         "services/voice_session_proxy/files/voice_session_proxy.py",
@@ -89,6 +90,11 @@ SERVERS: dict[str, Server] = {
 
 def render(server: Server, port: int, tmp: Path) -> str:
     source = (SRC / server.path).read_text()
+    if server.path == "services/cast_tenants/files/busy.py":
+        # systemd hands over the bound socket; here the script opens it.
+        activated = "socket.socket(fileno=3)"
+        assert activated in source
+        return source.replace(activated, f'socket.create_server(("127.0.0.1", {port}))')
     if not server.path.endswith(".j2"):
         return source
     env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True, autoescape=False)

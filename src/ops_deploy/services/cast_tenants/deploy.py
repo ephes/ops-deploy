@@ -107,7 +107,7 @@ def _status_endpoint(cfg: StatusEndpointConfig, value: str) -> None:
 def _visitors(settings: HostSettings, tool: PurePosixPath) -> None:
     """What the routes and services of all sites build on: a page for visitors who wait, and the start after a boot."""
 
-    script = tool / "src/ops_deploy/services/cast_tenants/busy.py"
+    script = tool / "src/ops_deploy/services/cast_tenants/files/busy.py"
     socket = systemd_unit(f"{BUSY}.socket", render(PACKAGE, "busy.socket.j2", port=settings.busy_port))
     service = systemd_unit(f"{BUSY}.service", render(PACKAGE, "busy.service.j2", script=script))
     start = systemd_unit(f"{START}.service", render(PACKAGE, "start.service.j2", command=COMMAND))

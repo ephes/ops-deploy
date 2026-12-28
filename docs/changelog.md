@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- cast_tenants: the waiting page for sites that do not answer uses the shared bounded HTTP block (connection cap, header
+  deadline) like the other Python endpoints; the script moved to `cast_tenants/files/busy.py`.
 - [obs_daily](services/obs_daily.md#checks-that-stay-yellow): new `yellow`
   (`YellowReport`), one Telegram message for a Nyxmon check that has been yellow
   in three daily packs running, without an LLM. The pack's `nyxmon_not_ok`
