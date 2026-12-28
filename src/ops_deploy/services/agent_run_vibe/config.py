@@ -17,9 +17,9 @@ Effort = Annotated[str, Field(pattern=r"^[a-z]{1,16}$")]
 # One token of a run name (agent-run splits names at ".", "_" and "-").
 GroupName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")]
 NameToken = Annotated[str, Field(pattern=r"^[a-z0-9]{1,64}$")]
-# The profiles a step may switch on. claude-scout is prepared in the program but
-# refused until the token store exists (step 2), so it cannot be listed here.
-Profile = Literal["codex-scout"]
+# claude-scout also needs a token per account (`token-store`, handed over by agent-auth).
+Profile = Literal["codex-scout", "claude-scout"]
+ClaudeAccount = Literal["claude-main", "claude-katharina"]
 
 
 class AgentRunVibeConfig(RoleConfig):
@@ -42,6 +42,11 @@ class AgentRunVibeConfig(RoleConfig):
     profiles: tuple[Profile, ...] = ("codex-scout",)
     codex_models: tuple[Model, ...] = ("gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra")
     codex_efforts: tuple[Effort, ...] = ("medium", "high", "xhigh")
+    claude: PurePosixPath = PurePosixPath("/opt/homebrew/bin/claude")
+    claude_models: tuple[Model, ...] = ("claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6")
+    claude_efforts: tuple[Effort, ...] = ("low", "medium", "high", "xhigh")
+    # agent-auth's account names; each needs its token in the starter's store.
+    claude_accounts: tuple[ClaudeAccount, ...] = ("claude-main", "claude-katharina")
     # Run names with one of these tokens are refused: lane work needs the
     # owner's own access and never runs as the agent account.
     blocked_name_tokens: tuple[NameToken, ...] = ("bookkeeping", "mail", "paperless", "remarkable")
@@ -70,7 +75,7 @@ class AgentRunVibeConfig(RoleConfig):
             raise ValueError("blocked_name_tokens must not block the verify run name agent-run-vibe-verify")
         return value
 
-    @field_validator("home", "caller_home", "install_dir", "state_dir", "audit_log", "codex")
+    @field_validator("home", "caller_home", "install_dir", "state_dir", "audit_log", "codex", "claude")
     @classmethod
     def _absolute(cls, value: PurePosixPath | None) -> PurePosixPath | None:
         if value is None:

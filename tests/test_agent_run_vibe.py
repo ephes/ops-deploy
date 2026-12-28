@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -81,7 +82,8 @@ def test_defaults() -> None:
         {"user": "owner"},
         {"user": "root"},
         {"caller": "root"},
-        {"profiles": ("claude-scout",)},
+        {"profiles": ("claude-impl",)},
+        {"claude_accounts": ("someone",)},
         {"profiles": ("codex-scout", "codex-scout")},
         {"install_dir": "/Users/vibe/bin"},
         {"state_dir": "/Users/owner/state"},
@@ -107,6 +109,7 @@ def test_sudoers_names_each_verb_without_further_arguments() -> None:
     program = "/usr/local/libexec/agent-run-vibe/agent-run-vibe"
     for verb in ("start", "stop", "status", "collect", "cleanup"):
         assert f"{program} {verb}" in text
+    assert "token-store" not in text  # root only
     assert "*" not in text  # no wildcard: the attempt id and the job come on stdin
     assert "owner ALL = (root) NOPASSWD: AGENT_RUN_VIBE" in text
     assert "env_reset, !setenv" in text
@@ -176,7 +179,10 @@ def test_disable_removes_the_rule_before_the_program(tmp_path: Path) -> None:
         removed.append(Path(path).name)
         real_unlink(path)
 
-    cfg = {key: str(path) for key, path in paths.items()}
+    tokens = tmp_path / "state" / "tokens"
+    tokens.mkdir(parents=True)
+    (tokens / "claude-main").write_text("x")
+    cfg = {key: str(path) for key, path in paths.items()} | {"state_dir": str(tmp_path / "state")}
     original = host.os.unlink
     host.os.unlink = unlink
     try:
@@ -184,7 +190,7 @@ def test_disable_removes_the_rule_before_the_program(tmp_path: Path) -> None:
         host.disable(cfg)
     finally:
         host.os.unlink = original
-    assert removed == ["sudoers_path", "program", "config_path"]
+    assert removed == ["sudoers_path", "program", "config_path", "claude-main"]
     assert host.disabled_current(cfg)
 
 
@@ -282,6 +288,77 @@ def test_codex_scout_is_read_only_ephemeral_and_starts_as_the_account(prog: Modu
     assert codex[codex.index("-o") + 1] == ws + "/.agent-run/report.out"
     assert codex[-1] == "-"
     assert not any("bypass" in item or "danger" in item for item in command)
+
+
+CLAUDE = {"profile": "claude-scout", "model": "claude-opus-5-6", "account": "claude-main"}
+BOTH = ("codex-scout", "claude-scout")
+TOKEN = "sk-ant-oat01-" + "x" * 40
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"model": "gpt-6.2-sol"}, {"effort": "max"}, {"account": "other"}, {"account": None}, {"account": "../x"}],
+)
+def test_claude_scout_spec(prog: ModuleType, changes: dict[str, Any]) -> None:
+    assert parse(prog, spec(**CLAUDE), profiles=BOTH)["account"] == "claude-main"
+    with pytest.raises(prog.Refused):
+        parse(prog, spec(**{**CLAUDE, **changes}), profiles=BOTH)
+    with pytest.raises(prog.Refused):
+        parse(prog, spec(account="claude-main"), profiles=BOTH)  # a Codex job names none
+
+
+def test_claude_scout_has_only_web_tools_and_its_token_is_on_no_command_line(prog: ModuleType, tmp_path: Path) -> None:
+    fake = tmp_path / "claude"
+    fake.write_text('#!/bin/sh\necho "token=$CLAUDE_CODE_OAUTH_TOKEN"\nprintf "brief="; cat\n')
+    fake.chmod(0o755)
+    cfg = starter_cfg(claude=str(fake))
+    ws = tmp_path / "ws"
+    (ws / ".agent-run").mkdir(parents=True)
+    job = json.loads(spec(**CLAUDE, brief="line one\nline two"))
+    command = prog.worker_command(cfg, job, str(ws))
+    assert command[:3] == ["/bin/launchctl", "asuser", "600"]
+    claude = command[command.index(str(fake)) :]
+    assert claude[claude.index("--tools") + 1] == claude[claude.index("--allowedTools") + 1] == "WebSearch,WebFetch"
+    assert claude[claude.index("--permission-mode") + 1] == "dontAsk"
+    assert claude[claude.index("--setting-sources") + 1] == ""
+    assert {"--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands"} <= set(claude)
+    assert f"CLAUDE_CONFIG_DIR={ws}/.agent-run/claude" in command
+    assert not any("sk-ant" in item or "bypass" in item for item in command)
+    # The shell part as it runs after the switch to the account.
+    with tempfile.TemporaryFile() as stdin:
+        stdin.write(prog.worker_input(job, TOKEN))
+        stdin.seek(0)
+        shell = command[command.index("/bin/sh") :]
+        assert subprocess.run(shell, stdin=stdin, check=False).returncode == 0
+    assert (ws / ".agent-run/report.out").read_text() == f"token={TOKEN}\nbrief=line one\nline two"
+
+
+def test_token_store(prog: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    logged: list[dict[str, Any]] = []
+    monkeypatch.setattr(prog, "tokens_dir", lambda cfg: str(tmp_path))
+    monkeypatch.setattr(prog, "audit", lambda cfg, **fields: logged.append(fields))
+    monkeypatch.setattr(prog, "read_stdin", lambda limit: (TOKEN + "\n").encode())
+    cfg = starter_cfg(profiles=BOTH)
+    with pytest.raises(prog.Refused) as missing:
+        prog.read_token(cfg, "claude-main")
+    assert missing.value.code == 69
+    assert prog.cmd_token_store(cfg, "root", "claude-main") == 0
+    stored = tmp_path / "claude-main"
+    assert (stored.read_text(), stored.stat().st_mode & 0o777) == (TOKEN + "\n", 0o600)
+    assert [path.name for path in tmp_path.iterdir()] == ["claude-main"]
+    assert "sk-ant" not in json.dumps(logged)
+    with pytest.raises(prog.Refused):  # not root's file here
+        prog.read_token(cfg, "claude-main")
+    real = os.fstat
+    monkeypatch.setattr(prog.os, "fstat", lambda fd: SimpleNamespace(st_uid=0, st_mode=real(fd).st_mode))
+    assert prog.read_token(cfg, "claude-main") == TOKEN
+    for bad_cfg, account in ((cfg, "../x"), (starter_cfg(), "claude-main")):
+        with pytest.raises(prog.Refused):
+            prog.cmd_token_store(bad_cfg, "root", account)
+    monkeypatch.setattr(prog, "read_stdin", lambda limit: b"nonsense")
+    with pytest.raises(prog.Refused):
+        prog.cmd_token_store(cfg, "root", "claude-main")
+    assert stored.read_text() == TOKEN + "\n"
 
 
 def test_helpers_run_only_as_the_account_and_only_in_its_workspaces(

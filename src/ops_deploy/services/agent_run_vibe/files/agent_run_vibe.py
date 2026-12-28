@@ -6,12 +6,17 @@ The owner's runner calls it through one sudoers rule that names each verb
 without further arguments; every input arrives on stdin and every result
 leaves on stdout:
 
-    start    stdin: one JSON object (attempt, run, profile, model, effort, brief)
+    start    stdin: one JSON object (attempt, run, profile, model, effort, brief; for a
+             Claude profile also account)
              stdout/stderr: the worker's own output; exit: the worker's exit
     stop     stdin: the attempt id; ends the worker's process group
     status   stdin: the attempt id; stdout: one JSON line
     collect  stdin: the attempt id; stdout: one JSON object with the result files
     cleanup  stdin: the attempt id; removes the workspace and the run record
+
+One verb is not in the sudoers rule, for root only (agent-auth hands it the token):
+
+    token-store ACCOUNT   stdin: the account's `claude setup-token` token; kept root-owned
 
 Rules (the plan's "Grundregel"): root never opens a path in the agent
 account's home. A child running as the account (``sudo -u``) creates the
@@ -39,15 +44,16 @@ import time
 PROGRAM = os.path.abspath(__file__)
 CONFIG = os.path.join(os.path.dirname(PROGRAM), "config.json")
 VERBS = ("start", "stop", "status", "collect", "cleanup")
+ROOT_VERBS = ("token-store",)  # never in the sudoers rule
 HELPERS = ("_mkws", "_collect", "_cleanup")
 ATTEMPT_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 RUN_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,149}$")  # agent-run's run-name rule
-SPEC_KEYS = {"attempt", "run", "profile", "model", "effort", "brief"}
+SPEC_KEYS = {"attempt", "run", "profile", "model", "effort", "brief", "account"}
+TOKEN_RE = re.compile(r"sk-ant-oat01-[A-Za-z0-9_-]{20,400}")  # as agent-auth's
 # The files ``collect`` returns, below <workspace>/.agent-run/.
 RESULT_FILES = ("report.out",)
 # Exit codes before a worker exists (sysexits): nothing ran.
 EX_USAGE, EX_DATAERR, EX_UNAVAILABLE, EX_SOFTWARE, EX_TEMPFAIL = 64, 65, 69, 70, 75
-CLAUDE_STEP_2 = "claude-scout is prepared but not enabled: the token store comes with step 2"
 # The only environment variables a worker gets (besides what its profile adds).
 BASE_ENV = ("HOME", "USER", "LOGNAME", "SHELL", "LANG", "PATH", "TMPDIR")
 # Groups the account must not be in (as agent_user's forbidden_groups).
@@ -192,8 +198,6 @@ def parse_spec(cfg, data, caller):
     if profile in ("selfcheck", "selfcheck-sleep"):
         if caller != "root":
             raise Refused("profile %s is for root's verify step only" % profile, EX_USAGE)
-    elif profile == "claude-scout":
-        raise Refused(CLAUDE_STEP_2, EX_UNAVAILABLE)
     elif profile not in cfg.get("profiles", ()):
         raise Refused("profile %r is not enabled" % (profile,), EX_UNAVAILABLE)
     if profile == "codex-scout":
@@ -201,6 +205,15 @@ def parse_spec(cfg, data, caller):
             raise Refused("refused codex model %r" % (spec.get("model"),))
         if spec.get("effort") not in cfg.get("codex_efforts", ()):
             raise Refused("refused codex effort %r" % (spec.get("effort"),))
+    if profile == "claude-scout":
+        if spec.get("model") not in cfg.get("claude_models", ()):
+            raise Refused("refused claude model %r" % (spec.get("model"),))
+        if spec.get("effort") not in cfg.get("claude_efforts", ()):
+            raise Refused("refused claude effort %r" % (spec.get("effort"),))
+        if spec.get("account") not in cfg.get("claude_accounts", ()):
+            raise Refused("refused claude account %r" % (spec.get("account"),))
+    elif "account" in spec:
+        raise Refused("account is only for a Claude profile")
     return spec
 
 
@@ -216,6 +229,33 @@ def state_root(cfg):
     if not os.path.isdir(runs):
         os.mkdir(runs, 0o700)
     return runs
+
+
+def tokens_dir(cfg):
+    state_root(cfg)  # refuses a state_dir that is not root's
+    path = os.path.join(cfg["state_dir"], "tokens")
+    if not os.path.lexists(path):
+        os.mkdir(path, 0o700)
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+        raise Refused("%s must be a root-owned directory with mode 0700" % path, EX_SOFTWARE)
+    return path
+
+
+def read_token(cfg, account):
+    try:
+        fd = os.open(os.path.join(tokens_dir(cfg), account), os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        raise Refused("no token for %s here; run `agent-auth sync %s`" % (account, account),
+                      EX_UNAVAILABLE) from None
+    with os.fdopen(fd) as handle:
+        info = os.fstat(handle.fileno())
+        if info.st_uid != 0 or info.st_mode & 0o077:
+            raise Refused("the token file of %s is not root's alone" % account, EX_SOFTWARE)
+        token = handle.read(1024).strip()
+    if not TOKEN_RE.fullmatch(token):
+        raise Refused("the token file of %s holds no token" % account, EX_SOFTWARE)
+    return token
 
 
 def run_dir(cfg, attempt):
@@ -426,6 +466,15 @@ def profile_argv(cfg, spec, ws):
                 "-c", "approval_policy=never", "-m", spec["model"], "-c", "model_reasoning_effort=%s" % spec["effort"],
                 "-C", ws, "-o", ws + "/.agent-run/report.out", "-"]
         return argv, {"CODEX_HOME": cfg["home"] + "/.codex"}
+    if profile == "claude-scout":
+        # Web search and page fetch only: no shell and no file tool, so nothing on this Mac can be
+        # read, written or run. No settings, hooks, skills or MCP servers of the account.
+        argv = [cfg["claude"], "-p", "--model", spec["model"], "--effort", spec["effort"],
+                "--tools", "WebSearch,WebFetch", "--allowedTools", "WebSearch,WebFetch",
+                "--permission-mode", "dontAsk", "--setting-sources", "", "--strict-mcp-config",
+                "--disable-slash-commands", "--no-session-persistence", "--output-format", "text"]
+        # A config directory of its own, removed with the workspace.
+        return argv, {"CLAUDE_CONFIG_DIR": ws + "/.agent-run/claude", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"}
     if profile == "selfcheck":
         return ["/bin/sh", "-c", SELFCHECK, "selfcheck", cfg["user"], cfg["owner_home"]], {}
     if profile == "selfcheck-sleep":
@@ -438,16 +487,51 @@ def worker_command(cfg, spec, ws):
     env = account_env(cfg, ws)
     env.update(extra)
     # cd as the account; the starter's own directory is / (root's would be unreadable).
-    shell = ["/bin/sh", "-c", 'umask 077; cd "$1" || exit 70; shift; exec "$@"', "agent-run-vibe", ws]
+    script = 'umask 077; cd "$1" || exit 70; shift; exec "$@"'
+    if spec["profile"] == "claude-scout":
+        # The token is the first line of stdin (worker_input): on a command line every account
+        # could read it in `ps`, and sudo would log it. The final message goes to report.out.
+        script = ('umask 077; cd "$1" || exit 70; shift; IFS= read -r CLAUDE_CODE_OAUTH_TOKEN || exit 70; '
+                  'export CLAUDE_CODE_OAUTH_TOKEN; exec "$@" > .agent-run/report.out')
+    shell = ["/bin/sh", "-c", script, "agent-run-vibe", ws]
     return as_account(cfg, shell + argv, env, launchd=True)
+
+
+def worker_input(spec, token):
+    return ((token + "\n" if token else "") + spec["brief"]).encode()
 
 
 # --- verbs ----------------------------------------------------------------------------------
 
 
+def cmd_token_store(cfg, caller, account):
+    """Keep the account's token, readable by root only. Not in the sudoers rule."""
+    if "claude-scout" not in cfg.get("profiles", ()):
+        raise Refused("claude-scout is not enabled here", EX_UNAVAILABLE)
+    if account not in cfg.get("claude_accounts", ()):
+        raise Refused("unknown claude account", EX_USAGE)
+    token = read_stdin(1024).decode("ascii", "replace").strip()
+    if not TOKEN_RE.fullmatch(token):
+        raise Refused("stdin is not a `claude setup-token` token")
+    folder = tokens_dir(cfg)
+    fd, tmp = tempfile.mkstemp(prefix=".token-", dir=folder)  # mode 0600
+    try:
+        with os.fdopen(fd, "w") as handle:
+            handle.write(token + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, os.path.join(folder, account))
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    audit(cfg, verb="token-store", account=account, caller=caller)
+    return 0
+
+
 def cmd_start(cfg, caller):
     spec = parse_spec(cfg, read_stdin(int(cfg.get("max_input_bytes", 1 << 20))), caller)
     check_groups(cfg)
+    token = read_token(cfg, spec["account"]) if spec["profile"] == "claude-scout" else None
     attempt, run, profile = spec["attempt"], spec["run"], spec["profile"]
     # Before anything exists: a stop during the start is seen, and the worker is not launched.
     stop = {"signal": None}
@@ -464,7 +548,7 @@ def cmd_start(cfg, caller):
         raise Refused("attempt %s was already started" % attempt, EX_TEMPFAIL) from None
     ws = workspace(cfg, run, attempt)
     record = {"attempt": attempt, "run": run, "profile": profile, "model": spec.get("model"),
-              "effort": spec.get("effort"), "workspace": ws, "caller": caller, "state": "starting",
+              "effort": spec.get("effort"), "account": spec.get("account"), "workspace": ws, "caller": caller, "state": "starting",
               "starter_pid": os.getpid(), "starter_start": start_time(os.getpid()),
               "created": time.time()}
     write_record(rdir, record)
@@ -483,7 +567,7 @@ def cmd_start(cfg, caller):
         limit = min(limit, 120.0)
     grace = float(cfg.get("stop_grace_s", 30))
     with tempfile.TemporaryFile(dir=rdir) as brief:
-        brief.write(spec["brief"].encode())
+        brief.write(worker_input(spec, token))
         brief.flush()
         brief.seek(0)
         if stop["signal"]:  # a stop during the preparation: still nothing launched
@@ -497,7 +581,8 @@ def cmd_start(cfg, caller):
         record["leader_start"] = start_time(child.pid)
         write_record(rdir, record)
         audit(cfg, verb="start", attempt=attempt, run=run, profile=profile, model=spec.get("model"),
-              effort=spec.get("effort"), caller=caller)
+              effort=spec.get("effort"), caller=caller,
+              **({"account": spec["account"]} if token else {}))
         rc, reason = supervise(cfg, record, rdir, child, stop, limit, grace)
     except BaseException:
         # The worker must not outlive a starter that fails after the launch.
@@ -741,6 +826,8 @@ def run_helper(cfg, verb, ws):
 def main(argv):
     if len(argv) == 2 and argv[0] in HELPERS:
         verb = argv[0]
+    elif len(argv) == 2 and argv[0] in ROOT_VERBS:
+        verb = argv[0]
     elif len(argv) == 1 and argv[0] in VERBS:
         verb = argv[0]
     else:
@@ -754,11 +841,13 @@ def main(argv):
             return run_helper(cfg, verb, argv[1])
         os.chdir("/")
         caller = check_caller(cfg)
+        if verb == "token-store":
+            return cmd_token_store(cfg, caller, argv[1])
         return {"start": cmd_start, "stop": cmd_stop, "status": cmd_status, "collect": cmd_collect,
                 "cleanup": cmd_cleanup}[verb](cfg, caller)
     except Refused as exc:
         say("refused: %s" % exc)
-        if cfg is not None and verb in VERBS and verb != "status":
+        if cfg is not None and verb in VERBS + ROOT_VERBS and verb != "status":
             audit(cfg, verb=verb, refused=str(exc)[:300], exit=exc.code)
         return exc.code
     except (OSError, ValueError, KeyError) as exc:

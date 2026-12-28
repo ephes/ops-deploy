@@ -226,8 +226,17 @@ def apply(cfg, contents):
         raise RuntimeError("visudo did not accept the whole policy with the new rule; the rule was taken back")
 
 
+def token_files(cfg):
+    """The Claude tokens the program keeps (its ``token-store``)."""
+    folder = os.path.join(cfg["state_dir"], "tokens")
+    if os.path.islink(folder) or not os.path.isdir(folder):
+        return []
+    return [os.path.join(folder, name) for name in sorted(os.listdir(folder))]
+
+
 def disabled_current(cfg):
-    return not any(os.path.lexists(cfg[key]) for key in ("sudoers_path", "program", "config_path"))
+    managed = any(os.path.lexists(cfg[key]) for key in ("sudoers_path", "program", "config_path"))
+    return not managed and not token_files(cfg)
 
 
 def disable(cfg):
@@ -235,6 +244,8 @@ def disable(cfg):
     for key in ("sudoers_path", "program", "config_path"):
         if os.path.lexists(cfg[key]):
             os.unlink(cfg[key])
+    for path in token_files(cfg):  # copies; agent-auth sync brings them back
+        os.unlink(path)
 
 
 # --- verify ---------------------------------------------------------------------------------
@@ -272,6 +283,10 @@ def verify(cfg):
                             "start", "extra"], input=b"", capture_output=True, cwd="/", env={}, timeout=60)
     results.append(check(other.returncode != 0 and b"agent-run-vibe: " not in other.stderr,
                          "sudo refuses the program with another argument"))
+    store = subprocess.run(["/usr/bin/sudo", "-n", "-u", cfg["caller"], "/usr/bin/sudo", "-n", cfg["program"],
+                            "token-store", "claude-main"], input=b"", capture_output=True, cwd="/", env={}, timeout=60)
+    results.append(check(store.returncode != 0 and b"agent-run-vibe: " not in store.stderr,
+                         "sudo refuses token-store (root only)"))
 
     # One self-check worker: as the account, in its launchd context, cannot list the
     # caller's home, no foreign environment, no ssh agent; it plants a symlink trap.

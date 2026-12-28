@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [agent_run_vibe](services/agent_run_vibe.md): new profile `claude-scout` (web search and page
+  fetch only, no shell, no files) and the root-only verb `token-store` for the Claude tokens. Off
+  unless `profiles` lists it. Before pinning an older commit, take `claude-scout` and any `claude*`
+  setting out of the config, and whenever the profile goes, delete `/var/db/agent-run-vibe/tokens`.
 - [recorder](services/recorder.md#acceptance-account): the optional secrets `acceptance_email`
   and `acceptance_password` make recorderd create one activated staff account for acceptance
   runs. Without them the env file is unchanged. Wrong values stop the deploy before it builds.
