@@ -20,7 +20,7 @@ check and yellow streak, through the routine's sender
   one already alerts on its own.
 
 ``yellow.json`` keeps which streaks were reported and ``epoch``, the last run
-after which nothing was left to send; the status endpoint serves its age. A
+after which nothing was left to send (or the first run at all); the status endpoint serves its age. A
 message Telegram refused is sent by the next run. ``--dry-run`` prints what
 would be sent and writes nothing.
 Exit status: 0 done, 1 a message was not delivered or the state is unusable, 2 bad config.
@@ -242,7 +242,8 @@ def run(
             failed += 1
     if dry_run:
         return 0
-    write_state(path, {"reported": reported, "epoch": state.get("epoch") if failed else int(now)})
+    # A first run that fails starts the clock too: its age must grow into an alarm.
+    write_state(path, {"reported": reported, "epoch": state.get("epoch", int(now)) if failed else int(now)})
     print(f"obs-yellow: {sent} sent, {failed} not delivered, {len(reported)} streak(s) reported")
     return 1 if failed else 0
 

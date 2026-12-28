@@ -7,6 +7,8 @@ After=network-online.target
 Type=simple
 User={{ os_apt_maintenance_endpoint_user }}
 Group={{ os_apt_maintenance_endpoint_group }}
+# After a boot the reboot is no longer pending. As root, no apt; the endpoint starts whatever it returns.
+ExecStartPre=-+/usr/bin/timeout 8 {{ os_apt_maintenance_script_path }} --update-reboot-age
 ExecStart={{ metrics_httpd_exec_start }}
 Restart=on-failure
 RestartSec=5s

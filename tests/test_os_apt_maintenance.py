@@ -492,9 +492,16 @@ def test_a_pending_reboot_is_overdue_after_two_weeks(tmp_path: Path, monkeypatch
     state = observe("", day_number=12, up_days=42)
     assert (state["reboot_overdue"], state["reboot_required_since_epoch"]) == (True, start - 3 * day)
 
+    # A busy lock is left alone: its holder records the age.
+    held = state_file.read_bytes()
+    with runner["maintenance_lock"]():
+        monkeypatch.setattr(sys, "argv", ["os-apt-maintenance", "--update-reboot-age"])
+        assert runner["main"]() == 75
+    assert state_file.read_bytes() == held
+
     # Rebooted on day 13, and the next update wants a reboot again: a new count from the new marker.
     os.utime(marker, (start + 14 * day, start + 14 * day))
-    state = observe("--refresh-only", day_number=15, up_days=2)
+    state = observe("--update-reboot-age", day_number=15, up_days=2)
     assert (state["reboot_overdue"], state["reboot_required_since_epoch"]) == (False, start + 14 * day)
 
     pending.update(required=False, kernel_check="error")

@@ -306,7 +306,11 @@ def update_reboot_age() -> None:
 
 
 def run_update_reboot_age() -> int:
-    with maintenance_lock(blocking=True):
+    with maintenance_lock() as acquired:
+        if not acquired:
+            # Never wait: the endpoint starts after this. The lock's holder records the age itself.
+            print("os-apt-maintenance lock is busy; reboot age not updated", file=sys.stderr)
+            return 75
         update_reboot_age()
     return 0
 

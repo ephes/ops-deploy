@@ -7,6 +7,8 @@ After=network-online.target
 Type=simple
 User=fixturemetrics
 Group=fixturemetrics
+# After a boot the reboot is no longer pending. As root, no apt; the endpoint starts whatever it returns.
+ExecStartPre=-+/usr/bin/timeout 8 /usr/local/sbin/fixture-apt --update-reboot-age
 ExecStart=/opt/metrics-httpd/0.1.0/metrics-httpd apt-state --bind 100.64.0.7 --port 19106 --path /fixture/state --json-path /srv/apt-state/custom.json --htpasswd-file /etc/fixture-apt/htpasswd --freshness-max-age 1209600 --state-max-age 1296000 --realm os-apt-maintenance --server-name os-apt-maintenance-httpd/0.1
 Restart=on-failure
 RestartSec=5s

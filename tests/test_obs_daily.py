@@ -855,6 +855,9 @@ def test_an_undelivered_message_is_sent_by_the_next_run(tmp_path: Path) -> None:
     assert yellow.run(config, NOW, as_in_the_newest_pack(config), lambda text: "🟡 a" in text) == 1
     state = json.loads((tmp_path / "yellow.json").read_text())
     assert (list(state["reported"]), state["epoch"]) == (["svc / a"], 5)
+    (tmp_path / "yellow.json").unlink()
+    assert yellow.run(config, NOW - 9, as_in_the_newest_pack(config), lambda text: "🟡 a" in text) == 1
+    assert json.loads((tmp_path / "yellow.json").read_text())["epoch"] == int(NOW - 9)
     assert yellow_run(config) == ["🟡 b\nGelb seit Di 01.12. (3 Tage).\nDienst in Nyxmon: svc"]
     assert json.loads((tmp_path / "yellow.json").read_text())["epoch"] == int(NOW)
     assert stat.S_IMODE((tmp_path / "yellow.json").stat().st_mode) == 0o640

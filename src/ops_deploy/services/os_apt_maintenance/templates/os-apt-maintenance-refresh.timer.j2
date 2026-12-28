@@ -2,8 +2,6 @@
 Description=Refresh host-local apt package indexes on schedule
 
 [Timer]
-# Also after a boot: the refresh notes that the pending reboot has happened.
-OnBootSec=2min
 OnCalendar={{ os_apt_maintenance_refresh_timer_on_calendar }}
 AccuracySec={{ os_apt_maintenance_refresh_timer_accuracy_sec }}
 RandomizedDelaySec={{ os_apt_maintenance_refresh_timer_randomized_delay_sec }}
