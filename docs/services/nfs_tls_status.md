@@ -194,6 +194,7 @@ tool, is `ok: false` with a reason in `problems`, never a missing report.
 | Path | Rule | Severity |
 |---|---|---|
 | `$.meta.age_seconds` | `< 3 * timer_interval` (900 s by default) | warning |
+| `$.meta.age_seconds` | `< 6 * timer_interval` (1800 s by default) | critical |
 | `$.units.<key>.ok` | `== true` | critical |
 | `$.mounts.<key>.ok` | `== true` | critical |
 | `$.certificates.<key>.ok` | `== true` (validity has begun and enough whole days remain) | warning |

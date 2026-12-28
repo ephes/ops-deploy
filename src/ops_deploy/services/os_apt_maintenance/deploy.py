@@ -13,7 +13,8 @@ selects the endpoint's HTTP server (Python or the pinned Rust
 ``metrics-httpd``, :mod:`ops_deploy.services._metrics_httpd`). As in the
 role, ``state.json`` is created once (``--init-state``) when it is missing,
 and only then the maintenance service runs (``run_on_first_deploy``); a host
-that has its state never runs apt on a deploy. Unlike the role,
+that has its state never runs apt on a deploy. A state an older runner wrote gets
+the reboot's age the Nyxmon rule reads (``--update-reboot-age``, no apt). Unlike the role,
 ``systemctl daemon-reload`` runs only when a unit or drop-in changed, not on
 every run, and the endpoint restarts once, after the state exists.
 
@@ -305,6 +306,15 @@ def _state(cfg: OsAptMaintenanceConfig) -> None:
         # Never guess "first deploy": that would run apt.
         raise DeployError(f"cannot tell whether {cfg.state_path} exists; nothing initialized or run")
     first = found.strip() == "absent"
+    if not first:
+        known = probe(
+            f"if grep -q '\"reboot_overdue\"' {state}; then echo present; else echo absent; fi", name="reboot age"
+        )
+        if (known or "").strip() != "present":
+            server.shell(
+                name="Record how long a reboot has been pending",
+                commands=[f"{shlex.quote(str(cfg.script_path))} --update-reboot-age"],
+            )
     if first:
         server.shell(
             name="Initialize apt maintenance state file without running apt",
@@ -457,7 +467,7 @@ def nyxmon_checks(cfg: OsAptNyxmonConfig, secret: str) -> list[dict[str, Any]]:
                     {"path": "$.summary.last_success_fresh", "op": "==", "value": True, "severity": "critical"},
                     {"path": "$.meta.state_file_fresh", "op": "==", "value": True, "severity": "warning"},
                     {"path": "$.summary.overall_ok", "op": "==", "value": True, "severity": "warning"},
-                    {"path": "$.reboot_required", "op": "==", "value": False, "severity": "warning"},
+                    {"path": "$.reboot_overdue", "op": "==", "value": False, "severity": "warning"},
                 ],
             },
         }

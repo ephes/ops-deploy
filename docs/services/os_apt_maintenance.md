@@ -53,7 +53,7 @@ The endpoint then returns `summary.overall_ok=false` even after a recent
 success. The previous success time and all recorded steps remain available.
 A completed run, a different invocation and older state without an ID are
 left intact. If an index refresh holds the lock for more than a minute, the stop
-hook records the failure without it. The refresh never writes the state, and a
+hook records the failure without it. The refresh leaves the run's result alone, and a
 maintenance run replaces it with its own after taking the lock.
 
 Unlike the Ansible role's unconditional daemon reloads, systemd reloads only
@@ -82,6 +82,18 @@ Either reason sets both `reboot_required` and `summary.reboot_required`.
 If a package update replaces the kernel image under the same release name,
 the release comparison cannot detect that update.
 
+`reboot_required_since_epoch` says since when a reboot has been pending, and
+`reboot_overdue` whether that is 14 days or more. The Nyxmon check warns on
+`reboot_overdue`, not on `reboot_required`: a reboot in the days after an
+update is routine. The first run that sees the pending reboot takes the
+marker's modification time (or its own time without a marker); later updates,
+which touch the marker again, do not move it. A reboot starts anew. The daily
+refresh updates both fields, so the 14 days do not wait for the weekly run,
+and keeps the state file's modification time, which the endpoint reads as the
+time of the last maintenance run. A deploy adds the fields to the state of an
+older runner (`--update-reboot-age`, no apt). Nyxmon treats a missing field as
+a failed rule, so update every host before the checks.
+
 The weekly observation is recorded in `reboot_required_details.kernel_check`.
 `compared` means the versions were compared. `no-dpkg-kernels` means the
 query matched no packages (exit 1) or returned no installed, versioned image.
@@ -109,7 +121,7 @@ Both index updates use `APT::Update::Error-Mode=any`. If a mirror is unavailable
 the weekly run records a failed `update_cache` step, preserves the last successful
 maintenance time and stops before upgrading packages. With `update_cache=false`
 the weekly run skips that check. The daily refresh reports failure through its
-own systemd unit and leaves the weekly state file untouched. Its journal line
+own systemd unit and leaves the weekly result untouched. Its journal line
 names the exit code (124 on timeout), the timeout reason if any and the last
 captured stderr output, or stdout when stderr is empty.
 

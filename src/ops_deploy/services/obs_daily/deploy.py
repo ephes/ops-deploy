@@ -32,6 +32,10 @@ so it holds no list of known problems:
   topic coordination were last seen (read-only, times only), and the report
   goes to ``site_path/heartbeats.json`` as the Nyxmon user.
 
+- With ``yellow``, ``<service_name>-yellow.timer`` runs ``files/obs_yellow.py``
+  as the Nyxmon user: a Nyxmon check that was yellow in the daily packs for
+  ``yellow.days`` days running gets one Telegram message (no LLM involved).
+
 The deploy also provisions the read-only InfluxDB token
 (``files/influx_read_token.py``: ``influx auth create --read-bucket`` inside
 the InfluxDB container; the token never leaves the host) and checks once that
@@ -70,6 +74,7 @@ PACK_SCRIPT = (FILES / "obs_pack.py").read_text()
 STATUS_SCRIPT = (FILES / "obs_status.py").read_text()
 CTL_SCRIPT = (FILES / "obs_ctl.py").read_text()
 SEND_SCRIPT = (FILES / "obs_daily_send.py").read_text()
+YELLOW_SCRIPT = (FILES / "obs_yellow.py").read_text()
 TOKEN_SCRIPT = (FILES / "influx_read_token.py").read_text()
 PYTHON = "/usr/bin/python3"
 # At least a directory and a file below /, no "." or ".." part, no character systemd's path lists split or unquote.
@@ -83,6 +88,7 @@ LocalUrl = Annotated[str, Field(pattern=r"^http://(127\.0\.0\.1|localhost):[0-9]
 Listen = Annotated[str, Field(pattern=r"^127\.0\.0\.1:[0-9]{1,5}$")]
 LineFilter = Annotated[str, Field(min_length=3, max_length=200, pattern=r"^[^\x00-\x1f]+$")]
 OnCalendar = Annotated[str, Field(pattern=r"^[A-Za-z0-9*:/ ,.~-]{1,64}$")]
+Text = Annotated[str, Field(min_length=1, max_length=300, pattern=r"^[^\x00-\x1f]+$")]
 Positive = Annotated[StrictInt, Field(ge=1)]
 
 
@@ -94,6 +100,22 @@ class Caps(RoleConfig):
     units: Annotated[StrictInt, Field(ge=1, le=200)] = 15
     deviations: Annotated[StrictInt, Field(ge=1, le=200)] = 25
     series: Annotated[StrictInt, Field(ge=1, le=200)] = 30
+
+
+class YellowReport(RoleConfig):
+    """One Telegram message per Nyxmon check and yellow streak, from the ``days``-th daily pack on.
+
+    ``texts`` say what a check measures, as ``(check name pattern, text)``;
+    the first matching ``fnmatch`` pattern wins, and a check without one names
+    its Nyxmon service. A check whose failing rules are all in
+    ``ignore_paths`` (the rules' JSON paths as Nyxmon has them) is not yellow
+    here: for states that are normal and stay in Nyxmon's digest.
+    """
+
+    days: Annotated[StrictInt, Field(ge=2, le=7)] = 3
+    texts: tuple[tuple[Text, Text], ...] = ()
+    ignore_paths: tuple[Text, ...] = ()
+    on_calendar: OnCalendar = "*-*-* 08..20:05:00"
 
 
 class ObsDailyConfig(BaseServiceConfig):
@@ -129,7 +151,8 @@ class ObsDailyConfig(BaseServiceConfig):
     endpoint reports. ``launchd_hosts`` are the Macs besides the first one
     whose launchd report is kept and served on its own, by the short host name
     the report carries; each must be a ``watchdog_hosts`` entry, because its heartbeat tells a silent reporter
-    from a sleeping Mac.
+    from a sleeping Mac. ``yellow`` enables the messages about checks that
+    stay yellow.
     """
 
     service_name: ServiceName = "obs-daily"
@@ -157,6 +180,7 @@ class ObsDailyConfig(BaseServiceConfig):
     swap_in_hosts: tuple[Name, ...] = ()
     tls_hosts: tuple[TlsHost, ...] = ()
     loki_exclude_lines: tuple[LineFilter, ...] = ('"syslog_identifier":"logyard-loki"',)
+    yellow: YellowReport | None = None
     caps: Caps = Caps()
     backfill_days: Annotated[StrictInt, Field(ge=0, le=13)] = 7
     new_signature_min: Positive = 3
@@ -233,6 +257,10 @@ class ObsDailyConfig(BaseServiceConfig):
         return f"{self.service_name}-heartbeats"
 
     @property
+    def yellow_unit(self) -> str:
+        return f"{self.service_name}-yellow"
+
+    @property
     def config_path(self) -> PurePosixPath:
         return self.config_dir / "config.json"
 
@@ -291,6 +319,7 @@ def render_config(cfg: ObsDailyConfig) -> str:
         "swap_in_hosts": list(cfg.swap_in_hosts),
         "tls_hosts": list(cfg.tls_hosts),
         "loki_exclude_lines": list(cfg.loki_exclude_lines),
+        "yellow": cfg.yellow and cfg.yellow.model_dump(mode="json", exclude={"on_calendar"}),
         "caps": cfg.caps.model_dump(mode="json"),
         "backfill_days": cfg.backfill_days,
         "new_signature_min": cfg.new_signature_min,
@@ -473,6 +502,46 @@ def _render_heartbeats_timer() -> str:
     )
 
 
+def _render_yellow_service(cfg: ObsDailyConfig) -> str:
+    command = shlex.join([PYTHON, "-I", str(cfg.script("obs_yellow.py")), "--config", str(cfg.config_path)])
+    return "\n".join(
+        [
+            "[Unit]",
+            "Description=Report Nyxmon checks that stay yellow",
+            "After=network-online.target",
+            "Wants=network-online.target",
+            "",
+            "[Service]",
+            "Type=oneshot",
+            f"User={cfg.user}",
+            f"Group={cfg.user}",
+            "UMask=0027",
+            f"ExecStart={command}",
+            "TimeoutStartSec=1800",
+            *_sandbox(cfg, writable=True),
+            "",
+        ]
+    )
+
+
+def _render_yellow_timer(on_calendar: str) -> str:
+    return "\n".join(
+        [
+            "[Unit]",
+            "Description=Report Nyxmon checks that stay yellow",
+            "",
+            "[Timer]",
+            f"OnCalendar={on_calendar}",
+            "Persistent=true",
+            "AccuracySec=1min",
+            "",
+            "[Install]",
+            "WantedBy=timers.target",
+            "",
+        ]
+    )
+
+
 def token_command(cfg: ObsDailyConfig, mode: str) -> str:
     args = [
         mode,
@@ -549,7 +618,8 @@ def trusted_paths_command(cfg: ObsDailyConfig) -> str:
         "        path=parent\n"
         "print('trusted' if not bad else 'untrusted: '+' '.join(sorted(set(bad))))\n"
     )
-    paths = [str(cfg.script(name)) for name in ("obs_pack.py", "obs_status.py", "obs_ctl.py", "obs_daily_send.py")]
+    scripts = ("obs_pack.py", "obs_status.py", "obs_ctl.py", "obs_daily_send.py", "obs_yellow.py")
+    paths = [str(cfg.script(name)) for name in scripts]
     # site_path itself belongs to the Nyxmon user; everything above it must be root's, and it is no link.
     paths += [str(cfg.config_path), str(cfg.token_path), str(cfg.site_path.parent)]
     return shlex.join([PYTHON, "-I", "-c", program, *paths, "--", str(cfg.site_path)])
@@ -620,6 +690,11 @@ def _heartbeats_units(cfg: ObsDailyConfig) -> None:
     _optional_timer(cfg.heartbeats_unit, units, "heartbeat probe")
 
 
+def _yellow_units(cfg: ObsDailyConfig) -> None:
+    units = (_render_yellow_service(cfg), _render_yellow_timer(cfg.yellow.on_calendar)) if cfg.yellow else None
+    _optional_timer(cfg.yellow_unit, units, "yellow report")
+
+
 @deploy("Observability routine: daily evidence pack and status endpoint")
 def deploy_obs_daily(cfg: ObsDailyConfig, secrets: SecretValues | None = None) -> None:
     del secrets  # no deploy secrets: the InfluxDB token is made on the host, Telegram is Nyxmon's
@@ -639,6 +714,7 @@ def deploy_obs_daily(cfg: ObsDailyConfig, secrets: SecretValues | None = None) -
     status_script = _put(cfg.script("obs_status.py"), STATUS_SCRIPT)
     _put(cfg.script("obs_ctl.py"), CTL_SCRIPT)
     _put(cfg.script("obs_daily_send.py"), SEND_SCRIPT)
+    _put(cfg.script("obs_yellow.py"), YELLOW_SCRIPT)
     config = _put(cfg.config_path, render_config(cfg))
 
     # The read-only InfluxDB token, made only when the file is missing or no longer works.
@@ -661,12 +737,14 @@ def deploy_obs_daily(cfg: ObsDailyConfig, secrets: SecretValues | None = None) -
     )
     _login_openclaw_units(cfg)
     _heartbeats_units(cfg)
+    _yellow_units(cfg)
     verify_probe(status_probe_command(cfg), name="status endpoint answers", expect="sections ok")
 
 
 __all__ = [
     "Caps",
     "ObsDailyConfig",
+    "YellowReport",
     "deploy_obs_daily",
     "render_config",
     "render_pack_service",

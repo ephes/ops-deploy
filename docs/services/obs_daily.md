@@ -3,7 +3,7 @@
 The observability routine on the host that runs Loki, InfluxDB and Nyxmon.
 Its daily job looks for problems **nobody knows about yet**; known problems
 are fixed through their own work items, so the module holds no list of
-known problems. Three parts:
+known problems. Three parts, and an optional fourth:
 
 1. **Evidence pack** (`obs-daily-pack.timer`, deterministic, no LLM): every
    morning a JSON pack that maps the last 24 hours for an open-ended LLM
@@ -21,6 +21,9 @@ known problems. Three parts:
    for Nyxmon checks (pack and triage freshness, systemd restart loops,
    launchd crash loops reported from a Mac, Weeknotes and OpenClaw login expiry,
    and, with `work_app_db`, the coordination system's signs of life).
+4. **[Yellow report](#checks-that-stay-yellow)** (`obs-daily-yellow.timer`,
+   with `yellow`, no LLM): one Telegram message for a Nyxmon check that has
+   been yellow for three days running.
 
 ```python
 from ops_deploy.services.obs_daily import ObsDailyConfig, deploy_obs_daily
@@ -36,13 +39,15 @@ deploy_obs_daily(ObsDailyConfig(sleeping_hosts=["atlas"]))
 | `/usr/local/lib/obs-daily/obs_status.py` | the status endpoint (imports `obs_pack.py` from its directory) |
 | `/usr/local/lib/obs-daily/obs_ctl.py` | the hand-over point |
 | `/usr/local/lib/obs-daily/obs_daily_send.py` | the sender: Nyxmon's `AsyncTelegramNotifier` |
+| `/usr/local/lib/obs-daily/obs_yellow.py` | the yellow report |
 | `/etc/obs-daily/config.json` | the shared rendered config (directory `root:nyxmon 0750`) |
 | `/etc/obs-daily/influx-token` | read-only InfluxDB token and its authorization ID (`root:nyxmon 0640`) |
-| `/var/lib/obs-daily/` | `packs/<date>.json` and `packs/latest.json`, `signatures.json`, `status.json`, `triage/<date>-<ns>-<pid>.json`, `triage.json`, `launchd.json`, `launchd-<host>.json`, `timemachine.json`, `login-weeknotes.json`, `login-openclaw.json`, `heartbeats.json` (`nyxmon:adm 2750`, files `0640`) |
+| `/var/lib/obs-daily/` | `packs/<date>.json` and `packs/latest.json`, `signatures.json`, `status.json`, `triage/<date>-<ns>-<pid>.json`, `triage.json`, `launchd.json`, `launchd-<host>.json`, `timemachine.json`, `login-weeknotes.json`, `login-openclaw.json`, `heartbeats.json`, `yellow.json` (`nyxmon:adm 2750`, files `0640`) |
 | `obs-daily-pack.service` / `.timer` | oneshot as the Nyxmon user at `on_calendar` (default `*-*-* 06:30:00`, `Persistent=true`), `ProtectSystem=strict`, only `site_path` writable, up to an hour (the first run fills the baseline) |
 | `obs-daily-status.service` | the endpoint as the Nyxmon user on `status_listen` (default `127.0.0.1:9123`), read-only system |
 | `obs-daily-login-openclaw.service` / `.timer` | root oneshot enabled by `openclaw_state_db` (the database is read by a child as its directory's owner), five minutes after boot and hourly thereafter with up to 30 seconds of jitter |
 | `obs-daily-heartbeats.service` / `.timer` | root oneshot enabled by `work_app_db` (the work app's database is read by a child as its directory's owner), two minutes after boot and every two minutes thereafter |
+| `obs-daily-yellow.service` / `.timer` | oneshot as the Nyxmon user enabled by `yellow`, at `yellow.on_calendar` (default hourly from 08:05 to 20:05), only `site_path` writable |
 
 The pack runs as the Nyxmon user because it reads Nyxmon's database
 (read-only, `mode=ro`) for the checks that are not ok and the HTTPS hosts
@@ -65,7 +70,7 @@ reach journald as stderr and come back into Loki as errors.
 | `logs.unit_restarts` | PID 1's `Scheduled restart job`, `Start request repeated too quickly`, `Failed with result` per host and unit (transient `run-*`, `session-*`, `user@*` units ignored) | counts per unit |
 | `metrics` | InfluxDB `graphyard_metrics`, 15 days up to the pack's own clock (`ctx.now`, not InfluxDB's `now()`); the daily baselines are 24-hour windows ending at the pack's time of day; no series at all, or none updated within 2 hours, is a pack error | `deviations` (gauge series, not `*_total`, whose last-24-hour mean or maximum has a robust z-score of at least `deviation_z` and a relative change of at least `deviation_relative` against their own daily values; swap levels (`host.memory_swap_free_bytes`, `_used_bytes`, `_total_bytes`) are left out, since a full swap of cold pages costs nothing and macOS sizes its swap files with use. Swap pressure is judged by the swap-in rate instead, and only for the hosts in `swap_in_hosts` (Linux hosts, where Vector reads the counter from `pswpin`; on macOS it counts Mach page-ins, file-backed paging included, so a Mac is never listed, and without hosts there is no swap-in check): `host.memory_swapped_in_bytes_per_second`, derived per listed host from hourly maxima of the counter `host.memory_swapped_in_bytes_total` (a falling counter, a reboot, starts anew; a gap of more than 90 minutes without points, a sleeping host or a collector outage, is left out rather than counted as one busy hour), as the mean over the day and the busiest hour, checked against its own 14 daily values like a gauge, but only a rise at or above `swap_in_floor_bytes_per_second` (262,144 B/s, 64 pages of 4 KiB) counts: a host that rarely swaps is not reported for a few KiB/s, and one that swaps steadily only when it swaps clearly more than usual), `silent` (series quiet for over 2 hours, 2 days for `sleeping_hosts` and Home Assistant sensors, grouped by host and subject), `appeared` (first point in the last day), `filesystems` (at least 85 % used or full within 30 days at the least-squares trend; the sealed macOS system snapshot mounted at `/` is skipped, it mirrors its Data volume) |
 | `tls` | every enabled Nyxmon check with an `https://` URL (its `url` and, for JSON metrics checks, the `data.url` it really fetches), plus `tls_hosts`, all of them (eight at a time) | certificates expiring within 21 days, and hosts whose handshake fails |
-| `nyxmon_not_ok` | Nyxmon's database | enabled checks whose latest raw result has a status other than `ok`; the newest `created_at` wins, then the highest result ID for a tie. Checks without results are omitted |
+| `nyxmon_not_ok` | Nyxmon's database | enabled checks whose latest raw result has a status other than `ok`; the newest `created_at` wins, then the highest result ID for a tie. Checks without results are omitted. `failing` lists the JSON paths of the rules that result failed (json-metrics checks), `recovered` whether the check was ok for an hour without a break in the last day |
 
 Darwin mount noise (Time Machine snapshots, `/private/tmp`, simulator
 runtimes, `/dev`, the recovery volume), inode detail series and short-lived
@@ -430,6 +435,45 @@ are rounded down to one decimal place. No credential leaves either probe.
 Both actions record the time the report was received and write it atomically
 as the Nyxmon user under a separate lock in `/run` for each report.
 
+## Checks that stay yellow
+
+Nyxmon keeps a warning for its weekly digest, so a check can be yellow for a
+week before anybody hears of it. With `yellow`, `obs_yellow.py` reads the
+daily packs and sends one Telegram message per check and yellow streak:
+
+```python
+ObsDailyConfig(
+    yellow=YellowReport(
+        texts=(("Backup*", "Alter und Ergebnis der Sicherungen"),),
+        ignore_paths=("$.bundles.laptop.age_days",),
+    )
+)
+```
+
+- A streak is the run of newest packs in which the check is not ok. The
+  message goes out with the `days`-th pack (3) of the streak, once. A pack
+  that is missing or could not read Nyxmon neither counts nor ends a streak.
+- A check that was ok for an hour without a break since the pack before
+  starts a new streak that day. So a check that is yellow every morning only
+  until the same morning's updates are installed is never reported. A check
+  that flaps like this for weeks stays in Nyxmon's digest.
+- The message goes out only while Nyxmon's latest result still is a warning: a
+  check that turned green since the morning needs nobody. A day on which the
+  check was red counts, but Nyxmon alerts about red itself.
+- A check whose failing rules are all in `ignore_paths` is not yellow here,
+  for states that are normal (a laptop that sleeps). It stays yellow in Nyxmon.
+- The message names the check, since when it has been yellow, what it measures
+  (`texts`: the first pattern that matches the check's name, case-sensitive;
+  without one the message names the check's Nyxmon service) and up to three failing rules.
+- Packs from before this version have neither `failing` nor `recovered`; there
+  only the morning's status counts.
+
+`yellow.json` records the reported streaks and `epoch`, the last run after
+which nothing was left to send. A message Telegram did not take is sent again
+by the next run; `yellow.age_seconds` on the endpoint grows until then.
+`obs_yellow.py --config /etc/obs-daily/config.json --dry-run`, as the Nyxmon
+user, prints what the next run would send.
+
 ## The status endpoint
 
 `GET http://127.0.0.1:9123/.well-known/obs-daily`:
@@ -455,7 +499,8 @@ as the Nyxmon user under a separate lock in `/run` for each report.
   "heartbeats": {"ok": true, "reason": null, "age_seconds": 40,
                  "coordinator": {"age_seconds": 900},
                  "watchdogs": {"studio": {"age_seconds": 120}, "atlas": {"age_seconds": 29820}},
-                 "coordinations": {"count": 8, "oldest_age_seconds": 1500}}
+                 "coordinations": {"count": 8, "oldest_age_seconds": 1500}},
+  "yellow": {"age_seconds": 1200}
 }
 ```
 
@@ -485,6 +530,9 @@ registered. A missing reading, one about another database or a failed one
 (`ok: false`, `reason` `db_unreadable` or `schema_unknown`) reports
 `999999999` for every sign of life and for `age_seconds`, so every threshold
 rule fails.
+
+`yellow` appears only with `yellow`: the time since the last run of the yellow
+report that left nothing unsent (it does not run at night).
 
 `launchd_hosts` appears only with `launchd_hosts` and has the fields of
 `launchd` for each further Mac. A Mac that sleeps sends no report, so
@@ -604,6 +652,7 @@ or `triage.json` showing `delivery: delivered` for a non-empty message.
 systemctl start obs-daily-pack.service       # build today's pack (no message)
 systemctl start obs-daily-login-openclaw.service  # refresh the OpenClaw login report when enabled
 systemctl start obs-daily-heartbeats.service      # refresh the heartbeat reading when enabled
+systemctl start obs-daily-yellow.service          # report checks that stay yellow, when enabled (sends messages)
 journalctl -u obs-daily-pack.service -n 20
 curl -s http://127.0.0.1:9123/.well-known/obs-daily
 ```

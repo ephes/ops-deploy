@@ -140,6 +140,7 @@ def test_bad_configs_are_refused(changes: dict[str, Any], message: str) -> None:
 def test_the_rules_follow_the_report() -> None:
     assert client_cfg().check_conditions() == [
         {"path": "$.meta.age_seconds", "op": "<", "value": 900, "severity": "warning"},
+        {"path": "$.meta.age_seconds", "op": "<", "value": 1800, "severity": "critical"},
         {"path": "$.units.tlshd_service.ok", "op": "==", "value": True, "severity": "critical"},
         {"path": "$.mounts.mnt_cryptdata_media.ok", "op": "==", "value": True, "severity": "critical"},
         {"path": "$.certificates.etc_tlshd_client_pem.ok", "op": "==", "value": True, "severity": "warning"},
@@ -149,7 +150,7 @@ def test_the_rules_follow_the_report() -> None:
     ]
     # Before the switch the client has no mount: no mount rule.
     assert not any(".mounts." in rule["path"] for rule in client_cfg(mounts=[]).check_conditions())
-    assert server_cfg(timer_interval=600).check_conditions()[0]["value"] == 1800
+    assert [rule["value"] for rule in server_cfg(timer_interval=600).check_conditions()[:2]] == [1800, 3600]
     trust_rule = {"path": "$.tlshd_trust.ok", "op": "==", "value": True, "severity": "critical"}
     assert trust_rule in server_cfg(tlshd_ca="/etc/tlshd/nfs-ca.pem").check_conditions()
     assert not any("tlshd_trust" in rule["path"] for rule in server_cfg().check_conditions())

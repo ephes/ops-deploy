@@ -161,6 +161,12 @@ identifies its imported pool separately in `usb_replication.usage_pool_guid`.
 A stored sample keeps the GUID of the pool it was read from
 (`last_known_pool_guid`); a sample taken while the GUID was unreadable stays
 unidentified and never adopts a GUID observed later.
+The storage collector never wakes a sleeping disk (`smartctl -n standby`).
+Outside quiet hours a disk in standby keeps its last SMART sample, marked
+`cached`, `skipped` and `reason: standby`, for as long as quiet hours would
+(`quiet_hours_cache_max_age_sec`, 48 hours). After that, or without a sample,
+its health is unknown (`health_known: false`). Before, it was unknown at once.
+
 During quiet hours the backup collector reuses each successful local snapshot
 with its dataset-qualified name and creation time, recalculating its age. It
 runs a live ZFS probe for each dataset missing that evidence. An unreadable or

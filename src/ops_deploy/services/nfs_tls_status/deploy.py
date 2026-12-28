@@ -179,13 +179,16 @@ class NfsTlsStatusConfig(EndpointConfig, metrics_httpd.HttpdSwitchFields):
         critical (a missing or unreadable certificate has ``days_left`` null,
         which fails the rule). With ``tlshd_ca``: ``tlshd_trust.ok == true``,
         critical. The report must be younger than
-        :attr:`max_age_seconds`, warning.
+        :attr:`max_age_seconds`, warning, and than twice that, critical.
         """
 
         def rule(path: str, op: str, value: Any, severity: str) -> dict[str, Any]:
             return {"path": path, "op": op, "value": value, "severity": severity}
 
-        rules = [rule("$.meta.age_seconds", "<", self.max_age_seconds, "warning")]
+        rules = [
+            rule("$.meta.age_seconds", "<", self.max_age_seconds, "warning"),
+            rule("$.meta.age_seconds", "<", 2 * self.max_age_seconds, "critical"),
+        ]
         rules += [rule(f"$.units.{status_id(unit)}.ok", "==", True, "critical") for unit in self.units]
         rules += [rule(f"$.mounts.{mount.id}.ok", "==", True, "critical") for mount in self.mounts]
         if self.tlshd_ca is not None:

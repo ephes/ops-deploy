@@ -574,6 +574,9 @@ class Status:
                     mac: launchd_host_section(_read(os.path.join(state, f"launchd-{mac}.json")), beats, mac, now)
                     for mac in macs
                 }
+        if self.config.get("yellow"):
+            yellow = _read(os.path.join(state, "yellow.json"))
+            extra["yellow"] = {"age_seconds": _age(yellow.get("epoch"), now)}
         return {
             **extra,
             "generated_at": pack.iso(now),

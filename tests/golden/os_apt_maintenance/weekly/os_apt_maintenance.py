@@ -43,6 +43,9 @@ STATE_FILE_MODE = 0o640
 
 
 REBOOT_REQUIRED_FLAG = Path("/var/run/reboot-required")
+# A reboot after updates is routine work for the next days; Nyxmon warns only after this long.
+REBOOT_OVERDUE_SECONDS = 14 * 86400
+UPTIME = Path("/proc/uptime")
 # Keep the release and package comparison in sync with os_lifecycle_status.
 _KERNEL = re.compile(r"(\d+\.\d+\.\d+(?:-\d+|\+deb\d+))")
 
@@ -120,6 +123,25 @@ def reboot_required_details() -> dict[str, Any]:
                 running_kernel_version=running, newest_installed_kernel=newest,
             )
     return details
+
+
+def reboot_age(previous: dict[str, Any], required: bool) -> dict[str, Any]:
+    """Since when a reboot has been pending, and whether that is too long."""
+    if not required:
+        return {"reboot_required_since_epoch": None, "reboot_overdue": False}
+    now = epoch_now()
+    try:
+        booted = now - int(float(UPTIME.read_text(encoding="ascii").split()[0]))
+    except (OSError, ValueError, IndexError):
+        booted = 0
+    since = previous.get("reboot_required_since_epoch")
+    if not isinstance(since, int) or not booted <= since <= now:
+        # Not noted since this boot. Later updates touch the marker again, so it is only the first estimate.
+        try:
+            since = min(now, max(booted, int(REBOOT_REQUIRED_FLAG.stat().st_mtime)))
+        except OSError:
+            since = now
+    return {"reboot_required_since_epoch": since, "reboot_overdue": now - since >= REBOOT_OVERDUE_SECONDS}
 
 
 APT_UPDATE_ARGS = ["-o", "APT::Update::Error-Mode=any", "update"]
@@ -200,7 +222,7 @@ def apply_state_file_permissions(fileno: int) -> None:
         pass
 
 
-def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+def atomic_write_json(path: Path, payload: dict[str, Any], mtime_ns: int | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     try:
@@ -210,6 +232,8 @@ def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
             handle.flush()
             os.fsync(handle.fileno())
             apply_state_file_permissions(handle.fileno())
+            if mtime_ns is not None:
+                os.utime(handle.fileno(), ns=(mtime_ns, mtime_ns))
         os.replace(tmp_name, path)
     finally:
         try:
@@ -241,6 +265,7 @@ def base_state(previous: dict[str, Any]) -> dict[str, Any]:
         "last_skipped_reason": previous.get("last_skipped_reason"),
         "reboot_required": reboot_details["required"],
         "reboot_required_details": reboot_details,
+        **reboot_age(previous, reboot_details["required"]),
         "auto_reboot_enabled": AUTO_REBOOT,
         "auto_reboot_attempted": False,
         "auto_reboot_result": None,
@@ -261,6 +286,26 @@ def init_state() -> int:
         state["last_error"] = "apt maintenance has not run yet"
         state["steps"] = {step["id"]: {"enabled": step["enabled"], "attempted": False} for step in STEPS}
         atomic_write_json(STATE_FILE, state)
+    return 0
+
+
+def update_reboot_age() -> None:
+    """Bring only the reboot's age in the state up to date; the caller holds the lock.
+
+    The file keeps its modification time: the endpoint takes it for the time
+    of the last maintenance run.
+    """
+    state = read_previous_state()
+    if not state:
+        return
+    age = reboot_age(state, reboot_required_details()["required"])
+    if any(key not in state or state[key] != value for key, value in age.items()):
+        atomic_write_json(STATE_FILE, {**state, **age}, mtime_ns=STATE_FILE.stat().st_mtime_ns)
+
+
+def run_update_reboot_age() -> int:
+    with maintenance_lock(blocking=True):
+        update_reboot_age()
     return 0
 
 
@@ -406,6 +451,7 @@ def run_maintenance() -> int:
                 "last_error": first_error,
                 "reboot_required": reboot_required,
                 "reboot_required_details": reboot_details,
+                **reboot_age(state, reboot_required),
                 "summary": {
                     "last_run_ok": status == "success",
                     "reboot_required": reboot_required,
@@ -451,7 +497,7 @@ def finalize_unit() -> int:
     while unfinished(read_previous_state()):
         with maintenance_lock() as acquired:
             # A maintenance run replaces this state as soon as it has the lock, and again after each step.
-            # A lock still held with the state unchanged is an index refresh, which never writes it.
+            # A lock still held with the state still unfinished is an index refresh, which leaves the run's result.
             if acquired or time.monotonic() >= deadline:
                 state = read_previous_state()
                 if unfinished(state):
@@ -478,7 +524,9 @@ def finalize_unit() -> int:
 def run_refresh() -> int:
     """Refresh apt indexes only, without changing a single installed package.
 
-    This deliberately does not write STATE_FILE. ``last_success_at`` there means
+    This deliberately records no result in STATE_FILE, only how long a reboot
+    has been pending, which has to grow between two weekly runs.
+    ``last_success_at`` there means
     "a full maintenance run succeeded" and feeds the 14-day freshness check; if
     index refreshes stamped it too, that check would stay green on a host whose
     weekly upgrade run had been failing for a month. Refresh health is observed
@@ -493,6 +541,7 @@ def run_refresh() -> int:
             )
             return 0
         result = run_command([APT_GET, *APT_UPDATE_ARGS], timeout=REFRESH_COMMAND_TIMEOUT)
+        update_reboot_age()
 
     if result["status"] == "success":
         print(f"apt-get update succeeded in {result['duration_seconds']}s")
@@ -513,7 +562,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--refresh-only",
         action="store_true",
-        help="Run apt-get update only; do not upgrade, remove or write state",
+        help="Run apt-get update only; do not upgrade, remove or record a result",
+    )
+    parser.add_argument(
+        "--update-reboot-age", action="store_true", help="Record how long a reboot has been pending, without apt"
     )
     parser.add_argument("--finalize-unit", action="store_true", help="Record an unfinished systemd run as failed")
     return parser.parse_args()
@@ -525,6 +577,8 @@ def main() -> int:
         return finalize_unit()
     if args.init_state:
         return init_state()
+    if args.update_reboot_age:
+        return run_update_reboot_age()
     if args.refresh_only:
         return run_refresh()
     return run_maintenance()

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- [obs_daily](services/obs_daily.md#checks-that-stay-yellow): new `yellow`
+  (`YellowReport`), one Telegram message for a Nyxmon check that has been yellow
+  in three daily packs running, without an LLM. The pack's `nyxmon_not_ok`
+  entries gain `failing` and `recovered`. Off by default. Before pinning an older
+  commit, set `yellow` to `None` and take rules on `yellow.age_seconds` out, then deploy once.
+- [os_apt_maintenance](services/os_apt_maintenance.md#reboot-status): the Nyxmon
+  check warns about a pending reboot only after 14 days (`reboot_overdue` instead
+  of `reboot_required`). Deploy every host before the checks; before pinning an
+  older commit nothing needs to change, the old rule still finds its field.
+- [fractal_monitoring](services/fractal_monitoring.md): a disk in standby outside
+  quiet hours keeps its last SMART sample for up to 48 hours instead of turning
+  unknown.
+- [nfs_tls_status](services/nfs_tls_status.md): a report older than six timer
+  intervals (30 minutes) is critical; three intervals stay a warning.
 - [django_site](services/django_site.md#background-tasks-for-monitoring): the tasks
   endpoint reports tasks that a killed worker left behind as `abandoned`, for as long as
   they are there. They no longer count in `failed_last_6_hours`, which forgot them after

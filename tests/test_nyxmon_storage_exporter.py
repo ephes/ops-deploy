@@ -406,6 +406,38 @@ def test_main_reports_unknown_quiet_disk_without_false_failure(
     assert disk["skipped"] is True
 
 
+@pytest.mark.parametrize(("cache_age", "known"), [(3600, True), (172_801, False), (None, False)])
+def test_a_sleeping_disk_keeps_its_last_sample(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], cache_age: int | None, known: bool
+) -> None:
+    namespace = _load_exporter_namespace(
+        tmp_path,
+        disks=[{"name": "tank-hdd-1", "device": "/dev/sda", "type": "sat"}],
+    )
+    now = 1_700_200_000
+    entry = {"ts": now - (cache_age or 0), "sample": {"device": "/dev/sda", "ok": True}}
+    cache = {"disks": {} if cache_age is None else {"tank-hdd-1": entry}}
+    (tmp_path / "pool-cache.json").write_text(json.dumps(cache), encoding="utf-8")
+    namespace["_in_quiet_hours"] = lambda: False
+    namespace["_now_ts"] = lambda: now
+    namespace["_zpool_list"] = lambda _pools, _skip: {}
+    namespace["_run_quiet_hours_spindown"] = lambda _quiet: {"enabled": False}
+    namespace["_edac_status"] = lambda: {"loaded": True, "ce": 0, "ue": 0}
+    namespace["_run"] = lambda argv: namespace["subprocess"].CompletedProcess(
+        args=argv, returncode=2, stdout="smartctl 7.4\n\nDevice is in STANDBY mode, exit(2)\n", stderr=""
+    )
+
+    assert namespace["main"]() == 0
+
+    disk = json.loads(capsys.readouterr().out)["disks_by_name"]["tank-hdd-1"]
+    assert (disk["health_known"], disk["health_failed"]) == (known, False)
+    assert disk["ok"] is (True if known else None)
+    if known:
+        assert (disk["skipped"], disk["reason"], disk["cache_age_seconds"]) == (True, "standby", cache_age)
+    # The old sample keeps its age: a sleeping disk is no new evidence.
+    assert json.loads((tmp_path / "pool-cache.json").read_text()) == cache
+
+
 def test_smartctl_nonzero_failed_health_is_observed_failure(tmp_path: Path) -> None:
     namespace = _load_exporter_namespace(tmp_path)
     namespace["_run"] = lambda argv: namespace["subprocess"].CompletedProcess(

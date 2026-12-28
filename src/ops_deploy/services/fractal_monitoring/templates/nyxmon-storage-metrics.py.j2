@@ -686,6 +686,11 @@ def _smartctl_health(device: str) -> dict[str, Any]:
             out.stderr.strip() or out.stdout.strip() or "smartctl failed"
         )
         return payload
+    if re.search(r"^Device is in (?:STANDBY|SLEEP)", out.stdout, re.MULTILINE):
+        # "-n standby" keeps the disk asleep: nothing was measured, nothing failed.
+        payload["standby"] = True
+        payload["error"] = out.stdout.strip()
+        return payload
     current_failure_bits = out.returncode & 0b00011000
     historical_failure_bits = out.returncode & 0b11100000
     if current_failure_bits:
@@ -1159,6 +1164,11 @@ def main() -> int:
             res = _nvme_smart(device)
         else:
             res = _smartctl_health(device)
+            if res.get("standby") and name:
+                # Its last sample stands while it sleeps, as long as the cache allows; after that it is unknown.
+                cached_payload = _cached_disk_payload(str(name), device, probe_cache, now_ts, dtype)
+                if cached_payload is not None:
+                    res = {**cached_payload, "reason": "standby"}
         res["name"] = name
         res["pool"] = disk.get("pool")
         res["type"] = dtype

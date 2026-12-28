@@ -3,6 +3,7 @@
 from ops_deploy.services.obs_daily.deploy import (
     Caps,
     ObsDailyConfig,
+    YellowReport,
     deploy_obs_daily,
     render_config,
     render_pack_service,
@@ -13,6 +14,7 @@ from ops_deploy.services.obs_daily.deploy import (
 __all__ = [
     "Caps",
     "ObsDailyConfig",
+    "YellowReport",
     "deploy_obs_daily",
     "render_config",
     "render_pack_service",

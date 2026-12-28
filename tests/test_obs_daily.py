@@ -28,6 +28,7 @@ import pytest
 from ops_deploy.core import ConfigValidationError
 from ops_deploy.services.obs_daily import (
     ObsDailyConfig,
+    YellowReport,
     deploy_obs_daily,
     render_config,
     render_pack_service,
@@ -74,6 +75,7 @@ def _ctl_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 pack = load("obs_pack")
 status_mod = load("obs_status")
 ctl = load("obs_ctl")
+yellow = load("obs_yellow")
 
 
 # -- config ----------------------------------------------------------------------------------------
@@ -642,12 +644,15 @@ def test_nyxmon_section_lists_checks_whose_last_result_is_not_ok(tmp_path: Path)
     db = sqlite3.connect(tmp_path / "db.sqlite3")
     db.executescript(
         "create table service (id integer primary key, name text);"
-        "create table health_check (id integer primary key, name text, service_id int, disabled bool);"
-        "create table check_result (id integer primary key, status text, health_check_id int, created_at datetime);"
+        "create table health_check (id integer primary key, name text, service_id int, disabled bool,"
+        " check_interval int default 300);"
+        "create table check_result (id integer primary key, status text, health_check_id int, created_at datetime,"
+        " data text);"
         "insert into service values (1, 'svc');"
-        "insert into health_check values (1, 'good', 1, 0), (2, 'bad', 1, 0), (3, 'off', 1, 1),"
+        "insert into health_check (id, name, service_id, disabled) values"
+        " (1, 'good', 1, 0), (2, 'bad', 1, 0), (3, 'off', 1, 1),"
         " (4, 'pending', 1, 0), (5, 'tied', 1, 0);"
-        "insert into check_result values"
+        "insert into check_result (id, status, health_check_id, created_at) values"
         " (1, 'ok', 1, '2026-12-02'), (2, 'error', 1, '2026-12-01'),"
         " (3, 'error', 2, '2026-12-02'), (4, 'ok', 2, '2026-12-01'),"
         " (5, 'error', 3, '2026-12-02'),"
@@ -659,9 +664,252 @@ def test_nyxmon_section_lists_checks_whose_last_result_is_not_ok(tmp_path: Path)
     ctx.config["nyxmon_db"] = str(tmp_path / "db.sqlite3")
 
     assert pack.section_nyxmon(ctx) == [
-        {"service": "svc", "check": "bad", "status": "error"},
-        {"service": "svc", "check": "tied", "status": "warning"},
+        {"service": "svc", "check": "bad", "status": "error", "failing": [], "recovered": False},
+        {"service": "svc", "check": "tied", "status": "warning", "failing": [], "recovered": False},
     ]
+
+
+@pytest.mark.parametrize(
+    ("interval", "results", "recovered"),
+    [
+        # Minutes before NOW and the status; one result covers its interval.
+        (300, [(65, "ok"), (35, "ok"), (10, "ok"), (5, "warning")], True),
+        (300, [(60, "ok"), (10, "ok"), (5, "warning")], False),
+        (300, [(120, "ok"), (90, "warning"), (60, "ok"), (10, "ok"), (5, "warning")], False),
+        (3600, [(120, "warning"), (60, "ok"), (5, "warning")], True),
+        # An hour of ok more than a day ago is the pack before's business.
+        (300, [(1600, "ok"), (1500, "ok"), (5, "warning")], False),
+        (300, [(1500, "ok"), (1430, "ok"), (1400, "ok"), (5, "warning")], False),
+        (300, [(600, "warning"), (5, "error")], False),
+    ],
+)
+def test_the_nyxmon_section_says_whether_a_check_was_ok_for_an_hour(
+    tmp_path: Path, interval: int, results: list[tuple[int, str]], recovered: bool
+) -> None:
+    db = sqlite3.connect(tmp_path / "db.sqlite3")
+    db.executescript(
+        "create table service (id integer primary key, name text);"
+        "create table health_check (id integer primary key, name text, service_id int, disabled bool,"
+        " check_interval int);"
+        "create table check_result (id integer primary key, status text, health_check_id int, created_at datetime,"
+        " data text);"
+        f"insert into service values (1, 'svc'); insert into health_check values (1, 'c', 1, 0, {interval});"
+    )
+    failures = {"failures": [{"path": "$.b", "actual": 1, "severity": "warning"}, {"path": "$.a"}, {"path": "$.a"}]}
+    for minutes, status in results:
+        at = pack.iso(NOW - minutes * 60).replace("T", " ").rstrip("Z") + ".250000"
+        db.execute(
+            "insert into check_result (status, health_check_id, created_at, data) values (?, 1, ?, ?)",
+            (status, at, json.dumps(failures)),
+        )
+    db.commit()
+    db.close()
+    ctx = context(tmp_path, Loki())
+    ctx.config["nyxmon_db"] = str(tmp_path / "db.sqlite3")
+
+    (entry,) = pack.section_nyxmon(ctx)
+
+    assert (entry["recovered"], entry["failing"]) == (recovered, ["$.a", "$.b"])
+
+
+@pytest.mark.parametrize("data", [None, "", "no json", "[]", '{"failures": 3}', '{"failures": [{}]}', '{"error": "x"}'])
+def test_a_result_without_rules_names_no_failing_ones(data: str | None) -> None:
+    assert pack.nyxmon_failing(data) == []
+
+
+# -- checks that stay yellow -------------------------------------------------------------------------
+
+
+def yellow_config(tmp_path: Path, **changes: Any) -> dict[str, Any]:
+    (tmp_path / "packs").mkdir(exist_ok=True)
+    settings = {"days": 3, "texts": [["Disk*", "Platten und Pools"]], "ignore_paths": ["$.atlas"], **changes}
+    return {"state_dir": str(tmp_path), "yellow": settings}
+
+
+def day_pack(tmp_path: Path, day: int, *entries: dict[str, Any]) -> None:
+    listed = [{"service": "svc", "check": "Disk health", "status": "warning", **entry} for entry in entries]
+    (tmp_path / "packs" / f"2026-12-{day:02d}.json").write_text(json.dumps({"nyxmon_not_ok": listed}))
+
+
+def as_in_the_newest_pack(config: dict[str, Any]) -> Callable[[float], list[dict[str, Any]]]:
+    newest = max((Path(config["state_dir"]) / "packs").glob("2026-*.json"))
+    listed: list[dict[str, Any]] = json.loads(newest.read_text())["nyxmon_not_ok"]
+    return lambda now: listed
+
+
+def yellow_run(config: dict[str, Any], current: list[dict[str, Any]] | None = None) -> list[str]:
+    """One run; Nyxmon now says what the newest pack says, or ``current``."""
+
+    sent: list[str] = []
+
+    def deliver(text: str) -> bool:
+        sent.append(text)
+        return True
+
+    now = as_in_the_newest_pack(config) if current is None else lambda now: current
+    assert yellow.run(config, NOW, now, deliver) == 0
+    return sent
+
+
+def test_a_check_yellow_on_the_third_day_is_reported_once(tmp_path: Path) -> None:
+    config = yellow_config(tmp_path)
+    counted = []
+    for day in range(20, 28):
+        day_pack(tmp_path, day, {"failing": ["$.pools.tank.ok", "$.b", "$.c", "$.d"]})
+        counted.append(yellow_run(config) + yellow_run(config))
+
+    assert [len(sent) for sent in counted] == [0, 0, 1, 0, 0, 0, 0, 0]
+    assert counted[2] == [
+        "🟡 Disk health\nGelb seit So 20.12. (3 Tage).\nMisst: Platten und Pools\n"
+        "Auffällig: pools.tank.ok, b, c und 1 weitere"
+    ]
+    # Pruned packs move the first day forward; that is not a new streak.
+    for day in range(20, 25):
+        (tmp_path / "packs" / f"2026-12-{day}.json").unlink()
+    assert yellow_run(config) == []
+
+
+def test_a_green_day_or_an_hour_of_ok_starts_a_new_streak(tmp_path: Path) -> None:
+    config = yellow_config(tmp_path)
+    sent = []
+    days: tuple[list[dict[str, Any]], ...] = ([{}], [{}], [{"recovered": True}], [{}], [{}], [], [{}], [{}], [{}])
+    for day, entries in enumerate(days, start=1):
+        day_pack(tmp_path, day, *entries)
+        sent.append(len(yellow_run(config)))
+
+    # Green within day 2 and all of day 6: due on days 5 (3rd to 5th) and 9 (7th to 9th).
+    assert sent == [0, 0, 0, 0, 1, 0, 0, 0, 1]
+
+
+def test_a_missing_or_unusable_pack_neither_counts_nor_ends_a_streak(tmp_path: Path) -> None:
+    config = yellow_config(tmp_path)
+    day_pack(tmp_path, 1, {})
+    (tmp_path / "packs" / "2026-12-02.json").write_text(json.dumps({"nyxmon_not_ok": None}))
+    (tmp_path / "packs" / "2026-12-03.json").write_text("broken")
+    (tmp_path / "packs" / "latest.json").write_text(json.dumps({"nyxmon_not_ok": []}))
+    day_pack(tmp_path, 5, {})
+    assert yellow_run(config) == []
+    day_pack(tmp_path, 6, {})
+
+    (text,) = yellow_run(config)
+
+    assert "Gelb seit Di 01.12. (6 Tage)." in text
+
+
+def test_red_counts_as_a_day_but_only_yellow_is_reported(tmp_path: Path) -> None:
+    config = yellow_config(tmp_path)
+    for day in (1, 2, 3):
+        day_pack(tmp_path, day, {"status": "error"})
+    assert yellow_run(config) == []
+    day_pack(tmp_path, 4, {})
+    assert len(yellow_run(config)) == 1
+
+
+def test_a_check_that_is_green_red_or_only_ignored_by_now_is_not_reported(tmp_path: Path) -> None:
+    config = yellow_config(tmp_path)
+    for day in (1, 2, 3):
+        day_pack(tmp_path, day, {})
+    now = {"service": "svc", "check": "Disk health", "status": "warning", "failing": ["$.new"]}
+
+    assert yellow_run(config, []) == []
+    assert yellow_run(config, [{**now, "status": "error"}]) == []
+    assert yellow_run(config, [{**now, "failing": ["$.atlas"]}]) == []
+    (text,) = yellow_run(config, [now])
+    assert text.endswith("Auffällig: new")
+
+
+def test_only_ignored_rules_are_not_yellow(tmp_path: Path) -> None:
+    config = yellow_config(tmp_path)
+    for day in (1, 2, 3):
+        day_pack(tmp_path, day, {"check": "asleep", "failing": ["$.atlas"]}, {"failing": ["$.atlas", "$.pool"]})
+
+    (text,) = yellow_run(config)
+
+    assert text.startswith("🟡 Disk health")
+
+
+def test_an_undelivered_message_is_sent_by_the_next_run(tmp_path: Path) -> None:
+    config = yellow_config(tmp_path, texts=[])
+    for day in (1, 2, 3):
+        day_pack(tmp_path, day, {"check": "a"}, {"check": "b"})
+    (tmp_path / "yellow.json").write_text(json.dumps({"reported": {}, "epoch": 5}))
+
+    assert yellow.run(config, NOW, as_in_the_newest_pack(config), lambda text: "🟡 a" in text) == 1
+    state = json.loads((tmp_path / "yellow.json").read_text())
+    assert (list(state["reported"]), state["epoch"]) == (["svc / a"], 5)
+    assert yellow_run(config) == ["🟡 b\nGelb seit Di 01.12. (3 Tage).\nDienst in Nyxmon: svc"]
+    assert json.loads((tmp_path / "yellow.json").read_text())["epoch"] == int(NOW)
+    assert stat.S_IMODE((tmp_path / "yellow.json").stat().st_mode) == 0o640
+
+
+def test_an_unusable_state_sends_nothing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    config = {**yellow_config(tmp_path), "sender": {}, "nyxmon_db": str(tmp_path / "db.sqlite3")}
+    db = sqlite3.connect(tmp_path / "db.sqlite3")
+    db.executescript(
+        "create table service (id integer primary key, name text);"
+        "create table health_check (id integer primary key, name text, service_id int, disabled bool,"
+        " check_interval int);"
+        "create table check_result (id integer primary key, status text, health_check_id int, created_at datetime,"
+        " data text);"
+        "insert into service values (1, 'svc'); insert into health_check values (1, 'Disk health', 1, 0, 300);"
+        "insert into check_result values (1, 'warning', 1, '2026-12-03 10:00:00', null);"
+    )
+    db.close()
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    for day in (1, 2, 3):
+        day_pack(tmp_path, day, {})
+    (tmp_path / "yellow.json").write_text("[]")
+
+    assert yellow.main(["--config", str(tmp_path / "config.json")]) == 1
+    (tmp_path / "yellow.json").unlink()
+    assert yellow.main(["--config", str(tmp_path / "config.json"), "--dry-run"]) == 0
+    assert "🟡 Disk health" in capsys.readouterr().out
+    assert not (tmp_path / "yellow.json").exists()
+    (tmp_path / "db.sqlite3").unlink()
+    assert yellow.main(["--config", str(tmp_path / "config.json"), "--dry-run"]) == 1
+
+
+@pytest.mark.parametrize(("status", "delivered"), [(0, True), (3, False)])
+def test_the_sender_gets_the_message_on_stdin(tmp_path: Path, status: int, delivered: bool) -> None:
+    script = tmp_path / "send.py"
+    script.write_text(
+        "import pathlib, sys\n"
+        f"pathlib.Path({str(tmp_path / 'got')!r}).write_text(' '.join(sys.argv[1:]) + '|' + sys.stdin.read())\n"
+        f"sys.exit({status})\n"
+    )
+    sender = {"python": sys.executable, "script": str(script), "env_file": "/x/.env", "cwd": str(tmp_path)}
+
+    assert yellow.send(sender, "🟡 Text") is delivered
+    assert (tmp_path / "got").read_text() == "--env-file /x/.env --high|🟡 Text"
+
+
+def test_the_endpoint_serves_the_last_complete_yellow_run_only_when_enabled(tmp_path: Path) -> None:
+    config = status_config(tmp_path)
+    assert "yellow" not in status_mod.Status(config).document(NOW)
+    config["yellow"] = {"days": 3}
+    assert status_mod.Status(config).document(NOW)["yellow"] == {"age_seconds": status_mod.NEVER}
+    (tmp_path / "yellow.json").write_text(json.dumps({"reported": {}, "epoch": NOW - 60}))
+    assert status_mod.Status(config).document(NOW)["yellow"] == {"age_seconds": 60}
+
+
+def test_the_yellow_timer_is_installed_only_when_enabled() -> None:
+    config = cfg(yellow=YellowReport(texts=(("Disk*", "Platten"),), ignore_paths=("$.atlas",)))
+    assert json.loads(render_config(config))["yellow"] == {
+        "days": 3,
+        "texts": [["Disk*", "Platten"]],
+        "ignore_paths": ["$.atlas"],
+    }
+    assert json.loads(render_config(cfg()))["yellow"] is None
+
+    result = run(converged(cfg()), config)
+
+    assert f"{P}Install systemd unit obs-daily-yellow.timer" in result.mutating_changed_ops
+    assert f"{P}Start obs-daily-yellow.timer" in result.mutating_changed_ops
+    assert not any("obs_yellow.py --config" in c for c in result.executed_commands)
+    service = od._render_yellow_service(config).splitlines()
+    for line in ("User=nyxmon", "ProtectSystem=strict", "ReadWritePaths=/var/lib/obs-daily"):
+        assert line in service
+    assert "OnCalendar=*-*-* 08..20:05:00" in od._render_yellow_timer("*-*-* 08..20:05:00")
 
 
 # -- the status endpoint ---------------------------------------------------------------------------
@@ -1014,6 +1262,7 @@ def converged(config: ObsDailyConfig, token: str = "present") -> dict[str, Any]:
         **fakehost.file(f"{LIB}/obs_status.py", od.STATUS_SCRIPT),
         **fakehost.file(f"{LIB}/obs_ctl.py", od.CTL_SCRIPT),
         **fakehost.file(f"{LIB}/obs_daily_send.py", od.SEND_SCRIPT),
+        **fakehost.file(f"{LIB}/obs_yellow.py", od.YELLOW_SCRIPT),
         **fakehost.file("/etc/obs-daily/config.json", render_config(config)),
         **fakehost.file(f"{UNITS}/obs-daily-pack.service", render_pack_service(config)),
         **fakehost.file(f"{UNITS}/obs-daily-pack.timer", render_pack_timer(config)),
@@ -1065,6 +1314,7 @@ def test_a_fresh_host_installs_everything_and_makes_the_token() -> None:
         f"{P}Install {LIB}/obs_status.py",
         f"{P}Install {LIB}/obs_ctl.py",
         f"{P}Install {LIB}/obs_daily_send.py",
+        f"{P}Install {LIB}/obs_yellow.py",
         f"{P}Install /etc/obs-daily/config.json",
         f"{P}Create the read-only InfluxDB token",
         f"{P}Install systemd unit obs-daily-pack.service",

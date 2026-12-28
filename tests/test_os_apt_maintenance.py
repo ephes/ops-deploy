@@ -69,6 +69,7 @@ def converged(cfg: OsAptMaintenanceConfig) -> dict[Any, Any]:
         **fakehost.stat("/etc/os-apt-maintenance-endpoint/htpasswd", group="metrics", mode="-rw-r-----"),
         **fakehost.stat("/var/lib/os-apt-maintenance/state.json", group="metrics", mode="-rw-r-----"),
         "if test -e /var/lib/os-apt-maintenance/state.json": ["present"],
+        "reboot_overdue": ["present"],
         **fakehost.service("os-apt-maintenance-endpoint.service"),
         **running("os-apt-maintenance-endpoint"),
         **fakehost.service("os-apt-maintenance.timer"),
@@ -146,6 +147,19 @@ def test_an_unknown_state_fails_instead_of_running_apt() -> None:
 
     assert not result.succeeded
     assert "systemctl start os-apt-maintenance.service" not in " ".join(result.executed_commands)
+
+
+def test_a_state_without_the_reboot_age_gets_it_without_apt() -> None:
+    cfg = config()
+    responses = converged(cfg)
+    responses["reboot_overdue"] = ["absent"]
+
+    result = run(cfg, responses)
+
+    assert changed(result) == ["Record how long a reboot has been pending"]
+    commands = " ".join(result.executed_commands)
+    assert "/usr/local/sbin/os-apt-maintenance --update-reboot-age" in commands
+    assert "systemctl start os-apt-maintenance.service" not in commands
 
 
 def test_a_changed_timer_reloads_and_restarts_only_the_timer() -> None:
@@ -318,7 +332,7 @@ def test_the_payload_is_the_playbooks() -> None:
         "$.summary.last_success_fresh",
         "$.meta.state_file_fresh",
         "$.summary.overall_ok",
-        "$.reboot_required",
+        "$.reboot_overdue",
     ]
 
 
@@ -423,6 +437,63 @@ def test_weekly_reboot_status(
         assert state["auto_reboot_attempted"] is False
         # One observation for the running snapshot, one after the APT steps.
         assert query.call_count == 2
+
+
+def test_a_pending_reboot_is_overdue_after_two_weeks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = module.render_role("os_apt_maintenance.py.j2", config(state_dir=str(tmp_path)), BIND)
+    runner: dict[str, Any] = {"__name__": "weekly_runner"}
+    exec(compile(script, "os_apt_maintenance.py", "exec"), runner)
+    marker, uptime, state_file = tmp_path / "reboot-required", tmp_path / "uptime", tmp_path / "state.json"
+    clock = {"now": 1_800_000_000}
+    day, start = 86400, clock["now"]
+    pending = {"required": True}
+    runner.update(
+        REBOOT_REQUIRED_FLAG=marker,
+        UPTIME=uptime,
+        LOCK_FILE=tmp_path / "lock",
+        epoch_now=lambda: clock["now"],
+        reboot_required_details=lambda: dict(pending),
+        run_command=Mock(return_value={"status": "success", "exit_code": 0, "duration_seconds": 1}),
+    )
+
+    def observe(command: str, *, day_number: int, up_days: int) -> dict[str, Any]:
+        clock["now"] = start + day_number * day
+        uptime.write_text(f"{up_days * day}.25 1.0\n")
+        monkeypatch.setattr(sys, "argv", ["os-apt-maintenance", *command.split()])
+        assert runner["main"]() == 0
+        state: dict[str, Any] = json.loads(state_file.read_text())
+        return state
+
+    # A state of an older runner: the marker's time is the first estimate, and the run's own fields stay.
+    state_file.write_text(json.dumps({"last_status": "success", "last_success_epoch": 5}))
+    os.utime(state_file, (1000, 1000))
+    marker.touch()
+    os.utime(marker, (start - 3 * day, start - 3 * day))
+    state = observe("--update-reboot-age", day_number=0, up_days=30)
+    assert state == {
+        "last_status": "success",
+        "last_success_epoch": 5,
+        "reboot_required_since_epoch": start - 3 * day,
+        "reboot_overdue": False,
+    }
+    assert state_file.stat().st_mtime == 1000
+
+    # Later updates touch the marker again; the daily refresh counts on and leaves the file's time alone.
+    os.utime(marker, (start + 9 * day, start + 9 * day))
+    assert observe("--refresh-only", day_number=10, up_days=40)["reboot_overdue"] is False
+    assert observe("--refresh-only", day_number=11, up_days=41)["reboot_overdue"] is True
+    assert state_file.stat().st_mtime == 1000
+    state = observe("", day_number=12, up_days=42)
+    assert (state["reboot_overdue"], state["reboot_required_since_epoch"]) == (True, start - 3 * day)
+
+    # Rebooted on day 13, and the next update wants a reboot again: a new count from the new marker.
+    os.utime(marker, (start + 14 * day, start + 14 * day))
+    state = observe("--refresh-only", day_number=15, up_days=2)
+    assert (state["reboot_overdue"], state["reboot_required_since_epoch"]) == (False, start + 14 * day)
+
+    pending["required"] = False
+    state = observe("--refresh-only", day_number=40, up_days=1)
+    assert (state["reboot_overdue"], state["reboot_required_since_epoch"]) == (False, None)
 
 
 def test_weekly_kernel_query_failure_and_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

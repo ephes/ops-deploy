@@ -26,7 +26,9 @@ hours with the host's or series' own past:
   z-score); series that went silent or appeared; filesystems that are nearly
   full or fill up within 30 days at the 14-day trend.
 - ``tls``: certificates of the configured hosts that expire soon or fail.
-- ``nyxmon``: Nyxmon checks currently not ok (what already alerts).
+- ``nyxmon``: Nyxmon checks currently not ok (what already alerts), with the
+  failing rules and whether the check was ok for an hour in the last day
+  (``obs_yellow.py`` counts yellow days from these entries).
 
 Loki's own container logs are dropped from every log scan (``loki_exclude_lines``):
 they reach journald as stderr and come back into Loki as errors. Every section
@@ -1255,21 +1257,67 @@ def section_tls(ctx: Context) -> dict[str, Any]:
     return {"checked": len(targets), "findings": found}
 
 
-def section_nyxmon(ctx: Context) -> list[dict[str, str]]:
-    path = ctx.config.get("nyxmon_db")
-    if not path:
+RECOVERED_SECONDS = 3600
+
+
+def nyxmon_recovered(db: sqlite3.Connection, check_id: int, interval: int, now: float) -> bool:
+    """Whether the check was ok for an hour without a break in the last day (one result covers its interval)."""
+
+    rows = db.execute(
+        "select status, cast(strftime('%s', created_at) as integer) from check_result"
+        " where health_check_id = ? order by created_at, id",
+        (check_id,),
+    ).fetchall()
+    first = None
+    for status, at in rows:
+        if status != "ok" or at is None or at < now - DAY:
+            first = None
+            continue
+        first = at if first is None else first
+        if at - first + interval >= RECOVERED_SECONDS:
+            return True
+    return False
+
+
+def nyxmon_failing(data: Any) -> list[str]:
+    """The paths of the rules a json-metrics result failed; other check types name none."""
+
+    try:
+        failures = json.loads(data or "{}").get("failures")
+        return sorted({str(rule["path"])[:200] for rule in failures or []})[:50]
+    except (ValueError, AttributeError, KeyError, TypeError):
         return []
+
+
+def section_nyxmon(ctx: Context) -> list[dict[str, Any]]:
+    path = ctx.config.get("nyxmon_db")
+    return nyxmon_not_ok(path, ctx.now) if path else []
+
+
+def nyxmon_not_ok(path: str, now: float) -> list[dict[str, Any]]:
+    """The enabled checks whose latest result is not ok (also read by obs_yellow.py)."""
+
     db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
     try:
         rows = db.execute(
-            "select s.name, h.name, r.status from health_check h join service s on s.id = h.service_id"
+            "select s.name, h.name, r.status, h.id, h.check_interval, r.data"
+            " from health_check h join service s on s.id = h.service_id"
             " join check_result r on r.id = (select id from check_result where health_check_id = h.id"
             " order by created_at desc, id desc limit 1)"
             " where h.disabled = 0 and r.status != 'ok' order by s.name, h.name"
         ).fetchall()
+        return [
+            {
+                "service": service,
+                "check": name,
+                "status": status,
+                "failing": nyxmon_failing(data),
+                "recovered": nyxmon_recovered(db, check_id, int(interval), now),
+            }
+            for service, name, status, check_id, interval, data in rows
+        ]
     finally:
         db.close()
-    return [{"service": service, "check": name, "status": status} for service, name, status in rows]
 
 
 # -- the pack -------------------------------------------------------------------------------
