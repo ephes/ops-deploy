@@ -446,7 +446,7 @@ def test_a_pending_reboot_is_overdue_after_two_weeks(tmp_path: Path, monkeypatch
     marker, uptime, state_file = tmp_path / "reboot-required", tmp_path / "uptime", tmp_path / "state.json"
     clock = {"now": 1_800_000_000}
     day, start = 86400, clock["now"]
-    pending = {"required": True}
+    pending: dict[str, Any] = {"required": True}
     runner.update(
         REBOOT_REQUIRED_FLAG=marker,
         UPTIME=uptime,
@@ -478,6 +478,12 @@ def test_a_pending_reboot_is_overdue_after_two_weeks(tmp_path: Path, monkeypatch
     }
     assert state_file.stat().st_mtime == 1000
 
+    # A failed kernel comparison (the marker is gone or was never there) does not clear the age.
+    pending.update(required=False, kernel_check="error")
+    state = observe("--refresh-only", day_number=1, up_days=31)
+    assert (state["reboot_overdue"], state["reboot_required_since_epoch"]) == (False, start - 3 * day)
+    pending.update(required=True, kernel_check="compared")
+
     # Later updates touch the marker again; the daily refresh counts on and leaves the file's time alone.
     os.utime(marker, (start + 9 * day, start + 9 * day))
     assert observe("--refresh-only", day_number=10, up_days=40)["reboot_overdue"] is False
@@ -491,7 +497,7 @@ def test_a_pending_reboot_is_overdue_after_two_weeks(tmp_path: Path, monkeypatch
     state = observe("--refresh-only", day_number=15, up_days=2)
     assert (state["reboot_overdue"], state["reboot_required_since_epoch"]) == (False, start + 14 * day)
 
-    pending["required"] = False
+    pending.update(required=False, kernel_check="error")
     state = observe("--refresh-only", day_number=40, up_days=1)
     assert (state["reboot_overdue"], state["reboot_required_since_epoch"]) == (False, None)
 

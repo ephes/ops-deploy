@@ -1375,7 +1375,8 @@ def clean_all(value: Any) -> Any:
 
 def fit_pack(pack: dict[str, Any], limit: int = MAX_PACK // 2) -> None:
     """Halve the longest lists until the pack fits ``limit`` bytes; a trimmed pack is a pack error, and
-    one that still does not fit is replaced by a small error pack."""
+    one that still does not fit is replaced by a small error pack. The Nyxmon checks stay complete:
+    obs_yellow.py takes a missing one for a green one."""
 
     def lists(value: Any) -> list[list[Any]]:
         if isinstance(value, dict):
@@ -1390,7 +1391,8 @@ def fit_pack(pack: dict[str, Any], limit: int = MAX_PACK // 2) -> None:
 
     trimmed = False
     while size() > limit:
-        candidates = [items for items in lists(pack) if len(items) > 1 and items is not pack.get("errors")]
+        trimmable = {key: value for key, value in pack.items() if key not in ("errors", "nyxmon_not_ok")}
+        candidates = [items for items in lists(trimmable) if len(items) > 1]
         if not candidates:
             break
         longest = max(candidates, key=lambda items: len(json.dumps(items, ensure_ascii=False)))

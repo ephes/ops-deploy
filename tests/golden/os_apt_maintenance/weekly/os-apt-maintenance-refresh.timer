@@ -2,6 +2,8 @@
 Description=Refresh host-local apt package indexes on schedule
 
 [Timer]
+# Also after a boot: the refresh notes that the pending reboot has happened.
+OnBootSec=2min
 OnCalendar=*-*-* 06:00:00
 AccuracySec=10m
 RandomizedDelaySec=1h

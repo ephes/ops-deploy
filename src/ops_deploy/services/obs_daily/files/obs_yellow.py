@@ -16,7 +16,8 @@ check and yellow streak, through the routine's sender
   that sleeps by design).
 - The message goes out from the ``days``-th pack of the streak on, while
   Nyxmon's latest result still is a warning: a check that is green again needs
-  nobody, and a red one already alerts on its own.
+  nobody (nor one that was ok for an hour since the newest pack), and a red
+  one already alerts on its own.
 
 ``yellow.json`` keeps which streaks were reported and ``epoch``, the last run
 after which nothing was left to send; the status endpoint serves its age. A
@@ -128,23 +129,16 @@ def message(entry: dict[str, Any], since: str, today: str, texts: list[list[str]
 
 
 def evaluate(
-    packs: list[Pack],
-    current: dict[str, dict[str, Any]],
-    reported: dict[str, Any],
-    *,
-    days: int,
-    ignore_paths: list[str],
-    texts: list[list[str]],
-) -> tuple[dict[str, dict[str, str]], list[tuple[str, dict[str, str], str]]]:
-    """The reported streaks that still run, and what is due: ``(key, its record, message)``.
+    packs: list[Pack], reported: dict[str, Any], *, days: int, ignore_paths: list[str]
+) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, str]]]:
+    """The reported streaks that still run, and those the packs make due, by check.
 
-    ``current`` are the checks that are not ok right now, as in a pack.
     Without a single pack nothing is known, so what was reported stays."""
 
     if not packs:
-        return reported, []
+        return reported, {}
     today = packs[-1][0]
-    running, due = {}, []
+    running, due = {}, {}
     for key in sorted(packs[-1][1]):
         found = streak(packs, key, ignore_paths)
         if found is None:
@@ -154,11 +148,20 @@ def evaluate(
         # ``seen`` is the last pack that listed the reported streak: old packs are pruned, so its first day moves.
         if isinstance(before, dict) and since <= str(before.get("seen", "")):
             running[key] = {"since": str(before.get("since", since)), "seen": today}
-            continue
-        now = current.get(key)
-        if seen >= days and now is not None and now["status"] == "warning" and counts(now, ignore_paths):
-            due.append((key, {"since": since, "seen": today}, message(now, since, today, texts)))
+        elif seen >= days:
+            due[key] = {"since": since, "seen": today}
     return running, due
+
+
+def still_yellow(entry: dict[str, Any] | None, ignore_paths: list[str]) -> bool:
+    """Whether Nyxmon's own answer now (an entry as in a pack) still is the streak's warning."""
+
+    return (
+        entry is not None
+        and entry["status"] == "warning"
+        and not entry["recovered"]
+        and counts(entry, ignore_paths)
+    )
 
 
 def read_state(path: str) -> dict[str, Any]:
@@ -207,7 +210,7 @@ def send(sender: dict[str, Any], text: str) -> bool:
 def run(
     config: dict[str, Any],
     now: float,
-    current: Callable[[float], list[dict[str, Any]]],
+    not_ok: Callable[[], list[dict[str, Any]]],
     deliver: Callable[[str], bool],
     *,
     dry_run: bool = False,
@@ -217,25 +220,30 @@ def run(
     state = read_state(path)
     reported, due = evaluate(
         load_packs(os.path.join(config["state_dir"], "packs")),
-        {key_of(entry): entry for entry in current(now)},
         state.get("reported", {}),
         days=yellow["days"],
         ignore_paths=yellow["ignore_paths"],
-        texts=yellow["texts"],
     )
-    if dry_run:
-        print("\n\n".join(text for _, _, text in due) or "nothing to send")
-        return 0
-    failed = 0
-    for key, record, text in due:
-        if deliver(text):
+    sent = failed = 0
+    for key, record in due.items():
+        # Asked again for every message: one that hangs takes minutes.
+        entry = {key_of(found): found for found in not_ok()}.get(key)
+        if entry is None or not still_yellow(entry, yellow["ignore_paths"]):
+            continue
+        text = message(entry, record["since"], record["seen"], yellow["texts"])
+        if dry_run:
+            print(text, end="\n\n")
+        elif deliver(text):
+            sent += 1
             reported[key] = record
             # After every message: a stop in between repeats none of those already sent.
             write_state(path, {**state, "reported": reported})
         else:
             failed += 1
+    if dry_run:
+        return 0
     write_state(path, {"reported": reported, "epoch": state.get("epoch") if failed else int(now)})
-    print(f"obs-yellow: {len(due) - failed} sent, {failed} not delivered, {len(reported)} streak(s) reported")
+    print(f"obs-yellow: {sent} sent, {failed} not delivered, {len(reported)} streak(s) reported")
     return 1 if failed else 0
 
 
@@ -253,11 +261,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"obs-yellow: config unusable: {type(error).__name__}", file=sys.stderr)
         return 2
     try:
-        not_ok = _pack_module().nyxmon_not_ok
+        nyxmon_not_ok = _pack_module().nyxmon_not_ok
         return run(
             config,
             time.time(),
-            lambda now: not_ok(config["nyxmon_db"], now),
+            lambda: nyxmon_not_ok(config["nyxmon_db"], time.time()),
             lambda text: send(sender, text),
             dry_run=args.dry_run,
         )

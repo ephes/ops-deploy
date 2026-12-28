@@ -731,10 +731,10 @@ def day_pack(tmp_path: Path, day: int, *entries: dict[str, Any]) -> None:
     (tmp_path / "packs" / f"2026-12-{day:02d}.json").write_text(json.dumps({"nyxmon_not_ok": listed}))
 
 
-def as_in_the_newest_pack(config: dict[str, Any]) -> Callable[[float], list[dict[str, Any]]]:
+def as_in_the_newest_pack(config: dict[str, Any]) -> Callable[[], list[dict[str, Any]]]:
     newest = max((Path(config["state_dir"]) / "packs").glob("2026-*.json"))
-    listed: list[dict[str, Any]] = json.loads(newest.read_text())["nyxmon_not_ok"]
-    return lambda now: listed
+    listed = json.loads(newest.read_text())["nyxmon_not_ok"]
+    return lambda: [{"recovered": False, **entry} for entry in listed]
 
 
 def yellow_run(config: dict[str, Any], current: list[dict[str, Any]] | None = None) -> list[str]:
@@ -746,7 +746,7 @@ def yellow_run(config: dict[str, Any], current: list[dict[str, Any]] | None = No
         sent.append(text)
         return True
 
-    now = as_in_the_newest_pack(config) if current is None else lambda now: current
+    now = as_in_the_newest_pack(config) if current is None else lambda: current
     assert yellow.run(config, NOW, now, deliver) == 0
     return sent
 
@@ -809,13 +809,31 @@ def test_a_check_that_is_green_red_or_only_ignored_by_now_is_not_reported(tmp_pa
     config = yellow_config(tmp_path)
     for day in (1, 2, 3):
         day_pack(tmp_path, day, {})
-    now = {"service": "svc", "check": "Disk health", "status": "warning", "failing": ["$.new"]}
+    now = {"service": "svc", "check": "Disk health", "status": "warning", "failing": ["$.new"], "recovered": False}
 
     assert yellow_run(config, []) == []
     assert yellow_run(config, [{**now, "status": "error"}]) == []
     assert yellow_run(config, [{**now, "failing": ["$.atlas"]}]) == []
+    # Ok for an hour since the pack, yellow again: tomorrow's pack starts a new streak.
+    assert yellow_run(config, [{**now, "recovered": True}]) == []
     (text,) = yellow_run(config, [now])
     assert text.endswith("Auffällig: new")
+
+
+def test_nyxmon_is_asked_again_before_each_message(tmp_path: Path) -> None:
+    config = yellow_config(tmp_path)
+    for day in (1, 2, 3):
+        day_pack(tmp_path, day, {"check": "a"}, {"check": "b"})
+    listed = as_in_the_newest_pack(config)()
+    sent = []
+
+    def deliver(text: str) -> bool:
+        sent.append(text.splitlines()[0])
+        listed.pop()  # "b" turns green while the message about "a" is on its way
+        return True
+
+    assert yellow.run(config, NOW, lambda: listed, deliver) == 0
+    assert sent == ["🟡 a"]
 
 
 def test_only_ignored_rules_are_not_yellow(tmp_path: Path) -> None:
@@ -2409,6 +2427,16 @@ def test_a_day_with_a_skipped_window_stays_out_of_the_baseline(tmp_path: Path) -
     stored = json.loads((tmp_path / "signatures.json").read_text())
     assert stored["covered_days"] == []
     assert any("incomplete" in e for e in ctx.errors)
+
+
+def test_a_trimmed_pack_keeps_every_nyxmon_check() -> None:
+    checks = [{"service": "s", "check": f"check {i}", "failing": ["$.a", "$.b"]} for i in range(100)]
+    big: dict[str, Any] = {"errors": [], "logs": {"x": ["y" * 100] * 1000}, "nyxmon_not_ok": list(checks)}
+
+    pack.fit_pack(big, limit=30_000)
+
+    assert big["errors"] == ["pack: lists trimmed to fit 30000 bytes"]
+    assert big["nyxmon_not_ok"] == checks
 
 
 def test_an_oversized_pack_is_trimmed_and_flagged() -> None:

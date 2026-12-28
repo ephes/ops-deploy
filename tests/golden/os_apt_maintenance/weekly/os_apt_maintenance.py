@@ -125,17 +125,19 @@ def reboot_required_details() -> dict[str, Any]:
     return details
 
 
-def reboot_age(previous: dict[str, Any], required: bool) -> dict[str, Any]:
+def reboot_age(previous: dict[str, Any], details: dict[str, Any]) -> dict[str, Any]:
     """Since when a reboot has been pending, and whether that is too long."""
-    if not required:
-        return {"reboot_required_since_epoch": None, "reboot_overdue": False}
     now = epoch_now()
     try:
         booted = now - int(float(UPTIME.read_text(encoding="ascii").split()[0]))
     except (OSError, ValueError, IndexError):
         booted = 0
     since = previous.get("reboot_required_since_epoch")
-    if not isinstance(since, int) or not booted <= since <= now:
+    noted = isinstance(since, int) and booted <= since <= now
+    # A failed kernel comparison is no proof that the reboot noted before is no longer pending.
+    if not details["required"] and not (noted and details.get("kernel_check") == "error"):
+        return {"reboot_required_since_epoch": None, "reboot_overdue": False}
+    if not noted:
         # Not noted since this boot. Later updates touch the marker again, so it is only the first estimate.
         try:
             since = min(now, max(booted, int(REBOOT_REQUIRED_FLAG.stat().st_mtime)))
@@ -265,7 +267,7 @@ def base_state(previous: dict[str, Any]) -> dict[str, Any]:
         "last_skipped_reason": previous.get("last_skipped_reason"),
         "reboot_required": reboot_details["required"],
         "reboot_required_details": reboot_details,
-        **reboot_age(previous, reboot_details["required"]),
+        **reboot_age(previous, reboot_details),
         "auto_reboot_enabled": AUTO_REBOOT,
         "auto_reboot_attempted": False,
         "auto_reboot_result": None,
@@ -298,7 +300,7 @@ def update_reboot_age() -> None:
     state = read_previous_state()
     if not state:
         return
-    age = reboot_age(state, reboot_required_details()["required"])
+    age = reboot_age(state, reboot_required_details())
     if any(key not in state or state[key] != value for key, value in age.items()):
         atomic_write_json(STATE_FILE, {**state, **age}, mtime_ns=STATE_FILE.stat().st_mtime_ns)
 
@@ -451,7 +453,7 @@ def run_maintenance() -> int:
                 "last_error": first_error,
                 "reboot_required": reboot_required,
                 "reboot_required_details": reboot_details,
-                **reboot_age(state, reboot_required),
+                **reboot_age(state, reboot_details),
                 "summary": {
                     "last_run_ok": status == "success",
                     "reboot_required": reboot_required,

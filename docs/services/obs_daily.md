@@ -458,7 +458,8 @@ ObsDailyConfig(
   until the same morning's updates are installed is never reported. A check
   that flaps like this for weeks stays in Nyxmon's digest.
 - The message goes out only while Nyxmon's latest result still is a warning: a
-  check that turned green since the morning needs nobody. A day on which the
+  check that turned green since the morning, or was ok for an hour in between,
+  needs nobody. A day on which the
   check was red counts, but Nyxmon alerts about red itself.
 - A check whose failing rules are all in `ignore_paths` is not yellow here,
   for states that are normal (a laptop that sleeps). It stays yellow in Nyxmon.

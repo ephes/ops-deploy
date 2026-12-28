@@ -90,7 +90,10 @@ marker's modification time (or its own time without a marker); later updates,
 which touch the marker again, do not move it. A reboot starts anew. The daily
 refresh updates both fields, so the 14 days do not wait for the weekly run,
 and keeps the state file's modification time, which the endpoint reads as the
-time of the last maintenance run. A deploy adds the fields to the state of an
+time of the last maintenance run. It also runs after a boot (within
+`refresh_timer_randomized_delay_sec`), so a reboot that was overdue does not
+stay yellow until the next morning. A failed kernel comparison leaves the age
+of a reboot noted before as it is. A deploy adds the fields to the state of an
 older runner (`--update-reboot-age`, no apt). Nyxmon treats a missing field as
 a failed rule, so update every host before the checks.
 
