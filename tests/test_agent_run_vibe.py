@@ -309,7 +309,13 @@ def test_claude_scout_spec(prog: ModuleType, changes: dict[str, Any]) -> None:
 
 def test_claude_scout_has_only_web_tools_and_its_token_is_on_no_command_line(prog: ModuleType, tmp_path: Path) -> None:
     fake = tmp_path / "claude"
-    fake.write_text('#!/bin/sh\necho "token=$CLAUDE_CODE_OAUTH_TOKEN"\nprintf "brief="; cat\n')
+    # Like the real one it reads its stdin from the start, where that can be rewound.
+    fake.write_text(
+        f"#!{sys.executable}\nimport os, sys\n"
+        "try:\n    os.lseek(0, 0, 0)\nexcept OSError:\n    pass\n"
+        "print('token=' + os.environ['CLAUDE_CODE_OAUTH_TOKEN'])\n"
+        "print('brief=' + sys.stdin.read(), end='')\nsys.exit(int(os.environ.get('FAKE_RC', 0)))\n"
+    )
     fake.chmod(0o755)
     cfg = starter_cfg(claude=str(fake))
     ws = tmp_path / "ws"
@@ -330,7 +336,9 @@ def test_claude_scout_has_only_web_tools_and_its_token_is_on_no_command_line(pro
         stdin.seek(0)
         shell = command[command.index("/bin/sh") :]
         assert subprocess.run(shell, stdin=stdin, check=False).returncode == 0
-    assert (ws / ".agent-run/report.out").read_text() == f"token={TOKEN}\nbrief=line one\nline two"
+        assert (ws / ".agent-run/report.out").read_text() == f"token={TOKEN}\nbrief=line one\nline two"
+        stdin.seek(0)  # Claude's exit code is the worker's
+        assert subprocess.run(shell, stdin=stdin, check=False, env={"FAKE_RC": "3"}).returncode == 3
 
 
 def test_token_store(prog: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

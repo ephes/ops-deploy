@@ -490,9 +490,10 @@ def worker_command(cfg, spec, ws):
     script = 'umask 077; cd "$1" || exit 70; shift; exec "$@"'
     if spec["profile"] == "claude-scout":
         # The token is the first line of stdin (worker_input): on a command line every account
-        # could read it in `ps`, and sudo would log it. The final message goes to report.out.
+        # could read it in `ps`, and sudo would log it. Claude gets the rest through a pipe: it reads
+        # a file on stdin from the start again, token included. The final message goes to report.out.
         script = ('umask 077; cd "$1" || exit 70; shift; IFS= read -r CLAUDE_CODE_OAUTH_TOKEN || exit 70; '
-                  'export CLAUDE_CODE_OAUTH_TOKEN; exec "$@" > .agent-run/report.out')
+                  '/bin/cat | CLAUDE_CODE_OAUTH_TOKEN=$CLAUDE_CODE_OAUTH_TOKEN "$@" > .agent-run/report.out')
     shell = ["/bin/sh", "-c", script, "agent-run-vibe", ws]
     return as_account(cfg, shell + argv, env, launchd=True)
 

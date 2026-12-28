@@ -64,7 +64,8 @@ echo <attempt> | sudo -n .../agent-run-vibe cleanup
   `0700`, file `0600`). The verb is not in the sudoers rule: only root reaches
   it, `agent-auth` calls it as `ssh root@HOST`. `start` hands the token to the
   worker as the first line of stdin, where the shell moves it into Claude's
-  environment: never on a command line (`ps`, sudo's log), never in the audit
+  environment and passes only the brief on, through a pipe (Claude reads a
+  file on stdin from its start, so it would see the token in its prompt): never on a command line (`ps`, sudo's log), never in the audit
   log. Without a token `start` refuses (exit 69).
 - **Refusals before anything starts** (exit 64/65/69/75, no worker): input
   too large, unknown keys, an attempt already started, a run name with one of
