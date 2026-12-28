@@ -803,6 +803,26 @@ def test_without_active_ufw_missing_rules_are_still_recorded_but_ufw_stays_off()
     assert not any("restart" in command for command in run.executed_commands)
 
 
+@pytest.mark.parametrize("changes", [{"service_state": "stopped"}, {"require_active_firewall": False, **WHITELIST}])
+def test_rules_are_planned_on_a_host_without_ufw(tmp_path: Path, changes: dict[str, Any]) -> None:
+    cfg = config(**changes)
+    responses = {**inactive_ufw(cfg), "LC_ALL=C ufw show added": []}
+    if cfg.service_state == "stopped":
+        responses.update(fakehost.service("minecraft-java.service", running=False))
+    run = run_deploy_fake(deploy_minecraft_java, cfg, values(cfg), responses=responses)
+    assert run.succeeded, run.error
+    assert len([command for command in run.executed_commands if FIREWALL_WRITE.search(command)]) == 2
+    # The real probe: no output and no failure without the binary, a failure of the binary stays one.
+    probe = next(command for command in run.fact_commands if "ufw show added" in command)
+    script = probe[probe.index("if command -v ufw") : probe.index("; fi") + 4]
+    env = {"PATH": str(tmp_path)}
+    without = subprocess.run(["/bin/sh", "-c", script], env=env, capture_output=True, text=True, check=False)
+    assert (without.returncode, without.stdout) == (0, "")
+    (tmp_path / "ufw").write_text("#!/bin/sh\nexit 3\n")
+    (tmp_path / "ufw").chmod(0o755)
+    assert subprocess.run(["/bin/sh", "-c", script], env=env, check=False).returncode == 3
+
+
 @pytest.mark.parametrize("change", [{}, {"whitelist_players": [PLAYER_1]}, {**WHITELIST, "online_mode": False}])
 def test_without_active_ufw_the_whitelist_and_online_mode_are_required(change: dict[str, Any]) -> None:
     with pytest.raises(ConfigValidationError, match="require_active_firewall=False needs"):

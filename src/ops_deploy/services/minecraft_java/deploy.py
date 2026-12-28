@@ -602,7 +602,9 @@ def _download(
 
 def _firewall_missing(command: str) -> bool:
     # UFW show added emits the canonical CLI, unlike the locale-sensitive status.
-    existing = host.get_fact(Command, command="LC_ALL=C ufw show added") or ""
+    # Read while planning: on a fresh host this run installs UFW first, so every rule is missing.
+    show = "if command -v ufw >/dev/null; then LC_ALL=C ufw show added; fi"
+    existing = host.get_fact(Command, command=show) or ""
 
     def canonical(line: str) -> tuple[str, ...]:
         parts = shlex.split(line)
