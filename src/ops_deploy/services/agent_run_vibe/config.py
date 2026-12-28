@@ -17,8 +17,10 @@ Effort = Annotated[str, Field(pattern=r"^[a-z]{1,16}$")]
 # One token of a run name (agent-run splits names at ".", "_" and "-").
 GroupName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")]
 NameToken = Annotated[str, Field(pattern=r"^[a-z0-9]{1,64}$")]
-# claude-scout also needs a token per account (`token-store`, handed over by agent-auth).
-Profile = Literal["codex-scout", "claude-scout"]
+GitHubOwner = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$")]
+Domain = Annotated[str, Field(pattern=r"^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+$")]
+# The Claude profiles also need a token per account (`token-store`, handed over by agent-auth).
+Profile = Literal["codex-scout", "claude-scout", "claude-code"]
 ClaudeAccount = Literal["claude-main", "claude-katharina"]
 
 
@@ -47,6 +49,22 @@ class AgentRunVibeConfig(RoleConfig):
     claude_efforts: tuple[Effort, ...] = ("low", "medium", "high", "xhigh")
     # agent-auth's account names; each needs its token in the starter's store.
     claude_accounts: tuple[ClaudeAccount, ...] = ("claude-main", "claude-katharina")
+    # claude-code: whose public repositories it may clone (without a login), with which git, and the
+    # hosts its commands may reach (package registries and GitHub's public files).
+    repo_owners: tuple[GitHubOwner, ...] = ()
+    git: PurePosixPath = PurePosixPath("/opt/homebrew/bin/git")
+    code_domains: tuple[Domain, ...] = (
+        "pypi.org",
+        "files.pythonhosted.org",
+        "registry.npmjs.org",
+        "index.crates.io",
+        "static.crates.io",
+        "github.com",
+        "raw.githubusercontent.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+    )
+    max_bundle_bytes: int = Field(default=20 << 20, ge=4096, le=50 << 20)
     # Run names with one of these tokens are refused: lane work needs the
     # owner's own access and never runs as the agent account.
     blocked_name_tokens: tuple[NameToken, ...] = ("bookkeeping", "mail", "paperless", "remarkable")
@@ -75,7 +93,7 @@ class AgentRunVibeConfig(RoleConfig):
             raise ValueError("blocked_name_tokens must not block the verify run name agent-run-vibe-verify")
         return value
 
-    @field_validator("home", "caller_home", "install_dir", "state_dir", "audit_log", "codex", "claude")
+    @field_validator("home", "caller_home", "install_dir", "state_dir", "audit_log", "codex", "claude", "git")
     @classmethod
     def _absolute(cls, value: PurePosixPath | None) -> PurePosixPath | None:
         if value is None:
@@ -104,6 +122,8 @@ class AgentRunVibeConfig(RoleConfig):
             raise ValueError("audit_log must be a file directly in /var/log")
         if len(set(self.profiles)) != len(self.profiles):
             raise ValueError("profiles must not repeat")
+        if "claude-code" in self.profiles and not self.repo_owners:
+            raise ValueError("claude-code needs repo_owners")
         return self
 
     @property
@@ -122,4 +142,6 @@ class AgentRunVibeConfig(RoleConfig):
     @property
     def max_collect_bytes(self) -> int:
         # JSON escapes can grow text sixfold (\\u0001); plus room for the keys.
-        return 6 * self.max_report_bytes + 65536
+        # A bundle travels as base64.
+        bundle = 4 * self.max_bundle_bytes // 3 + 4 if "claude-code" in self.profiles else 0
+        return 6 * self.max_report_bytes + 65536 + bundle

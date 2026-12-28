@@ -7,7 +7,8 @@ without further arguments; every input arrives on stdin and every result
 leaves on stdout:
 
     start    stdin: one JSON object (attempt, run, profile, model, effort, brief; for a
-             Claude profile also account)
+             Claude profile also account, for claude-code also repo and, optional, base
+             and author)
              stdout/stderr: the worker's own output; exit: the worker's exit
     stop     stdin: the attempt id; ends the worker's process group
     status   stdin: the attempt id; stdout: one JSON line
@@ -29,6 +30,7 @@ Python 3.9+, standard library only.
 
 from __future__ import annotations
 
+import base64
 import grp
 import json
 import os
@@ -45,10 +47,14 @@ PROGRAM = os.path.abspath(__file__)
 CONFIG = os.path.join(os.path.dirname(PROGRAM), "config.json")
 VERBS = ("start", "stop", "status", "collect", "cleanup")
 ROOT_VERBS = ("token-store",)  # never in the sudoers rule
-HELPERS = ("_mkws", "_collect", "_cleanup")
+HELPERS = ("_mkws", "_clone", "_collect", "_cleanup")
 ATTEMPT_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 RUN_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,149}$")  # agent-run's run-name rule
-SPEC_KEYS = {"attempt", "run", "profile", "model", "effort", "brief", "account"}
+SPEC_KEYS = {"attempt", "run", "profile", "model", "effort", "brief", "account", "repo", "base", "author"}
+CLAUDE_PROFILES = ("claude-scout", "claude-code")
+REPO_RE = re.compile(r"([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9_][A-Za-z0-9._-]{0,99})")
+BRANCH_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
+SHA_RE = re.compile(r"[0-9a-f]{40}")
 TOKEN_RE = re.compile(r"sk-ant-oat01-[A-Za-z0-9_-]{20,400}")  # as agent-auth's
 # The files ``collect`` returns, below <workspace>/.agent-run/.
 RESULT_FILES = ("report.out",)
@@ -205,7 +211,7 @@ def parse_spec(cfg, data, caller):
             raise Refused("refused codex model %r" % (spec.get("model"),))
         if spec.get("effort") not in cfg.get("codex_efforts", ()):
             raise Refused("refused codex effort %r" % (spec.get("effort"),))
-    if profile == "claude-scout":
+    if profile in CLAUDE_PROFILES:
         if spec.get("model") not in cfg.get("claude_models", ()):
             raise Refused("refused claude model %r" % (spec.get("model"),))
         if spec.get("effort") not in cfg.get("claude_efforts", ()):
@@ -214,7 +220,27 @@ def parse_spec(cfg, data, caller):
             raise Refused("refused claude account %r" % (spec.get("account"),))
     elif "account" in spec:
         raise Refused("account is only for a Claude profile")
+    if profile == "claude-code":
+        check_code(cfg, spec)
+    elif {"repo", "base", "author"} & set(spec):
+        raise Refused("repo, base and author are only for claude-code")
     return spec
+
+
+def check_code(cfg, spec):
+    """What a claude-code job names: a repository of an allowed owner, the branch to start from and,
+    when the worker's commits are to come back, who they are by."""
+    match = REPO_RE.fullmatch(spec["repo"]) if isinstance(spec.get("repo"), str) else None
+    if not match or match.group(1) not in cfg.get("repo_owners", ()):
+        raise Refused("repo must be <owner>/<name> of an allowed owner")
+    base = spec.get("base", "")
+    if not isinstance(base, str) or (base and (not BRANCH_RE.fullmatch(base) or ".." in base)):
+        raise Refused("base must be a branch name")
+    if "author" in spec:
+        author = spec["author"]
+        if (not isinstance(author, dict) or set(author) != {"name", "email"}
+                or not all(isinstance(v, str) and 0 < len(v) <= 200 and v.isprintable() for v in author.values())):
+            raise Refused("author must hold name and email")
 
 
 # --- records (root-owned, below state_dir) ------------------------------------------------
@@ -451,12 +477,37 @@ def as_account(cfg, argv, env, launchd=False):
     return cmd
 
 
-def helper(cfg, verb, ws):
-    return as_account(cfg, ["/usr/bin/python3", "-I", PROGRAM, verb, ws], account_env(cfg))
+def helper(cfg, verb, ws, job=None):
+    extra = [] if job is None else [json.dumps(job, sort_keys=True)]
+    return as_account(cfg, ["/usr/bin/python3", "-I", PROGRAM, verb, ws] + extra, account_env(cfg))
 
 
 def workspace(cfg, run, attempt):
     return os.path.join(cfg["workspaces"], "ws-%s-%s" % (run, attempt[:8]))
+
+
+CODE_TOOLS = "Bash,Read,Edit,Write,Grep,Glob,WebSearch,WebFetch"
+
+
+def code_settings(cfg):
+    """Claude's own command sandbox for claude-code. Every command the worker runs (tests, hooks and
+    build scripts of the repository included) may read and write only the workspace's clone and home,
+    reach only the listed hosts, and not look at other processes: the token sits in the environment
+    of the Claude process, which any unsandboxed process of the account could read. No command
+    may leave the sandbox, and Claude does not start without it."""
+    return {
+        "sandbox": {
+            "enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
+            "allowUnsandboxedCommands": False, "excludedCommands": [],
+            "credentials": {"envVars": [{"name": "CLAUDE_CODE_OAUTH_TOKEN", "mode": "deny"}]},
+            "network": {"allowedDomains": list(cfg.get("code_domains", ())), "strictAllowlist": True},
+        },
+        # The file tools run outside that sandbox: these keep them in the same two folders, and off the
+        # clone's git configuration and hooks, which Claude's own git calls would act on outside it.
+        "permissions": {"blockReadsOutsideWorkingDirectories": True, "blockWritesOutsideWorkingDirectories": True,
+                        "deny": ["Edit(.git/config)", "Edit(.git/hooks/**)"]},
+        "attribution": {"commit": "", "pr": ""},
+    }
 
 
 def profile_argv(cfg, spec, ws):
@@ -475,6 +526,16 @@ def profile_argv(cfg, spec, ws):
                 "--disable-slash-commands", "--no-session-persistence", "--output-format", "text"]
         # A config directory of its own, removed with the workspace.
         return argv, {"CLAUDE_CONFIG_DIR": ws + "/.agent-run/claude", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"}
+    if profile == "claude-code":
+        argv = [cfg["claude"], "-p", "--model", spec["model"], "--effort", spec["effort"],
+                "--tools", CODE_TOOLS, "--allowedTools", CODE_TOOLS, "--add-dir", ws + "/home",
+                "--settings", json.dumps(code_settings(cfg), sort_keys=True),
+                "--permission-mode", "dontAsk", "--setting-sources", "", "--strict-mcp-config",
+                "--disable-slash-commands", "--no-session-persistence", "--output-format", "text"]
+        # HOME is a folder of the workspace: tool caches (uv, npm, prek) land there and go with it.
+        # The certificate file: uv's default asks a macOS service that the sandbox does not reach.
+        return argv, {"CLAUDE_CONFIG_DIR": ws + "/.agent-run/claude", "CLAUDE_CODE_TMPDIR": ws + "/.agent-run/tmp",
+                      "HOME": ws + "/home", "SSL_CERT_FILE": "/etc/ssl/cert.pem"}
     if profile == "selfcheck":
         return ["/bin/sh", "-c", SELFCHECK, "selfcheck", cfg["user"], cfg["owner_home"]], {}
     if profile == "selfcheck-sleep":
@@ -488,14 +549,16 @@ def worker_command(cfg, spec, ws):
     env.update(extra)
     # cd as the account; the starter's own directory is / (root's would be unreadable).
     script = 'umask 077; cd "$1" || exit 70; shift; exec "$@"'
-    if spec["profile"] == "claude-scout":
+    places = [ws]
+    if spec["profile"] in CLAUDE_PROFILES:
         # The token is the first line of stdin (worker_input): on a command line every account
         # could read it in `ps`, and sudo would log it. Claude gets the rest through a pipe: it reads
         # a file on stdin from the start again, token included. The final message goes to report.out.
-        script = ('umask 077; cd "$1" || exit 70; shift; IFS= read -r CLAUDE_CODE_OAUTH_TOKEN || exit 70; '
-                  '/bin/cat | CLAUDE_CODE_OAUTH_TOKEN=$CLAUDE_CODE_OAUTH_TOKEN "$@" > .agent-run/report.out')
-    shell = ["/bin/sh", "-c", script, "agent-run-vibe", ws]
-    return as_account(cfg, shell + argv, env, launchd=True)
+        script = ('umask 077; cd "$1" || exit 70; out=$2; shift 2; IFS= read -r CLAUDE_CODE_OAUTH_TOKEN || exit 70; '
+                  '/bin/cat | CLAUDE_CODE_OAUTH_TOKEN=$CLAUDE_CODE_OAUTH_TOKEN "$@" > "$out"')
+        places = [ws + "/repo" if spec["profile"] == "claude-code" else ws, ws + "/.agent-run/report.out"]
+    shell = ["/bin/sh", "-c", script, "agent-run-vibe"]
+    return as_account(cfg, shell + places + argv, env, launchd=True)
 
 
 def worker_input(spec, token):
@@ -507,8 +570,8 @@ def worker_input(spec, token):
 
 def cmd_token_store(cfg, caller, account):
     """Keep the account's token, readable by root only. Not in the sudoers rule."""
-    if "claude-scout" not in cfg.get("profiles", ()):
-        raise Refused("claude-scout is not enabled here", EX_UNAVAILABLE)
+    if not set(CLAUDE_PROFILES) & set(cfg.get("profiles", ())):
+        raise Refused("no Claude profile is enabled here", EX_UNAVAILABLE)
     if account not in cfg.get("claude_accounts", ()):
         raise Refused("unknown claude account", EX_USAGE)
     token = read_stdin(1024).decode("ascii", "replace").strip()
@@ -532,7 +595,7 @@ def cmd_token_store(cfg, caller, account):
 def cmd_start(cfg, caller):
     spec = parse_spec(cfg, read_stdin(int(cfg.get("max_input_bytes", 1 << 20))), caller)
     check_groups(cfg)
-    token = read_token(cfg, spec["account"]) if spec["profile"] == "claude-scout" else None
+    token = read_token(cfg, spec["account"]) if spec["profile"] in CLAUDE_PROFILES else None
     attempt, run, profile = spec["attempt"], spec["run"], spec["profile"]
     # Before anything exists: a stop during the start is seen, and the worker is not launched.
     stop = {"signal": None}
@@ -563,6 +626,11 @@ def cmd_start(cfg, caller):
     if stop["signal"]:
         return stopped_before_launch(cfg, record, rdir, stop["signal"])
     write_record(rdir, record)
+    if profile == "claude-code":
+        record["code"] = clone(cfg, spec, ws, stop, record, rdir)
+        if stop["signal"]:
+            return stopped_before_launch(cfg, record, rdir, stop["signal"])
+        write_record(rdir, record)
     limit = float(cfg.get("max_runtime_s", 12 * 3600))
     if profile.startswith("selfcheck"):
         limit = min(limit, 120.0)
@@ -595,6 +663,33 @@ def cmd_start(cfg, caller):
     audit(cfg, verb="exit", attempt=attempt, exit=exit_code, reason=reason,
           seconds=round(record["ended"] - record["started"], 1))
     return exit_code
+
+
+def clone(cfg, spec, ws, stop, record, rdir):
+    """The repository in <ws>/repo, cloned by the account without any login: only what is public can
+    be there. Returns {"base": <commit>, "branch": <the worker's branch or "">}."""
+    branch = "impl/" + spec["run"] if "author" in spec else ""
+    job = {"repo": spec["repo"], "base": spec.get("base", ""), "branch": branch, "author": spec.get("author")}
+    with tempfile.TemporaryFile(dir=rdir) as out:
+        child = subprocess.Popen(helper(cfg, "_clone", ws, job), cwd="/", stdin=subprocess.DEVNULL, stdout=out)
+        end = time.monotonic() + float(cfg.get("clone_timeout_s", 900))
+        while child.poll() is None:
+            if stop["signal"] or time.monotonic() > end:
+                child.terminate()  # sudo passes it on
+                try:
+                    child.wait(10)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+                break
+            time.sleep(0.1)
+        out.seek(0)
+        head = out.read(64).decode("ascii", "replace").strip()
+    if not stop["signal"] and (child.returncode or not SHA_RE.fullmatch(head)):
+        record.update(state="failed", error="repository not cloned")
+        write_record(rdir, record)
+        raise Refused("%s not cloned (is it public?)" % spec["repo"], EX_UNAVAILABLE)
+    return {"base": head, "branch": branch}
 
 
 def supervise(cfg, record, rdir, child, stop, limit, grace):
@@ -726,7 +821,7 @@ def cmd_collect(cfg, caller):
         audit(cfg, verb="collect", attempt=attempt, caller=caller, exit=0, bytes=0)
         return 0
     limit = int(cfg.get("max_collect_bytes", 1 << 20))
-    child = subprocess.Popen(helper(cfg, "_collect", record["workspace"]), cwd="/", stdin=subprocess.DEVNULL,
+    child = subprocess.Popen(helper(cfg, "_collect", record["workspace"], record.get("code")), cwd="/", stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE)
     # Root passes the bytes on without reading them as data, up to the limit.
     data = child.stdout.read(limit + 1)
@@ -799,11 +894,93 @@ def read_result_file(path, limit):
     return {"text": data[:limit].decode("utf-8", "replace"), "truncated": len(data) > limit}
 
 
-def helper_collect(cfg, ws):
+def git_env(cfg):
+    """Git without any configuration but the clone's, any login or prompt."""
+    return {"PATH": "/usr/bin:/bin", "HOME": "/var/empty", "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": cfg.get("clone_protocol", "https"),
+            "GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_REPLACE_OBJECTS": "1"}
+
+
+def helper_clone(cfg, ws, job):
+    """Clone, start the worker's branch and name its author. Before the worker: the clone holds
+    nothing of its own yet. Prints the commit the work starts from."""
+    repo, git = os.path.join(ws, "repo"), cfg["git"]
+    os.umask(0o077)
+    os.mkdir(os.path.join(ws, "home"), 0o700)
+    url = "%s/%s.git" % (cfg.get("clone_base", "https://github.com"), job["repo"])
+
+    def run(*args):
+        return subprocess.run([git, "-c", "credential.helper="] + list(args), env=git_env(cfg), cwd=ws, check=True,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True).stdout.strip()
+
+    run("clone", "--quiet", *(["--branch", job["base"]] if job["base"] else []), "--", url, repo)
+    if job["branch"]:
+        run("-C", repo, "config", "user.name", job["author"]["name"])
+        run("-C", repo, "config", "user.email", job["author"]["email"])
+        run("-C", repo, "checkout", "--quiet", "--no-track", "-b", job["branch"])
+    print(run("-C", repo, "rev-parse", "--verify", "HEAD^{commit}"))
+    return 0
+
+
+def git_jail(cfg, ws):
+    """sandbox-exec prefix for git in a clone a worker has written to: whatever its configuration
+    names, only git's own programs run, without network, without another file below /Users, without
+    a write and without a look at other processes."""
+    git = os.path.realpath(cfg["git"])
+    q = json.dumps  # a quoted path, as the profile language wants it
+    rules = ["(version 1)", "(allow default)", "(deny network*)", "(deny process-info* (target others))",
+             "(deny file-write*)", '(allow file-write* (literal "/dev/null"))',
+             "(deny file-read* (subpath %s))" % q(os.path.dirname(cfg["home"])),
+             "(allow file-read-metadata)", "(allow file-read* (subpath %s))" % q(ws),
+             "(deny process-exec*)", "(allow process-exec* (subpath %s))" % q(os.path.dirname(os.path.dirname(git)))]
+    return ["/usr/bin/sandbox-exec", "-p", "".join(rules), git, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+            "-C", os.path.join(ws, "repo")]
+
+
+def collect_bundle(cfg, ws, code):
+    """The commits of the worker's branch since the clone's start as a git bundle, base64: data for the
+    caller to check, never a repository it opens."""
+    git, env = git_jail(cfg, ws), git_env(cfg)
+
+    def run(*args):
+        return subprocess.run(git + list(args), env=env, cwd="/", stdin=subprocess.DEVNULL, capture_output=True,
+                              timeout=300)
+
+    ref = "refs/heads/" + code["branch"]
+    head = run("rev-parse", "--verify", "--quiet", ref + "^{commit}")
+    sha = head.stdout.decode("ascii", "replace").strip()
+    if head.returncode or not SHA_RE.fullmatch(sha):
+        return {"state": "failed", "reason": "no readable branch %s" % code["branch"]}
+    status = run("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all")
+    out = {"head": sha, "base": code["base"], "branch": code["branch"],
+           "clean": status.returncode == 0 and not status.stdout.strip()}
+    if sha == code["base"]:
+        return dict(out, state="none")
+    limit = int(cfg.get("max_bundle_bytes", 20 << 20))
+    child = subprocess.Popen(git + ["bundle", "create", "--quiet", "-", ref, "^" + code["base"]], env=env, cwd="/",
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    data = child.stdout.read(limit + 1)
+    if len(data) > limit:
+        child.kill()
+        child.wait()
+        return dict(out, state="failed", reason="the commits are larger than %d bytes" % limit)
+    error = child.stderr.read(2000).decode("utf-8", "replace").strip()
+    if child.wait():
+        return dict(out, state="failed", reason="git bundle: %s" % error[-300:])
+    return dict(out, state="bundle", data=base64.b64encode(data).decode("ascii"))
+
+
+def helper_collect(cfg, ws, code=None):
     limit = int(cfg.get("max_report_bytes", 256 * 1024))
     results = os.path.join(ws, ".agent-run")
     files = {name: read_result_file(os.path.join(results, name), limit) for name in RESULT_FILES}
-    sys.stdout.write(json.dumps({"files": files}, sort_keys=True) + "\n")
+    answer = {"files": files}
+    if code and code.get("branch"):
+        try:
+            answer["bundle"] = collect_bundle(cfg, ws, code)
+        except (OSError, subprocess.SubprocessError) as exc:  # the report still goes out
+            answer["bundle"] = {"state": "failed", "reason": type(exc).__name__}
+    sys.stdout.write(json.dumps(answer, sort_keys=True) + "\n")
     return 0
 
 
@@ -817,15 +994,19 @@ def helper_cleanup(cfg, ws):
     return 0
 
 
-def run_helper(cfg, verb, ws):
+def run_helper(cfg, verb, ws, job=None):
     if os.getuid() != cfg["uid"] or os.geteuid() != cfg["uid"]:
         raise Refused("%s runs only as %s" % (verb, cfg["user"]), EX_USAGE)
     ws = _own_workspace(cfg, ws)
-    return {"_mkws": helper_mkws, "_collect": helper_collect, "_cleanup": helper_cleanup}[verb](cfg, ws)
+    if verb == "_clone":
+        return helper_clone(cfg, ws, json.loads(job))
+    if verb == "_collect":
+        return helper_collect(cfg, ws, json.loads(job) if job else None)
+    return {"_mkws": helper_mkws, "_cleanup": helper_cleanup}[verb](cfg, ws)
 
 
 def main(argv):
-    if len(argv) == 2 and argv[0] in HELPERS:
+    if argv and argv[0] in HELPERS and len(argv) in (2, 3):
         verb = argv[0]
     elif len(argv) == 2 and argv[0] in ROOT_VERBS:
         verb = argv[0]
@@ -839,7 +1020,7 @@ def main(argv):
     try:
         cfg = load_config()
         if verb in HELPERS:
-            return run_helper(cfg, verb, argv[1])
+            return run_helper(cfg, verb, *argv[1:])
         os.chdir("/")
         caller = check_caller(cfg)
         if verb == "token-store":
@@ -851,7 +1032,7 @@ def main(argv):
         if cfg is not None and verb in VERBS + ROOT_VERBS and verb != "status":
             audit(cfg, verb=verb, refused=str(exc)[:300], exit=exc.code)
         return exc.code
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         say("error: %s" % exc)
         return EX_SOFTWARE
 

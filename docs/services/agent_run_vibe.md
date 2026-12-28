@@ -43,8 +43,9 @@ echo <attempt> | sudo -n .../agent-run-vibe cleanup
 
 - **Input only on stdin.** `start` reads one JSON object with exactly the
   keys `attempt` (a UUID), `run` (an agent-run run name), `profile`, `model`,
-  `effort`, `brief` and, for `claude-scout`, `account` (at most
-  `max_input_bytes`, default 1 MiB); the other verbs read one attempt id. The program takes no path from the caller.
+  `effort`, `brief`, for the Claude profiles `account` and, for `claude-code`,
+  `repo` and optionally `base` and `author` (at most `max_input_bytes`,
+  default 1 MiB); the other verbs read one attempt id. The program takes no path from the caller.
 - **Fixed profiles.** `profiles` switches them on. `codex-scout` (default):
   `codex exec --ephemeral --json --skip-git-repo-check -s read-only
   -c approval_policy=never -m <model> -c model_reasoning_effort=<effort>
@@ -54,11 +55,33 @@ echo <attempt> | sudo -n .../agent-run-vibe cleanup
   `--tools WebSearch,WebFetch` only, so no shell and no file tool; permission
   mode `dontAsk`, no settings, hooks, skills or MCP servers of the account, a
   config directory inside the workspace, the final message in `report.out`.
-  Model, effort and `account` (only for this profile) from `claude_models`,
-  `claude_efforts` and `claude_accounts`. Never
+  Model, effort and `account` (only for the Claude profiles) from
+  `claude_models`, `claude_efforts` and `claude_accounts`. Never
   `--dangerously-bypass-approvals-and-sandbox`, never `bypassPermissions`.
   `selfcheck` and `selfcheck-sleep` run fixed shell scripts and only for root
   (the verify step); through sudo they are refused.
+- **`claude-code`** (enable it in `profiles` and set `repo_owners`) works in a
+  public repository. Before the worker starts, the account clones
+  `https://github.com/<repo>` (an owner from `repo_owners`; branch `base` or
+  the default one) into `<ws>/repo` with no login, no git configuration and no
+  prompt, so a private repository fails (exit 69). `HOME` is `<ws>/home`: tool
+  caches start empty and go with the workspace. Claude gets its file, search
+  and web tools and `Bash`, with fixed `--settings`:
+  - Commands run only in Claude Code's sandbox (macOS Seatbelt); Claude does
+    not start without it, no command may leave it. They read and write the
+    clone, `<ws>/home` and `$TMPDIR`, read the system's files but nothing else
+    below `/Users`, reach only `code_domains` (package registries, GitHub's
+    public files), open no local port and cannot look at other processes.
+  - The file tools are bound to the same two folders and may not touch the
+    clone's `.git/config` and `.git/hooks` (commands may not either).
+  - With `author` (`name`, `email`) the worker starts on the branch
+    `impl/<run>`, and `collect` also returns `bundle`: `state` (`bundle`, `none`
+    or `failed` with `reason`), `head`, `base`, `branch`, `clean` and, as base64,
+    a git bundle of the commits since the clone's start (at most
+    `max_bundle_bytes`, default 20 MiB). Git reads the clone for that inside
+    `sandbox-exec`, without network, writes, other programs or other files
+    below `/Users`: a configuration the worker planted runs nothing. The caller
+    must treat the bundle as a stranger's data.
 - **Claude tokens.** `token-store ACCOUNT` (token on stdin) keeps an
   account's `claude setup-token` token in `state_dir/tokens/` (root, directory
   `0700`, file `0600`). The verb is not in the sudoers rule: only root reaches
@@ -87,10 +110,11 @@ echo <attempt> | sudo -n .../agent-run-vibe cleanup
   file), its stdout and stderr straight to the caller: root never reads the
   worker's output. `claude-scout` gets `CLAUDE_CONFIG_DIR` and
   `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` instead of `CODEX_HOME`, its token from
-  stdin (above), and its stdout goes to `report.out`. The workspace is
+  stdin (above), and its stdout goes to `report.out`; `claude-code` likewise,
+  with its own `HOME`, started in the clone. The workspace is
   `<home>/workspaces/ws-<run>-<attempt[:8]>`.
 - **Root never touches the account's files.** A child running as the account
-  (`sudo -u <user> /usr/bin/python3 -I <program> _mkws|_collect|_cleanup`)
+  (`sudo -u <user> /usr/bin/python3 -I <program> _mkws|_clone|_collect|_cleanup`)
   creates the workspace (`mkdir`, fails when the name exists), reads the
   result files (`O_NOFOLLOW`, regular files only, at most `max_report_bytes`
   each) and removes the workspace; root passes the collect output on, capped
@@ -139,8 +163,10 @@ by `stop` with nothing left; an oversized input is refused, and, when
   loses its parent within a second of its start (a double-forked daemon) is
   not found, and neither is a background child of a command whose shell
   exits within that second. For `codex-scout` such a process still runs in
-  Codex's read-only sandbox (no writes, no network), so it can only use CPU;
-  for profiles with write access (step 3) this must be closed first. Once
+  Codex's read-only sandbox (no writes, no network), so it can only use CPU.
+  For `claude-code` it stays in Claude's sandbox as well: it can use CPU and
+  change files of its own workspace until `cleanup`, which only alters what
+  the caller checks anyway; the network ends with Claude's proxy. Once
   `start` saw the worker's last process end, the attempt has no processes
   for `status`, `stop` or `cleanup` (no reused group id can be mistaken for
   it). Finding the worker's processes by an environment tag would
@@ -159,5 +185,16 @@ by `stop` with nothing left; an oversized input is refused, and, when
   environment where possible; a separate UID would be the next step. A
   `claude-scout` worker has its token in the environment: it is good for
   inference on that account only, and the daemon holds the same one already.
-- `WebFetch` fetches from this Mac, so a Claude scout can also reach pages in
+- **The token and the code a `claude-code` worker runs.** Tests and build
+  scripts of the repository run as the account while the token sits in the
+  environment of the Claude process. What keeps them apart is Claude Code's
+  sandbox: checked with a dummy value (2026-12-28), a command in it finds the
+  value neither in its own environment nor in any process, while a process of
+  the same account outside the sandbox can read it. Anthropic does not call
+  that sandbox a security boundary, so a hole in it (or in macOS Seatbelt)
+  would expose the account's inference tokens, no GitHub or other login. The
+  answer then is to revoke and renew the token (`agent-auth setup`).
+- `$TMPDIR` of the commands is `/tmp/claude-<uid>`, shared with the account's
+  other Claude sessions; they may see each other's temporary files.
+- `WebFetch` fetches from this Mac, so a Claude worker can also reach pages in
   the local network that need no login, as every process of the account can.

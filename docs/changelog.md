@@ -6,6 +6,12 @@
   `X-Robots-Tag: noindex, nofollow, noarchive` to the site's HTTPS answers. Without it every route stays
   byte for byte as it was. Before pinning an older commit, take `traefik_noindex` out of the config; the next
   deploy then removes the header.
+||||||| parent of 1156dc92 (agent_run_vibe: profile claude-code for work in public repositories)
+- [agent_run_vibe](services/agent_run_vibe.md): new profile `claude-code` for work in public
+  repositories: a clone without a login, Claude's file tools and commands in its own sandbox, the
+  commits back through `collect` as a git bundle. Off unless `profiles` lists it; it needs
+  `repo_owners`. Before pinning an older commit, take `claude-code`, `repo_owners`, `git`,
+  `code_domains` and `max_bundle_bytes` out of the config.
 - [agent_run_vibe](services/agent_run_vibe.md): new profile `claude-scout` (web search and page
   fetch only, no shell, no files) and the root-only verb `token-store` for the Claude tokens. Off
   unless `profiles` lists it. Before pinning an older commit, take `claude-scout` and any `claude*`

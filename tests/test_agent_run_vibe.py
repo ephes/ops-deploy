@@ -341,6 +341,117 @@ def test_claude_scout_has_only_web_tools_and_its_token_is_on_no_command_line(pro
         assert subprocess.run(shell, stdin=stdin, check=False, env={"FAKE_RC": "3"}).returncode == 3
 
 
+CODE = {"profile": "claude-code", "model": "claude-opus-5-6", "account": "claude-main", "repo": "ephes/homepage"}
+AUTHOR = {"name": "A Person", "email": "a@example.org"}
+CODE_CFG: dict[str, Any] = {"profiles": ("codex-scout", "claude-scout", "claude-code"), "repo_owners": ["ephes"]}
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"repo": "other/homepage"},
+        {"repo": "ephes/../x"},
+        {"repo": "ephes/homepage\n"},
+        {"repo": "https://github.com/ephes/homepage"},
+        {"repo": None},
+        {"base": "--upload-pack=x"},
+        {"base": "a..b"},
+        {"base": 1},
+        {"author": {"name": "x"}},
+        {"author": {"name": "x\ny", "email": "a@example.org"}},
+        {"account": None},
+    ],
+)
+def test_claude_code_spec(prog: ModuleType, changes: dict[str, Any]) -> None:
+    job = {**CODE, "base": "develop", "author": AUTHOR}
+    assert parse(prog, spec(**job), **CODE_CFG)["repo"] == "ephes/homepage"
+    with pytest.raises(prog.Refused):
+        parse(prog, spec(**{**job, **changes}), **CODE_CFG)
+    with pytest.raises(prog.Refused):
+        parse(prog, spec(**CLAUDE, repo="ephes/homepage"), **CODE_CFG)  # a scout names none
+
+
+def test_claude_code_runs_every_command_in_claudes_sandbox(prog: ModuleType) -> None:
+    ws = "/Users/vibe/workspaces/ws-x-0b6c3f4e"
+    command = prog.worker_command(starter_cfg(**CODE_CFG), json.loads(spec(**CODE)), ws)
+    assert command[command.index("agent-run-vibe") + 1 :][:2] == [ws + "/repo", ws + "/.agent-run/report.out"]
+    assert {f"HOME={ws}/home", f"CLAUDE_CODE_TMPDIR={ws}/.agent-run/tmp"} <= set(command)
+    assert command[command.index("--permission-mode") + 1] == "dontAsk"
+    assert command[command.index("--setting-sources") + 1] == ""
+    assert command[command.index("--add-dir") + 1] == ws + "/home"
+    settings = json.loads(command[command.index("--settings") + 1])
+    box = settings["sandbox"]
+    assert (box["enabled"], box["failIfUnavailable"], box["allowUnsandboxedCommands"]) == (True, True, False)
+    assert box["excludedCommands"] == []
+    assert box["credentials"]["envVars"] == [{"name": "CLAUDE_CODE_OAUTH_TOKEN", "mode": "deny"}]
+    assert box["network"]["strictAllowlist"] is True
+    assert "pypi.org" in box["network"]["allowedDomains"]
+    assert settings["permissions"]["blockReadsOutsideWorkingDirectories"] is True
+    assert settings["permissions"]["blockWritesOutsideWorkingDirectories"] is True
+    assert not any("bypass" in item for item in command)
+
+
+def test_claude_code_needs_repo_owners() -> None:
+    with pytest.raises(pydantic.ValidationError):
+        config(profiles=("claude-code",))
+    cfg = config(profiles=("claude-code",), repo_owners=("ephes",))
+    assert cfg.max_collect_bytes > config().max_collect_bytes + cfg.max_bundle_bytes
+
+
+GIT = Path("/opt/homebrew/bin/git")
+
+
+@pytest.mark.skipif(not (GIT.exists() and Path("/usr/bin/sandbox-exec").exists()), reason="macOS with Homebrew git")
+def test_commits_come_back_as_a_bundle_and_the_clones_configuration_runs_nothing(
+    prog: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def git(where: Path, *args: str) -> str:
+        identity = ["-c", "user.name=x", "-c", "user.email=x@example.org"]
+        done = subprocess.run([GIT, *identity, "-C", where, *args], env=env, check=True, capture_output=True, text=True)
+        return done.stdout.strip()
+
+    source = tmp_path / "remote/ephes/demo.git"
+    source.mkdir(parents=True)
+    git(source, "init", "--quiet", "--initial-branch=main")
+    (source / "a.txt").write_text("one\n")
+    git(source, "add", ".")
+    git(source, "commit", "--quiet", "-m", "one")
+    home = tmp_path / "home/vibe"
+    ws = home / "workspaces/ws-x-0b6c3f4e"
+    (ws / ".agent-run").mkdir(parents=True)
+    cfg = starter_cfg(home=str(home), git=str(GIT), clone_base=f"file://{tmp_path}/remote", clone_protocol="file")
+    job = {"repo": "ephes/demo", "base": "", "branch": "impl/x", "author": AUTHOR}
+    assert prog.helper_clone(cfg, str(ws), job) == 0
+    code = {"base": capsys.readouterr().out.strip(), "branch": "impl/x"}
+    clone = ws / "repo"
+    assert code["base"] == git(source, "rev-parse", "HEAD")
+    assert git(clone, "config", "--local", "user.email") == AUTHOR["email"]
+    assert prog.collect_bundle(cfg, str(ws), code)["state"] == "none"
+
+    (clone / "a.txt").write_text("two\n")
+    git(clone, "commit", "--quiet", "-am", "two")
+    marker = tmp_path / "ran"
+    trap = tmp_path / "trap"
+    trap.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    trap.chmod(0o755)
+    (clone / ".gitattributes").write_text("* filter=trap\n")
+    for key in ("core.fsmonitor", "filter.trap.clean", "uploadpack.packObjectsHook", "core.sshCommand", "core.pager"):
+        git(clone, "config", key, str(trap))
+    os.utime(clone / "a.txt", (1, 1))  # status has to look at the content, through the filter
+    out = prog.collect_bundle(cfg, str(ws), code)
+    assert (out["state"], out["head"], out["clean"]) == ("bundle", git(clone, "rev-parse", "impl/x"), False)
+    marker.unlink(missing_ok=True)  # the plain git calls above may have run it
+    assert prog.collect_bundle(cfg, str(ws), code)["data"] == out["data"]
+    assert not marker.exists()
+    bundle = tmp_path / "x.bundle"
+    bundle.write_bytes(base64.b64decode(out["data"]))
+    git(source, "fetch", "--quiet", str(bundle), "refs/heads/impl/x")
+    assert git(source, "rev-parse", "FETCH_HEAD") == out["head"]
+    assert prog.collect_bundle({**cfg, "max_bundle_bytes": 10}, str(ws), code)["state"] == "failed"
+
+
 def test_token_store(prog: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     logged: list[dict[str, Any]] = []
     monkeypatch.setattr(prog, "tokens_dir", lambda cfg: str(tmp_path))
