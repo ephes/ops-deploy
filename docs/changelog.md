@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- [recorder](services/recorder.md#guests-from-the-internet): with `guest_basic_auth`
+  guests also reach `/fonts/InterVariable.woff2` and `/api/transcription/notice`, by exact
+  path, with `GET` and `HEAD` only and behind the same basic auth. The recording page loads
+  both; without them it falls back to another font and cannot offer the transcription consent.
+  They also reach `/api/takes/<id>/stop` (one path segment as id), with `POST` only and behind
+  the same basic auth: the page's end-of-take signal, which got a 404 from outside before.
+  Deploy the recorder; only its route file changes. When pinning an older commit,
+  roll back your own tests for these guest paths in the same change: they fail without this rule.
 - cast_tenants: the waiting page for sites that do not answer uses the shared bounded HTTP block (connection cap, header
   deadline) like the other Python endpoints; the script moved to `cast_tenants/files/busy.py`.
 - [obs_daily](services/obs_daily.md#checks-that-stay-yellow): new `yellow`

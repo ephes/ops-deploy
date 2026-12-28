@@ -133,13 +133,19 @@ holds:
 | Router | Matches | Auth |
 |---|---|---|
 | `recorder-int` (priority 120) | the host, clients in `internal_ip_ranges` | none; everything |
-| `recorder-ext` (priority 100) | the host and a guest path: `/r/…`, `/studio`, `/api/join`, `/api/takes/<id>/upload`, `/app.js`, `/worklet.js`, `/health` | basic auth |
+| `recorder-ext` (priority 100) | the host and a guest path: `/r/…`, `/studio`, `/api/join`, `/api/takes/<id>/upload`, `/app.js`, `/worklet.js`, `/health`; only with `GET` or `HEAD`: `/fonts/InterVariable.woff2`, `/api/transcription/notice`; only with `POST`: `/api/takes/<id>/stop` | basic auth |
 
 Any other path from outside `internal_ip_ranges` has no router and gets
 Traefik's 404: the dashboard (`/`), the account pages (`/activate`, `/reset`,
 `/verify`) and the host and admin API. The guest paths are the recording pages
 and what they call; an invite token in the link remains the per-person
-capability, basic auth is the shared outer door. The middleware removes the
+capability, basic auth is the shared outer door. The font and the transcription
+notice (what a guest reads before agreeing to a transcription) are exact paths:
+nothing else below `/fonts/` or `/api/transcription/` and no other method has an
+external router. `POST /api/takes/<id>/stop` is the recording page's end-of-take
+signal after its last chunk; `<id>` is one path segment. recorderd accepts it only
+with the invite token that admitted the take and when it matches the stored take.
+The middleware removes the
 `Authorization` header before the request reaches recorderd. The bcrypt hash
 is computed on the controller and the file is written without a diff, as for
 every route with basic auth.
@@ -171,5 +177,5 @@ origins nor prompt for a WebSocket. The media itself is not HTTP; see the
 livekit page ("Media from outside the LAN").
 
 Add a new browser-reachable path of the recorder to the `recorder-ext` rule in
-`recorder-traefik.yml.j2` when guests need it; `tests/test_recorder.py` pins
-the list.
+`recorder-traefik.yml.j2` when guests need it, as an exact path and with the
+methods the page uses; `tests/test_recorder.py` pins the list.

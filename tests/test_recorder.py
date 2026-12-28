@@ -1,6 +1,7 @@
 """Deploy-level scenarios for recorder against the fake connector."""
 
 import hashlib
+import re
 from pathlib import Path
 from typing import Any
 
@@ -309,10 +310,14 @@ def test_guest_route_keeps_the_dashboard_internal_and_puts_guests_behind_basic_a
     ext = doc["routers"]["recorder-ext"]
     assert ext["priority"] == 100
     assert ext["middlewares"] == ["recorder-auth", "recorder-headers"]
-    # Only the recording pages, their assets, join and chunk upload.
+    # Only the recording pages, their assets, the transcription notice, join, chunk upload and
+    # the end-of-take signal.
     assert ext["rule"] == (
         f"Host(`{HOST}`) && (PathPrefix(`/r/`) || Path(`/studio`) || Path(`/api/join`) || "
-        "PathRegexp(`^/api/takes/[^/]+/upload$`) || Path(`/app.js`) || Path(`/worklet.js`) || Path(`/health`))"
+        "PathRegexp(`^/api/takes/[^/]+/upload$`) || Path(`/app.js`) || Path(`/worklet.js`) || Path(`/health`) || "
+        "((Method(`GET`) || Method(`HEAD`)) && "
+        "(Path(`/fonts/InterVariable.woff2`) || Path(`/api/transcription/notice`))) || "
+        "(Method(`POST`) && PathRegexp(`^/api/takes/[^/]+/stop$`)))"
     )
     for private in ("/api/auth", "/api/rooms", "/api/sessions", "/api/invites", "/api/admin", "/activate", "/reset"):
         assert private not in ext["rule"]
@@ -322,6 +327,126 @@ def test_guest_route_keeps_the_dashboard_internal_and_puts_guests_behind_basic_a
     assert list(doc["services"]) == ["recorder"]
     # No router without a client or path restriction is left.
     assert all("ClientIP" in r["rule"] or "Path" in r["rule"] for r in doc["routers"].values())
+
+
+def outside_routers(doc: dict[str, Any], method: str, path: str) -> list[str]:
+    """The routers that take a request from outside the internal ranges."""
+
+    def matches(rule: str) -> bool:
+        def matcher(found: re.Match[str]) -> str:
+            name, value = found.groups()
+            hits = {
+                "Host": value == HOST,
+                "ClientIP": False,
+                "Method": value == method,
+                "Path": value == path,
+                "PathPrefix": path.startswith(value),
+                "PathRegexp": re.search(value, path) is not None,
+            }
+            return str(hits[name])
+
+        expression = re.sub(r"(\w+)\(`([^`]*)`\)", matcher, rule).replace("&&", "and").replace("||", "or")
+        assert re.fullmatch(r"(?:True|False|and|or|[() ])+", expression), expression
+        return bool(eval(expression))
+
+    return [name for name, router in doc["routers"].items() if matches(router["rule"])]
+
+
+GUEST_READS = ("/fonts/InterVariable.woff2", "/api/transcription/notice")
+
+
+@pytest.mark.parametrize("path", GUEST_READS)
+def test_guests_read_the_font_and_the_transcription_notice_behind_basic_auth(cfg: RecorderConfig, path: str) -> None:
+    doc = guest_route(guest_cfg(cfg, livekit_signal_port=7880, livekit_url=f"wss://{HOST}"))
+
+    for method in ("GET", "HEAD"):
+        assert outside_routers(doc, method, path) == ["recorder-ext"]
+    assert doc["routers"]["recorder-ext"]["middlewares"][0] == "recorder-auth"
+    for method in ("POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
+        assert outside_routers(doc, method, path) == []
+    closed = guest_route(guest_cfg(cfg, external_guests=False))
+    assert outside_routers(closed, "GET", path) == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/",
+        "/fonts",
+        "/fonts/",
+        "/fonts/OFL.txt",
+        "/fonts/InterVariable.woff2/",
+        "/fonts/InterVariable.woff2.map",
+        "/x/fonts/InterVariable.woff2",
+        "/api/transcription",
+        "/api/transcription/",
+        "/api/transcription/notice/",
+        "/api/transcription/notices",
+        "/api/sessions/1/transcriptions",
+        "/api/sessions",
+        "/api/auth/config",
+        "/api/admin/users",
+    ],
+)
+def test_nothing_next_to_the_guest_reads_is_reachable_from_outside(cfg: RecorderConfig, path: str) -> None:
+    doc = guest_route(guest_cfg(cfg, livekit_signal_port=7880, livekit_url=f"wss://{HOST}"))
+
+    for method in ("GET", "HEAD", "POST"):
+        assert outside_routers(doc, method, path) == []
+
+
+def test_guests_end_their_take_behind_basic_auth_with_post_only(cfg: RecorderConfig) -> None:
+    doc = guest_route(guest_cfg(cfg, livekit_signal_port=7880, livekit_url=f"wss://{HOST}"))
+    path = "/api/takes/0f8b-take/stop"
+
+    assert outside_routers(doc, "POST", path) == ["recorder-ext"]
+    assert doc["routers"]["recorder-ext"]["middlewares"][0] == "recorder-auth"
+    for method in ("GET", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"):
+        assert outside_routers(doc, method, path) == []
+    closed = guest_route(guest_cfg(cfg, external_guests=False))
+    assert outside_routers(closed, "POST", path) == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/takes",
+        "/api/takes/",
+        "/api/takes/1",
+        "/api/takes/stop",
+        "/api/takes//stop",
+        "/api/takes/1/stop/",
+        "/api/takes/1/stop/x",
+        "/api/takes/1/stopped",
+        "/api/takes/1/2/stop",
+        "/api/takes/1/start",
+        "/x/api/takes/1/stop",
+        "/api/sessions/1/stop",
+        "/api/sessions/1/finalize",
+        "/api/participants/1/video-recordings",
+    ],
+)
+def test_nothing_next_to_the_stop_signal_is_reachable_from_outside(cfg: RecorderConfig, path: str) -> None:
+    doc = guest_route(guest_cfg(cfg, livekit_signal_port=7880, livekit_url=f"wss://{HOST}"))
+
+    for method in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"):
+        assert outside_routers(doc, method, path) == []
+
+
+def test_the_method_limits_leave_the_other_guest_paths_alone(cfg: RecorderConfig) -> None:
+    doc = guest_route(guest_cfg(cfg))
+
+    for method, path in (
+        ("POST", "/api/join"),
+        ("HEAD", "/api/takes/1/upload"),
+        ("PATCH", "/api/takes/1/upload"),
+        ("GET", "/r/token"),
+        ("GET", "/studio"),
+        ("GET", "/app.js"),
+        ("GET", "/worklet.js"),
+        ("GET", "/health"),
+    ):
+        assert outside_routers(doc, method, path) == ["recorder-ext"]
 
 
 def test_guest_route_serves_the_live_signalling_same_origin(cfg: RecorderConfig) -> None:

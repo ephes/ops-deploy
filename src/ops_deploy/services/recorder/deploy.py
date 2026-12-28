@@ -123,9 +123,10 @@ class RecorderConfig(BaseServiceConfig):
     healthcheck_timeout: int = Field(default=30, ge=1)
     # Guests from the internet: with ``guest_basic_auth`` the route splits. Clients in
     # ``internal_ip_ranges`` reach everything without auth, as before. Everyone else
-    # reaches only the guest paths (the recording pages, their assets, join and
-    # chunk upload), behind basic auth; the host dashboard and its API have no
-    # router for them. ``None`` keeps the single public router.
+    # reaches only the guest paths (the recording pages, their assets, the
+    # transcription notice, join, chunk upload and the end-of-take signal), behind
+    # basic auth; the host dashboard and its API have no router for them. ``None``
+    # keeps the single public router.
     guest_basic_auth: BasicAuth | None = None
     internal_ip_ranges: tuple[str, ...] = DEFAULT_INTERNAL_IP_RANGES
     # ``False`` with ``guest_basic_auth`` drops the external routers and keeps the

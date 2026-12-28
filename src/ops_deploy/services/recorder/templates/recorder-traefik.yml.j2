@@ -20,7 +20,7 @@ http:
         - {{ route.name }}-headers
 {% if external %}
     {{ route.name }}-ext:
-      rule: "Host(`{{ route.host }}`) && (PathPrefix(`/r/`) || Path(`/studio`) || Path(`/api/join`) || PathRegexp(`^/api/takes/[^/]+/upload$`) || Path(`/app.js`) || Path(`/worklet.js`) || Path(`/health`))"
+      rule: "Host(`{{ route.host }}`) && (PathPrefix(`/r/`) || Path(`/studio`) || Path(`/api/join`) || PathRegexp(`^/api/takes/[^/]+/upload$`) || Path(`/app.js`) || Path(`/worklet.js`) || Path(`/health`) || ((Method(`GET`) || Method(`HEAD`)) && (Path(`/fonts/InterVariable.woff2`) || Path(`/api/transcription/notice`))) || (Method(`POST`) && PathRegexp(`^/api/takes/[^/]+/stop$`)))"
       service: {{ route.name }}
       priority: 100
       entryPoints:
