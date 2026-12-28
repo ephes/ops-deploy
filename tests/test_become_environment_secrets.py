@@ -142,12 +142,14 @@ LOADS_NO_HOST_SCRIPT: dict[str, str] = {
 
 
 # The runner names its generated health probe and release lifecycle. Its loader
-# loads engine.py, never the unrelated UniFi/Paperless host scripts.
+# loads engine.py, never the unrelated UniFi/Paperless host scripts; "busy" is a
+# word in one of its messages, not the waiting page of cast_tenants.
 NON_LOADED_NAME_MATCHES = {
     "infra/traefik_tx/runner.py": {
         "services/unifi/files/health.py",
         "services/paperless/files/release.py",
         "services/paperless/files/health.py",
+        "services/cast_tenants/files/busy.py",
     },
 }
 
