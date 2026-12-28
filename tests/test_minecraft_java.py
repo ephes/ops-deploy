@@ -741,6 +741,67 @@ def test_started_with_inactive_ufw_refuses_before_package_planning(monkeypatch: 
     assert not called
 
 
+WHITELIST = {"whitelist_enabled": True, "whitelist_players": [PLAYER_1]}
+FIREWALL_WRITE = re.compile(
+    r"\bufw\s+(--force\s+)?(allow|deny|delete|reject|limit|insert|enable|disable|reset|reload)\b"
+)
+
+
+def inactive_ufw(cfg: MinecraftJavaConfig) -> dict[str, Any]:
+    players = rendered(cfg, "whitelist.json.j2", values(cfg))
+    return {
+        **converged(cfg),
+        **fakehost.file(str(cfg.site_path / "whitelist.json"), players, user=cfg.user),
+        "LC_ALL=C ufw status": ["Status: inactive"],
+    }
+
+
+def test_started_without_active_ufw_converges_without_changes() -> None:
+    cfg = config(require_active_firewall=False, **WHITELIST)
+    run = run_deploy_fake(deploy_minecraft_java, cfg, values(cfg), responses=inactive_ufw(cfg))
+    assert run.succeeded, run.error
+    assert not run.mutating_changed_ops, run.mutating_changed_ops
+    assert not any(FIREWALL_WRITE.search(command) for command in run.executed_commands)
+
+
+def test_update_without_active_ufw_restarts_and_leaves_access_control_alone() -> None:
+    cfg = config(require_active_firewall=False, **WHITELIST)
+    responses = inactive_ufw(cfg)
+    responses["sha256sum /opt/minecraft/server/server.jar"] = ["b" * 64 + "  /opt/minecraft/server/server.jar"]
+    run = run_deploy_fake(deploy_minecraft_java, cfg, values(cfg), responses=responses)
+    assert run.succeeded, run.error
+    commands = run.executed_commands
+    download = next(i for i, c in enumerate(commands) if ".minecraft-download." in c)
+    restart = next(i for i, c in enumerate(commands) if "systemctl restart minecraft-java" in c)
+    assert download < restart
+    assert not any("systemctl stop" in command for command in commands)
+    # The game port and RCON are checked after the restart, as with UFW.
+    assert restart < next(i for i, c in enumerate(commands) if "/dev/tcp/127.0.0.1/25565" in c)
+    assert restart < next(i for i, c in enumerate(commands) if "/usr/local/bin/mcrcon -H" in c)
+    assert not any(FIREWALL_WRITE.search(command) for command in commands)
+    assert not run.op("Deploy Minecraft Java | Write Minecraft server.properties").changed
+    assert not run.op("Deploy Minecraft Java | Write Minecraft whitelist.json").changed
+
+
+def test_without_active_ufw_missing_rules_are_still_recorded_but_ufw_stays_off() -> None:
+    cfg = config(require_active_firewall=False, **WHITELIST)
+    responses = {**inactive_ufw(cfg), "LC_ALL=C ufw show added": ["(None)"]}
+    run = run_deploy_fake(deploy_minecraft_java, cfg, values(cfg), responses=responses)
+    assert run.succeeded, run.error
+    writes = [command for command in run.executed_commands if FIREWALL_WRITE.search(command)]
+    assert len(writes) == 2
+    assert any("ufw deny 25575/tcp" in command for command in writes)
+    assert any("ufw allow from 192.0.2.0/24 to any port 25565 proto tcp" in command for command in writes)
+    assert not any("restart" in command for command in run.executed_commands)
+
+
+@pytest.mark.parametrize("change", [{}, {"whitelist_players": [PLAYER_1]}, {**WHITELIST, "online_mode": False}])
+def test_without_active_ufw_the_whitelist_and_online_mode_are_required(change: dict[str, Any]) -> None:
+    with pytest.raises(ConfigValidationError, match="require_active_firewall=False needs"):
+        config(require_active_firewall=False, **change)
+    config(**change)
+
+
 def test_stopped_with_inactive_ufw_has_no_start_restart_or_running_health() -> None:
     cfg = config(service_state="stopped")
     responses = {

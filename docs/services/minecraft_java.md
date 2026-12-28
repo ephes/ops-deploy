@@ -49,6 +49,7 @@ The environment retains `RCON_PASSWORD` for existing backup scripts.
 | `service_state` | `started`; `stopped` keeps the unit stopped while converging runtime/configuration; enablement remains true |
 | `control_user` | Empty by default. An existing local account can be granted permission through polkit to start and stop `<service_name>.service`. |
 | `rcon_enabled`, `firewall_enabled` | true required; disabling either is deliberately unsupported |
+| `require_active_firewall` | true; `False` also starts and updates the server while UFW is inactive, see [Without an active UFW](#without-an-active-ufw) |
 | `difficulty`, `gamemode`, `max_players`, `pvp` | normal, survival, 20, true |
 | `motd`, `seed`, `level_type` | A Minecraft Server, empty, `minecraft:normal`; MOTD/seed are printable ASCII without backslashes |
 | `online_mode`, `view_distance`, `simulation_distance`, `spawn_protection` | true, 10, 10, 16 |
@@ -100,14 +101,15 @@ names its JDK explicitly: Minecraft 26.x needs Java 25, Forge 1.20.1 runs on
 Java 21, and switching `loader_mode` back to Forge with `java_version="21"`
 starts Forge on Java 21 even though Java 25 stays installed.
 
-For `service_state="started"`, UFW must already be active; this is checked
+For `service_state="started"`, UFW must already be active (unless
+`require_active_firewall=False`); this is checked
 before any package, file or service mutation. A stopped deployment maintains
 the same rules even if UFW is inactive, matching the role, and never enables
 it. This is offline configuration coverage, not proof that RCON is protected
-while running. Starting the service later requires active UFW and auditing
-rule ordering. The deploy never enables/resets UFW, adds game
+while running. A started deploy later requires active UFW by default, and
+auditing rule ordering. The deploy never enables/resets UFW, adds game
 allow rules for the configured networks and an external RCON deny, and fails
-before starting the service if UFW is inactive. Existing unrelated firewall
+before starting the service if UFW is inactive and required. Existing unrelated firewall
 rules remain operator-owned; audit rule ordering before the first live use.
 Forge's clean RCON shutdown exit status 143 is accepted by systemd.
 Missing mcrcon/configuration files are normal bootstrap states; strict probes
@@ -125,6 +127,20 @@ candidate; unrelated pending-state drift is refused. After verification the
 legacy `.loader_mode` and completed `.loader_state.json` are persisted. A
 completed sidecar does not override the current marker and properties when
 they disagree with it. Converged runs write neither a pending nor a completed marker.
+
+### Without an active UFW
+
+`require_active_firewall=False` is for a host where UFW is off on purpose, for
+example behind a router that forwards only the game port. A started deploy then
+runs like any other: it replaces what changed, restarts the service only for a
+change and checks the game port and RCON. The config demands
+`whitelist_enabled=True` and `online_mode=True`, because the whitelist is then
+the only access control and an offline server does not authenticate names.
+
+The deploy still records the same UFW rules (they hold once somebody enables UFW)
+and never enables it. While UFW is off, `firewall_allowed_networks` has no
+effect, and whoever reaches the host reaches RCON on `rcon_port`, protected by
+its password only: something else must keep that port closed.
 
 ### Whitelist
 

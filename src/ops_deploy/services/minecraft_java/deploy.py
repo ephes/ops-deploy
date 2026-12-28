@@ -140,6 +140,8 @@ class MinecraftJavaConfig(BaseServiceConfig):
     ops: tuple[Player, ...] = ()
     service_state: Literal["started", "stopped"] = "started"
     firewall_enabled: Literal[True] = True
+    # False: start although UFW is inactive, on a host that filters elsewhere (its router).
+    require_active_firewall: bool = True
     firewall_allowed_networks: tuple[str, ...]
 
     @field_validator("control_user")
@@ -195,6 +197,9 @@ class MinecraftJavaConfig(BaseServiceConfig):
             and (self.forge_installer_sha256 or self.forge_installer_sha1)
         ):
             raise ValueError("Forge requires version, installer URL and checksum")
+        if not self.require_active_firewall and not (self.whitelist_enabled and self.online_mode):
+            # Without UFW the whitelist is the only access control, and offline names are not authenticated.
+            raise ValueError("require_active_firewall=False needs whitelist_enabled and online_mode")
         if self.port == self.rcon_port:
             raise ValueError("game and RCON ports must differ")
         if len({mod.filename for mod in self.mods}) != len(self.mods):
@@ -373,7 +378,7 @@ def deploy_minecraft_java(cfg: MinecraftJavaConfig, secrets: SecretValues) -> No
         previous = json.loads(result.removeprefix("safe "))
     except ValueError:
         raise ValueError("Minecraft loader/world guard returned invalid state") from None
-    if cfg.service_state == "started":
+    if cfg.service_state == "started" and cfg.require_active_firewall:
         ufw_status = host.get_fact(Command, command="LC_ALL=C ufw status") or ""
         if ufw_status.splitlines()[:1] != ["Status: active"]:
             raise ValueError("Minecraft requires active UFW before starting")
@@ -471,8 +476,9 @@ install -o root -g root -m 0755 "$build_dir/mcrcon" /usr/local/bin/mcrcon"""
         )
     if cfg.loader_mode == "forge" and cfg.mods_enabled:
         changes.extend(_mods(cfg))
-    # Maintain the role's rules even on a stopped server with inactive UFW.
-    # Starting requires active UFW above; never enable/reset it here.
+    # Maintain the role's rules also while UFW is inactive (a stopped server, or
+    # require_active_firewall=False), so they hold once somebody enables it.
+    # Never enable/reset it here.
     rules = [f"ufw deny {cfg.rcon_port}/tcp"]
     rules += [f"ufw allow from {network} to any port {cfg.port} proto tcp" for network in cfg.firewall_allowed_networks]
     for command in rules:

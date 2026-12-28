@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- [minecraft_java](services/minecraft_java.md#without-an-active-ufw): new
+  `require_active_firewall`. `False` lets a started deploy run while UFW is
+  inactive, so an update no longer needs `service_state="stopped"` and a start by
+  hand; it demands the whitelist and `online_mode`. The default `True` refuses as
+  before. Before pinning an older commit, take the setting out of the config.
 - [django_site](services/django_site.md#scheduled-management-commands): new
   `ManageTimer.accuracy_sec` for schedules of seconds, which systemd otherwise
   runs about once a minute, and `ManageTimer.enabled`: `False` installs the units
