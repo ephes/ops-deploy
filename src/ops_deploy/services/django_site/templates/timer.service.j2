@@ -26,8 +26,12 @@ TimeoutStartSec={{ timer.timeout_sec }}
 {% if timer.frequent %}
 # For monitoring: when the command last succeeded.
 ExecStartPost=/usr/bin/touch {{ cfg.timer_success_path(timer) }}
+{% if timer.keep_success %}
+StateDirectory={{ cfg.timer_success_path(timer).parent.relative_to("/var/lib") }}
+{% else %}
 RuntimeDirectory={{ timer.unit }}
 RuntimeDirectoryPreserve=yes
+{% endif %}
 # No lines about a run that went well: neither the command's standard output (settings
 # that print) nor systemd's info lines. Standard error and failures stay.
 StandardOutput=null

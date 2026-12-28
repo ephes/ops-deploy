@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- [django_site](services/django_site.md#scheduled-management-commands):
+  `ManageTimer.on_calendar` also takes a tuple of schedules, and the new
+  `ManageTimer.keep_success` keeps the time of a `frequent` timer's last success
+  in `/var/lib/ops-deploy-timers/<unit>`, across reboots and from the first deploy on, for commands
+  with hours between their runs. The defaults change nothing. Before pinning an
+  older commit, take timers that use either out of the config and deploy once.
 - [minecraft_java](services/minecraft_java.md#without-an-active-ufw): new
   `require_active_firewall`. `False` lets a started deploy run while UFW is
   inactive, so an update no longer needs `service_state="stopped"` and a start by

@@ -60,6 +60,7 @@ from ops_deploy.services._python_security import require_lock_floors, verify_tru
 from ops_deploy.services._traefik_routes import route_put
 from ops_deploy.services.django_site import frontend
 from ops_deploy.services.django_site.config import (
+    TIMER_STATE_DIR,
     UNIT_PATTERN,
     DjangoSiteConfig,
     EnsureSuperuser,
@@ -300,6 +301,8 @@ def _retired_timers(cfg: DjangoSiteConfig) -> None:
                 f"systemctl clean --what=state {unit}.timer",
                 f"systemctl stop {unit}.service 2>/dev/null || true",
                 f"systemctl reset-failed {unit}.service 2>/dev/null || true",
+                # keep_success: a timer that comes back must not start with an old success.
+                f"rm -rf {TIMER_STATE_DIR / unit}",
                 f"rm -f {UNIT_DIR}/{unit}.service /etc/ops-deploy/{unit}.sh",
                 f"rm -f {UNIT_DIR}/{unit}.timer",
                 "systemctl daemon-reload",
@@ -840,6 +843,18 @@ def _deploy(cfg: DjangoSiteConfig, secrets: SecretValues, rsync: RsyncRunner) ->
             name=f"Write {timer_path}", src=StringIO(script), dest=timer_path, user="root", group="root", mode="0644"
         )
         timer_units[timer.unit] += [systemd_unit(timer.unit, service), systemd_unit(f"{timer.unit}.timer", schedule)]
+        if timer.enabled and timer.keep_success:
+            # Without it monitoring would see no success until the first run, hours from now.
+            # An existing file keeps its time. Written as the site's user, who owns the directory.
+            success = cfg.timer_success_path(timer)
+            if fact(f"test -e {success} && echo present || true") != "present":
+                server.shell(
+                    name=f"Start counting at {success}",
+                    commands=[
+                        f"install -d -o {cfg.user} -g {cfg.group_name} -m 0755 {success.parent}",
+                        f"runuser -u {cfg.user} -- touch {success}",
+                    ],
+                )
         if timer.enabled:
             service_rollout(unit_name, units=[*timer_units[timer.unit], mark])
         else:

@@ -49,6 +49,8 @@ PlainValue = Annotated[str, Field(min_length=1, pattern=r"^[A-Za-z0-9_.,:/@%+=-]
 # The deploy's own files in the home directory (and the site): not step-group markers.
 RESERVED_MARKERS = frozenset({".ops-deploy-pending", ".ops-deploy-admin", ".ops-deploy-source", ".ops-deploy-regroup"})
 UNIT_PATTERN = r"^[a-z][a-z0-9-]{0,62}$"
+# One directory per ``keep_success`` timer. Its own namespace: ``/var/lib/<unit>`` can be a site's data.
+TIMER_STATE_DIR = PurePosixPath("/var/lib/ops-deploy-timers")
 # The keys django_site writes itself; ``env.extra`` may not repeat them.
 BASE_ENV_KEYS = (
     "DJANGO_SETTINGS_MODULE",
@@ -558,6 +560,9 @@ class DbWorker(Part):
     extra_args: tuple[ManageArg, ...] = ()
 
 
+Calendar = Annotated[str, Field(pattern=r"^[A-Za-z0-9*:/ ,.~-]{1,64}$")]
+
+
 class ManageTimer(Part):
     """A management command run on a schedule: ``<unit>.timer`` starts the oneshot ``<unit>.service``.
 
@@ -572,8 +577,9 @@ class ManageTimer(Part):
     # ``Description=<title> <description>``.
     description: Label
     argv: tuple[ManageArg, ...] = Field(min_length=1)
-    # systemd's calendar format, in the host's time zone: ``*-*-* 04:40:00``.
-    on_calendar: Annotated[str, Field(pattern=r"^[A-Za-z0-9*:/ ,.~-]{1,64}$")]
+    # systemd's calendar format, in the host's time zone unless it names one:
+    # ``*-*-* 04:40:00``. Several entries add up, for example other hours at the weekend.
+    on_calendar: Calendar | Annotated[tuple[Calendar, ...], Field(min_length=1)]
     randomized_delay_sec: int = Field(default=0, ge=0)
     # systemd may start a timer up to a minute late (AccuracySec=1min), so a schedule of seconds
     # needs a smaller value here. None keeps systemd's default.
@@ -587,6 +593,15 @@ class ManageTimer(Part):
     # of the site is unfinished; it does not scrub (``restore_scrub``), as the web unit did
     # when it started; and the journal gets only standard error and failures.
     frequent: bool = False
+    # For a ``frequent`` timer with hours between its runs: the time of the last success
+    # survives a reboot, and counts from the deploy that set the timer up until the first run.
+    keep_success: bool = False
+
+    @model_validator(mode="after")
+    def _success(self) -> Self:
+        if self.keep_success and not self.frequent:
+            raise ValueError("keep_success needs frequent: other timers record no success")
+        return self
 
 
 class TasksEndpoint(Part):
@@ -924,7 +939,7 @@ class DjangoSiteConfig(BaseServiceConfig):
     def timer_success_path(timer: ManageTimer) -> PurePosixPath:
         """Touched after every successful run of a ``frequent`` timer."""
 
-        return PurePosixPath("/run") / timer.unit / "last-success"
+        return (TIMER_STATE_DIR if timer.keep_success else PurePosixPath("/run")) / timer.unit / "last-success"
 
     def timer_script_path(self, timer: ManageTimer) -> PurePosixPath:
         return PurePosixPath("/etc/ops-deploy") / f"{timer.unit}.sh"

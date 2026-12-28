@@ -162,6 +162,48 @@ def test_a_schedule_of_seconds_can_ask_for_accuracy(tmp_path: Path) -> None:
     assert "AccuracySec" not in timer_files(cfg, FREQUENT)[2]
 
 
+def test_a_timer_can_have_several_schedules(tmp_path: Path) -> None:
+    calendars = ("Mon..Fri *-*-* 08,17:00:00 Europe/Berlin", "Sat,Sun *-*-* 11:00:00 Europe/Berlin")
+    timer = ManageTimer.model_validate({**CLEANUP.model_dump(), "on_calendar": calendars})
+    lines = timer_files(timed(tmp_path), timer)[2].splitlines()
+    assert [line for line in lines if line.startswith("OnCalendar=")] == [f"OnCalendar={c}" for c in calendars]
+    for bad in ((), ("x\ny",)):
+        with pytest.raises(ValueError, match=r"at least 1 item|pattern"):
+            ManageTimer.model_validate({**CLEANUP.model_dump(), "on_calendar": bad})
+
+
+def test_a_kept_success_survives_a_reboot_and_counts_from_the_first_deploy(tmp_path: Path) -> None:
+    kept = FREQUENT.model_copy(update={"keep_success": True})
+    cfg = timed(tmp_path, timers=(kept,))
+    script, service, timer = timer_files(cfg, kept)
+    success = f"/var/lib/ops-deploy-timers/{UNIT}/last-success"
+    lines = service.splitlines()
+    assert f"StateDirectory=ops-deploy-timers/{UNIT}" in lines
+    assert f"ExecStartPost=/usr/bin/touch {success}" in lines
+    assert "RuntimeDirectory" not in service
+
+    first = "\n".join(deploy(cfg, values(cfg), converged(cfg, values(cfg))).executed_commands)
+    # As the site's user: root would follow a link the user put there.
+    assert first.index(f"runuser -u marina -- touch {success}") < first.index(f"systemctl start {UNIT}.timer")
+
+    # A later deploy leaves the time alone.
+    facts = {
+        **installed(cfg),
+        **fakehost.file(SCRIPT, script),
+        **fakehost.file(SERVICE, service),
+        **fakehost.file(TIMER, timer),
+        f"test -e {success}": ["present"],
+    }
+    assert not deploy(cfg, values(cfg), facts).mutating_changed_ops
+
+    # A timer that is off counts nothing.
+    off = timed(tmp_path, timers=(kept.model_copy(update={"enabled": False}),))
+    assert success not in "\n".join(deploy(off, values(off), converged(off, values(off))).executed_commands)
+
+    with pytest.raises(ValueError, match="keep_success needs frequent"):
+        ManageTimer.model_validate({**CLEANUP.model_dump(), "keep_success": True})
+
+
 def test_a_timer_that_is_off_is_installed_and_stopped(tmp_path: Path) -> None:
     cfg = timed(tmp_path, timers=(CLEANUP.model_copy(update={"enabled": False}),))
     first = "\n".join(deploy(cfg, values(cfg), converged(cfg, values(cfg))).executed_commands)
@@ -209,6 +251,9 @@ def test_a_timer_that_left_the_config_is_removed(tmp_path: Path) -> None:
         for wanted in (
             f"systemctl disable --now {UNIT}.timer",
             f"systemctl clean --what=state {UNIT}.timer",
+            f"systemctl stop {UNIT}.service",
+            # Also when the timer kept its success only in an earlier config.
+            f"rm -rf /var/lib/ops-deploy-timers/{UNIT}",
             f"rm -f {SERVICE} {SCRIPT}",
             f"rm -f {TIMER}",
         )

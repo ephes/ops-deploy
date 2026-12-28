@@ -4,7 +4,9 @@
 Description=Schedule of {{ timer.unit }}.service
 
 [Timer]
-OnCalendar={{ timer.on_calendar }}
+{% for calendar in ([timer.on_calendar] if timer.on_calendar is string else timer.on_calendar) %}
+OnCalendar={{ calendar }}
+{% endfor %}
 {% if timer.accuracy_sec is not none %}
 AccuracySec={{ timer.accuracy_sec }}
 {% endif %}

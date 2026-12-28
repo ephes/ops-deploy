@@ -275,7 +275,7 @@ reach the host only through `secret_file` (`.env`, the stamp) or stdin.
 | `steps` | `Steps()` | `migrate_args` (none), `collectstatic_args` (`--noinput`), `restart_after_collectstatic`, `extra` (`StepGroup`s) |
 | `admin` | `None` | `EnsureSuperuser(command="ensure_superuser", username/email/password secrets)` or `BootstrapSuperuser(username="admin", email, password=Secret("bootstrap_admin_password"), marker)` |
 | `workers` | `()` | `DbWorker` unit/backend/id/queue/interval/args, sharing app env and gated rollout |
-| `timers` | `()` | `ManageTimer(unit, description, argv, on_calendar, randomized_delay_sec=0, accuracy_sec=None, enabled=true, timeout_sec=900, frequent=false)`: [scheduled management commands](#scheduled-management-commands) |
+| `timers` | `()` | `ManageTimer(unit, description, argv, on_calendar, randomized_delay_sec=0, accuracy_sec=None, enabled=true, timeout_sec=900, frequent=false, keep_success=false)`: [scheduled management commands](#scheduled-management-commands) |
 | `tasks_endpoint` | `None` | `TasksEndpoint(port, auth_user, password, httpd_rust_version, httpd_rust_sha256)`, PostgreSQL only: [background tasks for monitoring](#background-tasks-for-monitoring) |
 | `repair_cache_ownership` | `false` | Repair cache entry owner/group recursively, preserving modes |
 | `frontend` | `None` | `NextStandalone`, below |
@@ -815,7 +815,9 @@ never runs the command itself. The command runs as the site's user with
   failed unit (`systemctl --failed`) and systemd's "Failed with result" line in
   the journal. There is no retry; the next run is the next scheduled one.
 - `Persistent=true`: a run missed while the host was down is made up after the
-  boot. `on_calendar` is in the host's time zone.
+  boot, once, however many were missed. `on_calendar` is in the host's time
+  zone unless it names one (`*-*-* 08:00:00 Europe/Berlin`). A tuple gives the
+  timer several schedules that add up, for example other hours at the weekend.
 - On a site with `restore_scrub` the service requires the scrub (unless it is
   `frequent`, below), like the web and worker units: each run scrubs the
   database first, and a failed scrub stops the run. The
@@ -835,6 +837,12 @@ never runs the command itself. The command runs as the site's user with
   `systemctl show <unit>.service -p ExecMainExitTimestamp -p Result` tells when
   it last ran. Every successful run also touches `/run/<unit>/last-success`,
   which the [tasks endpoint](#background-tasks-for-monitoring) reads.
+- `keep_success=True` is for a `frequent` timer with hours between its runs. The
+  file in `/run` is gone after a reboot, so monitoring would report a missing
+  success until the next run. With it the file is
+  `/var/lib/ops-deploy-timers/<unit>/last-success`, which survives a reboot, and the deploy that
+  sets the timer up creates it: until the first successful run, its age counts
+  from that deploy. A timer that was off for a while keeps the old time.
 - systemd starts a timer up to a minute late to bundle wake-ups, so a schedule of
   seconds (`*:*:0/30`) runs only about once a minute. `accuracy_sec=1` writes
   `AccuracySec=1` for such a schedule; without it systemd's default applies.
@@ -883,7 +891,7 @@ starting Django.
 | `due_wait_seconds` | the longest wait of a task that is due. A task deferred with `run_after` waits from that time on |
 | `running_seconds` | the longest run so far of a task the current worker process took |
 | `failed_last_6_hours` | failed tasks, plus tasks still marked as running that an earlier worker process left behind (killed, or part of a restored copy). Nobody finishes those, so they count for six hours and then no more |
-| `timers.<name>` | seconds since the command of each [`frequent` timer](#scheduled-management-commands) last succeeded, `null` when it has not since the boot. `<name>` is its unit without the site's prefix, with `_` for `-` |
+| `timers.<name>` | seconds since the command of each [`frequent` timer](#scheduled-management-commands) last succeeded, `null` when it has not since the boot; with `keep_success` across reboots, and since the first deploy until the first success. `<name>` is its unit without the site's prefix, with `_` for `-` |
 
 Every task in the table counts, whatever its backend or queue: one that no
 worker takes is stuck, too.
