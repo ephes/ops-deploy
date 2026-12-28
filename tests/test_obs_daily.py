@@ -121,6 +121,15 @@ def test_defaults() -> None:
         ({"work_app_db": "/home/work/site/db.sqlite3", "watchdog_hosts": ["a", "a"]}, "distinct"),
         ({"work_app_db": "/home/work/site/db.sqlite3", "watchdog_hosts": ["bad host"]}, "watchdog_hosts"),
         (
+            {
+                "work_app_db": "/home/work/site/db.sqlite3",
+                "watchdog_hosts": ["atlas.local"],
+                "launchd_hosts": ["atlas.local"],
+            },
+            "launchd_hosts",
+        ),
+        ({"launchd_hosts": ["atlas"]}, "launchd_hosts must be listed in watchdog_hosts"),
+        (
             {"work_app_db": "/home/work/site/db.sqlite3", "watchdog_hosts": [f"h{i}" for i in range(17)]},
             "watchdog_hosts",
         ),
@@ -1138,7 +1147,7 @@ def test_openclaw_login_units_are_installed_only_when_configured() -> None:
 
 def test_heartbeat_units_are_installed_only_when_configured() -> None:
     db = "/home/work/site/db.sqlite3"
-    config = cfg(work_app_db=db, watchdog_hosts=["studio", "atlas"])
+    config = cfg(work_app_db=db, watchdog_hosts=["studio", "atlas"], launchd_hosts=["atlas"])
     service = f"{config.heartbeats_unit}.service"
     timer = f"{config.heartbeats_unit}.timer"
     service_text = od._render_heartbeats_service(config)
@@ -1146,6 +1155,7 @@ def test_heartbeat_units_are_installed_only_when_configured() -> None:
 
     rendered = json.loads(render_config(config))
     assert (rendered["work_app_db"], rendered["watchdog_hosts"]) == (db, ["studio", "atlas"])
+    assert rendered["launchd_hosts"] == ["atlas"]
     assert {
         "Type=oneshot",
         "User=root",
@@ -1210,6 +1220,7 @@ def test_launchd_reports_are_kept_with_their_arrival_time(tmp_path: Path) -> Non
         "checked": 3,
         "errors": 0,
         "loops": [{"label": "x.y", "runs": 9, "last_exit": "1", "state": "", "last_seen": int(NOW)}],
+        "missing": [],
         "epoch": int(NOW),
     }
     assert ctl.launchd_report(config, '{"host": "bad host", "loops": []}', NOW) == 2
@@ -1220,6 +1231,83 @@ def test_launchd_reports_are_kept_with_their_arrival_time(tmp_path: Path) -> Non
     status.loki = Loki()
     section = status.document(NOW + 60)["launchd"]
     assert (section["count"], section["age_seconds"], section["host"]) == (1, 60, "studio")
+    assert (section["missing_count"], section["missing"]) == (0, [])
+
+
+def test_missing_launchd_jobs_stay_until_the_next_report(tmp_path: Path) -> None:
+    config = json.loads(ctl_config(tmp_path).read_text())
+    status = status_mod.Status(status_config(tmp_path))
+    report = {"host": "studio", "checked": 3, "loops": [], "missing": ["x.b", "x.a", "x.b"]}
+
+    assert ctl.launchd_report(config, json.dumps(report), NOW) == 0
+    section = status.document(NOW + 10 * ctl.LOOP_HOLD)["launchd"]
+    assert (section["missing_count"], section["missing"]) == (2, ["x.a", "x.b"])
+
+    assert ctl.launchd_report(config, json.dumps({**report, "missing": []}), NOW + 600) == 0
+    assert status.document(NOW + 601)["launchd"]["missing_count"] == 0
+
+
+@pytest.mark.parametrize("missing", ["x.a", [""], [7], {"x.a": 1}])
+def test_malformed_missing_jobs_are_refused_and_fail_a_stored_report(tmp_path: Path, missing: Any) -> None:
+    config = json.loads(ctl_config(tmp_path).read_text())
+    report = {"host": "studio", "checked": 3, "errors": 0, "loops": [], "missing": missing}
+    assert ctl.launchd_report(config, json.dumps(report), NOW) == 2
+
+    (tmp_path / "launchd.json").write_text(json.dumps({**report, "epoch": NOW}))
+    section = status_mod.Status(status_config(tmp_path)).document(NOW)["launchd"]
+    assert (section["missing_count"], section["age_seconds"]) == (0, status_mod.NEVER)
+
+
+def test_a_second_mac_has_its_own_launchd_report(tmp_path: Path) -> None:
+    db = "/home/work/site/db.sqlite3"
+    macs = {"launchd_hosts": ["atlas"]}
+    config = {**json.loads(ctl_config(tmp_path).read_text()), **macs}
+    status = status_mod.Status(
+        {**status_config(tmp_path), **macs, "work_app_db": db, "watchdog_hosts": ["studio", "atlas"]}
+    )
+
+    def beat(seen: int = 0, state: str = "ok", source: str = db) -> None:
+        marks = {"watchdogs": {"studio": int(NOW), "atlas": seen}} if state == "ok" else {}
+        ctl._write_heartbeats(
+            str(tmp_path / "heartbeats.json"), {"source": source, "status": state, "epoch": NOW, **marks}
+        )
+
+    def atlas(now: float) -> dict[str, Any]:
+        section: dict[str, Any] = status.document(now)["launchd_hosts"]["atlas"]
+        return section
+
+    beat(int(NOW))
+    assert (atlas(NOW)["age_seconds"], atlas(NOW)["behind_seconds"]) == (status_mod.NEVER, status_mod.NEVER)
+
+    studio = {"host": "studio", "checked": 3, "loops": []}
+    assert ctl.launchd_report(config, json.dumps(studio), NOW) == 0
+    assert ctl.launchd_report(config, json.dumps({**studio, "host": "atlas", "missing": ["x.a"]}), NOW) == 0
+    assert status.document(NOW)["launchd"]["missing_count"] == 0
+    assert (atlas(NOW)["host"], atlas(NOW)["missing"], atlas(NOW)["behind_seconds"]) == ("atlas", ["x.a"], 0)
+
+    # Asleep for nine hours, then awake again before the first report: nothing is late.
+    beat(int(NOW) + 200)
+    assert atlas(NOW + 9 * 3600)["behind_seconds"] == 200
+    wake = int(NOW) + 9 * 3600
+    beat(wake)
+    assert atlas(wake)["behind_seconds"] == 0
+    # Awake without a report: late by the waking time, also when a reading in between failed.
+    for minutes in range(5, 125, 5):
+        if minutes in (60, 65):
+            beat(state="unknown")
+            assert atlas(wake + minutes * 60)["behind_seconds"] == status_mod.NEVER
+        else:
+            beat(wake + minutes * 60)
+    assert atlas(wake + 7200)["behind_seconds"] == 7200
+    assert ctl.launchd_report(config, json.dumps({**studio, "host": "atlas"}), wake + 7200) == 0
+    assert atlas(wake + 7200)["behind_seconds"] == 0
+
+    beat(0)  # the watchdog never reported
+    assert atlas(NOW)["behind_seconds"] == status_mod.NEVER
+    # The marks of another database do not count.
+    beat(wake + 7500, source="/srv/other.sqlite3")
+    beat(wake + 7800)
+    assert json.loads((tmp_path / "heartbeats.json").read_text())["awake_since"]["atlas"] == wake + 7800
 
 
 def test_tls_checks_configured_hosts_and_every_https_host_nyxmon_probes(
@@ -3480,6 +3568,7 @@ def test_heartbeats_report_times_only_and_the_endpoint_turns_them_into_ages(
         "status": "ok",
         "coordinator": int(NOW - 600),
         "watchdogs": {"studio": int(NOW - 60), "atlas": 0},
+        "awake_since": {"studio": int(NOW - 60), "atlas": 0},
         "coordinations": 2,
         # replaced: no heartbeat of its current version, so the time it last changed counts
         "coordinations_oldest": int(NOW - 3000),

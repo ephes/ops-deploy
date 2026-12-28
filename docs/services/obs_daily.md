@@ -38,7 +38,7 @@ deploy_obs_daily(ObsDailyConfig(sleeping_hosts=["atlas"]))
 | `/usr/local/lib/obs-daily/obs_daily_send.py` | the sender: Nyxmon's `AsyncTelegramNotifier` |
 | `/etc/obs-daily/config.json` | the shared rendered config (directory `root:nyxmon 0750`) |
 | `/etc/obs-daily/influx-token` | read-only InfluxDB token and its authorization ID (`root:nyxmon 0640`) |
-| `/var/lib/obs-daily/` | `packs/<date>.json` and `packs/latest.json`, `signatures.json`, `status.json`, `triage/<date>-<ns>-<pid>.json`, `triage.json`, `launchd.json`, `timemachine.json`, `login-weeknotes.json`, `login-openclaw.json`, `heartbeats.json` (`nyxmon:adm 2750`, files `0640`) |
+| `/var/lib/obs-daily/` | `packs/<date>.json` and `packs/latest.json`, `signatures.json`, `status.json`, `triage/<date>-<ns>-<pid>.json`, `triage.json`, `launchd.json`, `launchd-<host>.json`, `timemachine.json`, `login-weeknotes.json`, `login-openclaw.json`, `heartbeats.json` (`nyxmon:adm 2750`, files `0640`) |
 | `obs-daily-pack.service` / `.timer` | oneshot as the Nyxmon user at `on_calendar` (default `*-*-* 06:30:00`, `Persistent=true`), `ProtectSystem=strict`, only `site_path` writable, up to an hour (the first run fills the baseline) |
 | `obs-daily-status.service` | the endpoint as the Nyxmon user on `status_listen` (default `127.0.0.1:9123`), read-only system |
 | `obs-daily-login-openclaw.service` / `.timer` | root oneshot enabled by `openclaw_state_db` (the database is read by a child as its directory's owner), five minutes after boot and hourly thereafter with up to 30 seconds of jitter |
@@ -297,11 +297,15 @@ database's directory first (see `login-openclaw` below).
   refused or failing query is an `error` in its result; the others still
   run. Raw records go out unchanged (see above); lone surrogates become
   visible `\udXXX` escapes. Exit 0, or 2 on unusable input.
-- `launchd` reads `{"host", "checked", "errors", "loops": [...]}` from a Mac
+- `launchd` reads `{"host", "checked", "errors", "loops": [...], "missing": [...]}` from a Mac
   (one report at a time, `/run/obs-daily-launchd.lock`)
-  and keeps it as `launchd.json` with its arrival time; a report that
+  and keeps it as `launchd.json` with its arrival time, or as
+  `launchd-<host>.json` when `ObsDailyConfig.launchd_hosts` names the host, so
+  two Macs never overwrite each other's report; a report that
   sampled no job (`checked` 0), has non-integer counts or a loop without a
-  label is refused. The merge runs in a child that is stopped after 20
+  label is refused. `missing` holds the labels of installed jobs launchd has
+  not loaded (optional, at most 500 kept). Each report replaces the list: it
+  has no hold and no expiry. The merge runs in a child that is stopped after 20
   seconds, so a stalled report never keeps the lock. Every loop is counted;
   each keeps its own last sighting (at most 500 kept, newest first, and the
   file kept below half a MiB; counts are integers below 10^9), and the
@@ -435,7 +439,10 @@ as the Nyxmon user under a separate lock in `/run` for each report.
   "pack": {"date": "2026-11-18", "errors": 0, "age_seconds": 3600},
   "triage": {"date": "2026-11-18", "status": "ok", "delivered": true, "age_seconds": 60, "delivery_age_seconds": 60},
   "unit_loops": {"ok": true, "error": null, "window_seconds": 3600, "count": 0, "loops": []},
-  "launchd": {"host": "studio", "checked": 22, "count": 0, "loops": [], "age_seconds": 120},
+  "launchd": {"host": "studio", "checked": 22, "count": 0, "loops": [], "missing_count": 0, "missing": [],
+              "age_seconds": 120},
+  "launchd_hosts": {"atlas": {"host": "atlas", "checked": 24, "count": 0, "loops": [], "missing_count": 0,
+                              "missing": [], "age_seconds": 30000, "behind_seconds": 180}},
   "timemachine": {"host": "studio", "state": "disabled", "tmutil": "ok", "tmutil_ok": true, "running": false,
                   "auto_backup": false, "stalled_seconds": 0, "cross_check_ok": true, "band_check": "ok",
                   "band_age_seconds": 7200, "age_seconds": 90, "...": "phase, percent, bytes, files, totals, details"},
@@ -447,7 +454,7 @@ as the Nyxmon user under a separate lock in `/run` for each report.
   },
   "heartbeats": {"ok": true, "reason": null, "age_seconds": 40,
                  "coordinator": {"age_seconds": 900},
-                 "watchdogs": {"studio": {"age_seconds": 120}, "atlas": {"age_seconds": 200}},
+                 "watchdogs": {"studio": {"age_seconds": 120}, "atlas": {"age_seconds": 29820}},
                  "coordinations": {"count": 8, "oldest_age_seconds": 1500}}
 }
 ```
@@ -479,6 +486,15 @@ registered. A missing reading, one about another database or a failed one
 `999999999` for every sign of life and for `age_seconds`, so every threshold
 rule fails.
 
+`launchd_hosts` appears only with `launchd_hosts` and has the fields of
+`launchd` for each further Mac. A Mac that sleeps sends no report, so
+`age_seconds` says nothing there. `behind_seconds` does: how long the Mac has
+been awake without a launchd report. It is awake while its coord-watchdog
+(`watchdog-<host>`; each entry must therefore be in `watchdog_hosts`)
+reports without a gap of more than 15 minutes; `heartbeats.json` keeps since when
+(`awake_since`, across a failed reading). Sleep does not count, and a new waking period starts at 0.
+Without a report or a usable heartbeat reading it is `999999999`.
+
 `triage.age_seconds` is the age of the last triage that ran (status `ok`)
 and reached the owner; a day that was `skipped` or `failed` is delivered as
 a notice (`delivery_age_seconds`) but lets `age_seconds` grow, so a triage
@@ -490,7 +506,7 @@ source failed.
 A damaged pack, triage or launchd report also sets its own freshness age to
 `999999999`. Each timestamp up to 60 seconds ahead counts as age zero to
 allow a small clock adjustment. Later or unusable timestamps fail freshness.
-An invalid launchd loop list or entry trips the launchd freshness warning.
+An invalid launchd loop or missing list or entry trips the launchd freshness warning.
 Recognizable loops still count during their hold, so their critical alert can
 fire alongside that warning. The next launchd report replaces a damaged loop
 list, keeps recognizable loops without their damaged fields, and drops held

@@ -77,6 +77,7 @@ STATE_DB = re.compile(r"(?:/(?!\.\.?(?:/|$))[A-Za-z0-9_.-]+){2,}")
 TOKEN_DESCRIPTION = "obs-daily read-only"  # followed by the token file: one deployment's tokens only
 
 Name = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")]
+ShortHost = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9-]{0,62}$")]
 TlsHost = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9.-]{0,252}(:[0-9]{1,5})?$")]
 LocalUrl = Annotated[str, Field(pattern=r"^http://(127\.0\.0\.1|localhost):[0-9]{1,5}$")]
 Listen = Annotated[str, Field(pattern=r"^127\.0\.0\.1:[0-9]{1,5}$")]
@@ -125,7 +126,10 @@ class ObsDailyConfig(BaseServiceConfig):
     expiry probe when set to an absolute path. ``work_app_db`` (the work
     app's SQLite database, an absolute path) enables the heartbeat probe;
     ``watchdog_hosts`` are the hosts whose ``watchdog-<host>`` heartbeat the
-    endpoint reports.
+    endpoint reports. ``launchd_hosts`` are the Macs besides the first one
+    whose launchd report is kept and served on its own, by the short host name
+    the report carries; each must be a ``watchdog_hosts`` entry, because its heartbeat tells a silent reporter
+    from a sleeping Mac.
     """
 
     service_name: ServiceName = "obs-daily"
@@ -146,6 +150,7 @@ class ObsDailyConfig(BaseServiceConfig):
     work_app_db: str = ""
     # Bounded so the worst-case heartbeat report fits obs_ctl.py's 4 KiB limit (16 x 63-character names).
     watchdog_hosts: Annotated[tuple[Name, ...], Field(max_length=16)] = ()
+    launchd_hosts: tuple[ShortHost, ...] = ()
     sleeping_hosts: tuple[Name, ...] = ()
     log_hosts: tuple[Name, ...] = ()
     non_systemd_hosts: tuple[Name, ...] = ()
@@ -176,6 +181,7 @@ class ObsDailyConfig(BaseServiceConfig):
             "non_systemd_hosts",
             "swap_in_hosts",
             "watchdog_hosts",
+            "launchd_hosts",
         ):
             values = getattr(self, name)
             if len(set(values)) != len(values):
@@ -200,6 +206,8 @@ class ObsDailyConfig(BaseServiceConfig):
             )
         if self.watchdog_hosts and not self.work_app_db:
             raise ValueError("watchdog_hosts needs work_app_db")
+        if not set(self.launchd_hosts) <= set(self.watchdog_hosts):
+            raise ValueError("launchd_hosts must be listed in watchdog_hosts")
         # Root runs obs_ctl.py from lib_dir with config_dir's config: neither may sit in (or hold)
         # a directory the Nyxmon user can change.
         for trusted in (self.lib_dir, self.config_dir):
@@ -276,6 +284,7 @@ def render_config(cfg: ObsDailyConfig) -> str:
         "openclaw_state_db": cfg.openclaw_state_db,
         "work_app_db": cfg.work_app_db,
         "watchdog_hosts": list(cfg.watchdog_hosts),
+        "launchd_hosts": list(cfg.launchd_hosts),
         "sleeping_hosts": list(cfg.sleeping_hosts),
         "log_hosts": list(cfg.log_hosts),
         "non_systemd_hosts": list(cfg.non_systemd_hosts),

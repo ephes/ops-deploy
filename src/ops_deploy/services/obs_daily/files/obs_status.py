@@ -25,7 +25,11 @@
   to, they are listed in ``non_systemd_hosts``), or a host hit the line
   limit. Host activity comes from a bounded ``count_over_time`` query;
 - ``launchd``: age and crash loops of the last launchd report from the
-  Studio (``launchd.json``, written by ``obs_ctl.py launchd``);
+  Studio (``launchd.json``, written by ``obs_ctl.py launchd``), and its
+  installed jobs that launchd has not loaded (``missing``);
+- ``launchd_hosts`` (only with ``launchd_hosts``): the same per further Mac
+  (``launchd-<host>.json``), with ``behind_seconds``: how long the Mac has
+  been awake (its coord-watchdog reported without a gap) without a launchd report;
 - ``timemachine``: the last Time Machine probe report from the Studio
   (``timemachine.json``, written by ``obs_ctl.py timemachine``): its age,
   ``tmutil_ok`` (``tmutil status`` answered in time), ``stalled_seconds``
@@ -386,14 +390,30 @@ def launchd_section(report: dict[str, Any], now: float) -> dict[str, Any]:
         valid = valid and age != NEVER and None not in item.values()
         if age < LOOP_HOLD:
             held.append(item)
+    listed = report.get("missing", [])  # absent in a report an older obs_ctl.py kept
+    missing = [label for label in listed if isinstance(label, str) and label] if isinstance(listed, list) else []
+    valid = valid and isinstance(listed, list) and len(missing) == len(listed)
     return {
         "host": host if isinstance(host, str) else None,
         "checked": checked,
         "errors": errors,
         "count": len(held),
         "loops": held[:20],
+        "missing_count": len(missing),
+        "missing": missing[:20],
         "age_seconds": _age(report.get("epoch"), now) if valid else NEVER,
     }
+
+
+def launchd_host_section(report: dict[str, Any], beats: dict[str, Any], host: str, now: float) -> dict[str, Any]:
+    """``launchd_section`` of a Mac that may sleep: its report is late only by the time the Mac was awake."""
+
+    section = launchd_section(report, now)
+    marks = [beats.get(key) for key in ("watchdogs", "awake_since")] if beats.get("status") == "ok" else []
+    seen, awake = [_whole(mark.get(host)) if isinstance(mark, dict) else None for mark in marks] or (None, None)
+    if not seen or not awake or section["age_seconds"] == NEVER:
+        return {**section, "behind_seconds": NEVER}
+    return {**section, "behind_seconds": max(0, seen - max(awake, int(report["epoch"])))}
 
 
 def timemachine_section(report: dict[str, Any], now: float) -> dict[str, Any]:
@@ -548,6 +568,12 @@ class Status:
                 beats = {}  # a reading of another database
             hosts = [str(host) for host in self.config.get("watchdog_hosts") or []]
             extra["heartbeats"] = heartbeats_section(beats, now, hosts)
+            macs = [str(host) for host in self.config.get("launchd_hosts") or []]
+            if macs:
+                extra["launchd_hosts"] = {
+                    mac: launchd_host_section(_read(os.path.join(state, f"launchd-{mac}.json")), beats, mac, now)
+                    for mac in macs
+                }
         return {
             **extra,
             "generated_at": pack.iso(now),

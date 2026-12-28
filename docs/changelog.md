@@ -8,6 +8,12 @@
   six hours. New `TasksEndpoint.counts` adds figures from the site's own tables, one query
   each; empty by default. Before pinning an older commit, take monitoring rules on
   `abandoned` and `counts` and the setting itself out.
+- [obs_daily](services/obs_daily.md#the-hand-over-point): a launchd report may name the
+  installed jobs that launchd has not loaded (`missing`); the endpoint serves
+  them as `launchd.missing_count` and `launchd.missing`. The new `launchd_hosts`
+  keeps the reports of further Macs apart (`launchd_hosts.<host>`), with
+  `behind_seconds`, the time that Mac has been awake without a report, so a
+  sleeping Mac is never late. Not set by default.
 - [django_site](services/django_site.md#scheduled-management-commands):
   `ManageTimer.on_calendar` also takes a tuple of schedules, and the new
   `ManageTimer.keep_success` keeps the time of a `frequent` timer's last success

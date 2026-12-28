@@ -36,9 +36,11 @@ as the numeric owner and group of the database's parent directory.
   query) is bounded. Raw log records go out unchanged (owner decision
   2026-11-19).
 - ``obs_ctl.py --config FILE launchd`` reads that machine's launchd crash-loop
-  report as JSON on standard input (``host``, ``checked``, ``loops``) and keeps
-  it as ``launchd.json`` with the time it arrived; the status endpoint reports
-  its age and loops to Nyxmon.
+  report as JSON on standard input (``host``, ``checked``, ``loops`` and
+  ``missing``, the installed jobs launchd has not loaded) and keeps
+  it as ``launchd.json`` (a host of ``launchd_hosts``: ``launchd-<host>.json``)
+  with the time it arrived; the status endpoint reports its age, loops and
+  missing jobs to Nyxmon.
 - ``obs_ctl.py --config FILE timemachine`` reads that machine's Time Machine
   probe report as JSON on standard input (agent-stuff ``tools/tm-guard``:
   whether ``tmutil status`` answered, phase, progress, seconds without
@@ -481,22 +483,30 @@ def launchd_report(config: dict[str, Any], raw: str, now: float) -> int:
                 raise ValueError("counts must be integers from 0 to 999999999")
             return value
 
+        def label(value: Any) -> str:
+            if not isinstance(value, str) or not value:
+                raise ValueError("every loop and missing job needs a label")
+            if len(value) > 200:  # a stable key for any length; distinct jobs never collapse
+                return value[:180] + "#" + hashlib.sha256(value.encode()).hexdigest()[:16]
+            return value
+
         loops = []
         for loop in data["loops"]:
-            if not isinstance(loop, dict) or not isinstance(loop.get("label"), str) or not loop["label"]:
+            if not isinstance(loop, dict):
                 raise ValueError("every loop needs a label")
-            label = loop["label"]
-            if len(label) > 200:  # a stable key for any length; distinct jobs never collapse
-                label = label[:180] + "#" + hashlib.sha256(label.encode()).hexdigest()[:16]
             loops.append(
                 {
-                    "label": label,
+                    "label": label(loop.get("label")),
                     "runs": count(loop.get("runs_since_last_sample", 0)),
                     "last_exit": str(loop.get("last_exit", ""))[:40],
                     "state": str(loop.get("state", ""))[:40],
                 }
             )
         loops = loops[:MAX_STORED_LOOPS]
+        missing = data.get("missing", [])  # absent in reports of an older obs-triage
+        if not isinstance(missing, list):
+            raise ValueError("missing must be a list")
+        missing = sorted({label(value) for value in missing})[:MAX_STORED_LOOPS]
         checked = count(data.get("checked", 0))
         errors = count(data.get("errors", 0))
         if checked < 1:
@@ -506,22 +516,28 @@ def launchd_report(config: dict[str, Any], raw: str, now: float) -> int:
         return 2
     try:
         with exclusive(LAUNCHD_LOCK):
-            return _launchd_locked(config, host, checked, errors, loops, now)
+            return _launchd_locked(config, host, checked, errors, loops, missing, now)
     except Busy as busy:
         print(f"obs-ctl: launchd report not kept: {busy}", file=sys.stderr)
         return 3
 
 
 def _launchd_locked(
-    config: dict[str, Any], host: str, checked: int, errors: int, loops: list[dict[str, Any]], now: float
+    config: dict[str, Any],
+    host: str,
+    checked: int,
+    errors: int,
+    loops: list[dict[str, Any]],
+    missing: list[str],
+    now: float,
 ) -> int:
-    """Merge one report into ``launchd.json`` as the Nyxmon user, in a child (the lock stays with root)."""
+    """Merge one report into the host's ``launchd.json`` as the Nyxmon user, in a child (the lock stays with root)."""
 
     pid = os.fork()
     if pid == 0:
         code = 0
         try:
-            _launchd_merge(config, host, checked, errors, loops, now)
+            _launchd_merge(config, host, checked, errors, loops, missing, now)
         except BaseException:
             code = 1
         finally:
@@ -551,10 +567,17 @@ def _stored_loop(loop: Any, now: float) -> dict[str, Any] | None:
 
 
 def _launchd_merge(
-    config: dict[str, Any], host: str, checked: int, errors: int, loops: list[dict[str, Any]], now: float
+    config: dict[str, Any],
+    host: str,
+    checked: int,
+    errors: int,
+    loops: list[dict[str, Any]],
+    missing: list[str],
+    now: float,
 ) -> None:
     drop_privileges(config["sender"]["user"])
-    path = os.path.join(config["state_dir"], "launchd.json")
+    name = f"launchd-{host}.json" if host in config.get("launchd_hosts", []) else "launchd.json"
+    path = os.path.join(config["state_dir"], name)
     previous = _read_regular(path)
     # Each job's loop stays reported LOOP_HOLD seconds after its last sighting, so Nyxmon's polling sees it.
     stored = previous.get("loops")
@@ -569,7 +592,7 @@ def _launchd_merge(
     held = {loop["label"]: loop for loop in kept}
     report = {
         "host": host, "checked": checked, "errors": errors, "loops": sorted(held.values(), key=lambda l: l["label"]),
-        "epoch": int(now),
+        "missing": missing, "epoch": int(now),
     }  # fmt: skip
     _write_json(path, report)
     return 0
@@ -1042,6 +1065,34 @@ def _read_heartbeats(path: str, hosts: list[str]) -> dict[str, Any]:
         return unreadable
 
 
+# Two signs of life of a watchdog (every five minutes) this close belong to one waking period.
+AWAKE_GAP = 900
+
+
+def _write_heartbeats(path: str, report: dict[str, Any]) -> None:
+    """Add since when each watchdog has reported without a gap, i.e. its Mac has been awake (as the Nyxmon user).
+
+    A failed reading keeps the marks of the last good one as ``last``, so one miss does not start the periods anew.
+    """
+
+    try:
+        before = _read_regular(path)
+    except Unreadable:
+        before = {}  # replaced as before; the waking periods start anew
+    last_good = before.get("last") if before.get("status") != "ok" else before
+    if not isinstance(last_good, dict) or before.get("source") != report.get("source"):
+        last_good = {}
+    if report.get("status") != "ok":
+        kept = {key: last_good[key] for key in ("watchdogs", "awake_since") if key in last_good}
+        return _write_json(path, {**report, "last": kept} if kept else report)
+    marks = [value if isinstance(value, dict) else {} for value in map(last_good.get, ("watchdogs", "awake_since"))]
+    awake = {}
+    for host, seen in report["watchdogs"].items():
+        last, since = (_seen(mark.get(host)) for mark in marks)
+        awake[host] = since if since and last <= seen <= last + AWAKE_GAP else seen
+    _write_json(path, {**report, "awake_since": awake})
+
+
 def heartbeats_report(config: dict[str, Any], now: float) -> int:
     path = config.get("work_app_db")
     if not path:
@@ -1049,7 +1100,7 @@ def heartbeats_report(config: dict[str, Any], now: float) -> int:
     hosts = [str(host) for host in config.get("watchdog_hosts") or []]
     # The database the report is about: the endpoint shows it only while that is still the configured one.
     report = {**_read_heartbeats(path, hosts), "source": path}
-    return keep_probe_report(config, "heartbeats", HEARTBEATS_LOCK, report, now)
+    return keep_probe_report(config, "heartbeats", HEARTBEATS_LOCK, report, now, writer=_write_heartbeats)
 
 
 def read_pack(state_dir: str) -> bytes | None:
