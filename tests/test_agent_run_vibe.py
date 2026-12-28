@@ -345,6 +345,7 @@ def test_claude_scout_has_only_web_tools_and_its_token_is_on_no_command_line(pro
 CODE = {"profile": "claude-code", "model": "claude-opus-5-6", "account": "claude-main", "repo": "ephes/homepage"}
 AUTHOR = {"name": "A Person", "email": "a@example.org"}
 CODE_CFG: dict[str, Any] = {"profiles": ("codex-scout", "claude-scout", "claude-code"), "repo_owners": ["ephes"]}
+CODE_CFG["private_repos"] = ["ephes/secret"]
 
 
 @pytest.mark.parametrize(
@@ -394,7 +395,40 @@ def test_claude_code_runs_every_command_in_claudes_sandbox(prog: ModuleType) -> 
     assert not any("bypass" in item for item in command)
 
 
+@pytest.mark.parametrize(
+    "changes",
+    [{"repo": "ephes/homepage"}, {"source": 0}, {"source": True}, {"source": "9"}, {"source": 10**12}, {"base": ""}],
+)
+def test_code_is_sent_along_only_for_a_listed_private_repository(prog: ModuleType, changes: dict[str, Any]) -> None:
+    job = {**CODE, "repo": "ephes/secret", "base": "main", "source": 9}
+    assert parse(prog, spec(**job), **CODE_CFG)["source"] == 9
+    with pytest.raises(prog.Refused):
+        parse(prog, spec(**{**job, **changes}), **CODE_CFG)
+    with pytest.raises(prog.Refused):
+        parse(prog, spec(**job), **{**CODE_CFG, "private_repos": []})
+
+
+@pytest.mark.parametrize("rest", [b"", b"PACK\n\x00" * 40000])
+def test_the_job_is_the_first_line_and_the_code_goes_on_to_the_helper(
+    prog: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rest: bytes
+) -> None:
+    (tmp_path / "in").write_bytes(b'{"a": 1}\n' + rest + b"not the caller's to send")
+    fd, real = os.open(tmp_path / "in", os.O_RDONLY), os.read
+    monkeypatch.setattr(prog.os, "read", lambda _fd, count: real(fd, count))
+    line, read = prog.read_job(100)
+    assert line == b'{"a": 1}'
+    with open(tmp_path / "out", "wb") as pipe:
+        prog.feed(read, len(rest), pipe)
+    assert (tmp_path / "out").read_bytes() == rest
+    os.lseek(fd, 0, os.SEEK_SET)
+    with pytest.raises(prog.Refused):
+        prog.read_job(5)
+    os.close(fd)
+
+
 def test_claude_code_needs_repo_owners() -> None:
+    with pytest.raises(pydantic.ValidationError):
+        config(profiles=("claude-code",), repo_owners=("ephes",), private_repos=("other/x",))
     with pytest.raises(pydantic.ValidationError):
         config(profiles=("claude-code",))
     cfg = config(profiles=("claude-code",), repo_owners=("ephes",))
@@ -453,6 +487,47 @@ def test_commits_come_back_as_a_bundle_and_the_clones_configuration_runs_nothing
     git(source, "fetch", "--quiet", str(bundle), "refs/heads/impl/x")
     assert git(source, "rev-parse", "FETCH_HEAD") == out["head"]
     assert prog.collect_bundle({**cfg, "max_bundle_bytes": 10}, str(ws), code)["state"] == "failed"
+
+
+@pytest.mark.skipif(not GIT.exists(), reason="Homebrew git")
+@pytest.mark.parametrize("missing", [0, 5])
+def test_private_code_arrives_as_a_bundle_without_any_login(
+    prog: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: int
+) -> None:
+    source, home = tmp_path / "source", tmp_path / "home/vibe"
+    git = [GIT, "-C", source, "-c", "user.name=x", "-c", "user.email=x@example.org"]
+    source.mkdir()
+    for args in (["init", "-q", "-b", "trunk"], ["commit", "-q", "--allow-empty", "-m", "one"], ["tag", "v1"]):
+        subprocess.run([*git, *args], check=True)
+    subprocess.run([*git, "bundle", "create", "-q", tmp_path / "b", "refs/heads/trunk", "--tags"], check=True)
+    ws, rdir = home / "workspaces/ws-x-0b6c3f4e", tmp_path / "run"
+    (ws / ".agent-run").mkdir(parents=True)
+    rdir.mkdir()
+    cfg = starter_cfg(home=str(home), git=str(GIT), uid=os.getuid())
+    script = (
+        "import json, runpy, sys; p = runpy.run_path(sys.argv[1]);"
+        "sys.exit(p['helper_clone'](json.loads(sys.argv[2]), sys.argv[3], json.loads(sys.argv[4])))"
+    )
+    argv = [sys.executable, "-c", script, prog.__file__, json.dumps(cfg)]
+    monkeypatch.setattr(prog, "helper", lambda cfg, verb, ws, job: [*argv, ws, json.dumps(job)])
+    data = (tmp_path / "b").read_bytes()
+    empty = os.open("/dev/null", os.O_RDONLY)
+    real = os.read
+    monkeypatch.setattr(prog.os, "read", lambda fd, count: real(empty if fd == 0 else fd, count))
+    job = json.loads(spec(**{**CODE, "repo": "ephes/secret", "base": "trunk", "source": len(data), "author": AUTHOR}))
+    args = (cfg, job, str(ws), {"signal": None}, {}, str(rdir), data[: len(data) - missing])
+    if missing:
+        with pytest.raises(prog.Refused):
+            prog.clone(*args)
+        assert not (ws / "repo").exists()
+        return
+    code = prog.clone(*args)
+    head = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+    assert (code["base"], code["branch"]) == (head, "impl/" + job["run"])
+    assert not (ws / "source.bundle").exists()
+    config_text = (ws / "repo/.git/config").read_text()
+    assert "https://github.com/ephes/secret.git" in config_text
+    assert "bundle" not in config_text
 
 
 def test_a_stop_while_cloning_ends_git_too(prog: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -688,7 +763,8 @@ def start_env(prog: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(prog, "state_root", lambda cfg: str(tmp_path))
     monkeypatch.setattr(prog, "start_time", lambda pid: "t")
     monkeypatch.setattr(prog, "audit", lambda cfg, **fields: None)
-    monkeypatch.setattr(prog, "read_stdin", lambda limit: spec())
+    monkeypatch.setattr(prog, "read_job", lambda limit: (spec(), b""))
+    monkeypatch.setattr(prog.os, "read", lambda fd, count: b"")
     monkeypatch.setattr(prog.os, "getgrouplist", lambda user, gid: [600, 12])
     monkeypatch.setattr(prog, "forbidden_gids", lambda cfg: {20, 80})
     yield {"cfg": starter_cfg(), "tmp": tmp_path}

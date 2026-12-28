@@ -42,6 +42,8 @@ def program_config(cfg: AgentRunVibeConfig) -> dict[str, Any]:
         "claude_efforts": list(cfg.claude_efforts),
         "claude_accounts": list(cfg.claude_accounts),
         "repo_owners": list(cfg.repo_owners),
+        "private_repos": list(cfg.private_repos),
+        "max_source_bytes": cfg.max_source_bytes,
         "git": str(cfg.git),
         "code_domains": list(cfg.code_domains),
         "max_bundle_bytes": cfg.max_bundle_bytes,

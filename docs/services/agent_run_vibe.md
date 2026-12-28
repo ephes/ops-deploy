@@ -44,8 +44,8 @@ echo <attempt> | sudo -n .../agent-run-vibe cleanup
 - **Input only on stdin.** `start` reads one JSON object with exactly the
   keys `attempt` (a UUID), `run` (an agent-run run name), `profile`, `model`,
   `effort`, `brief`, for the Claude profiles `account` and, for `claude-code`,
-  `repo` and optionally `base` and `author` (at most `max_input_bytes`,
-  default 1 MiB); the other verbs read one attempt id. The program takes no path from the caller.
+  `repo` and optionally `base`, `author` and `source`, on one line (at most `max_input_bytes`,
+  default 1 MiB); with `source` that many bytes of a git bundle follow. The other verbs read one attempt id. The program takes no path from the caller.
 - **Fixed profiles.** `profiles` switches them on. `codex-scout` (default):
   `codex exec --ephemeral --json --skip-git-repo-check -s read-only
   -c approval_policy=never -m <model> -c model_reasoning_effort=<effort>
@@ -61,10 +61,14 @@ echo <attempt> | sudo -n .../agent-run-vibe cleanup
   `selfcheck` and `selfcheck-sleep` run fixed shell scripts and only for root
   (the verify step); through sudo they are refused.
 - **`claude-code`** (enable it in `profiles` and set `repo_owners`) works in a
-  public repository. Before the worker starts, the account clones
+  repository. Before the worker starts, the account clones
   `https://github.com/<repo>` (an owner from `repo_owners`; branch `base` or
   the default one) into `<ws>/repo` with no login, no git configuration and no
-  prompt, so a private repository fails (exit 69). `HOME` is `<ws>/home`, empty
+  prompt, so a private repository fails (exit 69). Its code can come from the caller
+  instead: `source` is the size of a git bundle of the branch `base` (at most
+  `max_source_bytes`, default 256 MiB) that follows the job on stdin. Only for a
+  repository listed in `private_repos` (default: none, else exit 65); root passes the
+  bytes to the account's `_clone` unread and the account gets no login. `HOME` is `<ws>/home`, empty
   and closed to commands: Claude also starts `zsh` outside the sandbox, with
   the token, and that would run a planted `.zshenv`. Tool caches are in
   `<ws>/cache`, start empty and go with the workspace. Claude gets its file, search

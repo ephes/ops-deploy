@@ -7,8 +7,8 @@ without further arguments; every input arrives on stdin and every result
 leaves on stdout:
 
     start    stdin: one JSON object (attempt, run, profile, model, effort, brief; for a
-             Claude profile also account, for claude-code also repo and, optional, base
-             and author)
+             Claude profile also account, for claude-code also repo and, optional, base,
+             author and source) on one line; with source, that many bytes of a git bundle follow
              stdout/stderr: the worker's own output; exit: the worker's exit
     stop     stdin: the attempt id; ends the worker's process group
     status   stdin: the attempt id; stdout: one JSON line
@@ -36,11 +36,13 @@ import json
 import os
 import pwd
 import re
+import shutil
 import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 PROGRAM = os.path.abspath(__file__)
@@ -50,7 +52,8 @@ ROOT_VERBS = ("token-store",)  # never in the sudoers rule
 HELPERS = ("_mkws", "_clone", "_collect", "_cleanup")
 ATTEMPT_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 RUN_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,149}$")  # agent-run's run-name rule
-SPEC_KEYS = {"attempt", "run", "profile", "model", "effort", "brief", "account", "repo", "base", "author"}
+SPEC_KEYS = {"attempt", "run", "profile", "model", "effort", "brief", "account", "repo", "base", "author",
+             "source"}
 CLAUDE_PROFILES = ("claude-scout", "claude-code")
 REPO_RE = re.compile(r"([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9_][A-Za-z0-9._-]{0,99})")
 BRANCH_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
@@ -154,6 +157,37 @@ def read_stdin(limit):
     return data
 
 
+def read_job(limit):
+    """The job on the first line of stdin and what was read past it. Read with os.read: the rest (the
+    code a caller sends along) is passed on by ``feed`` while the starter does other things."""
+    data = b""
+    while b"\n" not in data and len(data) <= limit:
+        chunk = os.read(0, 65536)
+        if not chunk:
+            break
+        data += chunk
+    line, _, rest = data.partition(b"\n")
+    if len(line) > limit:
+        raise Refused("input larger than %d bytes" % limit)
+    return line, rest
+
+
+def feed(rest, count, pipe):
+    """Copy exactly ``count`` bytes of stdin (``rest`` first) to a helper, unread and unstored by root.
+    A short input or a helper that has ended closes the pipe; the helper then reports the size."""
+    try:
+        with pipe:
+            while count > 0:
+                chunk = rest or os.read(0, min(count, 1 << 20))
+                rest = b""
+                if not chunk:
+                    break
+                pipe.write(chunk[:count])
+                count -= len(chunk)
+    except (OSError, ValueError):
+        pass
+
+
 def read_attempt():
     text = read_stdin(64).decode("ascii", "replace").strip()
     if not ATTEMPT_RE.fullmatch(text):
@@ -222,8 +256,8 @@ def parse_spec(cfg, data, caller):
         raise Refused("account is only for a Claude profile")
     if profile == "claude-code":
         check_code(cfg, spec)
-    elif {"repo", "base", "author"} & set(spec):
-        raise Refused("repo, base and author are only for claude-code")
+    elif {"repo", "base", "author", "source"} & set(spec):
+        raise Refused("repo, base, author and source are only for claude-code")
     return spec
 
 
@@ -241,6 +275,13 @@ def check_code(cfg, spec):
         if (not isinstance(author, dict) or set(author) != {"name", "email"}
                 or not all(isinstance(v, str) and 0 < len(v) <= 200 and v.isprintable() for v in author.values())):
             raise Refused("author must hold name and email")
+    if "source" in spec:
+        # The caller sends the code of a private repository itself; the account has no login for it.
+        size, limit = spec["source"], int(cfg.get("max_source_bytes", 256 << 20))
+        if match.group(0) not in cfg.get("private_repos", ()):
+            raise Refused("%s is not one of private_repos" % match.group(0))
+        if type(size) is not int or not 0 < size <= limit or not base:
+            raise Refused("source must be the bundle's size, at most %d bytes, and needs base" % limit)
 
 
 # --- records (root-owned, below state_dir) ------------------------------------------------
@@ -597,7 +638,10 @@ def cmd_token_store(cfg, caller, account):
 
 
 def cmd_start(cfg, caller):
-    spec = parse_spec(cfg, read_stdin(int(cfg.get("max_input_bytes", 1 << 20))), caller)
+    line, rest = read_job(int(cfg.get("max_input_bytes", 1 << 20)))
+    spec = parse_spec(cfg, line, caller)
+    if "source" not in spec and (rest or os.read(0, 1)):
+        raise Refused("input after the job")
     check_groups(cfg)
     token = read_token(cfg, spec["account"]) if spec["profile"] in CLAUDE_PROFILES else None
     attempt, run, profile = spec["attempt"], spec["run"], spec["profile"]
@@ -631,7 +675,7 @@ def cmd_start(cfg, caller):
         return stopped_before_launch(cfg, record, rdir, stop["signal"])
     write_record(rdir, record)
     if profile == "claude-code":
-        record["code"] = clone(cfg, spec, ws, stop, record, rdir)
+        record["code"] = clone(cfg, spec, ws, stop, record, rdir, rest)
         if stop["signal"]:
             return stopped_before_launch(cfg, record, rdir, stop["signal"])
         write_record(rdir, record)
@@ -669,14 +713,17 @@ def cmd_start(cfg, caller):
     return exit_code
 
 
-def clone(cfg, spec, ws, stop, record, rdir):
-    """The repository in <ws>/repo, cloned by the account without any login: only what is public can
-    be there. Returns {"base": <commit>, "branch": <the worker's branch or "">}."""
+def clone(cfg, spec, ws, stop, record, rdir, rest=b""):
+    """The repository in <ws>/repo, cloned by the account without any login: what is public, or the
+    bundle the caller sent along (``source``). Returns {"base": <commit>, "branch": <the worker's branch or "">}."""
     branch = "impl/" + spec["run"] if "author" in spec else ""
-    job = {"repo": spec["repo"], "base": spec.get("base", ""), "branch": branch, "author": spec.get("author")}
+    job = {"repo": spec["repo"], "base": spec.get("base", ""), "branch": branch, "author": spec.get("author"),
+           "source": spec.get("source", 0)}
     with tempfile.TemporaryFile(dir=rdir) as out:
-        child = subprocess.Popen(helper(cfg, "_clone", ws, job), cwd="/", stdin=subprocess.DEVNULL, stdout=out,
-                                 start_new_session=True)
+        child = subprocess.Popen(helper(cfg, "_clone", ws, job), cwd="/", stdout=out, start_new_session=True,
+                                 stdin=subprocess.PIPE if job["source"] else subprocess.DEVNULL)
+        if job["source"]:
+            threading.Thread(target=feed, args=(rest, job["source"], child.stdin), daemon=True).start()
         leader = {"pgid": child.pid, "leader_start": start_time(child.pid)}
         end = time.monotonic() + float(cfg.get("clone_timeout_s", 900))
         while child.poll() is None:
@@ -689,7 +736,7 @@ def clone(cfg, spec, ws, stop, record, rdir):
     if not stop["signal"] and (child.returncode or not SHA_RE.fullmatch(head)):
         record.update(state="failed", error="repository not cloned")
         write_record(rdir, record)
-        raise Refused("%s not cloned (is it public?)" % spec["repo"], EX_UNAVAILABLE)
+        raise Refused("%s not cloned%s" % (spec["repo"], "" if job["source"] else " (is it public?)"), EX_UNAVAILABLE)
     return {"base": head, "branch": branch}
 
 
@@ -895,10 +942,11 @@ def read_result_file(path, limit):
     return {"text": data[:limit].decode("utf-8", "replace"), "truncated": len(data) > limit}
 
 
-def git_env(cfg):
+def git_env(cfg, protocol=None):
     """Git without any configuration but the clone's, any login or prompt."""
     return {"PATH": "/usr/bin:/bin", "HOME": "/var/empty", "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": cfg.get("clone_protocol", "https"),
+            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0",
+            "GIT_ALLOW_PROTOCOL": protocol or cfg.get("clone_protocol", "https"),
             "GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_REPLACE_OBJECTS": "1"}
 
 
@@ -910,12 +958,23 @@ def helper_clone(cfg, ws, job):
     for name in ("home", "cache"):
         os.mkdir(os.path.join(ws, name), 0o700)
     url = "%s/%s.git" % (cfg.get("clone_base", "https://github.com"), job["repo"])
+    origin, bundle = url, os.path.join(ws, "source.bundle")
+    if job.get("source"):
+        with open(bundle, "wb") as handle:
+            shutil.copyfileobj(sys.stdin.buffer, handle)
+        if os.path.getsize(bundle) != job["source"]:
+            raise Refused("the code did not arrive complete")
+        origin = bundle
 
     def run(*args):
-        return subprocess.run([git, "-c", "credential.helper="] + list(args), env=git_env(cfg), cwd=ws, check=True,
+        return subprocess.run([git, "-c", "credential.helper="] + list(args), cwd=ws, check=True,
+                              env=git_env(cfg, "file" if job.get("source") else None),
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True).stdout.strip()
 
-    run("clone", "--quiet", *(["--branch", job["base"]] if job["base"] else []), "--", url, repo)
+    run("clone", "--quiet", *(["--branch", job["base"]] if job["base"] else []), "--", origin, repo)
+    if job.get("source"):
+        os.unlink(bundle)
+        run("-C", repo, "remote", "set-url", "origin", url)
     if job["branch"]:
         run("-C", repo, "config", "user.name", job["author"]["name"])
         run("-C", repo, "config", "user.email", job["author"]["email"])
@@ -987,8 +1046,6 @@ def helper_collect(cfg, ws, code=None):
 
 
 def helper_cleanup(cfg, ws):
-    import shutil
-
     if os.path.islink(ws):
         os.unlink(ws)
     elif os.path.lexists(ws):

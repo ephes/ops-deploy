@@ -18,6 +18,7 @@ Effort = Annotated[str, Field(pattern=r"^[a-z]{1,16}$")]
 GroupName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")]
 NameToken = Annotated[str, Field(pattern=r"^[a-z0-9]{1,64}$")]
 GitHubOwner = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$")]
+GitHubRepo = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$")]
 Domain = Annotated[str, Field(pattern=r"^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+$")]
 # The Claude profiles also need a token per account (`token-store`, handed over by agent-auth).
 Profile = Literal["codex-scout", "claude-scout", "claude-code"]
@@ -52,6 +53,9 @@ class AgentRunVibeConfig(RoleConfig):
     # claude-code: whose public repositories it may clone (without a login), with which git, and the
     # hosts its commands may reach (package registries and GitHub's public files).
     repo_owners: tuple[GitHubOwner, ...] = ()
+    # Private repositories whose code the caller may send along; the account gets no login for them.
+    private_repos: tuple[GitHubRepo, ...] = ()
+    max_source_bytes: int = Field(default=256 << 20, ge=4096, le=2 << 30)
     git: PurePosixPath = PurePosixPath("/opt/homebrew/bin/git")
     code_domains: tuple[Domain, ...] = (
         "pypi.org",
@@ -124,6 +128,8 @@ class AgentRunVibeConfig(RoleConfig):
             raise ValueError("profiles must not repeat")
         if "claude-code" in self.profiles and not self.repo_owners:
             raise ValueError("claude-code needs repo_owners")
+        if {repo.partition("/")[0] for repo in self.private_repos} - set(self.repo_owners):
+            raise ValueError("private_repos must belong to repo_owners")
         return self
 
     @property
