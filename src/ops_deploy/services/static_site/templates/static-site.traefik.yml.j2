@@ -41,7 +41,8 @@ http:
 {{- edge.request_headers(10) }}
         customResponseHeaders:
           Cache-Control: no-cache
-
+{% if cfg.traefik_noindex %}          X-Robots-Tag: "noindex, nofollow, noarchive"
+{% endif %}
     {{ cfg.service_name }}-compress:
       compress: {}
 

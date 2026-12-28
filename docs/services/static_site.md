@@ -52,6 +52,7 @@ Defaults follow the role's `defaults/main.yml`; `user`, `site_path` and
 | `traefik_entrypoints`, `traefik_http_entrypoint` | `("web-secure",)`, `web` | the HTTP entrypoint serves the redirect router and must not be an HTTPS one |
 | `traefik_cert_resolver` | `""` | empty: `tls: {}` |
 | `traefik_allowed_networks` | `()` | strict CIDRs; non-empty adds an `ipAllowList` to both routers (403 before any redirect) |
+| `traefik_noindex` | `false` | `X-Robots-Tag: noindex, nofollow, noarchive` on the site's HTTPS answers (not on the allowlist's 403 or an alias redirect), for drafts and staging; needs `traefik_enabled` |
 | `verify_public`, `public_healthcheck_retries`, `public_healthcheck_delay` | `false`, `20`, `3` | HTTPS check from the host, certificate validated |
 | `httpd_impl` | `python` | the HTTP server: the role's Python script or the pinned Rust `metrics-httpd static` (the role's `static_site_impl`); see [metrics-httpd endpoints](metrics_httpd.md) |
 | `httpd_rust_version`, `httpd_rust_sha256` | `""`, `""` | the release pin (`metrics_httpd_rust_version`/`_sha256`); with a version the release is installed and checked even on Python; `rust` needs both |

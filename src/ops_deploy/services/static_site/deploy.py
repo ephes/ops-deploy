@@ -86,6 +86,9 @@ class StaticSiteConfig(BaseServiceConfig, metrics_httpd.HttpdSwitchFields):
     traefik_cert_resolver: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]*$")] = ""
     # When non-empty, an ipAllowList guards both routers (403 before any redirect).
     traefik_allowed_networks: tuple[str, ...] = ()
+    # The site's HTTPS answers (not the allowlist's 403 or an alias redirect) carry
+    # ``X-Robots-Tag: noindex, nofollow, noarchive``: drafts, staging.
+    traefik_noindex: bool = False
     verify_public: bool = False
     public_healthcheck_retries: int = Field(default=20, ge=1)
     public_healthcheck_delay: int = Field(default=3, ge=0)
@@ -149,6 +152,8 @@ class StaticSiteConfig(BaseServiceConfig, metrics_httpd.HttpdSwitchFields):
                 raise ValueError("traefik_host must be a real hostname while traefik is enabled")
             if self.traefik_http_entrypoint in self.traefik_entrypoints:
                 raise ValueError("traefik_http_entrypoint must not be one of traefik_entrypoints")
+        elif self.traefik_noindex:
+            raise ValueError("traefik_noindex needs traefik_enabled")
         if self.traefik_aliases:
             if not self.traefik_enabled:
                 raise ValueError("traefik_aliases need traefik_enabled")

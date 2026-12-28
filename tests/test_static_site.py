@@ -325,6 +325,21 @@ def test_aliases_redirect_to_the_canonical_name(tmp_path: Path) -> None:
     assert "static-site-canonical" not in plain["middlewares"]
 
 
+def test_noindex_header_is_opt_in(tmp_path: Path) -> None:
+    base: dict[str, Any] = {"source_path": make_source(tmp_path), "traefik_host": HOST}
+
+    def headers(**extra: Any) -> dict[str, str]:
+        route = yaml.safe_load(render_route(StaticSiteConfig(**base, **extra)))["http"]
+        assert "static-site-headers" in route["routers"]["static-site-secure"]["middlewares"]
+        return dict(route["middlewares"]["static-site-headers"]["headers"]["customResponseHeaders"])
+
+    assert headers() == {"Cache-Control": "no-cache"}
+    assert headers(traefik_noindex=True) == {
+        "Cache-Control": "no-cache",
+        "X-Robots-Tag": "noindex, nofollow, noarchive",
+    }
+
+
 def test_new_options_reject_bad_inputs(tmp_path: Path) -> None:
     base: dict[str, Any] = {"source_path": make_source(tmp_path), "traefik_host": HOST}
     for bad in (
@@ -335,6 +350,7 @@ def test_new_options_reject_bad_inputs(tmp_path: Path) -> None:
         {"traefik_aliases": (f"www.{HOST}", f"www.{HOST}")},
         {"traefik_aliases": ("not a host",)},
         {"traefik_enabled": False, "traefik_aliases": (f"www.{HOST}",)},
+        {"traefik_enabled": False, "traefik_noindex": True},
         {"excludes": ("",)},
         {"excludes": ("- *",)},
         {"excludes": ("+ keep",)},
