@@ -17,9 +17,10 @@ exec psql -XqAt -w -v ON_ERROR_STOP=1 -p {{ cfg.database.port }} -U {{ cfg.datab
     -v timer_{{ name }}="$timer_{{ name }}" \
 {% endfor %}
     -f - <<'SQL'
-WITH worker AS (
+-- Long names: a query in ``counts`` sees these before a table of the same name.
+WITH endpoint_worker AS (
     SELECT coalesce(to_timestamp(nullif(:'worker_started', '')::bigint), now()) AS started
-), task AS (
+), endpoint_task AS (
     SELECT status, started_at, finished_at,
            -- django-tasks-db stores a task without run_after as the year 9999.
            CASE WHEN run_after >= '9999-01-01 00:00:00+00' THEN enqueued_at
@@ -32,16 +33,22 @@ SELECT json_build_object(
         FILTER (WHERE status = 'READY' AND due_at <= now()), 0)::bigint,
     -- The longest run of a task the current worker process took.
     'running_seconds', coalesce(max(extract(epoch FROM now() - started_at))
-        FILTER (WHERE status = 'RUNNING' AND started_at >= worker.started), 0)::bigint,
-    -- Failed tasks, and tasks an earlier worker process left behind (killed, or a restored copy).
-    'failed_last_6_hours', count(*) FILTER (WHERE
-        (status = 'FAILED' AND finished_at > now() - interval '6 hours')
-        OR (status = 'RUNNING' AND started_at < worker.started AND started_at > now() - interval '6 hours')),
+        FILTER (WHERE status = 'RUNNING' AND started_at >= endpoint_worker.started), 0)::bigint,
+    'failed_last_6_hours', count(*) FILTER (WHERE status = 'FAILED' AND finished_at > now() - interval '6 hours'),
+    -- Tasks an earlier worker process left behind (killed, or a restored copy): nobody finishes them.
+    'abandoned', count(*) FILTER (WHERE status = 'RUNNING' AND started_at < endpoint_worker.started),
+    'counts', json_build_object(
+{% for name, sql in counts.items() %}
+        '{{ name }}', (
+{{ sql }}
+        ){{ '' if loop.last else ',' }}
+{% endfor %}
+    ),
     -- Seconds since each frequent timer's command last succeeded, null when it has not since the boot.
     'timers', json_build_object(
 {% for name, path in timers %}
         '{{ name }}', extract(epoch FROM now())::bigint - nullif(:'timer_{{ name }}', '')::bigint{{ '' if loop.last else ',' }}
 {% endfor %}
     ))
-  FROM worker LEFT JOIN task ON true;
+  FROM endpoint_worker LEFT JOIN endpoint_task ON true;
 SQL

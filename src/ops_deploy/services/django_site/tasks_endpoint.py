@@ -68,12 +68,13 @@ def script_path(cfg: DjangoSiteConfig) -> PurePosixPath:
 def tasks_script(cfg: DjangoSiteConfig) -> str:
     """The script behind the endpoint; a timer's key is its unit without the site's prefix."""
 
+    assert cfg.tasks_endpoint is not None
     timers = [
         (t.unit.removeprefix(f"{cfg.unit_name}-").replace("-", "_"), cfg.timer_success_path(t))
         for t in cfg.timers
         if t.frequent
     ]
-    return render("tasks-endpoint.sh.j2", cfg, worker=cfg.workers[0], timers=timers)
+    return render("tasks-endpoint.sh.j2", cfg, worker=cfg.workers[0], timers=timers, counts=cfg.tasks_endpoint.counts)
 
 
 def _settings(cfg: DjangoSiteConfig, endpoint: TasksEndpoint) -> _Endpoint:

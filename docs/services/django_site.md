@@ -276,7 +276,7 @@ reach the host only through `secret_file` (`.env`, the stamp) or stdin.
 | `admin` | `None` | `EnsureSuperuser(command="ensure_superuser", username/email/password secrets)` or `BootstrapSuperuser(username="admin", email, password=Secret("bootstrap_admin_password"), marker)` |
 | `workers` | `()` | `DbWorker` unit/backend/id/queue/interval/args, sharing app env and gated rollout |
 | `timers` | `()` | `ManageTimer(unit, description, argv, on_calendar, randomized_delay_sec=0, accuracy_sec=None, enabled=true, timeout_sec=900, frequent=false, keep_success=false)`: [scheduled management commands](#scheduled-management-commands) |
-| `tasks_endpoint` | `None` | `TasksEndpoint(port, auth_user, password, httpd_rust_version, httpd_rust_sha256)`, PostgreSQL only: [background tasks for monitoring](#background-tasks-for-monitoring) |
+| `tasks_endpoint` | `None` | `TasksEndpoint(port, auth_user, password, httpd_rust_version, httpd_rust_sha256, counts={})`, PostgreSQL only: [background tasks for monitoring](#background-tasks-for-monitoring) |
 | `repair_cache_ownership` | `false` | Repair cache entry owner/group recursively, preserving modes |
 | `frontend` | `None` | `NextStandalone`, below |
 | `route` | required | `Route`: `fqdn`, `name` (the route file; default the unit), `host_rule`, `tls_host_rule` (default `host_rule`), `cert_resolver` (`letsencrypt`), `cert_domains` (empty; see "Retrying a certificate order"), `backend` (`localhost`), `canonical_redirect_regex` and `canonical_redirect_replacement` (both or neither: a permanent `redirect-canonical-host` middleware on the HTTPS router, heis's), exactly one of `public_reason` (a public website) and `auth` (`RouteAuth`, Wagtail routes only: Basic Auth outside `internal_ip_ranges`), `unlogged_path_prefixes` (empty: only Django's own secret links; see "Paths kept out of the access log") |
@@ -871,6 +871,7 @@ TasksEndpoint(
     password=Secret(secret="endpoint_password"),
     httpd_rust_version="<release>",  # the fleet's metrics-httpd pin
     httpd_rust_sha256="<sha256>",
+    counts={"unsent_mails": "SELECT count(*) FROM shop_mail WHERE sent_at IS NULL"},  # optional
 )
 ```
 
@@ -883,14 +884,17 @@ PostgreSQL over the local socket (peer login, read-only, 5 s limit) without
 starting Django.
 
 ```json
-{"due_wait_seconds": 0, "running_seconds": 0, "failed_last_6_hours": 0, "timers": {"publish_scheduled": 143}}
+{"due_wait_seconds": 0, "running_seconds": 0, "failed_last_6_hours": 0, "abandoned": 0, "counts": {"unsent_mails": 0},
+ "timers": {"publish_scheduled": 143}}
 ```
 
 | Key | Meaning |
 |---|---|
 | `due_wait_seconds` | the longest wait of a task that is due. A task deferred with `run_after` waits from that time on |
 | `running_seconds` | the longest run so far of a task the current worker process took |
-| `failed_last_6_hours` | failed tasks, plus tasks still marked as running that an earlier worker process left behind (killed, or part of a restored copy). Nobody finishes those, so they count for six hours and then no more |
+| `failed_last_6_hours` | failed tasks |
+| `abandoned` | tasks still marked as running that an earlier worker process left behind (killed, or part of a restored copy). Nobody finishes those: they count until somebody settles the row, for example as `FAILED` |
+| `counts.<name>` | the answer of each query in `counts`: one number about the site's own tables. It runs in the same read-only session, so a table it does not find fails the whole request |
 | `timers.<name>` | seconds since the command of each [`frequent` timer](#scheduled-management-commands) last succeeded, `null` when it has not since the boot; with `keep_success` across reboots, and since the first deploy until the first success. `<name>` is its unit without the site's prefix, with `_` for `-` |
 
 Every task in the table counts, whatever its backend or queue: one that no

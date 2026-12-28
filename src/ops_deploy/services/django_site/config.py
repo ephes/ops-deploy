@@ -617,6 +617,8 @@ class TasksEndpoint(Part):
     # The pinned metrics-httpd release that serves it.
     httpd_rust_version: Annotated[str, Field(min_length=1)]
     httpd_rust_sha256: Annotated[str, Field(min_length=1)]
+    # Key below ``counts`` -> a query for one number about the site's own tables.
+    counts: dict[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,62}$")], Annotated[str, Field(min_length=1)]] = {}
 
 
 # The prefixes Echoport accepts for a target's paths (its default

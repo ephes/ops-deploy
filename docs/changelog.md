@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- [django_site](services/django_site.md#background-tasks-for-monitoring): the tasks
+  endpoint reports tasks that a killed worker left behind as `abandoned`, for as long as
+  they are there. They no longer count in `failed_last_6_hours`, which forgot them after
+  six hours. New `TasksEndpoint.counts` adds figures from the site's own tables, one query
+  each; empty by default. Before pinning an older commit, take monitoring rules on
+  `abandoned` and `counts` and the setting itself out.
 - [django_site](services/django_site.md#scheduled-management-commands):
   `ManageTimer.on_calendar` also takes a tuple of schedules, and the new
   `ManageTimer.keep_success` keeps the time of a `frequent` timer's last success

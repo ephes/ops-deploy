@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from ops_deploy.core import ConfigValidationError
 from ops_deploy.helpers.postgres import state_command
@@ -44,6 +45,11 @@ PUBLISH = ManageTimer(
 CLEANUP = ManageTimer(unit="marina-cleanup", description="cleanup", argv=("cleanup",), on_calendar="*-*-* 04:40:00")
 
 
+def tasks_endpoint(**changes: Any) -> TasksEndpoint:
+    fields = {"port": 9115, "auth_user": "nyxmon", "password": Secret(secret="endpoint_password"), **PIN, **changes}
+    return TasksEndpoint(**fields)
+
+
 def config(tmp_path: Path, **changes: Any) -> DjangoSiteConfig:
     fields = {
         "admin": None,
@@ -51,9 +57,7 @@ def config(tmp_path: Path, **changes: Any) -> DjangoSiteConfig:
         "database": PostgresDb(name="marina", user="marina"),
         "workers": (DbWorker(unit="marina-db-worker", backend="transcripts"),),
         "timers": (CLEANUP, PUBLISH),
-        "tasks_endpoint": TasksEndpoint(
-            port=9115, auth_user="nyxmon", password=Secret(secret="endpoint_password"), **PIN
-        ),
+        "tasks_endpoint": tasks_endpoint(),
         **changes,
     }
     return site_config(make_source(tmp_path), **fields)
@@ -97,11 +101,12 @@ def psql(server: Cluster, user: str, database: str, sql: str) -> None:
 class Site:
     """The rendered script beside a database, a fake ``systemctl`` and a fake ``stat``."""
 
-    def __init__(self, server: Cluster, tmp_path: Path) -> None:
+    def __init__(self, server: Cluster, tmp_path: Path, **endpoint: Any) -> None:
         self.server = server
         self.bin = tmp_path / "bin"
         self.bin.mkdir()
-        cfg = config(tmp_path, database=PostgresDb(name="marina", user="marina", port=server.port))
+        database = PostgresDb(name="marina", user="marina", port=server.port)
+        cfg = config(tmp_path, database=database, tasks_endpoint=tasks_endpoint(**endpoint))
         self.script = tmp_path / "script.sh"
         self.script.write_text(tasks_script(cfg))
         self.now = int(subprocess.check_output(["date", "+%s"]))
@@ -159,6 +164,8 @@ def test_an_idle_site_reports_zeros(site: Site) -> None:
         "due_wait_seconds": 0,
         "running_seconds": 0,
         "failed_last_6_hours": 0,
+        "abandoned": 0,
+        "counts": {},
         # Only the frequent timer; the daily one has a unit state of its own.
         "timers": {"publish_scheduled": near(60)},
     }
@@ -180,27 +187,53 @@ def test_a_due_task_waits_and_a_deferred_one_does_not(site: Site) -> None:
 
 def test_a_running_task_counts_only_for_the_worker_that_runs_it(site: Site) -> None:
     site.task("RUNNING", enqueued=2010, started=2000)
-    assert site.figures() | {"timers": {}} == {
-        "due_wait_seconds": 0,
-        "running_seconds": near(2000),
-        "failed_last_6_hours": 0,
-        "timers": {},
-    }
+    figures = site.figures()
+    assert (figures["running_seconds"], figures["abandoned"]) == (near(2000), 0)
     # The worker was killed and started anew: nobody runs the task any more.
     site.worker_started(100)
     figures = site.figures()
-    assert (figures["running_seconds"], figures["failed_last_6_hours"]) == (0, 1)
+    assert (figures["running_seconds"], figures["abandoned"], figures["failed_last_6_hours"]) == (0, 1, 0)
     # Not started since the boot.
     site.worker_started(None)
     figures = site.figures()
-    assert (figures["running_seconds"], figures["failed_last_6_hours"]) == (0, 1)
+    assert (figures["running_seconds"], figures["abandoned"]) == (0, 1)
+
+
+def test_an_abandoned_task_counts_until_somebody_settles_it(site: Site) -> None:
+    site.task("RUNNING", enqueued=9_000_010, started=9_000_000)
+    figures = site.figures()
+    assert (figures["abandoned"], figures["failed_last_6_hours"]) == (1, 0)
+    psql(
+        site.server,
+        "marina",
+        "marina",
+        "UPDATE django_tasks_database_dbtaskresult SET status = 'FAILED', finished_at = started_at",
+    )
+    figures = site.figures()
+    assert (figures["abandoned"], figures["failed_last_6_hours"]) == (0, 0)
 
 
 def test_failures_count_for_six_hours(site: Site) -> None:
     for finished in (100, 21000, 22000):
         site.task("FAILED", enqueued=finished + 10, started=finished + 5, finished=finished)
-    site.task("RUNNING", enqueued=90010, started=90000)
     assert site.figures()["failed_last_6_hours"] == 2
+
+
+def test_a_site_adds_counts_of_its_own_tables(postgres: Cluster, tmp_path: Path) -> None:
+    # The first query ends in a comment.
+    counts = {"unsent": "SELECT count(*) FROM (VALUES ('a'), ('b')) AS mail -- both", "none": "SELECT 0"}
+    site = Site(postgres, tmp_path, counts=counts)
+    site.task("SUCCESSFUL", enqueued=90, started=80, finished=70)
+    site.task("SUCCESSFUL", enqueued=60, started=50, finished=40)
+    assert site.figures()["counts"] == {"unsent": 2, "none": 0}
+
+
+def test_a_count_reads_the_sites_own_table_called_task(postgres: Cluster, tmp_path: Path) -> None:
+    site = Site(postgres, tmp_path, counts={"open": "SELECT count(*) FROM task", "all": "SELECT count(*) FROM worker"})
+    site.task("SUCCESSFUL", enqueued=90, started=80, finished=70)
+    for sql in ("CREATE TABLE task ()", "CREATE TABLE worker ()"):
+        psql(postgres, "marina", "marina", sql)
+    assert site.figures()["counts"] == {"open": 0, "all": 0}
 
 
 def test_a_timer_that_never_succeeded_is_null(site: Site) -> None:
@@ -317,6 +350,11 @@ def test_a_new_password_restarts_the_endpoint(tmp_path: Path) -> None:
 def test_unsupported_sites_are_refused(tmp_path: Path, changes: dict[str, Any]) -> None:
     with pytest.raises(ConfigValidationError):
         config(tmp_path, **changes)
+
+
+def test_a_count_needs_a_plain_name() -> None:
+    with pytest.raises(ValidationError):
+        tasks_endpoint(counts={"it's": "SELECT 0"})
 
 
 def test_a_long_unit_name_is_fine_and_a_malformed_release_stops_before_any_probe(tmp_path: Path) -> None:
