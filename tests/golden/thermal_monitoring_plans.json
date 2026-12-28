@@ -2602,7 +2602,7 @@
    ],
    [
     "/etc/systemd/system/thermal-metrics-collector.service",
-    "25b72c904fae634d53b1fc3fac65c0fcfeb151f3d6549caf315c85ba679f93b8"
+    "c6203a43021bc2ab13d89e5419b4eb69c89fd1c4bd9951ae8c93e81bb9f00a9f"
    ],
    [
     "/etc/systemd/system/thermal-metrics-collector.timer",

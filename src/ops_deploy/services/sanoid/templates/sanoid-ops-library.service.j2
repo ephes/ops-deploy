@@ -5,4 +5,5 @@ After=network-online.target
 
 [Service]
 Type=oneshot
+TimeoutStartSec={{ sanoid_timeout_start_sec }}
 ExecStart={{ sanoid_executable }} {{ sanoid_cron_args }}

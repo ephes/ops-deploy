@@ -180,6 +180,7 @@ omitted and need no template reference. Template references remain bare names.
 | `service_name`, `timer_name` | `sanoid-ops-library.service`, `sanoid-ops-library.timer` |
 | `on_calendar`, `randomized_delay_sec` | `hourly`, `15m` |
 | `executable`, `cron_args` | `/usr/sbin/sanoid`, `--cron` |
+| `timeout_start_sec` | `2h`; systemd ends a run that takes longer |
 
 The timer explicitly targets `service_name`, so its basename may differ (for example,
 `nightly.timer` and `backup.service`). When disabling package timers, choose a

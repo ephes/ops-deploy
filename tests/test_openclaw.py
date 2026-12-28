@@ -988,6 +988,7 @@ def test_weekly_restart_installs_and_starts_its_timer() -> None:
         "\n"
         "[Service]\n"
         "Type=oneshot\n"
+        "TimeoutStartSec=1h\n"
         "ExecStart=/usr/bin/systemctl try-restart openclaw.service\n"
     )
 

@@ -4,6 +4,7 @@ After=network.target
 
 [Service]
 Type=oneshot
+TimeoutStartSec=15min
 ExecStart=/bin/bash -c '{{ storage_metrics_endpoint_exporter_path }} > {{ storage_metrics_endpoint_json_path }}.tmp && mv {{ storage_metrics_endpoint_json_path }}.tmp {{ storage_metrics_endpoint_json_path }}'
 
 # Run as root to access ZFS/SMART data

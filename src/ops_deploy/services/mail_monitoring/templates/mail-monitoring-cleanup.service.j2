@@ -3,6 +3,7 @@ Description=Mail monitoring mailbox cleanup (expunge old messages)
 
 [Service]
 Type=oneshot
+TimeoutStartSec=1h
 ExecStart={{ mail_monitoring_cleanup_script_path }}
 
 # Hardening (safe for oneshot)

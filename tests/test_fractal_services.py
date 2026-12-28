@@ -146,6 +146,17 @@ def test_sanoid_skip_keeps_bare_template_reference_and_never_renders_skipped_dat
     assert "Persistent=true" in render(cfg, "sanoid-ops-library.timer")
 
 
+def test_a_hanging_sanoid_run_ends_before_it_costs_many_snapshots() -> None:
+    template = {"owned": {"hourly": 1}}
+    datasets = (SanoidDataset(name="owned/data", template="owned"),)
+    assert "TimeoutStartSec=2h\n" in render(
+        SanoidConfig(templates=template, datasets=datasets), "sanoid-ops-library.service"
+    )
+    for bad in ("infinity", "0", "2h\nUser=x"):
+        with pytest.raises(ValidationError):
+            SanoidConfig(templates=template, datasets=datasets, timeout_start_sec=bad)
+
+
 def test_sanoid_timer_targets_configured_service() -> None:
     cfg = SanoidConfig(
         templates={"owned": {"hourly": 2}},

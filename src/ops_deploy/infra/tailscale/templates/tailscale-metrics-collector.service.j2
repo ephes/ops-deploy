@@ -5,6 +5,7 @@ Wants=tailscaled.service network-online.target
 
 [Service]
 Type=oneshot
+TimeoutStartSec=10min
 ExecStart=/bin/bash -c '{{ tailscale_metrics_endpoint_exporter_path }} > {{ tailscale_metrics_endpoint_json_path }}.tmp && mv {{ tailscale_metrics_endpoint_json_path }}.tmp {{ tailscale_metrics_endpoint_json_path }}'
 
 User=root

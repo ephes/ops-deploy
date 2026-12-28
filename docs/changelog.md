@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Our own oneshot units have a time limit, so that a hanging run ends as a failure
+  instead of blocking every later one: `sanoid` 2 h (new `SanoidConfig.timeout_start_sec`), the
+  Mastodon maintenance 3 h, the mail monitoring cleanup and the weekly OpenClaw restart 1 h, the
+  unbound blocklist 30 min, the Nyxmon warning digest and the storage and backup collectors
+  15 min, the DDNS update and the thermal, Tailscale and torrent VPN collectors 10 min.
 - [fractal_monitoring](services/fractal_monitoring.md): new `BackupEndpointConfig.sanoid_datasets`
   and the summary ages `sanoid_snapshot_age_hours` and `local_snapshot_age_hours`. The times
   of timers and services in the backup report are filled in; they were always `null`. Before pinning

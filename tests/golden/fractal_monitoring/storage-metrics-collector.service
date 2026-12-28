@@ -4,6 +4,7 @@ After=network.target
 
 [Service]
 Type=oneshot
+TimeoutStartSec=15min
 ExecStart=/bin/bash -c '/usr/local/bin/nyxmon-storage-metrics > /var/lib/storage-metrics/storage.json.tmp && mv /var/lib/storage-metrics/storage.json.tmp /var/lib/storage-metrics/storage.json'
 
 # Run as root to access ZFS/SMART data

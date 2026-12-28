@@ -5,6 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+TimeoutStartSec=10min
 User=ddns
 Group=ddns
 EnvironmentFile=/etc/ddns/credentials.env

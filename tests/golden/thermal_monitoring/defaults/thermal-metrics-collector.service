@@ -4,6 +4,7 @@ After=network.target
 
 [Service]
 Type=oneshot
+TimeoutStartSec=10min
 ExecStart=/bin/bash -c '/usr/local/bin/thermal-metrics-exporter > /var/lib/thermal-metrics/thermal.json.tmp && mv /var/lib/thermal-metrics/thermal.json.tmp /var/lib/thermal-metrics/thermal.json'
 
 User=root

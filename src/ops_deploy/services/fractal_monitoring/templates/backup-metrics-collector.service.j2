@@ -4,6 +4,7 @@ After=network.target
 
 [Service]
 Type=oneshot
+TimeoutStartSec=15min
 ExecStart=/bin/bash -c '/usr/bin/python3 {{ backup_metrics_endpoint_exporter_path }} > {{ backup_metrics_endpoint_json_path }}.tmp && mv {{ backup_metrics_endpoint_json_path }}.tmp {{ backup_metrics_endpoint_json_path }}'
 
 # Run as root to access systemd and ZFS metadata.

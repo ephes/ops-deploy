@@ -27,6 +27,7 @@ metrics-httpd release is installed and checked before the units, the endpoint un
 names it, the former drop-in and the script are removed (both absent in these states)
 and the script is no longer uploaded. The collector, timer and Nyxmon operations
 remained identical.
+On 2026-12-28 only the hash of the collector unit was refreshed: it has a time limit.
 """
 
 from __future__ import annotations

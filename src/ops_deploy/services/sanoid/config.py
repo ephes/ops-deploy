@@ -48,6 +48,8 @@ class SanoidConfig(RoleConfig):
     randomized_delay_sec: str = "15m"
     executable: AbsolutePath = "/usr/sbin/sanoid"
     cron_args: str = "--cron"
+    # A run takes about a minute; a hanging one must end before the next.
+    timeout_start_sec: Annotated[str, Field(pattern=r"^[1-9][0-9]*(s|min|h)$")] = "2h"
 
     @field_validator("on_calendar", "randomized_delay_sec", "cron_args", "config_owner", "config_group")
     @classmethod

@@ -4,4 +4,5 @@ After={{ openclaw_service_name }}.service
 
 [Service]
 Type=oneshot
+TimeoutStartSec=1h
 ExecStart=/usr/bin/systemctl try-restart {{ openclaw_service_name }}.service

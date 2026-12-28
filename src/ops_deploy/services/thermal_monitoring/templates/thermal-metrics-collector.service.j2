@@ -4,6 +4,7 @@ After=network.target
 
 [Service]
 Type=oneshot
+TimeoutStartSec=10min
 ExecStart=/bin/bash -c '{{ thermal_metrics_endpoint_exporter_path }} > {{ thermal_metrics_endpoint_json_path }}.tmp && mv {{ thermal_metrics_endpoint_json_path }}.tmp {{ thermal_metrics_endpoint_json_path }}'
 
 User=root

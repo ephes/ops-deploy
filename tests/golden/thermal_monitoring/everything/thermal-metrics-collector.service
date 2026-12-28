@@ -4,6 +4,7 @@ After=network.target
 
 [Service]
 Type=oneshot
+TimeoutStartSec=10min
 ExecStart=/bin/bash -c '/opt/thermal/exporter > /srv/thermal/thermal.json.tmp && mv /srv/thermal/thermal.json.tmp /srv/thermal/thermal.json'
 
 User=root
