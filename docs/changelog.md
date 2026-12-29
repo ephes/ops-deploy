@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [cast_tenants](services/cast_tenants.md#backup-and-restore): a backup during a restore with `"replace": true` no longer has the
+  database of one state and the files of the other. The snapshot notices the exchange and copies that site again.
 - [cast_tenants](services/cast_tenants.md#backup-and-restore): a restore with `"replace": true` that breaks off leaves a whole
   site. Before, the directory of the site could stay empty or half full, and the next update set up an empty podcast there. The copy
   is now prepared beside the site and takes its place at once; when that fails, the former files come back and the site

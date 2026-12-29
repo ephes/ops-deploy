@@ -287,6 +287,10 @@ these are, it asks the installed release once in each run (all file fields of it
 - What the first copy of a site lacks is only in the journal and in that file: it was never in a backup, for example because a
   package came without it.
 
+**Restored meanwhile.** `"replace": true` puts another directory in the place of the site's. When that happens during the copy,
+the database would be from before and the files from after it. The snapshot notices the other directory and copies
+this site again, at most three times. Neither waits for the other, and an import goes on beside the backup as before.
+
 **Unfinished files** must not be in the copy: the runner compares every file with its SHA-256, and
 one that grows meanwhile fails the backup of all sites. So the snapshot leaves out, directly below the site's
 directory (`DATA_DIR`):

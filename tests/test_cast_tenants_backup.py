@@ -659,6 +659,35 @@ def test_a_file_deleted_during_the_copy_is_in_neither_part_of_it(
     assert content(world.srv / "sites/site-copy") == content(home)
 
 
+@pytest.mark.parametrize("exchanges", [1, 9])
+def test_a_copy_is_never_of_two_states(world: World, tmp_path: Path, exchanges: int) -> None:
+    """A restore exchanges the files of the site between its database and the list of its files."""
+
+    home = world.add("site-one", 20000)
+    world.add("site-two", 20001)
+    for number in range(exchanges):
+        shutil.copytree(home, tmp_path / f"copy-{number}")
+        with closing(sqlite3.connect(tmp_path / f"copy-{number}/db.sqlite3")) as database:
+            database.execute("UPDATE t SET v = ?", (f"state {number}",))
+            database.commit()
+        (tmp_path / f"copy-{number}/media/leer.txt").write_text(f"state {number}")
+    world.meanwhile = f"""if home.name == 'site-one':
+        copies = sorted(pathlib.Path({str(tmp_path)!r}).glob('copy-*'))
+        if copies:
+            home.rename(copies[0].with_name(f'former-{{copies[0].name}}'))
+            copies[0].rename(home)
+    """
+    world.back_up()
+
+    assert world.runner.runs_with("backups", "site-two") == [RUN]
+    if exchanges == 9:  # no copy rather than a mixed one; the next backup tries again
+        assert world.runner.runs_with("backups", "site-one") == []
+        return
+    world.restore("site-one", "site-copy")
+    copy = content(world.srv / "sites/site-copy")
+    assert (copy["rows"], copy["media/leer.txt"]) == ([("state 0",)], b"state 0")
+
+
 def test_a_site_whose_files_go_on_disappearing_waits_for_the_next_backup(world: World) -> None:
     home = world.add("site-one", 20000)
     world.add("site-two", 20001)

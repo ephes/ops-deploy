@@ -42,6 +42,8 @@ STATE = "backups.json"
 MISSING = "missing-files.json"
 # The unit takes this as a success; a crash is none.
 SOME_FAILED = 3
+# How often a copy begins again because a restore has exchanged the files of the site meanwhile.
+TAKES = 3
 # For the copy of one site, whose database and files are not ours: whatever is in them, the others get theirs.
 SITE_LIMITS = ("timeout", "1500", "prlimit", f"--as={2**30}")
 Sha256 = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -148,22 +150,29 @@ def snapshot_site(
 ) -> list[str]:
     """Replace the site's export by a new one, or leave none. Returns the files that its database names in vain."""
 
-    final, work = export / tenant.slug, export / f".new-{tenant.slug}"
-    job = {"home": str(site.home(tenant)), "out": str(work), "known": _known(final), "columns": columns, "lost": lost}
-    for old in (work, final):
-        shutil.rmtree(old, ignore_errors=True)
-    work.mkdir(mode=0o700)
-    shutil.chown(work, tenant.user, tenant.user)
+    final, work, home = export / tenant.slug, export / f".new-{tenant.slug}", Path(site.home(tenant))
+    job = {"home": str(home), "out": str(work), "known": _known(final), "columns": columns, "lost": lost}
+    shutil.rmtree(final, ignore_errors=True)
     python = f"{site.release_dir(settings)}/.venv/bin/python"
     command = [*SITE_LIMITS, "runuser", "-u", tenant.user, "--", "env", "-i", "LANG=C.UTF-8", python, "-I", "-c"]
-    result = subprocess.run(
-        [*command, SNAPSHOT.read_text()],
-        input=json.dumps(job),
-        stdout=subprocess.PIPE,
-        text=True,
-        check=True,
-        cwd="/",
-    )
+    for _ in range(TAKES):
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir(mode=0o700)
+        shutil.chown(work, tenant.user, tenant.user)
+        directory = home.stat().st_ino
+        result = subprocess.run(
+            [*command, SNAPSHOT.read_text()],
+            input=json.dumps(job),
+            stdout=subprocess.PIPE,
+            text=True,
+            check=True,
+            cwd="/",
+        )
+        # No lock: a restore puts another directory there (``exchange``), and nobody has to wait for the other.
+        if home.stat().st_ino == directory:
+            break
+    else:
+        raise OSError("a restore exchanged its files again and again")
     # From here on the site's account cannot change what the backup reads.
     os.chown(work, 0, 0)
     answer = Answer.model_validate_json(result.stdout)
