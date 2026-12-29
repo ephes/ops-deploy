@@ -43,6 +43,7 @@ from ops_deploy.services.unifi import (
 )
 from ops_deploy.testing import FakeRun, run_deploy_fake
 from tests import stubs
+from tests.lifecycle_scripts import damage
 
 host = importlib.import_module("ops_deploy.services.unifi.files.lifecycle_host")
 
@@ -754,6 +755,7 @@ def change_live(machine: Host) -> None:
     machine.unit.write_text("[Service]\n# changed\n")
     machine.jvm_args.write_text("changed\n")
     machine.route.write_text("changed\n")
+    damage(machine.data / "backup" / "autobackup" / "new.unf")
 
 
 def test_dry_run_validates_and_changes_nothing(

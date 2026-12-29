@@ -495,8 +495,9 @@ def restrict_tree(path, dir_mode=0o700, file_mode=0o600):
                 set_attributes(full, uid, gid, file_mode)
 
 
-def rsync(source, destination, *, delete, exclude=None):
+def rsync(source, destination, *, delete, exclude=None, checksum=False):
     options = ["-a", *(["--delete"] if delete else []), *([f"--exclude={exclude}"] if exclude else [])]
+    options += ["--checksum"] if checksum else []
     run(["rsync", *options, source + "/", destination + "/"])
 
 
@@ -942,11 +943,12 @@ def system_files(cfg, source):
 
 
 def sync_data(source, cfg):
-    """``rsync -a --delete <snapshot>/data/ <data>/``; the files of every ``db/`` (never in a backup) stay."""
+    """``rsync -a --delete --checksum <snapshot>/data/ <data>/``; the files of every ``db/`` (never in a backup) stay."""
 
     # The backup's own exclude (``db/*`` at any depth, the role's): what a
     # backup never holds stays live.
-    rsync(source, cfg["paths"]["data"], delete=True, exclude="db/*")
+    # By content: a damaged live file can have the size and time of the restored one.
+    rsync(source, cfg["paths"]["data"], delete=True, exclude="db/*", checksum=True)
 
 
 def verify(cfg, mongo):

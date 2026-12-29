@@ -178,7 +178,7 @@ named services in both cases.
    script runs, for a real restore only), keep the live data as
    `<data>.pre-restore-<utc>-<random>` (`preserve.py`; with `clean`, the
    default, the live directory is left empty), copy the payload in
-   (`rsync -a`), set `snappymail:snappymail 0750` on every entry, then enable
+   (`rsync -a --checksum`), set `snappymail:snappymail 0750` on every entry, then enable
    and restart both units.
 
 The staging directory always goes; no path removes a pre-restore copy. A

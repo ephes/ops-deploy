@@ -14,6 +14,11 @@ def rsync_dir(
 
     `add_only` copies what `dst` does not have; nothing there is replaced or deleted.
 
+    A `dst` that has files already (a restore, a rollback) is compared by
+    content: a damaged or changed file there can have the size and time of the
+    one from `src`, and rsync would leave it. Not with `live`: a backup and the
+    first copy of a snapshot stay as quick as they are.
+
     `live` is given for a copy next to a running service, which may delete
     files meanwhile. The copy is then repeated until a whole pass meets no
     vanished file, and a warning goes into the list. So a name that is listed
@@ -24,6 +29,8 @@ def rsync_dir(
         return
     dst.mkdir(parents=True, exist_ok=True)
     args = ["rsync", "-a", "--ignore-existing" if add_only else "--delete"]
+    if live is None and not add_only and any(dst.iterdir()):
+        args.append("--checksum")
     args.extend(f"--exclude={pattern}" for pattern in excludes or [])
     args.extend([f"{src}/", f"{dst}/"])
     for attempt in range(1, (1 if live is None else COPY_PASSES) + 1):

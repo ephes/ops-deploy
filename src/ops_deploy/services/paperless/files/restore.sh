@@ -274,7 +274,8 @@ restore_files() {
         [ "$RSYNC_DELETE" = 1 ] && delete=(--delete)
         for spec in "${plan[@]}"; do
             name=${spec%%:*}
-            "$RSYNC" -a "${delete[@]}" "$snapshot/$name/" "${spec#*:}/"
+            # By content: a damaged live file can have the size and time of the restored one.
+            "$RSYNC" -a --checksum "${delete[@]}" "$snapshot/$name/" "${spec#*:}/"
         done
     fi
     # The role checks every required config file before it copies any.

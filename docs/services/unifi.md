@@ -235,7 +235,7 @@ installed, the backup has no `data/`, or MongoDB is unreachable while the
 backup holds a dump. It then takes the safety backup
 (`<root>/pre-restore-<stamp>/`, no archive), stops UniFi, drops the database
 and `mongorestore`s the dump (when the backup has one), syncs `data/` into
-the data directory (`rsync -a --delete`, the files in `db/` directories kept), sets the data owner to
+the data directory (`rsync -a --checksum --delete`, the files in `db/` directories kept), sets the data owner to
 `unifi:unifi`, restores the unit (`root 0644`), the JVM argument file
 (`root:unifi 0640`, its default directory `root:unifi 0750`) and the route
 (behind the Traefik transaction guard), reloads systemd, starts UniFi and

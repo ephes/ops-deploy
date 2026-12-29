@@ -295,7 +295,8 @@ restore_phase() {
         excludes=()
         case $name in services | deploy_runners) excludes=("${retired[@]}") ;; esac
         if [ "$include" = 1 ] && [ -e "$snapshot/$name" ]; then
-            rsync -a --delete "${excludes[@]}" "$snapshot/$name/" "$dest/"
+            # By content: a damaged live file can have the size and time of the restored one.
+            rsync -a --delete --checksum "${excludes[@]}" "$snapshot/$name/" "$dest/"
         fi
     done
     for item in "${items[@]}"; do

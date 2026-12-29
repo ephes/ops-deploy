@@ -27,7 +27,7 @@ from ops_deploy.services.snappymail import (
 )
 from ops_deploy.services.snappymail.backup_restore import FILES, backup_manifest
 from ops_deploy.testing import FakeRun, run_deploy_fake
-from tests.lifecycle_scripts import assignments, calls, needs_gnu, run_script
+from tests.lifecycle_scripts import assignments, calls, damage, needs_gnu, run_script
 
 STAMP = "20261104T120000"
 needs_findmnt = pytest.mark.skipif(shutil.which("findmnt") is None, reason="preserve.py needs findmnt")
@@ -696,10 +696,13 @@ def test_restore_script_without_clean_keeps_the_live_files_too(tmp_path: Path) -
     p = tree(tmp_path)
     take_backup(p, tmp_path)
     (p["data"] / "new.txt").write_text("new\n")
+    settings = p["data"] / "_data_" / "_default_" / "configs" / "application.ini"
+    damage(settings)
 
     done = run_restore(p, tmp_path, clean=False)
 
     assert done.returncode == 0, done.stderr
+    assert settings.read_text() == "original\n"
     assert (p["data"] / "new.txt").exists()
     (copy,) = copies(p)
     assert (copy / "new.txt").exists()

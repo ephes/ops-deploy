@@ -248,7 +248,7 @@ to the host on the restore script's stdin. The script:
    `<safety_root>/<UTC timestamp>` (data directory, config, override, route);
    a failure here aborts with the live data untouched;
 4. removes the database's `-wal`/`-shm`/`-journal`, puts back the database
-   (`0640`), attachments and sends (`rsync -a`), keys (`0600`), config
+   (`0640`), attachments and sends (`rsync -a --checksum`), keys (`0600`), config
    (`root:vaultwarden 0640`), override and route (`0644`), reloads systemd,
    gives the data directory to `vaultwarden`, enables and restarts
    Vaultwarden. Any failure here stops Vaultwarden, puts the safety copy back

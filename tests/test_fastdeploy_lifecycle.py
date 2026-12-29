@@ -22,6 +22,7 @@ from ops_deploy.services.fastdeploy import (
     deploy_fastdeploy_restore,
 )
 from ops_deploy.testing import FakeRun, run_deploy_fake
+from tests.lifecycle_scripts import damage
 
 STAMP = "20261014T120000"
 PASSWORD = "pg:secret\\value"
@@ -180,6 +181,11 @@ def test_restore_skips_retired_entries_and_blanket_sudoers(tmp_path: Path) -> No
         (snapshot / "sudoers" / name).write_text(text)
     # Present on the host: an rsync --delete leaves excluded entries alone, as in the role.
     (host / "services" / "fastdeploy-self").mkdir(parents=True)
+    (snapshot / "services" / "delve-backup" / "config.json").write_text("restored")
+    live = host / "services" / "delve-backup" / "config.json"
+    live.parent.mkdir()
+    shutil.copy2(snapshot / "services" / "delve-backup" / "config.json", live)
+    damage(live)
     copied = tmp_path / "copied"
     owners = tmp_path / "owners"
     # restore_phase alone, with everything that needs root or a database stubbed.
@@ -203,6 +209,7 @@ def test_restore_skips_retired_entries_and_blanket_sudoers(tmp_path: Path) -> No
     assert done.returncode == 0, done.stderr
     assert sorted(p.name for p in (host / "services").iterdir()) == ["delve-backup", "fastdeploy-self"]
     assert sorted(p.name for p in (host / "runners").iterdir()) == ["delve-backup"]
+    assert live.read_text() == "restored"
     assert copied.read_text().splitlines() == [str(host / ".env"), "/etc/sudoers.d/fastdeploy_delve-backup"]
     for name in RETIRED_SUDOERS:
         assert f"Not restoring {name}: retired" in done.stdout

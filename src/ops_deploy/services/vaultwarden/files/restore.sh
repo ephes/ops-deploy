@@ -129,7 +129,8 @@ overwrite() {
     copy_file "$USER_NAME" "$GROUP_NAME" 0640 "$payload/data/db.sqlite3" "$DATA/db.sqlite3"
     local sub key
     for sub in attachments sends; do
-        if [ -e "$payload/data/$sub" ]; then rsync -a "$payload/data/$sub/" "$DATA/$sub/"; fi
+        # By content: a damaged live file can have the size and time of the restored one.
+        if [ -e "$payload/data/$sub" ]; then rsync -a --checksum "$payload/data/$sub/" "$DATA/$sub/"; fi
     done
     for key in rsa_key.pem rsa_key.pub.pem; do
         if [ -e "$payload/data/$key" ]; then copy_file "$USER_NAME" "$GROUP_NAME" 0600 "$payload/data/$key" "$DATA/$key"; fi

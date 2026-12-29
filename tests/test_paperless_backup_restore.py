@@ -28,7 +28,7 @@ from ops_deploy.services.paperless import (
 )
 from ops_deploy.services.paperless.backup_restore import FILES, backup_metadata, safety_config
 from ops_deploy.testing import FakeRun, run_deploy_fake
-from tests.lifecycle_scripts import assignments, calls, needs_gnu, run_script
+from tests.lifecycle_scripts import assignments, calls, damage, needs_gnu, run_script
 
 STAMP = "20261104T120000"
 LATER = "20261104T130000"
@@ -350,7 +350,7 @@ def test_restore_script_imports_and_keeps_a_safety_snapshot_until_success(tmp_pa
 def test_restore_script_falls_back_to_the_raw_snapshot_when_the_importer_fails(tmp_path: Path) -> None:
     p = tree(tmp_path)
     take_backup(p, tmp_path)
-    (p["ext"] / "media" / "documents" / "doc.pdf").write_text("changed\n")
+    damage(p["ext"] / "media" / "documents" / "doc.pdf")
     (p["site"] / ".venv" / "bin" / "importer-fails").touch()
 
     done = run_restore(p, tmp_path)

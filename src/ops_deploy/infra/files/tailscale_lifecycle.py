@@ -52,7 +52,8 @@ def run(argv):
 
 
 def copy(source, target):
-    run(["rsync", "-a", str(source).rstrip("/") + "/", str(target).rstrip("/") + "/"])
+    # By content: a damaged live file can have the size and time of the restored one.
+    run(["rsync", "-a", "--checksum", str(source).rstrip("/") + "/", str(target).rstrip("/") + "/"])
 
 
 def private_dir(path, uid, gid):

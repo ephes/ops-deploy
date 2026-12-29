@@ -23,7 +23,7 @@ from ops_deploy.services.work_app import (
 )
 from ops_deploy.testing import FakeRun, run_deploy_fake
 from tests import fakehost
-from tests.lifecycle_scripts import needs_rsync, needs_sqlite
+from tests.lifecycle_scripts import damage, needs_rsync, needs_sqlite
 
 STAMP = "20261015T101500"
 BACKUP = f"/opt/backups/work_app/manual-{STAMP}"
@@ -262,7 +262,7 @@ def test_restore_of_the_latest_archive_runs_the_roles_sequence() -> None:
             "rsync -a /home/work/site/ /home/work/site.pre-restore-20261015T120000/"
         ),
         staged("install -d -o work -g work -m 0750 /home/work/site/staticfiles"),
-        staged(f"rsync -a --delete {payload}/static/ /home/work/site/staticfiles/"),
+        staged(f"rsync -a --checksum --delete {payload}/static/ /home/work/site/staticfiles/"),
         staged(
             "rm -f /home/work/site/db.sqlite3-wal /home/work/site/db.sqlite3-shm /home/work/site/db.sqlite3-journal"
         ),
@@ -505,6 +505,9 @@ def test_static_backup_restore_round_trip(tmp_path: Path, source: str) -> None:
     dest = tmp_path / "dest" / "staticfiles"
     dest.mkdir(parents=True)
     (dest / "old.css").write_text("installed")
+    if source == "populated":
+        shutil.copy2(static / "app.css", dest / "app.css")
+        damage(dest / "app.css")
     staging = tmp_path / "staging"
     staging.mkdir()
     restored = restore(
@@ -545,7 +548,7 @@ def test_legacy_static_restore(flags: list[str], has_child: bool, mirror: bool) 
         ),
     )
     assert run.succeeded, run.error
-    assert any("rsync -a --delete" in c for c in run.executed_commands) is mirror
+    assert any("rsync -a --checksum --delete" in c for c in run.executed_commands) is mirror
 
 
 def test_env_and_static_options() -> None:

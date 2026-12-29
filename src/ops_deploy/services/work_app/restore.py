@@ -256,7 +256,8 @@ def deploy_work_app_restore(cfg: WorkAppRestoreConfig) -> None:
     step("Ensure the static directory", f"install -d -o {cfg.user} -g {cfg.group} -m 0750 {static}")
     if has["static"] and not cfg.rebuild_static:
         delete = " --delete" if cfg.use_rsync_delete else ""
-        step("Restore the static files", f"rsync -a{delete} {payload}/static/ {static}/")
+        # By content: a damaged live file can have the size and time of the restored one.
+        step("Restore the static files", f"rsync -a --checksum{delete} {payload}/static/ {static}/")
     db = shlex.quote(cfg.database_path)
     if has["database"]:
         step(

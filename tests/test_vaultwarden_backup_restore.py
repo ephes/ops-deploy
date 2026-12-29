@@ -27,7 +27,7 @@ from ops_deploy.services.vaultwarden import (
 )
 from ops_deploy.services.vaultwarden.backup_restore import FILES, archive_bytes, backup_manifest, select_archive
 from ops_deploy.testing import FakeRun, run_deploy_fake
-from tests.lifecycle_scripts import STUBS, assignments, calls, needs_gnu, run_script
+from tests.lifecycle_scripts import STUBS, assignments, calls, damage, needs_gnu, run_script
 
 STAMP = "20261104T120000"
 UTC = "20261104T110000Z"
@@ -376,12 +376,14 @@ def test_restore_script_overwrites_with_a_safety_copy(tmp_path: Path) -> None:
     p = tree(tmp_path)
     archive = take_backup(p, tmp_path)
     vault(p["data"], "changed")
+    damage(p["data"] / "attachments" / "a.bin")
     (p["data"] / "db.sqlite3-wal").write_text("stale\n")
     (p["etc"] / "vaultwarden.env").write_text("DOMAIN=changed\n")
 
     done = run_restore(p, tmp_path, archive)
 
     assert done.returncode == 0, done.stderr + done.stdout
+    assert (p["data"] / "attachments" / "a.bin").read_text() == "original\n"
     assert read_vault(p["data"]) == [("original",)]
     assert not (p["data"] / "db.sqlite3-wal").exists()
     assert (p["etc"] / "vaultwarden.env").read_text() == "DOMAIN=https://vault.example\n"

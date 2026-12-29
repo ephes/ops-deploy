@@ -128,7 +128,9 @@ touched=1
 report=$(grep '^RESTORE_PRESERVED ' <<<"$report" | tail -n 1)
 printf '%s\n' "$report"
 ensure_dir "$OWNER" "$GROUP" "$MODE" "$DATA"
-rsync -a "$payload/" "$DATA/"
+# By content: with CLEAN=0 the live files stay, and a damaged one can have the
+# size and time of the restored one.
+rsync -a --checksum "$payload/" "$DATA/"
 # The role's recursive file task: owner, group and mode on every entry.
 chown_tree "$OWNER" "$GROUP" "$DATA"
 find "$DATA" ! -type l ! -perm "$MODE" -exec chmod "$MODE" {} +

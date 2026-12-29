@@ -85,6 +85,13 @@ runuser() {
 """
 
 
+def damage(path: Path) -> None:
+    """Other content with the same size and time, which rsync's quick check takes for the same file."""
+    before = path.stat()
+    path.write_bytes(b"#" * before.st_size)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+
 def assignments(command: str) -> dict[str, str]:
     """The ``NAME=value`` lines in front of a script body (arrays as their raw text)."""
 

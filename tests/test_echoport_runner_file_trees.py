@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from tests.lifecycle_scripts import damage
 from tests.test_echoport_runner_fresh_install import load_runner
 
 TREES = {
@@ -275,6 +276,21 @@ def test_a_file_that_vanishes_with_the_service_stopped_is_an_error(host: Host) -
     host.runner.run_cmd = vanishing(host, 1)
     with pytest.raises(RuntimeError, match="exit status 24"):
         host.runner.rsync_dir(host.trees[0], host.base / "copy")
+
+
+def test_a_filled_target_is_compared_by_content(host: Host) -> None:
+    """rsync's quick check would leave a damaged live file with the size and time of the restored one."""
+    source, live = host.base / "source", host.base / "target"
+    host.runner.rsync_dir(host.trees[0], source)
+    assert "--checksum" not in host.calls[-1]  # an empty target needs no second reading
+    host.runner.rsync_dir(source, live)
+    damage(live / "value")
+    (live / "new").touch()
+    host.runner.rsync_dir(source, live, add_only=True)
+    assert (live / "value").read_text() == "########"
+    host.runner.rsync_dir(source, live)
+    assert (live / "value").read_text() == "original"
+    assert not (live / "new").exists()
 
 
 @pytest.mark.parametrize("name", ["fastdeploy-backup", "weeknotes-home-backup", "paperless-backup"])

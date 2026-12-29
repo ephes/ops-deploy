@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- [echoport_runner](services/echoport_runner.md#directory-trees-in-an-archive-_file_treespyj2): a restore and its rollback
+  compare files by content. Before, a damaged file with the size and time of the restored one stayed, and the restore
+  reported success. Runners with whole directories: FastDeploy, Weeknotes, Paperless, SnappyMail, Vaultwarden, Home
+  Assistant, Minecraft Java, Graphyard, Delve and UniFi. Takes effect when they are registered again. The restore commands
+  outside Echoport (FastDeploy, Paperless, SnappyMail, Tailscale, UniFi, Vaultwarden, work_app) do the same with the new
+  pin. Such restores read both sides once and take longer with many gigabytes; backups do not.
+  Media of marina and Villa Kunterbunt sites are still compared by size and time, because the guard of the backup key does
+  not know the option; the linked section has the way around it.
 - [cast_tenants](services/cast_tenants.md#two-parts): the start page of the CMS of every site links back to the customer's account
   on the management site (`ACCOUNT_URL`, derived from `agent_url`). Existing sites get the link with the next deploy. Needs a
   cast_hosting that knows `ACCOUNT_URL`; an older one ignores it. No new setting.

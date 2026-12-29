@@ -232,12 +232,27 @@ Minecraft Java, Graphyard, Delve and UniFi runners copy whole directories with
   vanish, and status 24 is an error. Only the first of the two safety copies
   of Paperless and Home Assistant is made next to the running service. UniFi's
   backup stops the service, so there a vanished file is an error, too.
+- **Restores and rollbacks compare by content.** Where the target already has
+  files, `rsync` runs with `--checksum`: a damaged live file with the size and
+  modification time of the restored one is replaced, too (until 2026-12-29 it
+  stayed). A restore reads both sides once for that. The same goes for the
+  second safety copy of Paperless and Home Assistant, taken with the services
+  stopped. Backups are as quick as before. What Paperless has waiting in
+  `consume` is still only added to, never replaced.
+- **Not yet over SSH.** The marina and Villa Kunterbunt runners restore media
+  directories into the filled live ones by size and modification time, and so
+  does the way back of the [uploaded files](#uploaded-files-of-another-host-remote_files_backuppyj2):
+  the pinned key's guard (Python and Rust) refuses the server options of
+  `--checksum`. When live files may be damaged, run
+  `find <live directory> -type f -exec touch {} +` on the host first. Then
+  every file differs in its time and is written again. GoToSocial and Heis restore
+  into a new directory and are not affected.
 - The manifest lists regular files only. Names that end in a space or hold a
   line break or carriage return no longer fail the check.
 - Home Assistant refuses an archive without `config` or `data` before it stops
   anything.
 
-The other runners need none of this. The generic runner leaves such links out
+The other runners need nothing else of this. The generic runner leaves such links out
 already; marina and GoToSocial copy with `rsync --safe-links`, so links out of
 the copied directory never reach their archives; the rest archive database
 dumps and single files. The Heis and Villa Kunterbunt runners still refuse an
@@ -616,7 +631,8 @@ host except rsync.
 - **Guard:** the other host's `echoport_remote_command_guard` policy needs each
   directory as a `path_roots` entry with the files' owner. That entry also lets the key write
   there as that owner, which is the way back:
-  `rsync -a --no-D <restored>/media/ root@<host>:<directory>/`. It also gives
+  `rsync -a --no-D <restored>/media/ root@<host>:<directory>/` (against damaged
+  files there, [touch them first](#directory-trees-in-an-archive-_file_treespyj2)). It also gives
   the files and directories there the modes of the copy, 0644 and 0755: where
   the service uses others, note them before and set them again afterwards.
 - **Retention** deletes old `<timestamp>` prefixes. Files that no backup names
