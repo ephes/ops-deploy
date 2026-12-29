@@ -721,7 +721,9 @@ def restore_files_from_stage(stage_dir: Path, components: Dict[str, bool]) -> No
     }
     for src_name, dst_path in unit_map.items():
         src = stage_dir / "systemd" / src_name
-        if src.exists():
+        # An installed unit stays: it belongs to the deploy, and the one of an
+        # older archive does not have what a start needs today (the data disk).
+        if src.exists() and not os.path.lexists(dst_path):
             Path(dst_path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst_path)
             run_cmd(["chmod", "0644", dst_path])

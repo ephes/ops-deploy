@@ -293,7 +293,11 @@ restore_files() {
     if [ "$SYSTEM_FILES" = 1 ]; then
         for spec in "${UNITS[@]}"; do
             src=${spec%%:*}
-            if [ -e "$snapshot/$src" ]; then copy_file root root 0644 "$snapshot/$src" "${spec#*:}"; fi
+            dest=${spec#*:}
+            # An installed unit stays: it belongs to the deploy, and the one of an
+            # older archive does not have what a start needs today (the data disk).
+            if [ -e "$dest" ] || [ -L "$dest" ]; then continue; fi
+            if [ -e "$snapshot/$src" ]; then copy_file root root 0644 "$snapshot/$src" "$dest"; fi
         done
         src=${TRAEFIK_FILE%%:*}
         if [ -e "$snapshot/$src" ]; then

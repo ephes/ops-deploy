@@ -306,6 +306,25 @@ def test_a_restored_unit_file_is_loaded(name: str, tmp_path: Path) -> None:
     assert host.calls[-1] == ["systemctl", "daemon-reload"]
 
 
+def test_an_older_archive_does_not_take_the_data_disk_out_of_paperless_units(tmp_path: Path) -> None:
+    host = Host("paperless-backup", tmp_path)
+    r = host.runner
+    names = {
+        "paperless": r.SYSTEMD_UNIT_PAPERLESS,
+        "paperless-worker": r.SYSTEMD_UNIT_WORKER,
+        "paperless-scheduler": r.SYSTEMD_UNIT_SCHEDULER,
+        "paperless-consumer": r.SYSTEMD_UNIT_CONSUMER,
+    }
+    stage = tmp_path / "stage" / "systemd"
+    stage.mkdir(parents=True)
+    today = "[Unit]\nRequiresMountsFor=/mnt/cryptdata\n"
+    for name, path in names.items():
+        (stage / f"{name}.service").write_text("[Unit]\n")
+        Path(path).write_text(today)
+    r.restore_files_from_stage(stage.parent, {})
+    assert {Path(path).read_text() for path in names.values()} == {today}
+
+
 def test_a_rollback_removes_a_sudoers_file_the_restore_created(tmp_path: Path) -> None:
     host = Host("fastdeploy-backup", tmp_path)
     r = host.runner

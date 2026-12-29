@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- [paperless](services/paperless.md#deployment-and-recovery): a restore no longer replaces the installed units. An archive
+  from before 2026-12-29 has units without `RequiresMountsFor`; after its restore Paperless would have started without the
+  data disk at the next boot. Holds for the Echoport runner (register it again) and for `files/restore.sh`.
 - [echoport_runner](services/echoport_runner.md#directory-trees-in-an-archive-_file_treespyj2): a restore and its rollback
   compare files by content. Before, a damaged file with the size and time of the restored one stayed, and the restore
   reported success. Runners with whole directories: FastDeploy, Weeknotes, Paperless, SnappyMail, Vaultwarden, Home

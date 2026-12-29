@@ -480,6 +480,12 @@ services, also when an earlier one fails, and the result names those that do
 not run. An interrupt (Ctrl-C, SIGINT) is handled as
 [for FastDeploy](#fastdeploy-restore-recovery).
 
+Paperless keeps its installed units; only a missing one comes from the archive
+([why](paperless.md#deployment-and-recovery)). The FastDeploy, Weeknotes, Graphyard, Minecraft Java,
+Delve, UniFi and Vaultwarden (its drop-in) runners do bring back the archived unit, Home
+Assistant and Echoport only with `restore_system_files`. None of these units names a mount today. After
+restoring an archive that is older than the last deploy, deploy the service once more.
+
 **On staging** (`_staging_postgres_restore.py.j2`, the four homepage and
 python-podcast runners) the names are fixed, because the restore runs every
 night: `<db>_restore` and `<db>_pre_restore`. One old database is kept; the

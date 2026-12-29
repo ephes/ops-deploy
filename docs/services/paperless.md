@@ -312,6 +312,10 @@ unseen on the system disk. The deploy looks at that directory, and corrects it, 
 namespace; the mounted inbox is not touched. With `scanner_bind_mount_enabled: false` the inbox is a
 plain directory of the scanner account, as before.
 
+No restore replaces an installed unit, neither the Echoport runner nor `files/restore.sh`: an archive
+from before 2026-12-29 has units without `RequiresMountsFor`. Only a missing unit comes from the
+archive; deploy Paperless afterwards then.
+
 Existing Python trust floors are checked before dependencies change. The
 deployment reuses the uv, Redis and PostgreSQL implementations (PostgreSQL 17
 by default; a caller passes the host's major in `PostgresInstallConfig`, which
@@ -563,12 +567,12 @@ can omit nested files of that name.
    `dry_run`, stop here. Then the safety snapshot
    `<backup root>/pre-restore-<timestamp>` (`files/backup.sh` with the role's
    overrides: no exporter, no archive, checksums, peer authentication; it
-   stays root's, since a rollback installs its unit files).
+   stays root's, since a rollback installs its files).
 3. Restore: stop the services, drop and create the database, then
    `document_importer` (a failure falls back to the raw snapshot) or the SQL
    dump with the role's ownership and privilege reconciliation plus the
-   directories (`rsync -a --delete`); config files, units, the Traefik route
-   and the SSH snippet; `daemon-reload`. A route that differs is written only
+   directories (`rsync -a --checksum --delete`); config files, the Traefik route
+   and the SSH snippet; units that are missing on the host; `daemon-reload`. A route that differs is written only
    while no Traefik transaction holds its lock: a lock held before the
    services stop refuses the restore, one taken later leaves the route and
    fails the restore after it finished.

@@ -48,7 +48,9 @@ Deliberate differences from the roles:
 - The backup directory stays root's while root writes into it (the exporter
   and the dump account write only their own subdirectories); the role's
   owners and modes are applied at the end. The restore's safety snapshot
-  stays root's: a rollback installs its unit files.
+  stays root's: a rollback installs its files.
+- An installed unit file stays (the role replaced it): the one of an older
+  archive lacks the dependency on the data disk. A missing one comes back.
 - The restore refuses a staging root that is not root's directory and
   creates its staging directory fresh.
 - ``metadata.yml`` and ``manifest.sha256`` are fixed names (the role's

@@ -326,11 +326,15 @@ def test_restore_script_imports_and_keeps_a_safety_snapshot_until_success(tmp_pa
     take_backup(p, tmp_path)
     (p["ext"] / "media" / "documents" / "doc.pdf").write_text("changed\n")
     (p["site"] / ".env").write_text("PAPERLESS_SECRET_KEY=changed\n")
+    unit = p["etc"] / "paperless.service"
+    unit.write_text("[Unit]\nRequiresMountsFor=/mnt/cryptdata\n")
 
     done = run_restore(p, tmp_path)
 
     assert done.returncode == 0, done.stderr + done.stdout
     assert "completed successfully" in done.stdout
+    # The archive's older unit does not replace the deployed one.
+    assert "RequiresMountsFor" in unit.read_text()
     log = calls(tmp_path)
     assert log.index("systemctl stop paperless-consumer") < log.index("systemctl start paperless")
     sql = (p["bin"] / "psql.sql").read_text()
@@ -352,10 +356,12 @@ def test_restore_script_falls_back_to_the_raw_snapshot_when_the_importer_fails(t
     take_backup(p, tmp_path)
     damage(p["ext"] / "media" / "documents" / "doc.pdf")
     (p["site"] / ".venv" / "bin" / "importer-fails").touch()
+    (p["etc"] / "paperless.service").unlink()
 
     done = run_restore(p, tmp_path)
 
     assert done.returncode == 0, done.stderr + done.stdout
+    assert (p["etc"] / "paperless.service").read_text() == "[Service]\n"  # only a missing one comes back
     assert "falling back to raw snapshot restore" in done.stdout
     assert "--file" in (p["bin"] / "pg.log").read_text()
     assert "ALTER SCHEMA public OWNER TO" in (p["bin"] / "psql.sql").read_text()
