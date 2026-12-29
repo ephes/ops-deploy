@@ -59,7 +59,7 @@ mutating operation.
 `_restore_scratch_local.py.j2`, `_restore_switch.py.j2`, `_hold_snapshot.py.j2`,
 `_postgres_switch.py.j2`, `_staging_postgres_restore.py.j2`, `_work_dir.py.j2`,
 `_sqlite_backup.py.j2`, `_sqlite_sidecar_copy.py.j2`, `_report.py.j2`,
-`_remote_copy.py.j2`, `_remote_dump.py.j2`, `_file_trees.py.j2`,
+`_remote_copy.py.j2`, `_remote_dump.py.j2`, `_object_check.py.j2`, `_file_trees.py.j2`,
 `_termination.py.j2` and `_bucket_list.py.j2`; ops-deploy is their source
 since ops-library was archived (2026-11-17), and later fixes (for example
 the FastDeploy restore recovery below) change them here only. The ones in
@@ -629,6 +629,18 @@ host except rsync.
   files, `<timestamp>/manifest.json` comes last (a manifest target for the
   [manifest gate](../backups.md#manifest-artifacts)). A directory without files fails the run, so does a link or
   another entry that is no regular file.
+- **Stored files stay readable** (`_object_check.py.j2`): the bucket's listing
+  shows a stored file's name and size, not whether its content is still right.
+  Each run therefore reads a seventh of the stored files, by the day and the
+  file's SHA-256, so a daily backup reads each one once a week. A file that is
+  damaged or cannot be read is replaced with the one from the host, which the
+  run has just copied and hashed; the final message has a `WARNING`, and older
+  backups are whole again. If the host does not have the file any more and a
+  kept backup names it, that backup cannot be restored: the run stores its own
+  backup, then **fails** and names the affected ones, and those whose
+  `files.json` cannot be read either. It does so once a week
+  until retention has deleted them. A second copy of the bucket may still have
+  the file, as `<target>/current/objects/<sha256>`.
 - **Restore:** an Echoport restore never writes to the other host. It checks
   the manifest, the list and every file against their SHA-256 and puts them
   into the new directory `<work_dir>/restored-<restore id>` (files 0644,

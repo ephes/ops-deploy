@@ -6,12 +6,14 @@ stand-ins. All files are made up.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
 import stat
 import subprocess
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +50,7 @@ class World:
         self.runner.prepare_work_dir = self.runner.work_mount_device
         self.runner.WORK_MOUNT = str(base)
         self.uploaded: list[str] = []
+        self.finish: dict[str, Any] = {}
         self.monkeypatch = monkeypatch
 
     def local(self, word: str) -> str:
@@ -92,7 +95,9 @@ class World:
             os.umask(before)
         (line,) = [event["message"] for event in self.events if event.get("name") == "result"]
         result: dict[str, Any] = json.loads(line.removeprefix("ECHOPORT_RESULT:"))
-        assert code == (0 if result["success"] else 1)
+        (self.finish,) = [event for event in self.events if event.get("event") == "finish"]
+        assert code == (0 if self.finish["status"] == "success" else 1)
+        assert result["success"] or code == 1
         return result
 
     def back_up(self, timestamp: str = FIRST) -> dict[str, Any]:
@@ -197,6 +202,100 @@ def test_a_damaged_backup_is_not_restored(world: World, damage: str) -> None:
     path.write_bytes(b"x" * path.stat().st_size)
     assert not world.restore(backup)["success"]
     assert list((world.base / "work").iterdir()) == []
+
+
+def stored(world: World, content: bytes) -> Path:
+    return world.bucket / "backups/club-media/current/objects" / hashlib.sha256(content).hexdigest()
+
+
+def next_runs(count: int = 7) -> list[str]:
+    """The daily runs after FIRST."""
+    first = datetime.strptime(FIRST, "%Y-%m-%dT%H-%M-%S")
+    return [(first + timedelta(days=day)).strftime("%Y-%m-%dT%H-%M-%S") for day in range(1, count + 1)]
+
+
+@pytest.mark.parametrize("damage", ["content", "unreadable"])
+def test_a_damaged_stored_file_is_replaced_within_a_week(world: World, damage: str) -> None:
+    backup = world.back_up()
+    pdf = (world.private / "list.pdf").read_bytes()
+    path = stored(world, pdf)
+    path.write_bytes(b"x" * len(pdf))
+    copy = world.run_cmd
+
+    def unreadable(args: list[str]) -> str:
+        """mc breaks off at an object the store cannot read, as after a bad sector."""
+        if args[1] == "cp" and any(word.endswith(path.name) for word in args) and path.read_bytes() != pdf:
+            raise RuntimeError("mc failed (1)")
+        return copy(args)
+
+    if damage == "unreadable":
+        world.runner.run_cmd = unreadable
+    finished = []
+    for timestamp in next_runs():
+        assert world.back_up(timestamp)["success"]
+        assert world.uploaded in ([], [path.name])
+        finished.append(world.finish["message"])
+    assert [message for message in finished if "WARNING" in message] == [
+        "Backup of 4 files, 0 new; WARNING: 1 damaged stored files replaced"
+    ]
+    assert path.read_bytes() == pdf
+    assert world.restore(backup)["success"]
+
+
+def test_a_damaged_file_that_the_host_no_longer_has_fails_one_run_a_week(world: World) -> None:
+    pdf = (world.private / "list.pdf").read_bytes()
+    world.back_up()
+    (world.private / "list.pdf").write_bytes(b"%PDF newer")
+    stored(world, pdf).write_bytes(b"x" * len(pdf))
+    failures = []
+    for timestamp in next_runs():
+        assert world.back_up(timestamp)["success"]  # the result names the stored backup, also of a failed run
+        if world.finish["status"] == "failure":
+            failures.append(timestamp)
+            (error,) = [event["message"] for event in world.events if event.get("state") == "failure"]
+            assert error == world.finish["message"]
+            assert error.endswith(f"1 damaged stored files are no longer on the host. Backups: {FIRST}")
+        assert (world.bucket / "backups/club-media" / timestamp / "manifest.json").exists()
+    assert len(failures) == 1
+
+    # Once no backup names it any more, nothing is lost.
+    shutil.rmtree(world.bucket / "backups/club-media" / FIRST)
+    world.back_up(failures[0])
+    assert world.finish["status"] == "success"
+
+
+@pytest.mark.parametrize("damage", ["content", "unreadable"])
+def test_a_damaged_list_of_an_old_backup_does_not_stop_the_run(world: World, damage: str) -> None:
+    pdf = (world.private / "list.pdf").read_bytes()
+    world.back_up()
+    (world.private / "list.pdf").write_bytes(b"%PDF newer")
+    stored(world, pdf).write_bytes(b"x" * len(pdf))
+    names = world.bucket / "backups/club-media" / FIRST / "files.json"
+    names.write_bytes(b"\xff" * names.stat().st_size)
+    copy = world.run_cmd
+
+    def unreadable(args: list[str]) -> str:
+        if any(word.endswith(f"{FIRST}/files.json") for word in args):
+            raise RuntimeError("mc failed (1)")
+        return copy(args)
+
+    if damage == "unreadable":
+        world.runner.run_cmd = unreadable
+    failures = []
+    for timestamp in next_runs():
+        assert world.back_up(timestamp)["success"]
+        assert (world.bucket / "backups/club-media" / timestamp / "manifest.json").exists()
+        if world.finish["status"] == "failure":
+            failures.append(world.finish["message"])
+    (failure,) = failures
+    assert failure.endswith(f"Backups: {FIRST} (its list cannot be read)")
+
+
+def test_a_run_reads_a_part_of_the_stored_files(world: World) -> None:
+    names = [hashlib.sha256(str(number).encode()).hexdigest() for number in range(700)]
+    turns = [world.runner.due_for_check(names, turn, 7) for turn in range(7)]
+    assert sorted(name for turn in turns for name in turn) == sorted(names)
+    assert max(map(len, turns)) < 140
 
 
 def test_an_upload_that_got_lost_is_no_backup(world: World) -> None:

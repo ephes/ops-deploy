@@ -1,0 +1,31 @@
+# ── Files stored once, by sha256 (shared: templates/_object_check.py.j2) ────
+# A backup recognizes a stored file by its name and size. Whether its content is
+# still right shows only when it is read. That is done in turns, a small part per run.
+# Needs MC_PATH, SHA256, run_cmd(), sha256() and store().
+
+
+def due_for_check(names, turn: int, turns: int) -> list:
+    """The stored files whose turn it is; after `turns` turns in a row every file has had one."""
+    return sorted(name for name in names if SHA256.fullmatch(name) and int(name[:8], 16) % turns == turn % turns)
+
+
+def damaged_objects(prefix: str, names: list, folder: Path) -> set:
+    """Those of the named files below the bucket prefix that cannot be read or have another content."""
+    def load(part: list) -> None:
+        try:
+            run_cmd([MC_PATH, "cp", "--quiet", *(store(f"{prefix}/{name}") for name in part), f"{folder}/"])
+        except RuntimeError:  # what is missing in the folder tells which
+            pass
+
+    damaged = set()
+    for start in range(0, len(names), 100):
+        part = names[start:start + 100]
+        folder.mkdir()
+        load(part)
+        for name in part:
+            if not (folder / name).exists():
+                load([name])  # mc may have ended at another one
+            if not (folder / name).exists() or sha256(folder / name) != name:
+                damaged.add(name)
+        shutil.rmtree(folder)
+    return damaged

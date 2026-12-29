@@ -50,6 +50,7 @@ INCLUDES = frozenset(
         "_remote_copy.py.j2",
         "_remote_dump.py.j2",
         "_bucket_list.py.j2",
+        "_object_check.py.j2",
     }
 )
 # Runner templates changed here after the registration moved to pyinfra

@@ -11,6 +11,10 @@ In the bucket, below the target's name:
 - ``<timestamp>/files.json``: the names of a backup's files;
 - ``<timestamp>/manifest.json``: written last.
 
+Each run also reads a seventh of the stored files and compares their content, by the day.
+A damaged one is replaced with the file from the host. If the host does not have it any
+more and a kept backup names it, the run stores its own backup and then fails.
+
 A restore never writes to the other host. It puts a checked copy into the new directory
 ``<work dir>/restored-<restore id>`` on the Echoport host, one folder per directory; an
 operator copies from there what is needed and deletes it.
@@ -25,7 +29,7 @@ import shlex
 import shutil
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Dict
 
@@ -50,6 +54,7 @@ SSH = ["ssh", "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-o", "C
 SHA256 = re.compile(r"[0-9a-f]{64}")
 RUN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}")
 OBJECTS_PREFIX = f"{TARGET}/current"
+CHECK_DAYS = 7  # every stored file is read once in this time
 
 
 {% include '_report.py.j2' %}
@@ -69,6 +74,10 @@ OBJECTS_PREFIX = f"{TARGET}/current"
 
 
 {% include '_bucket_list.py.j2' %}
+
+
+
+{% include '_object_check.py.j2' %}
 
 
 
@@ -102,7 +111,23 @@ def copy_directories(copy: Path) -> list:
     return files
 
 
-def backup(bucket: str, key_prefix: str, timestamp: str) -> None:
+def backups_with(bucket: str, wanted: set, folder: Path) -> list:
+    """The complete backups that name one of the files, and those whose list cannot be read."""
+    keys = {entry["key"] for entry in listing(f"{bucket}/{TARGET}/")}
+    found = []
+    for run in sorted({key.split("/")[0] for key in keys}):
+        if RUN.fullmatch(run) and {f"{run}/files.json", f"{run}/manifest.json"} <= keys:
+            names = folder / f"{run}.json"
+            try:
+                run_cmd([MC_PATH, "cp", "--quiet", store(f"{bucket}/{TARGET}/{run}/files.json"), str(names)])
+                if any(file["sha256"] in wanted for file in read_files(names)):
+                    found.append(run)
+            except Exception:  # damaged, too: it must not keep this run from storing its own backup
+                found.append(f"{run} (its list cannot be read)")
+    return found
+
+
+def backup(bucket: str, key_prefix: str, timestamp: str) -> int:
     work = create_run_dir("remote-files-")
     try:
         emit_step("copy", "running", "Copying the files from the host")
@@ -111,19 +136,29 @@ def backup(bucket: str, key_prefix: str, timestamp: str) -> None:
 
         emit_step("files", "running", "Storing new files")
         stored = stored_objects(bucket)
+        objects = f"{bucket}/{OBJECTS_PREFIX}/objects"
+        due = due_for_check(stored, date.fromisoformat(timestamp[:10]).toordinal(), CHECK_DAYS)
+        damaged = damaged_objects(objects, due, work / "check")
+        replaced = damaged & {file["sha256"] for file in files}
         new = work / "objects"
         new.mkdir()
         for file in files:
-            if stored.get(file["sha256"]) != file["size"] and not (new / file["sha256"]).exists():
+            missing = stored.get(file["sha256"]) != file["size"] or file["sha256"] in damaged
+            if missing and not (new / file["sha256"]).exists():
                 os.rename(work / "copy" / file["path"], new / file["sha256"])
         added = len(list(new.iterdir()))
         if added:
-            run_cmd([MC_PATH, "cp", "--quiet", "--recursive", f"{new}/", store(f"{bucket}/{OBJECTS_PREFIX}/objects/")])
+            run_cmd([MC_PATH, "cp", "--quiet", "--recursive", f"{new}/", store(f"{objects}/")])
             stored = stored_objects(bucket)
         lost = [file for file in files if stored.get(file["sha256"]) != file["size"]]
         if lost:
             raise RuntimeError(f"{len(lost)} files did not arrive in the bucket")
-        emit_step("files", "success", f"{added} new files")
+        if damaged_objects(objects, sorted(replaced), work / "check"):
+            raise RuntimeError("A damaged stored file could not be replaced")
+        added -= len(replaced)
+        incomplete = backups_with(bucket, damaged - replaced, work) if damaged - replaced else []
+        note = f"; WARNING: {len(replaced)} damaged stored files replaced" if replaced else ""
+        emit_step("files", "success", f"{added} new files, {len(due)} stored ones checked{note}")
 
         emit_step("upload", "running", "Storing the list of files")
         names = work / "files.json"
@@ -148,9 +183,18 @@ def backup(bucket: str, key_prefix: str, timestamp: str) -> None:
         path.write_bytes(manifest)
         run_cmd([MC_PATH, "cp", "--quiet", str(path), store(f"{bucket}/{key_prefix}/manifest.json")])
         emit_step("upload", "success", f"Stored the list of {len(files)} files")
+        if incomplete:
+            # The result below still counts: Echoport notes this backup's key with the failed run.
+            message = (f"This backup is stored, but older ones cannot be restored: {len(damaged - replaced)} damaged "
+                       f"stored files are no longer on the host. Backups: {', '.join(incomplete)}")
+            emit_step("error", "failure", message)
         emit_result(True, bucket=bucket, key=key_prefix, size_bytes=size, file_count=count,
                     checksum_sha256=hashlib.sha256(manifest).hexdigest())
-        finish_stdout("success", f"Backup of {len(files)} files, {added} new")
+        if incomplete:
+            finish_stdout("failure", message)
+            return 1
+        finish_stdout("success", f"Backup of {len(files)} files, {added} new{note}")
+        return 0
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -249,7 +293,7 @@ def main() -> int:
         if restoring:
             restore(DEFAULT_BUCKET, f"{TARGET}/{timestamp}", env.get("ECHOPORT_CHECKSUM", ""), restore_id)
         else:
-            backup(DEFAULT_BUCKET, f"{TARGET}/{timestamp}", timestamp)
+            return backup(DEFAULT_BUCKET, f"{TARGET}/{timestamp}", timestamp)
     except Exception as exc:
         message = f"{type(exc).__name__}: {exc}"[:1500]
         emit_step("error", "failure", message)

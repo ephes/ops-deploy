@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- [echoport_runner](services/echoport_runner.md#uploaded-files-of-another-host-remote_files_backuppyj2): the backup of uploaded
+  files notices a damaged stored file. Before, it recognized one by name and size only and reported success, while no backup
+  that names the file could be restored. Each run now reads a seventh of the stored files and replaces a damaged one from
+  the host. If the host no longer has it, the run stores its backup and fails with the names of the affected backups.
+  Register the runners again. No new setting.
 - [paperless](services/paperless.md#deployment-and-recovery): a restore no longer replaces the installed units. An archive
   from before 2026-12-29 has units without `RequiresMountsFor`; after its restore Paperless would have started without the
   data disk at the next boot. Holds for the Echoport runner (register it again) and for `files/restore.sh`.
