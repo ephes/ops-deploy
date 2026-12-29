@@ -741,6 +741,12 @@ mail staging, snapshot pruning, attestation or spindown. Timers retain their
 original `Persistent=true` behavior, so normal scheduling or a missed scheduled
 job can run independently of deployment.
 
+The mail pull deletes in the copy what the source no longer has. Before it copies anything, it therefore counts the
+source's mail files with a dry run and reads the size of `database.dump`. Below 80 % of what the copy has, or when a
+number cannot be read, it prints `REFUSED` with both values, copies nothing, makes no snapshot and exits 1, so the
+unit's failure notification goes out. An empty copy (the first run) always passes. If the smaller state is right,
+run the script once by hand with `MAIL_OFFSITE_ACCEPT_SHRINK=yes`.
+
 Recursive USB bookmark jobs skip empty target-only containers and honor
 Syncoid’s `--skip-parent`. For each remaining dataset pair, an empty target is
 expected when the source has neither snapshots nor bookmarks. If the source

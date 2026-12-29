@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- [backup](infra.md#declared-zfs-storage-and-scheduled-backup-configuration): the mail pull copies nothing and fails when the source holds less
+  than 80 % of the mail files or of the database dump that the copy has. Before, a rebuilt mail host without its data
+  would have emptied the copy. No new setting. The next deploy replaces the script.
 - [echoport_runner](services/echoport_runner.md#how-long-a-marina-backup-or-restore-stops-the-site): runners on
   `marina_staging_backup.py.j2` start the site again right after the copy, not after the upload. A lost connection
   or a store that hangs no longer leaves the site stopped: the restart is armed before the stop and tried again, and
