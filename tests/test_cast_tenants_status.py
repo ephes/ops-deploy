@@ -185,7 +185,8 @@ def test_orders(store: cli.Store, answers: list[Any], stuck: str) -> None:
 def test_old_backups(store: cli.Store) -> None:
     add(store, "fresh", "old", "brand-new")
     now = int(time.time())
-    state = {"fresh": now - 30 * 3600, "old": now - 40 * 3600, "gone": 0}
+    # The copies are an hour apart. After two failed ones the last good one is not yet too old.
+    state = {"fresh": now - 2 * 3600 - 1800, "old": now - 3 * 3600 - 60, "gone": 0}
     (store.root / backup.STATE).write_text(json.dumps(state))
     assert collect(store, Web())["backup"]["old"] == "1: old"
 

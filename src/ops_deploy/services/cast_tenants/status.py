@@ -38,8 +38,8 @@ TIMEOUT = 15
 AGAIN_SECONDS = 20
 NAMES = 10
 REDIRECT = b"redirect"
-# A new copy every night: one night may fail.
-BACKUP_MAX_AGE = 36 * 3600
+# A new copy every hour. After two failures in a row the next one has to arrive on time.
+BACKUP_MAX_AGE = 3 * 3600
 # The agent repeats its last step every five minutes, also while an import is at one long file.
 SILENT_MAX = 30 * 60
 ORDER_MAX_AGE = 6 * 3600

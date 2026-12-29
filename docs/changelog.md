@@ -5,6 +5,10 @@
 - [cast_tenants](services/cast_tenants.md#backup-and-restore): an import that loads an audio file, or an upload in the CMS, no longer
   fails the backup of all sites ("A file of … changed while it was copied"). The snapshot leaves out unfinished files, and
   `tmp/` in a site's directory is the place for them from now on. Existing backups stay as they are.
+- [cast_tenants](services/cast_tenants.md#status-for-the-monitoring): **changed limit.** `$.backup.old` reports a site after three
+  hours without a good copy instead of 36, for a backup that runs every hour. With a daily backup it reports all
+  sites for most of the day. So first make a backup, then deploy `cast_tenants` with this commit and switch the backup to every
+  hour, all within three hours. Going back: first `cast_tenants` with the commit before, then the daily backup.
 - [cast_tenants](services/cast_tenants.md#suspended-sites): new orders `suspend` and `resume`. A suspended site is closed to
   visitors, feed, audio and CMS included: every address shows a short notice with status 503, so podcast apps keep the
   subscription. Nothing is deleted, the backup goes on, and the site stays closed through restarts, updates and restores until

@@ -187,7 +187,8 @@ on the Echoport host and has no list of customers: a new site is in the next bac
    list of files) and `manifest.json` last.
 
 A site whose copy fails is left out, the others are backed up, and the status report
-names it when its last good copy is older than 36 hours. The host needs `rsync`, and its
+names it when its last good copy is older than three hours. So the backup has to run every hour; with a longer
+interval `$.backup.old` reports all sites between two runs. The host needs `rsync`, and its
 command guard has to allow the unit and the two directories `export` and `incoming`
 (owner `cast-restore`, which only owns `incoming`).
 
@@ -236,7 +237,7 @@ otherwise names up to ten sites, so fifty dead sites are one entry:
 | `$.sites.down` | the start page does not answer over the public address (not for suspended sites) |
 | `$.feeds.broken` | the site answers, but its feed at `/show/` is no feed or its newest audio does not arrive |
 | `$.orders.stuck` | orders are open and nothing happened for 30 minutes, the oldest is older than 6 hours, or the management site does not answer |
-| `$.backup.old` | the last good copy of a site is older than 36 hours |
+| `$.backup.old` | the last good copy of a site is older than three hours |
 | `$.schedule.late` | an episode with a date did not go online on time, or nobody looked at the dates for 15 minutes |
 
 `$.backup.old` is about the copy on the host. Whether it reached the bucket only Echoport
