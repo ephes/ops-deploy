@@ -64,9 +64,23 @@ def add(store: cli.Store, *slugs: str) -> None:
         store.save(tenant(slug=slug, applied="x"))
 
 
-def collect(store: cli.Store, web: Web, queue: agent.Api | None = None, sleeps: list[float] | None = None) -> Any:
+def collect(
+    store: cli.Store,
+    web: Web,
+    queue: agent.Api | None = None,
+    sleeps: list[float] | None = None,
+    podcasts: dict[str, list[str] | None] | None = None,
+) -> Any:
     sleep = ([] if sleeps is None else sleeps).append
-    return status.collect(store, queue or Queue(IDLE), get=web, sleep=sleep, disk=store.root)
+    published = store.root / "publish.json"
+    if podcasts is None:
+        podcasts = {tenant.slug: ["show"] for tenant in store.all()}
+    published.write_text(json.dumps({"finished": int(time.time()), "late": [], "podcasts": podcasts}))
+    return status.collect(store, queue or Queue(IDLE), get=web, sleep=sleep, disk=store.root, published=published)
+
+
+def feed_of(slug: str, podcast: str = "show") -> str:
+    return f"https://{slug}.staging.example.org/{podcast}/feed/podcast/mp3/rss.xml"
 
 
 def test_everything_fine_is_empty(store: cli.Store) -> None:
@@ -118,8 +132,25 @@ def test_a_site_that_answers_again_is_not_reported(store: cli.Store) -> None:
 def test_a_broken_feed(store: cli.Store, feed: bytes | None) -> None:
     add(store, "one", "two")
     web = Web()
-    web.broken[f"https://one.staging.example.org{status.FEED}"] = feed
+    web.broken[feed_of("one")] = feed
     assert collect(store, web)["feeds"]["broken"] == "1: one"
+
+
+def test_only_the_podcasts_that_a_site_has_are_looked_at(store: cli.Store) -> None:
+    add(store, "blog", "renamed", "two", "unknown", "resumed")
+    web = Web()
+    # Nothing is at the address of a new site's podcast any more.
+    web.broken = {feed_of(slug): None for slug in ("blog", "renamed", "two", "unknown", "resumed")}
+    # "resumed" was suspended when the list was made.
+    podcasts = {"blog": [], "renamed": ["gespräche"], "two": ["erster", "zweiter"], "unknown": None}
+    report = collect(store, web, podcasts=podcasts)
+    assert report["feeds"]["broken"] == "1: unknown"
+    assert feed_of("renamed", "gespr%C3%A4che") in web.asked
+
+    web.broken[feed_of("two", "zweiter")] = b""
+    assert collect(store, web, podcasts=podcasts)["feeds"]["broken"] == "2: two, unknown"
+    web.broken["https://blog.staging.example.org/"] = None
+    assert collect(store, web, podcasts=podcasts)["sites"]["down"] == "1: blog"
 
 
 class Site(BaseHTTPRequestHandler):
@@ -159,9 +190,9 @@ def test_audio_that_does_not_arrive_breaks_the_feed(store: cli.Store, answer: by
 def test_a_new_podcast_and_media_elsewhere_are_fine(store: cli.Store) -> None:
     add(store, "one", "two")
     web = Web()
-    web.broken[f"https://one.staging.example.org{status.FEED}"] = FEED.format(item="").encode()
+    web.broken[feed_of("one")] = FEED.format(item="").encode()
     elsewhere = '<item><enclosure url="http://127.0.0.1/a.mp3"/></item>'
-    web.broken[f"https://two.staging.example.org{status.FEED}"] = FEED.format(item=elsewhere).encode()
+    web.broken[feed_of("two")] = FEED.format(item=elsewhere).encode()
     assert collect(store, web)["feeds"]["broken"] == ""
     assert "http://127.0.0.1/a.mp3" not in web.asked
 

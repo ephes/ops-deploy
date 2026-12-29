@@ -19,12 +19,23 @@ from tests.test_cast_tenants import settings, tenant
 
 TABLES = """
 CREATE TABLE wagtailcore_revision (approved_go_live_at datetime);
-CREATE TABLE wagtailcore_page (live bool NOT NULL, expire_at datetime);
+CREATE TABLE wagtailcore_page (
+    id integer PRIMARY KEY, path varchar, slug varchar, live bool NOT NULL DEFAULT 1, expire_at datetime
+);
+CREATE TABLE wagtailcore_site (root_page_id integer, is_default_site bool);
+CREATE TABLE wagtailcore_pageviewrestriction (page_id integer);
+CREATE TABLE cast_podcast (blog_ptr_id integer);
 INSERT INTO wagtailcore_revision VALUES (NULL), (datetime('now', '+1 hour'));
-INSERT INTO wagtailcore_page VALUES (1, NULL), (1, datetime('now', '+1 hour')), (0, datetime('now', '-1 hour'));
+INSERT INTO wagtailcore_page VALUES
+    (1, '0001', 'root', 1, NULL),
+    (2, '00010001', 'start', 1, datetime('now', '+1 hour')),
+    (3, '000100010001', 'show', 1, NULL),
+    (4, '000100010002', 'blog', 0, datetime('now', '-1 hour'));
+INSERT INTO wagtailcore_site VALUES (2, 1);
+INSERT INTO cast_podcast VALUES (3);
 """
 GO_LIVE = "INSERT INTO wagtailcore_revision VALUES (datetime('now', '-1 minute') || '.123456')"
-EXPIRE = "INSERT INTO wagtailcore_page VALUES (1, datetime('now', '-1 minute'))"
+EXPIRE = "INSERT INTO wagtailcore_page (expire_at) VALUES (datetime('now', '-1 minute'))"
 
 
 class Host:
@@ -99,7 +110,7 @@ def test_only_sites_with_a_date_that_has_come_load_django(host: Host) -> None:
 def test_what_is_due_in_this_second_does_not_wait_for_the_next_run(host: Host) -> None:
     # The second may change between these two lines, never back.
     host.add("now", "INSERT INTO wagtailcore_revision VALUES (datetime('now'))")
-    host.add("end", "INSERT INTO wagtailcore_page VALUES (1, datetime('now'))")
+    host.add("end", "INSERT INTO wagtailcore_page (expire_at) VALUES (datetime('now'))")
     assert host.run() == 0
     assert host.published == ["end", "now"]
 
@@ -145,3 +156,41 @@ def test_the_monitoring_hears_when_nobody_looks(host: Host) -> None:
     assert host.late() == "nobody has looked at the dates yet"
     host.report.write_text(json.dumps({"finished": int(time.time()) - 3600, "late": []}))
     assert host.late() == "nobody has looked at the dates for 60 minutes"
+
+
+# --- the podcasts of a site, whose feeds the monitoring looks at ---
+
+SECOND = "INSERT INTO wagtailcore_page VALUES (5, '000100010003', 'zweiter', 1, NULL)"
+
+
+@pytest.mark.parametrize(
+    ("statements", "podcasts"),
+    [
+        ([], ["show"]),
+        (["UPDATE wagtailcore_page SET slug = 'gespräche' WHERE id = 3"], ["gespräche"]),
+        ([SECOND, "INSERT INTO cast_podcast VALUES (5)"], ["show", "zweiter"]),
+        (["DELETE FROM cast_podcast"], []),  # only a blog
+        (["UPDATE wagtailcore_page SET live = 0 WHERE id = 3"], []),
+        (["INSERT INTO wagtailcore_pageviewrestriction VALUES (3)"], []),
+        (["INSERT INTO wagtailcore_pageviewrestriction VALUES (2)"], []),  # above it
+        (["INSERT INTO wagtailcore_pageviewrestriction VALUES (4)"], ["show"]),  # of another page
+        (["UPDATE wagtailcore_page SET path = '00010002' WHERE id = 3"], []),  # not on the site
+    ],
+)
+def test_the_monitoring_hears_which_podcasts_a_site_has(host: Host, statements: list[str], podcasts: list[str]) -> None:
+    host.add("one", *statements)
+    host.add("due", GO_LIVE)
+    assert host.run() == 0
+    assert status.podcasts_of(host.report) == {"one": podcasts, "due": ["show"]}
+    assert host.published == ["due"]
+
+
+def test_podcasts_that_cannot_be_read_are_unknown(host: Host) -> None:
+    host.add("other-tables", tables="CREATE TABLE t (v)")
+    host.add("other-podcasts", "DROP TABLE cast_podcast")
+    assert host.run() == 0
+    # The question about the dates has its answer all the same.
+    assert host.published == ["other-tables"]
+    assert status.podcasts_of(host.report) == {"other-tables": None, "other-podcasts": None}
+    host.report.unlink()
+    assert status.podcasts_of(host.report) == {}

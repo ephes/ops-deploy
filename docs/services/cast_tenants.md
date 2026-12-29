@@ -39,8 +39,8 @@ until its time of 15 minutes is over. Locks below `/run` keep them apart, also f
   even an update, until its import is done.
 - `cast-tenants.lock` while the host changes (users, ports, units, routes): sites are
   set up, updated, suspended and removed one after the other.
-- `cast-tenants.import.lock` during an import: the disk gets one at a time, whoever
-  ordered it.
+- `cast-tenants.import.lock` during an import or an [export](#a-whole-site-as-one-file): the disk gets one at a time,
+  whoever ordered it.
 
 A deploy that changes the tool, the settings or the token restarts the agent before it
 updates the sites. That stops the running orders, and the new agent goes on with them at
@@ -64,6 +64,8 @@ management site hands it out again after 15 minutes, three times at most.
 | `cast-tenants publish` | publishes on every site what has a date that has come, see [Episodes with a date](#episodes-with-a-date) |
 | `cast-tenants snapshot` | lays every finished site out for the backup, see [Backup](#backup-and-restore) |
 | `cast-tenants restore` | sets a site up from a copy, as the JSON on standard input says |
+| `cast-tenants export <slug>` | writes the whole site as one file to standard output, see [A whole site as one file](#a-whole-site-as-one-file) |
+| `cast-tenants import-package` | sets up a new site from such a file; JSON line and file come on standard input |
 | `cast-tenants status` | writes the report for the monitoring, see [Status](#status-for-the-monitoring) |
 | `cast-tenants agent` | fetches and carries out orders; `--once` (one after the other), `--url` and `--token-file` are for tests |
 
@@ -93,6 +95,8 @@ addresses follow the rule of Django's `EmailValidator`, which the sites use too:
 - `suspend` closes a site to visitors and keeps all of it (`address`, `service`), `resume`
   brings the same site back (the steps of `create`). Both work for every site, only with the
   site's mail address. See [Suspended sites](#suspended-sites).
+- `export` writes the whole site into one file for its owner (`content`, `files`). It works for every site, open or
+  suspended, and needs the `id` of the order. See the next section.
 
 Every order may run again. A site that exists keeps its title, theme, language,
 port, key and `test` mark; an order with another mail address for the same slug is
@@ -100,6 +104,61 @@ refused. A removed site counts as removed when the order comes again.
 
 The messages in steps and results are for customers and name no paths. Details are
 in the journal of `cast-tenants-agent.service`.
+
+## A whole site as one file
+
+`manage.py export_site` of cast_hosting writes a site into one file, the package, and `import_site` puts it into another site.
+What is in it is described in cast_hosting's `docs/site-package.md`. Here is what the host does around it.
+
+**The order `export`** comes from the management site when an owner asks for it. The command runs with the account, limits and
+sandbox of the site and may, besides the site's own directory, only write to `/srv/cast-tenants/packages/<slug>`. A suspended site stays closed.
+
+- Earlier exports of the site go first, so there is one file per site at most, `<id of the order>.zip`. If the file of this very
+  order is there already (its result did not arrive), the order succeeds at once.
+- When the command has ended, the file belongs to root and the group `cast-packages`. No account of a site can read it.
+- An interrupted export starts again from the beginning, and what it had written goes first.
+- A site whose last update failed is brought up to date before, because the command belongs to the installed release.
+
+**The owner fetches it** at `https://<slug>.<domain>/pdcst-export/?token=…`, with the certificate of the site. A route
+with a higher priority leads there, also while the site is suspended, to `cast-tenants-packages.service`
+(`files/send_package.py`). systemd starts it with the first request; its port is the one two below `port_base`. It runs with an account of its own
+(`DynamicUser`), reads nothing but the packages, and the kernel sends the file, so the memory does not grow with its size.
+
+- The token is signed with the login key (Ed25519) and holds `aud` (that address, so it is worth nothing for the login or
+  another site), `export` (the id of the order), `iat` and `exp` (an hour later at most). A download that has begun may
+  last longer, and one that broke off can go on (`Range`, `If-Range`).
+- 403 for a missing, wrong or old token, 404 when the file is gone, both as a short page in German and English.
+- Neither Traefik nor the service writes a log line, because the address holds the token.
+- At most 32 downloads at the same time on one host.
+
+**Seven days.** systemd-tmpfiles removes a file that is older than seven days and an hour
+(`/etc/tmpfiles.d/cast-tenants.conf`). Its timer runs once a day, so it is gone after eight days and an hour at the latest.
+`remove` deletes the packages of a test site at once.
+
+**Backup and disk.** The directory is outside those of the sites, so no backup has it; a package can be made again at
+any time. It counts for the free space (`$.disk`): plan for one more copy of the media of each site that is exported within a week.
+The commands stop when less than 5 GB would be left.
+
+**By hand**, as root on the host:
+
+```sh
+cast-tenants export my-podcast > my-podcast.zip
+{ echo '{"slug": "new-podcast", "email": "customer@example.com", "size": '$(stat -c %s my-podcast.zip)'}'; cat my-podcast.zip; } \
+  | cast-tenants import-package
+```
+
+The export leaves the owner's file alone and nothing of its own on the host. The import sets up a new site, with the title,
+language, time zone and theme from the package, then checks the whole package (`import_site --check`) and only then imports it:
+
+- **A site that exists is never overwritten**, the command refuses.
+- A file that is no package, is not complete or finds too little space is refused before there is a site.
+- **When the check or the import fails or is interrupted, the new site is left over**, without content or with a part of it.
+  Its record says `test` until the import has succeeded. So the order `remove` with the same mail address takes it away, and
+  the command can be repeated. The error says so. The received file is gone, except after `SIGKILL` or a power cut, and then `remove` takes it, too.
+- With `"test": true` it stays a test site, which can be removed later on.
+- Customers cannot import a package themselves.
+
+A site has the time zone `Europe/Berlin` unless its package had another one.
 
 ## Suspended sites
 
@@ -138,7 +197,8 @@ is there to look, and not when the customer comes back; no site skips releases w
 or taken out since; and the commands of the installed release work on the database at any time.
 
 **Commands for a suspended site.** Release, account, environment file and database fit together, so `manage.py` commands of the
-release run as for every other site, for example an export (`site.manage_command` has the account and the environment).
+release run as for every other site, for example an [export](#a-whole-site-as-one-file) (`site.manage_command` has the account and
+the environment).
 Take the locks of the site and of the host, as `publish` does with the latter.
 
 **Episodes with a date.** Nothing goes online or offline while a site is suspended. What became due in the meantime is made up for by the
@@ -196,8 +256,7 @@ command guard has to allow the unit and the two directories `export` and `incomi
 one that grows meanwhile fails the backup of all sites. So the snapshot leaves out, directly below the site's
 directory (`DATA_DIR`):
 
-- **`tmp/`, the place for everything unfinished**, for example a package with a whole site that is being written, uploaded or
-  waits to be fetched. It is on the same file system as the media, so a finished file can be moved to its
+- **`tmp/`, the place for everything unfinished** of the site itself. ([Packages](#a-whole-site-as-one-file) are elsewhere.) It is on the same file system as the media, so a finished file can be moved to its
   place without being copied (the site cannot do that from its `/tmp`), and no address of the site leads
   there. Whoever needs it creates it with the site's account and mode `0700`, and removes its files afterwards; nothing cleans up.
 - What cast_hosting's commands use themselves: `import.tmp`, `import-site/`, `export-site/` and their locks. A
@@ -235,10 +294,14 @@ otherwise names up to ten sites, so fifty dead sites are one entry:
 | Path | Not empty when |
 |---|---|
 | `$.sites.down` | the start page does not answer over the public address (not for suspended sites) |
-| `$.feeds.broken` | the site answers, but its feed at `/show/` is no feed or its newest audio does not arrive |
+| `$.feeds.broken` | the site answers, but the feed of one of its podcasts is no feed or its newest audio does not arrive |
 | `$.orders.stuck` | orders are open and nothing happened for 30 minutes, the oldest is older than 6 hours, or the management site does not answer |
 | `$.backup.old` | the last good copy of a site is older than three hours |
 | `$.schedule.late` | an episode with a date did not go online on time, or nobody looked at the dates for 15 minutes |
+
+Which podcasts a site has, `cast-tenants publish` asks its database every minute (public podcasts only) and
+writes to `/run/cast-tenants-publish.json`. So a podcast may have any address, and a site with only a blog has no feed to check.
+The feeds of a new or resumed site are checked from the next minute on. When the question fails, the podcast is expected at `/show/`.
 
 `$.backup.old` is about the copy on the host. Whether it reached the bucket only Echoport
 knows: watch the age of the target's last run there as well.
@@ -312,9 +375,11 @@ the processors are shared equally among the sites. What needs an order is the st
 | `/etc/cast-tenants/config.json` | `HostSettings`: domain, commits, limits |
 | `/etc/cast-tenants/tenants/<slug>.json` | record of the site, written first and removed last |
 | `/etc/cast-tenants/tenants/<slug>.env` | its environment, `0640`, readable by the site only |
+| `/srv/cast-tenants/packages/<slug>` | the package of a site for its owner, for seven days; in no backup |
+| `/etc/tmpfiles.d/cast-tenants.conf` | removes old packages |
 | `/srv/cast-tenants/export`, `incoming`, `replaced` | the last copy of each site, uploads for a restore, files of replaced sites |
 | `/var/lib/cast-tenants-agent/<management site>/<id>.json` | orders the agent works on, root's alone |
-| `/run/cast-tenants-publish.json` | time of the last `cast-tenants publish` and the sites that failed |
+| `/run/cast-tenants-publish.json` | time of the last `cast-tenants publish`, the sites that failed and the podcasts of each site |
 | `/etc/cast-tenants/backups.json` | time of each site's last good copy |
 | `/etc/cast-tenants/names.json` | names with their first certificate order; a name that came back on a new host has a date a week before its return |
 
@@ -359,7 +424,7 @@ sites only know the public one.
 | `domain` | required | parent of all sites; a wildcard record has to point to the host |
 | `agent_url` | required | origin of the management site, `https` (or `http` on the host itself) |
 | `cert_resolver` | `letsencrypt` | name in Traefik's static configuration |
-| `port_base`, `max_tenants` | `20000`, `200` | loopback ports of the sites; the port below them is that of `cast-tenants-busy.socket`. After a change it must not be the port of an existing site: the socket would not start and the deploy fail |
+| `port_base`, `max_tenants` | `20000`, `200` | loopback ports of the sites; the two ports below them are those of `cast-tenants-busy.socket` and, one lower, `cast-tenants-packages.socket`. After a change neither may be the port of an existing site: the socket would not start and the deploy fail |
 | `threads`, `memory_max` | `4`, `768M` | per site |
 | `shared_max_awake`, `shared_idle` | `60`, `120` | sites in shared mode: how many run at once, seconds until one sleeps |
 | `status` | none | `StatusEndpointConfig`: `port`, metrics-httpd release, optionally `bind`, `path`, `auth_user` |
@@ -391,6 +456,13 @@ service fails at boot, and `cast-tenants.target` starts all sites at once, as be
 A tool from before `suspend` cannot read the record of a suspended site and then works for no site any more. That is on
 purpose: it would open the site. While a site is suspended, keep the present tool and go back only with cast_hosting, or resume
 the site first. `grep -l suspended /etc/cast-tenants/tenants/*.json` finds them.
+
+A tool from before `export` cannot read the record of a site with another time zone than `Europe/Berlin`, and then works for no
+site any more. Only `import-package` makes such records; `grep -l time_zone /etc/cast-tenants/tenants/*.json` finds them. With one of
+them keep the present tool and go back only with cast_hosting. Such a tool refuses the order `export`. It leaves
+`cast-tenants-packages.socket` and the rule for old packages in place, both harmless, but its routes no longer lead there.
+A cast_hosting from before `export_site` gives a site that has only a blog an empty podcast at `/show/` with the next update, and
+its start page leads there.
 
 Before going back to a tool without shared mode, or to a cast_hosting without
 `hosting/shared.py`, move every site to a service of its own (`cast-tenants mode <slug> own`):

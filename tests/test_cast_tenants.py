@@ -178,6 +178,7 @@ def _no_lock(wait: Callable[[], None] = lambda: None, path: Path = cli.LOCK) -> 
         {"kind": "import", "feed_url": "https://example.org/a b"},
         {"kind": "import", "feed_url": "https://example.org/", "limit": 0},
         {"kind": "import", "feed_url": "https://example.org/", "limit": "3"},
+        *({"kind": "export", "id": number} for number in (None, 0, -1, "7", 7.5, True, "../7")),
         {"test": "yes"},
         {"test": 1},
     ],
@@ -539,12 +540,13 @@ def test_unit_and_environment() -> None:
 def test_route_is_noindex_and_keeps_login_links_out_of_the_log() -> None:
     http = yaml.safe_load(site.render_route(tenant(), settings()))["http"]
     name = "cast-tenant-my-podcast"
-    assert set(http["routers"]) == {name, f"unlogged-{name}"}
+    assert set(http["routers"]) == {name, f"unlogged-{name}", f"package-{name}"}
     for router in http["routers"].values():
         assert router["rule"].startswith("Host(`my-podcast.staging.example.org`)")
         assert router["tls"] == {"certResolver": "letsencrypt"}
         assert f"{name}-headers" in router["middlewares"]
-    assert http["routers"][f"unlogged-{name}"]["observability"] == {"accessLogs": False}
+    for kind in ("unlogged", "package"):
+        assert http["routers"][f"{kind}-{name}"]["observability"] == {"accessLogs": False}
     headers = http["middlewares"][f"{name}-headers"]["headers"]
     assert headers["customResponseHeaders"]["X-Robots-Tag"].startswith("noindex")
     # Packed audio would lose its length and its parts.
@@ -692,7 +694,7 @@ def test_take_down_removes_everything_and_refuses_customers() -> None:
     for part in (
         "systemctl disable --now cast-tenant-my-podcast.service",
         "userdel cast-20000",
-        "rm -rf --one-file-system -- /srv/cast-tenants/sites/my-podcast",
+        "rm -rf --one-file-system -- /srv/cast-tenants/sites/my-podcast /srv/cast-tenants/packages/my-podcast",
         "rm -f -- /etc/cast-tenants/tenants/my-podcast.env",
     ):
         assert part in commands

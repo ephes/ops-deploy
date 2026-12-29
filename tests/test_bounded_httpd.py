@@ -81,6 +81,7 @@ SERVERS: dict[str, Server] = {
     ),
     "static_site": Server("services/static_site/templates/static-site-httpd.py.j2", lambda port, tmp: []),
     "cast_tenants_busy": Server("services/cast_tenants/files/busy.py", lambda port, tmp: []),
+    "cast_tenants_packages": Server("services/cast_tenants/files/send_package.py", lambda port, tmp: []),
     "obs_daily_status": Server("services/obs_daily/files/obs_status.py", lambda port, tmp: _obs_status_args(port, tmp)),
     "voice_session_proxy": Server(
         "services/voice_session_proxy/files/voice_session_proxy.py",
@@ -92,7 +93,7 @@ SERVERS: dict[str, Server] = {
 
 def render(server: Server, port: int, tmp: Path) -> str:
     source = (SRC / server.path).read_text()
-    if server.path == "services/cast_tenants/files/busy.py":
+    if server.path.startswith("services/cast_tenants/files/"):
         # systemd hands over the bound socket; here the script opens it.
         activated = "socket.socket(fileno=3)"
         assert activated in source

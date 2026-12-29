@@ -1439,6 +1439,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "bcrypt" },
+    { name = "cryptography" },
     { name = "jinja2" },
     { name = "packaging" },
     { name = "pydantic" },
@@ -1463,6 +1464,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "bcrypt", specifier = ">=4.2" },
+    { name = "cryptography", specifier = ">=44" },
     { name = "jinja2", specifier = ">=3.1" },
     { name = "packaging", specifier = ">=24" },
     { name = "pydantic", specifier = ">=2.9" },

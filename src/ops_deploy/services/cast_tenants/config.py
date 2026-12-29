@@ -114,6 +114,10 @@ def _mail_address(value: str) -> str:
 
 Email = Annotated[StrictStr, Field(max_length=254), AfterValidator(_mail_address)]
 Language = Literal["de", "en"]
+DEFAULT_TIME_ZONE = "Europe/Berlin"
+
+# Goes into the environment file of the site, which knows no quotes.
+TimeZone = Annotated[StrictStr, Field(pattern=r"^[A-Za-z0-9_+/-]{1,64}$")]
 Theme = Literal["bootstrap5", "react", "vue", "svelte", "webcomponents", "plain"]
 
 
@@ -127,7 +131,9 @@ class Order(_Model):
     # The queue may add fields that this version does not know.
     model_config = ConfigDict(extra="ignore", frozen=True, hide_input_in_errors=True)
 
-    kind: Literal["create", "import", "remove", "suspend", "resume"]
+    kind: Literal["create", "import", "remove", "suspend", "resume", "export"]
+    # Number of the order in the queue. The file of an export is named after it.
+    id: Annotated[StrictInt, Field(ge=1)] | None = None
     slug: Slug
     title: Title
     language: Language
@@ -165,6 +171,12 @@ class Order(_Model):
             raise ValueError("an import needs a feed address")
         return self
 
+    @model_validator(mode="after")
+    def _export_has_number(self) -> Order:
+        if self.kind == "export" and self.id is None:
+            raise ValueError("an export needs the number of its order")
+        return self
+
 
 class HostSettings(_Model):
     """``/etc/cast-tenants/config.json``: what the ``cast-tenants`` command needs to know about the host."""
@@ -175,7 +187,7 @@ class HostSettings(_Model):
     tool: CommitSha
     cert_resolver: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]+$")]
     # Sites get the ports from here on, one each.
-    port_base: Annotated[int, Field(ge=1025, le=64000)] = 20000
+    port_base: Annotated[int, Field(ge=1026, le=64000)] = 20000
     max_tenants: Annotated[int, Field(ge=1, le=1000)] = 200
     threads: Annotated[int, Field(ge=1, le=64)] = 4
     memory_max: Annotated[str, Field(pattern=r"^[1-9][0-9]*[MG]$")] = "768M"
@@ -211,6 +223,12 @@ class HostSettings(_Model):
         return self.port_base - 1
 
     @property
+    def packages_port(self) -> int:
+        """Next to that: sends the packages with whole sites to their owners."""
+
+        return self.port_base - 2
+
+    @property
     def digest(self) -> str:
         """Changes when an existing site has to be brought up to date."""
 
@@ -240,6 +258,8 @@ class Tenant(_Model):
     port: Annotated[int, Field(ge=1024, le=65535)]
     title: Title
     language: Language
+    # Another one only for a site from a package.
+    time_zone: TimeZone = DEFAULT_TIME_ZONE
     theme: Theme
     # Checked when it was ordered. A record that cannot be read would stop the work for all sites.
     email: Annotated[StrictStr, Field(max_length=254, pattern=_PLAIN)]
@@ -257,7 +277,8 @@ class Tenant(_Model):
     def _as_before(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # A tool from before these fields refuses them. For a suspended site that is right: it would open it.
         data: dict[str, Any] = handler(self)
-        return {key: value for key, value in data.items() if value or key not in {"shared", "suspended"}}
+        usual = {"shared": False, "suspended": False, "time_zone": DEFAULT_TIME_ZONE}
+        return {key: value for key, value in data.items() if key not in usual or value != usual[key]}
 
     @property
     def user(self) -> str:
@@ -270,6 +291,7 @@ class Tenant(_Model):
 
     @property
     def import_unit(self) -> str:
+        # Also for its export and for the import of a package: the lock of the site lets in one at a time.
         # No slug turns this into the name of another site's service.
         return f"cast-import-{self.slug}"
 

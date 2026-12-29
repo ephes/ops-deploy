@@ -5,7 +5,8 @@ wrong, so fifty broken sites are one entry. New sites are in it by their record:
 
 - ``sites.down``: the start page does not answer over the public address. Suspended sites are never
   in it; ``sites.suspended`` counts them;
-- ``feeds.broken``: the site answers, but its feed or the newest audio in it does not;
+- ``feeds.broken``: the site answers, but the feed of one of its podcasts or the newest audio in it does not. Which
+  podcasts a site has, ``cast-tenants publish`` finds out every minute; one with only a blog has none;
 - ``orders.stuck``: the management site has orders, and nothing happens with them;
 - ``backup.old``: sites whose last good copy is too old;
 - ``schedule.late``: sites whose episodes with a date did not go online, or nobody looks at the dates any more;
@@ -26,13 +27,16 @@ from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPException
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from ops_deploy.services.cast_tenants import backup, publish, site
 from ops_deploy.services.cast_tenants.agent import Api, ApiError, NoRedirect
 from ops_deploy.services.cast_tenants.config import HostSettings, Tenant
 
 REPORT = Path("/var/lib/cast-tenants-status/status.json")
-FEED = "/show/feed/podcast/mp3/rss.xml"
+FEED = "/{}/feed/podcast/mp3/rss.xml"
+# Of a new site. When its database does not tell, it is looked for, so that this trouble hides no broken feed.
+PODCASTS = ("show",)
 MAX_FEED = 32 * 1024 * 1024
 TIMEOUT = 15
 AGAIN_SECONDS = 20
@@ -70,11 +74,12 @@ def _answers(url: str, get: Fetch, headers: dict[str, str] | None = None) -> byt
         return None
 
 
-def feed_works(origin: str, get: Fetch) -> bool:
+def feed_works(origin: str, podcast: str, get: Fetch) -> bool:
     """A podcast with a title whose newest episode, if there is one, has audio that arrives."""
 
+    feed = _answers(origin + FEED.format(quote(podcast, safe="")), get)
     try:
-        channel = ElementTree.fromstring(_answers(f"{origin}{FEED}", get) or b"").find("channel")
+        channel = ElementTree.fromstring(feed or b"").find("channel")
     except (ElementTree.ParseError, LookupError, ValueError):  # also an encoding that does not exist
         return False
     if channel is None or not channel.findtext("title"):
@@ -90,16 +95,21 @@ def feed_works(origin: str, get: Fetch) -> bool:
     return not url.startswith(f"{origin}/") or _answers(url, get, {"Range": "bytes=0-0"}) not in {None, b"", REDIRECT}
 
 
-def check_site(origin: str, get: Fetch) -> str:
+def check_site(origin: str, podcasts: Iterable[str] | None, get: Fetch) -> str:
     """``down``, ``feed`` or nothing."""
 
     if not _answers(f"{origin}/", get):
         return "down"
-    return "" if feed_works(origin, get) else "feed"
+    expected = PODCASTS if podcasts is None else podcasts
+    return "" if all(feed_works(origin, podcast, get) for podcast in expected) else "feed"
 
 
 def check_sites(
-    tenants: list[Tenant], settings: HostSettings, get: Fetch, sleep: Callable[[float], None]
+    tenants: list[Tenant],
+    settings: HostSettings,
+    podcasts: dict[str, list[str] | None],
+    get: Fetch,
+    sleep: Callable[[float], None],
 ) -> dict[str, str]:
     """What is wrong with which site, after a second look at those that did not answer."""
 
@@ -109,7 +119,9 @@ def check_sites(
             again = [tenant for tenant in tenants if attempt == 0 or found.get(tenant.slug)]
             if attempt and again:
                 sleep(AGAIN_SECONDS)  # a deploy restarts sites one after the other
-            results = pool.map(lambda tenant: check_site(tenant.url(settings), get), again)
+            results = pool.map(
+                lambda tenant: check_site(tenant.url(settings), podcasts.get(tenant.slug, ()), get), again
+            )
             found.update(zip([tenant.slug for tenant in again], results, strict=True))
     return found
 
@@ -147,6 +159,18 @@ def old_copies(tenants: list[Tenant], state: dict[str, int], now: float) -> list
     return [slug for slug, when in state.items() if slug in slugs and now - when > BACKUP_MAX_AGE]
 
 
+def podcasts_of(report: Path) -> dict[str, list[str] | None]:
+    """The names of the podcasts of each site; ``None`` if ``cast-tenants publish`` could not find them out.
+
+    A site that it has not asked yet is missing, because it is new or was suspended. Its feeds have to wait a minute.
+    """
+
+    try:
+        return dict(json.loads(report.read_text()).get("podcasts", {}))
+    except (OSError, ValueError):
+        return {}
+
+
 def late(report: Path, now: float) -> str:
     """Sites that did not publish what was due, or that ``cast-tenants publish`` does not run."""
 
@@ -170,7 +194,8 @@ def collect(
 ) -> dict[str, Any]:
     settings: HostSettings = store.settings()
     tenants = [tenant for tenant in store.all() if tenant.applied]
-    found = check_sites([tenant for tenant in tenants if not tenant.suspended], settings, get, sleep)
+    is_open = [tenant for tenant in tenants if not tenant.suspended]
+    found = check_sites(is_open, settings, podcasts_of(published), get, sleep)
     # Not those that were removed or suspended meanwhile.
     present = {slug: store.load(slug) for slug, problem in found.items() if problem}
     found = {slug: found[slug] for slug, tenant in present.items() if tenant is not None and not tenant.suspended}

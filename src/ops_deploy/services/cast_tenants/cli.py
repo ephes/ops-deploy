@@ -7,6 +7,8 @@
 - ``agent`` fetches orders, two at a time, and hands each to its own ``run``.
 - ``snapshot`` and ``restore`` belong to the backup (:mod:`~ops_deploy.services.cast_tenants.backup`),
   ``status`` to the monitoring (:mod:`~ops_deploy.services.cast_tenants.status`).
+- ``export`` and ``import-package`` are for operators: a site as one file, and a new site from such a file
+  (:mod:`~ops_deploy.services.cast_tenants.packages`).
 - ``start`` starts the sites after a boot, a few at a time.
 - ``publish`` publishes what customers gave a date (:mod:`~ops_deploy.services.cast_tenants.publish`).
 - ``update`` brings every finished site to the installed release and settings;
@@ -25,6 +27,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import socket
 import subprocess
@@ -37,9 +40,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import IO, Annotated, Any, NoReturn
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError
 from pyinfra.api import Config, Host, Inventory, State
 from pyinfra.api.connect import connect_all, disconnect_all
 from pyinfra.api.deploy import add_deploy
@@ -47,7 +50,7 @@ from pyinfra.api.exceptions import PyinfraError
 from pyinfra.api.operations import run_ops
 from pyinfra.api.state import BaseStateCallback
 
-from ops_deploy.services.cast_tenants import backup, publish, shared, site, status
+from ops_deploy.services.cast_tenants import backup, packages, publish, shared, site, status
 from ops_deploy.services.cast_tenants.agent import (
     COMMAND,
     WORKERS,
@@ -58,7 +61,17 @@ from ops_deploy.services.cast_tenants.agent import (
     serve_orders,
     serve_side_by_side,
 )
-from ops_deploy.services.cast_tenants.config import INTERRUPTED, HostSettings, Order, Tenant, check_agent_url
+from ops_deploy.services.cast_tenants.config import (
+    DEFAULT_TIME_ZONE,
+    INTERRUPTED,
+    Email,
+    HostSettings,
+    Order,
+    Slug,
+    Tenant,
+    check_agent_url,
+)
+from ops_deploy.services.cast_tenants.site_unit import as_step, progress_line, run_unit_command, unit_command
 
 # ``manage.py`` with one more argument from standard input, which then is on no command line.
 MANAGE_WITH_STDIN = (
@@ -199,7 +212,13 @@ def port_free(port: int) -> bool:
 
 
 def reserve(
-    order: Order, settings: HostSettings, store: Store, *, had_certificate: bool = False, suspended: bool = False
+    order: Order,
+    settings: HostSettings,
+    store: Store,
+    *,
+    had_certificate: bool = False,
+    suspended: bool = False,
+    time_zone: str = DEFAULT_TIME_ZONE,
 ) -> Tenant:
     """The site's record: the existing one unchanged, else a new one with a port of its own."""
 
@@ -214,7 +233,7 @@ def reserve(
     if port is None:
         raise OrderError("There is no room for another podcast at the moment.")
     fields = order.model_dump(include={"slug", "title", "language", "theme", "email", "test"})
-    tenant = Tenant(port=port, suspended=suspended, **fields)
+    tenant = Tenant(port=port, suspended=suspended, time_zone=time_zone, **fields)
     today, limit = datetime.date.today(), settings.new_names_per_week
     store.add_name(tenant.host(settings), today, limit, had_certificate=had_certificate)
     store.save(tenant)
@@ -354,59 +373,78 @@ def resume_site(order: Order, settings: HostSettings, store: Store, report: Repo
 
 
 def import_command(tenant: Tenant, settings: HostSettings, limit: int | None) -> list[str]:
-    """``import_feed`` in a unit of its own with the account, limits and sandbox of the site.
+    """``import_feed`` with the feed address on standard input.
 
-    The feed address comes on standard input: other accounts can read command lines,
-    and a private feed has its key in the address.
+    Other accounts can read command lines, and a private feed has its key in the address.
     """
 
-    properties = [f"--property={name}={value}" for name, value in site.unit_properties(tenant, settings)]
-    unit = ["systemd-run", "--quiet", "--pipe", "--wait", "--collect", "--expand-environment=no"]
-    python = f"{site.release_dir(settings)}/.venv/bin/python"
-    unit += [f"--unit={tenant.import_unit}", *properties]
     options = ["--progress-json", *([f"--limit={limit}"] if limit is not None else [])]
-    return [*unit, python, "-c", MANAGE_WITH_STDIN, "import_feed", *options]
-
-
-def import_step(line: str) -> dict[str, Any] | None:
-    """A progress line of ``import_feed`` as a step, or nothing when it is none."""
-
-    try:
-        data = json.loads(line)
-    except ValueError:
-        return None
-    if not isinstance(data, dict) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,49}", str(data.get("name", ""))):
-        return None
-    if data.get("state") not in {"running", "ok", "failed"}:
-        return None
-    return {key: data[key] for key in ("name", "state", "message", "current", "total") if data.get(key) is not None}
+    return unit_command(tenant, settings, "-c", MANAGE_WITH_STDIN, "import_feed", *options)
 
 
 def import_feed(command: Sequence[str], feed_url: str, unit: str, report: Reporter) -> None:
-    def stop() -> None:
-        subprocess.run(["systemctl", "stop", f"{unit}.service"], check=False, stderr=subprocess.DEVNULL)
-
-    stop()  # an earlier import whose caller is gone
     reason = ""
-    try:
-        with subprocess.Popen(
-            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, errors="replace"
-        ) as process:
-            assert process.stdin is not None
-            assert process.stdout is not None
-            with contextlib.suppress(BrokenPipeError), process.stdin:
-                process.stdin.write(f"{feed_url}\n")
-            for line in process.stdout:
-                if (step := import_step(line)) is None:
-                    print(line, end="", file=sys.stderr)
-                    continue
-                if step["state"] == "failed":
-                    reason = str(step.get("message", ""))
-                report(step)
-    finally:
-        stop()
-    if process.returncode != 0:
+
+    def handle(line: str) -> None:
+        nonlocal reason
+        if (data := progress_line(line)) is None:
+            print(line, end="", file=sys.stderr)
+            return
+        if data["state"] == "failed":
+            reason = str(data.get("message", ""))
+        report(as_step(data))
+
+    if run_unit_command(command, unit, handle, f"{feed_url}\n") != 0:
         raise OrderError(reason or FAILURES["import"])
+
+
+def bring_up_to_date(tenant: Tenant, store: Store, wait: Callable[[], None]) -> HostSettings:
+    """Between a deploy and the update of this site its database may be too old for the commands of the release.
+
+    A suspended site stays closed. If this fails, the command that follows says whether it can work all the same.
+    Returns the settings for that command: a deploy may bring others while it waits, and an update waits for it.
+    """
+
+    settings = store.settings()
+    if tenant.applied and tenant.applied != settings.digest:
+        with contextlib.suppress(OrderError), locked(wait):
+            settings = store.settings()
+            set_up(tenant, settings, store, lambda step: None)
+    return settings
+
+
+def export_order(order: Order, store: Store, report: Reporter) -> str:
+    """Write the site into one file for its owner, open or suspended, and return the notes about it."""
+
+    def wait() -> None:
+        report({"name": first_step(order.kind), "state": "running"})
+
+    with locked(wait, site_lock(order.slug)):
+        tenant, name = _known(order, store), str(order.id)
+        if packages.is_finished(tenant, name):
+            return ""
+        settings = bring_up_to_date(tenant, store, wait)
+        with locked(wait, IMPORT_LOCK):
+            return packages.write_package(tenant, settings, name, report)
+
+
+def export_by_hand(store: Store, slug: str, report: Reporter) -> tuple[IO[bytes], str]:
+    """The package of any site, as an open file that is nowhere else any more, and the notes about it."""
+
+    def wait() -> None:
+        print("cast-tenants: waiting for another command", file=sys.stderr)
+
+    with locked(wait, site_lock(slug)):
+        tenant = store.load(slug)
+        if tenant is None:
+            raise OrderError(f"There is no site {slug}.")
+        settings = bring_up_to_date(tenant, store, wait)
+        with locked(wait, IMPORT_LOCK):
+            notes = packages.write_package(tenant, settings, packages.BY_HAND, report)
+        path = packages.package_path(tenant, packages.BY_HAND)
+        file = path.open("rb")
+        path.unlink()
+        return file, notes
 
 
 def carry_out(order: Order, store: Store, report: Reporter) -> str:
@@ -445,16 +483,21 @@ def emit(line: dict[str, Any]) -> None:
 
 
 def run_order(store: Store, text: str) -> int:
+    url, message = "", ""
     try:
-        url = carry_out(Order.model_validate_json(text), store, emit)
+        order = Order.model_validate_json(text)
+        if order.kind == "export":
+            message = export_order(order, store, emit)
+        else:
+            url = carry_out(order, store, emit)
     except ValidationError as error:
         fields = ", ".join(sorted({str(part) for item in error.errors() for part in item["loc"][:1]}))
         print(f"cast-tenants: refused order: {fields or 'not a JSON object'}", file=sys.stderr)
         result = {"success": False, "url": "", "message": "This order is not valid."}
-    except OrderError as error:
+    except (OrderError, packages.PackageError) as error:
         result = {"success": False, "url": "", "message": str(error)}
     else:
-        result = {"success": True, "url": url, "message": ""}
+        result = {"success": True, "url": url, "message": message}
     emit({"finish": result})
     return 0 if result["success"] else 1
 
@@ -579,7 +622,14 @@ def restore_site(store: Store, text: str, *, report: Reporter = lambda step: Non
                 back = copy.tenant.slug == request.slug
                 order, suspended = backup.order_for(copy, request.slug), copy.tenant.suspended
                 # What was closed to the public stays so, also under another name.
-                tenant = reserve(order, settings, store, had_certificate=back, suspended=suspended)
+                tenant = reserve(
+                    order,
+                    settings,
+                    store,
+                    had_certificate=back,
+                    suspended=suspended,
+                    time_zone=copy.tenant.time_zone,
+                )
                 # The same site gets its key back, a copy of it one of its own.
                 key = copy.secret_key if back else store.secret_key(tenant)
                 env = site.render_env(tenant, settings, key)
@@ -599,10 +649,96 @@ def restore_site(store: Store, text: str, *, report: Reporter = lambda step: Non
         backup.clean_up(backup.INCOMING / request.source)
 
 
+class NewSite(BaseModel):
+    """The first line for ``cast-tenants import-package``; the package itself follows."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    slug: Slug
+    email: Email
+    test: StrictBool = False
+    # Bytes of the package.
+    size: Annotated[StrictInt, Field(ge=1)]
+
+
+def import_package(store: Store, source: IO[bytes], report: Reporter) -> tuple[str, str]:
+    """Set a new site up for the package that arrives on ``source`` and fill it: its address and the notes.
+
+    Until the package is in, the record says that it is a test site: what a failure leaves is an empty site, and
+    those are the ones that ``remove`` takes away.
+    """
+
+    request = NewSite.model_validate_json(source.readline(65536))
+    values: dict[str, Any] = {"kind": "create", "slug": request.slug, "email": request.email, "test": True}
+    # Refuses reserved names before anything arrives.
+    Order(title="Podcast", language="en", theme="bootstrap5", **values)
+    with locked(path=site_lock(request.slug)):
+        if store.load(request.slug) is not None:
+            raise OrderError(f"{request.slug} exists; nothing was changed.")
+        if not packages.enough_space(request.size):
+            raise OrderError("There is not enough free space on the server.")
+        try:
+            path = packages.receive(source, request.size, request.slug)
+            found = packages.describe(path)
+            order = Order(title=found.title, language=found.language, theme=found.theme, **values)
+            with locked():
+                settings = store.settings()
+                tenant = reserve(order, settings, store, time_zone=found.time_zone)
+                set_up(tenant, settings, store, report)
+            with locked(path=IMPORT_LOCK):
+                notes = packages.fill_new_site(tenant, settings, path, report)
+            filled = store.load(tenant.slug)
+            assert filled is not None
+            store.save(filled.model_copy(update={"test": request.test}))
+            return f"{tenant.url(settings)}/", notes
+        except BaseException:
+            if store.load(request.slug) is not None:
+                print(
+                    f"cast-tenants: the new site {request.slug} is there, but its import did not come to its end. "
+                    f'It is marked as a test: the order "remove" with {request.email} takes it away.',
+                    file=sys.stderr,
+                )
+            raise
+        finally:
+            packages.drop_received(request.slug)
+
+
+def run_import_package(store: Store) -> int:
+    try:
+        url, message = import_package(store, sys.stdin.buffer, emit)
+    except (OrderError, packages.PackageError, ValidationError) as error:
+        emit({"finish": {"success": False, "url": "", "message": str(error)}})
+        return 1
+    emit({"finish": {"success": True, "url": url, "message": message}})
+    return 0
+
+
+def run_export_by_hand(store: Store, slug: str) -> int:
+    """The package goes to standard output, everything else to standard error."""
+
+    with os.fdopen(os.dup(sys.stdout.fileno()), "wb") as target:
+        os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+        try:
+            file, message = export_by_hand(store, slug, emit)
+        except (OrderError, packages.PackageError) as error:
+            print(f"cast-tenants: {error}", file=sys.stderr)
+            return 1
+        with file:
+            shutil.copyfileobj(file, target, 1024 * 1024)
+    if message:
+        print(f"cast-tenants: {message}", file=sys.stderr)
+    return 0
+
+
+# The second one: the terminal of an operator is gone.
+ENDINGS = (signal.SIGTERM, signal.SIGHUP)
+
+
 def _terminate(_signal: int, _frame: Any) -> NoReturn:
     # systemd stops every process of the agent, and each one stops those it started: the second
     # signal must not cut the cleaning up short.
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    for ending in ENDINGS:
+        signal.signal(ending, signal.SIG_IGN)
     raise SystemExit(143)
 
 
@@ -618,6 +754,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     mode.add_argument("mode", choices=("own", "shared"))
     commands.add_parser("snapshot", help="lay every finished site out for the backup")
     commands.add_parser("restore", help="set a site up from a copy, as the order on standard input says")
+    export = commands.add_parser("export", help="write the package of a site to standard output")
+    export.add_argument("slug")
+    commands.add_parser("import-package", help="set a new site up from a package, both from standard input")
     commands.add_parser("publish", help="publish on every site what has a date that has come")
     commands.add_parser("status", help="write the state of all sites for the monitoring")
     agent = commands.add_parser("agent", help="fetch and carry out orders")
@@ -626,7 +765,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     agent.add_argument("--once", action="store_true", help="one after the other, and stop when there is none left")
     agent.add_argument("--workers", type=int, default=WORKERS, help="orders at the same time (default: %(default)s)")
     options = parser.parse_args(argv)
-    signal.signal(signal.SIGTERM, _terminate)
+    for ending in ENDINGS:
+        if signal.getsignal(ending) != signal.SIG_IGN:  # as with nohup
+            signal.signal(ending, _terminate)
     store = Store()
     if options.command == "run":
         return run_order(store, sys.stdin.read())
@@ -645,6 +786,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"cast-tenants: {error}", file=sys.stderr)
             return 1
         return 0
+    if options.command == "export":
+        return run_export_by_hand(store, options.slug)
+    if options.command == "import-package":
+        return run_import_package(store)
     if options.command == "publish":
         return publish.publish(store, locked)
     if options.command == "snapshot":

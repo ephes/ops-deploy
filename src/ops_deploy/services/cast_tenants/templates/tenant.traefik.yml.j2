@@ -1,12 +1,14 @@
 {% import "_edge.j2" as edge -%}
-{% macro secure() %}
+{% macro secure(service="") %}
       entryPoints:
         - web-secure
       middlewares:
         - {{ tenant.unit }}-headers
+{%- if not service %}
         - {{ "cast-tenants-suspended" if tenant.suspended else tenant.unit ~ "-gzip" }}
+{%- endif %}
         - cast-tenants-busy
-      service: {{ "cast-tenants-busy" if tenant.suspended else tenant.unit }}
+      service: {{ service or ("cast-tenants-busy" if tenant.suspended else tenant.unit) }}
       tls:
         certResolver: {{ settings.cert_resolver }}
 {% endmacro -%}
@@ -27,6 +29,14 @@ http:
       observability:
         accessLogs: false
 {{- secure() }}
+    # The whole site as a file for its owner, also of a suspended site. Before all other routes; without a log line,
+    # because the address has a token in it.
+    package-{{ tenant.unit }}:
+      rule: "Host(`{{ tenant.host(settings) }}`) && Path(`/pdcst-export/`)"
+      priority: 1000
+      observability:
+        accessLogs: false
+{{- secure("cast-tenants-packages") }}
   middlewares:
     {{ tenant.unit }}-headers:
       headers:

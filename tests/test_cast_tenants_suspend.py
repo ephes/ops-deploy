@@ -212,6 +212,7 @@ def test_an_older_tool_reads_every_record_but_that_of_a_suspended_site() -> None
         ("remove", "address"),
         ("suspend", "address"),
         ("resume", "account"),
+        ("export", "content"),
     ],
 )
 def test_the_sign_of_life_names_the_first_step(kind: str, step: str) -> None:
@@ -286,7 +287,10 @@ def test_every_address_of_a_suspended_site_leads_to_the_notice(cfg: CastTenantsC
         assert (router["rule"], router["tls"]) == (before["routers"][name]["rule"], before["routers"][name]["tls"])
         assert router["service"] in common["services"]
         assert set(router["middlewares"]) <= {*http["middlewares"], *common["middlewares"]}
-        assert "cast-tenants-suspended" in router["middlewares"]
+        if name == "package-cast-tenant-my-podcast":
+            assert router == before["routers"][name]  # the owner may fetch the export of a closed site
+        else:
+            assert "cast-tenants-suspended" in router["middlewares"]
     assert "services" not in http
     path = common["middlewares"]["cast-tenants-suspended"]["replacePath"]["path"]
     assert path == site.NOTICE_PATH == runpy.run_path(str(BUSY))["NOTICE_PATH"]

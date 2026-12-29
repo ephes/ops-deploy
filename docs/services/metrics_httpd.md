@@ -164,7 +164,7 @@ The scripts that carry it:
 | `os_lifecycle`, `nfs_tls_status` | `os_lifecycle_httpd.py` (nfs_tls_status installs it as `nfs_tls_status_httpd.py`) |
 | `rustfs` | `replication_status.py` |
 | `static_site` | `static-site-httpd.py` |
-| `cast_tenants` | `busy.py` |
+| `cast_tenants` | `busy.py`, `send_package.py` |
 | `obs_daily` | `obs_status.py` |
 | `voice_session_proxy` | `voice_session_proxy.py` |
 

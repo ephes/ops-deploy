@@ -1,7 +1,7 @@
 """Fetches orders from the management site and reports what became of them.
 
 Only outgoing requests. Two workers take one order each; the management site
-hands out one import at a time, so one worker is always left for the short
+hands out one import or export at a time, so one worker is always left for the short
 orders. Each order runs in a process of its own (``cast-tenants run``), the same
 one an operator starts by hand.
 
@@ -275,6 +275,8 @@ class Desk:
 def first_step(kind: object) -> str:
     """What an order of this kind begins with, for a sign of life before it does."""
 
+    if kind == "export":
+        return "content"
     return "address" if kind in {"remove", "suspend"} else "account"
 
 

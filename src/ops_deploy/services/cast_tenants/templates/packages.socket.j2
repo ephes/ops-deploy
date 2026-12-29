@@ -1,0 +1,9 @@
+# Managed by ops-deploy (cast_tenants). Local changes are overwritten.
+[Unit]
+Description=Podcast hosting: sends whole sites as a file to their owners
+
+[Socket]
+ListenStream=127.0.0.1:{{ port }}
+
+[Install]
+WantedBy=sockets.target

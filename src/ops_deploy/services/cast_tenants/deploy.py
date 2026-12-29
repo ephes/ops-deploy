@@ -24,7 +24,17 @@ from ops_deploy.services._traefik_routes import route_put
 from ops_deploy.services.cast_tenants import shared
 from ops_deploy.services.cast_tenants.backup import EXPORT, INCOMING
 from ops_deploy.services.cast_tenants.config import CastTenantsConfig, HostSettings, SourceDir, StatusEndpointConfig
-from ops_deploy.services.cast_tenants.site import ETC, NOTICE_PATH, PACKAGE, PYTHON_STORE, RELEASES, SRV, TOOLS
+from ops_deploy.services.cast_tenants.packages import SENDER
+from ops_deploy.services.cast_tenants.site import (
+    ETC,
+    NOTICE_PATH,
+    PACKAGE,
+    PACKAGES,
+    PYTHON_STORE,
+    RELEASES,
+    SRV,
+    TOOLS,
+)
 from ops_deploy.services.cast_tenants.status import REPORT
 from ops_deploy.services.metrics_endpoint import common
 
@@ -32,6 +42,7 @@ COMMAND = PurePosixPath("/usr/local/sbin/cast-tenants")
 AGENT = "cast-tenants-agent"
 STATUS = "cast-tenants-status"
 BUSY = "cast-tenants-busy"
+SEND = "cast-tenants-packages"
 START = "cast-tenants-start"
 PUBLISH = "cast-tenants-publish"
 SNAPSHOT_UNIT = "cast-tenants-snapshot.service"
@@ -104,6 +115,39 @@ def _status_endpoint(cfg: StatusEndpointConfig, value: str) -> None:
     metrics_httpd.verify(selection)
 
 
+def _package_sender(settings: HostSettings, tool: PurePosixPath) -> None:
+    """The directory for exports of whole sites, the service that sends them and the rule that removes them."""
+
+    server.group(name=f"Ensure group {SENDER}", group=SENDER, system=True)
+    files.directory(name=f"Ensure directory {PACKAGES}", path=str(PACKAGES), user="root", group="root", mode="0711")
+    files.put(
+        name="Write the rule that removes old exports",
+        src=StringIO(render(PACKAGE, "packages.tmpfiles.j2", packages=PACKAGES)),
+        dest="/etc/tmpfiles.d/cast-tenants.conf",
+        user="root",
+        group="root",
+        mode="0644",
+    )
+    socket = systemd_unit(f"{SEND}.socket", render(PACKAGE, "packages.socket.j2", port=settings.packages_port))
+    service = systemd_unit(
+        f"{SEND}.service",
+        render(
+            PACKAGE,
+            "packages.service.j2",
+            python=tool / ".venv/bin/python",
+            script=tool / "src/ops_deploy/services/cast_tenants/files/send_package.py",
+            group=SENDER,
+        ),
+    )
+    systemd.daemon_reload(name="Reload systemd for the exports", _if=any_changed(socket, service))
+    server.shell(
+        name="Let go of an older version of the sender",
+        commands=[f"systemctl stop {SEND}.service"],
+        _if=any_changed(socket, service),
+    )
+    service_rollout(f"{SEND}.socket", restart_when=[socket])
+
+
 def _visitors(settings: HostSettings, tool: PurePosixPath) -> None:
     """What the routes and services of all sites build on: a page for visitors who wait, and the start after a boot."""
 
@@ -123,7 +167,13 @@ def _visitors(settings: HostSettings, tool: PurePosixPath) -> None:
     systemd.service(name=f"Enable {START}", service=f"{START}.service", running=None, enabled=True)
     route_put(
         name="Write what all routes share",
-        src=render(PACKAGE, "busy.traefik.yml.j2", port=settings.busy_port, notice_path=NOTICE_PATH),
+        src=render(
+            PACKAGE,
+            "busy.traefik.yml.j2",
+            port=settings.busy_port,
+            notice_path=NOTICE_PATH,
+            packages_port=settings.packages_port,
+        ),
         dest=str(DYNAMIC_DIR / f"{BUSY}.yml"),
     )
 
@@ -255,6 +305,8 @@ def deploy_cast_tenants(
         ),
     ]
     _parents(settings)
+    # The routes that follow lead to it.
+    _package_sender(settings, tool)
     _visitors(settings, tool)
     unit = systemd_unit(AGENT, render(PACKAGE, "agent.service.j2", command=COMMAND))
     service_rollout(AGENT, units=[unit], restart_when=changed)

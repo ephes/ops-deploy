@@ -28,6 +28,8 @@ PACKAGE = "ops_deploy.services.cast_tenants"
 ETC = PurePosixPath("/etc/cast-tenants")
 SRV = PurePosixPath("/srv/cast-tenants")
 RELEASES = SRV / "releases"
+# Whole sites as one file each, below the name of the site. No backup has them.
+PACKAGES = SRV / "packages"
 TOOLS = SRV / "tools"
 PYTHON_STORE = SRV / "python"
 EDITOR = "editor"
@@ -93,7 +95,7 @@ def render_env(tenant: Tenant, settings: HostSettings, secret_key: str) -> Secre
             "DJANGO_SECRET_KEY": secret_key,
             "DATA_DIR": str(home(tenant)),
             "DJANGO_LANGUAGE_CODE": tenant.language,
-            "DJANGO_TIME_ZONE": "Europe/Berlin",
+            "DJANGO_TIME_ZONE": tenant.time_zone,
             "DJANGO_READ_DOT_ENV_FILE": "false",
             "PDCST_LOGIN_PUBLIC_KEY": settings.login_public_key,
             "PYTHONDONTWRITEBYTECODE": "1",
@@ -284,7 +286,7 @@ def _drop_site_data(tenant: Tenant) -> None:
         commands=[
             f"if id -u {user} >/dev/null 2>&1; then userdel {user}; fi",
             f"if getent group {user} >/dev/null; then groupdel {user}; fi",
-            f"rm -rf --one-file-system -- {where}",
+            f"rm -rf --one-file-system -- {where} {shlex.quote(str(PACKAGES / tenant.slug))}",
             f"rm -f -- {shlex.quote(str(env_path(tenant)))}",
         ],
     )

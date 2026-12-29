@@ -1,0 +1,17 @@
+# Managed by ops-deploy (cast_tenants). Local changes are overwritten.
+[Unit]
+Description=Podcast hosting: sends whole sites as a file to their owners
+Requires=cast-tenants-packages.socket
+
+[Service]
+ExecStart={{ python }} -I {{ script }}
+Restart=on-failure
+DynamicUser=yes
+# May read the finished files, and nothing else of a site.
+SupplementaryGroups={{ group }}
+MemoryMax=128M
+# The socket and the files are all it needs.
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectHome=yes
+CapabilityBoundingSet=

@@ -20,6 +20,11 @@ http:
       loadBalancer:
         servers:
           - url: "http://127.0.0.1:{{ port }}"
+    # The file of an export, for the route of each site.
+    cast-tenants-packages:
+      loadBalancer:
+        servers:
+          - url: "http://127.0.0.1:{{ packages_port }}"
   serversTransports:
     cast-tenants:
       maxIdleConnsPerHost: 200

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- [cast_tenants](services/cast_tenants.md#a-whole-site-as-one-file): new order `export`. The agent writes a whole site, open or
+  suspended, into one file; its owner downloads it from the site's own address for seven days, with a link that the
+  management site signs. By hand: `cast-tenants export` and `cast-tenants import-package`, which sets up a new site from such a file. Needs a
+  cast_hosting with `export_site`. The deploy adds `cast-tenants-packages.socket` on the port two below `port_base` (19998): it must
+  be free. No new setting. Before pinning an older commit, look for sites with another time zone ([Going back](services/cast_tenants.md#going-back)).
+- [cast_tenants](services/cast_tenants.md#status-for-the-monitoring): `$.feeds.broken` no longer reports a site that has only a blog, or
+  whose podcast is not at `/show/`. All podcasts of a site are checked.
 - [cast_tenants](services/cast_tenants.md#backup-and-restore): an import that loads an audio file, or an upload in the CMS, no longer
   fails the backup of all sites ("A file of … changed while it was copied"). The snapshot leaves out unfinished files, and
   `tmp/` in a site's directory is the place for them from now on. Existing backups stay as they are.
