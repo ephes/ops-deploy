@@ -834,9 +834,11 @@ the 2026-09 proofs, unchanged; the rest are additions:
 | `live_config_sha256` | the live static config (the copy differs only by the override) |
 | `router_count`, `disabled`, `api_reachable` | the candidate pair: routers loaded, names not `enabled`, API answered |
 | `isolation_override` | `api.insecure=true only`, or `null` when the config already sets it |
+| `stable`, `ingress_preserved` | candidate: the routers settled while Traefik kept running; the ingress probes passed (`null`: a proof without probes) |
 | `missing`, `unexpected` | candidate: defined `@file` routers not loaded, loaded ones not defined |
 | `same_routers_as_baseline` | both pairs loaded the same router names |
-| `baseline_pair` | the installed pair: `version`, `binary_sha256` and the same counts |
+| `baseline_pair` | the installed pair: `version`, `binary_sha256`, the same counts and flags |
+| `routine_pairs` | ordinary deployment only: every pair with its flags, `ingress_deviations` and `backend_answers` ([below](#ordinary-deployment-on-enrolled-hosts)) |
 | `passed`, `baseline_pair_passed` | the engine's `compatibility` flags |
 | `baseline` | the live identity the proof was made against |
 | `isolation`, `started_at`, `finished_at`, `report_reference`, `error` | how, when, this file, why it failed without a pair failing |
@@ -1324,7 +1326,24 @@ file change, both mixed dynamic-tree pairs that live reload or rollback can
 expose. The candidate's supported hardening runs with isolated copies of writable
 configuration, logs and ACME files. Router loading, existing auth/redirect status
 and served TLS fingerprints are checked. Backend availability is not fabricated:
-the isolated network can make an otherwise healthy backend unreachable.
+the isolated network makes an otherwise healthy backend unreachable.
+
+The ingress probes therefore compare with what the installed pair answers in the same
+isolation. It must repeat every 3xx/4xx status observed on live ingress. The only
+exception is a gateway error (502, 503, 504): the live executable, config and routes then
+only passed the request on, so the live status came from the backend (an application
+that redirects `/` or answers 404). Every pair must answer every probe as the installed
+pair does, with the live certificate; the three gateway errors count as one. A
+candidate that loses an authentication, a redirect or a route is refused. The backend's own
+answers are checked after the restart: the acceptance probe requires them on live ingress
+and rolls back otherwise. An authentication service behind `forwardAuth` that is
+unreachable in isolation gives another error (500) and fails the proof.
+
+The report lists per pair, in `routine_pairs`, the probes that failed (`ingress_deviations`:
+probe, reasons, the live, installed and isolated answer) and those only the backend
+answers (`backend_answers`). The deploy's error names the pairs, the kind of failure and
+the report's path; probe names stay on the host, in the `0600` report. A dry run
+(`pyinfra --dry`) does not run the proof, which starts units and writes its report.
 
 The engine and detached `OnFailure` runner share a complete restore manifest,
 including original absence, modes, checksums and probe/route metadata. Death or

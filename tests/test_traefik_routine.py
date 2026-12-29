@@ -399,6 +399,53 @@ def test_memory_transport_has_no_heredoc_or_payload_in_python_argv() -> None:
     assert all("private-fixture-marker" not in arg for arg in argv)
 
 
+def test_a_failed_proof_says_why_without_naming_a_probe() -> None:
+    from ops_deploy.backups.remote import CommandResult
+
+    good = {
+        "disabled": [],
+        "missing": [],
+        "unexpected": [],
+        "api_reachable": True,
+        "stable": True,
+        "ingress_preserved": True,
+        "ingress_deviations": [],
+        "passed": True,
+    }
+    report = "/var/lib/traefik-update-proofs/3.8.3-20261229-fixture.json"
+    value: dict[str, Any] = {
+        "passed": False,
+        "error": None,
+        "same_routers_as_baseline": True,
+        "report_reference": report,
+        "routine_pairs": {
+            "baseline": good,
+            "candidate": {
+                **good,
+                "passed": False,
+                "ingress_preserved": False,
+                "ingress_deviations": [{"probe": "https://private.example.test:443/"}],
+            },
+            "candidate-baseline-dynamic": {**good, "passed": False, "stable": False, "missing": ["app@file"]},
+        },
+    }
+
+    def prove(code: int, stdout: str) -> str:
+        with pytest.raises(transport.TransportError) as failed:
+            transport.prove_routine(lambda script, args, timeout: CommandResult(code, stdout, ""), {})
+        return str(failed.value)
+
+    assert prove(1, json.dumps(value)) == (
+        "proof: did not pass (candidate: 1 ingress probe(s) deviate; "
+        f"candidate-baseline-dynamic: 1 missing, stable false); report on the host: {report}"
+    )
+    changed = {**value, "error": "live identity changed during the proof", "routine_pairs": {"baseline": good}}
+    assert "did not pass (live identity changed)" in prove(1, json.dumps(changed))
+    # No report: the script or the proof stopped before one existed.
+    assert prove(1, "") == "proof: failed (exit 1)"
+    assert prove(2, json.dumps({"failed": True, "error": "x"})) == "proof: failed (exit 2)"
+
+
 def test_mutating_path_creates_only_a_safe_controller_lock(tmp_path: Path) -> None:
     from pyinfra.api import DeployError
 

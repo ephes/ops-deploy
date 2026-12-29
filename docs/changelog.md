@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- [traefik](traefik.md#ordinary-deployment-on-enrolled-hosts): the ordinary deployment of an enrolled host no longer
+  fails its isolated proof because an application redirects or answers 404 itself. The proof compares every probe with
+  the installed Traefik in the same isolation, and refuses more than before: a candidate that answers any probe
+  differently. The report names `stable`, `ingress_preserved` and the deviating probes; the deploy's error says which
+  pair failed, why and where the report is. Nothing to configure.
 - [backup](infra.md#declared-zfs-storage-and-scheduled-backup-configuration): the mail pull copies nothing and fails when the source holds less
   than 80 % of the mail files or of the database dump that the copy has. Before, a rebuilt mail host without its data
   would have emptied the copy. No new setting. The next deploy replaces the script.

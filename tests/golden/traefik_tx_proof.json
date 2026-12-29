@@ -10,6 +10,8 @@
   "isolation_override": "api.insecure=true only",
   "missing": [],
   "unexpected": [],
+  "stable": true,
+  "ingress_preserved": null,
   "same_routers_as_baseline": true,
   "baseline_pair": {
     "version": "3.7.14",
@@ -18,7 +20,9 @@
     "disabled": [],
     "missing": [],
     "unexpected": [],
-    "api_reachable": true
+    "api_reachable": true,
+    "stable": true,
+    "ingress_preserved": null
   },
   "passed": true,
   "baseline_pair_passed": true,

@@ -380,6 +380,25 @@ def inspect_host(runner: Runner, policy: Mapping[str, Any], *, timeout: float = 
     return EngineRun(code, response)
 
 
+def _proof_verdict(value: Mapping[str, Any]) -> str:
+    """Why a proof did not pass, in counts: probes name private hosts, which only the report holds."""
+
+    reasons = []
+    if value.get("error"):
+        reasons.append("live identity changed")
+    if value.get("same_routers_as_baseline") is not True:
+        reasons.append("the pairs loaded different routers")
+    for variant, pair in value.get("routine_pairs", {}).items():
+        if pair["passed"]:
+            continue
+        found = [f"{len(pair[key])} {key}" for key in ("disabled", "missing", "unexpected") if pair[key]]
+        found += [f"{key} false" for key in ("api_reachable", "stable") if pair[key] is not True]
+        if pair["ingress_preserved"] is False:
+            found.append(f"{len(pair['ingress_deviations'])} ingress probe(s) deviate")
+        reasons.append(f"{variant}: {', '.join(found) or 'failed'}")
+    return f"did not pass ({'; '.join(reasons) or 'no reason given'}); report on the host: {value['report_reference']}"
+
+
 def prove_routine(runner: Runner, request: Mapping[str, Any], *, timeout: float = 900) -> dict[str, Any]:
     """Run the existing isolated proof with routine candidates; this is a mutating preparation step."""
 
@@ -416,11 +435,17 @@ if request.pop("fetch_release", False):
         result = runner(code, [], timeout)
     except RemoteCommandError:
         raise TransportError("proof: no result") from None
-    if not result.ok:
+    if result.returncode not in (0, 1):
         raise _failure("proof", result)
-    value = json.loads(result.stdout)
-    if not isinstance(value, dict) or value.get("passed") is not True:
-        raise TransportError("proof: candidate did not pass")
+    try:
+        value = json.loads(result.stdout)
+    except ValueError:
+        raise _failure("proof", result) from None
+    # Exit 1 with a report: the proof ran and did not pass.
+    if isinstance(value, dict) and value.get("passed") is False and "report_reference" in value:
+        raise TransportError(f"proof: {_proof_verdict(value)}")
+    if not result.ok or not isinstance(value, dict) or value.get("passed") is not True:
+        raise _failure("proof", result)
     return value
 
 

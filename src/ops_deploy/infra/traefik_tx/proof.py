@@ -28,8 +28,9 @@ starts that config instead of the live one; the proof then also reports
 
 A pair passes when the API answered, the routers settled while Traefik kept running,
 every router is ``enabled`` and the ``@file`` routers are exactly the ones the dynamic
-files define. The proof passes when both pairs pass, they loaded the same routers and
-the live identity did not change meanwhile. It is written once, as
+files define. With ``routine_files`` each pair also answers the ingress probes of
+``probe_baseline`` (:func:`compare_ingress`). The proof passes when both pairs pass, they
+loaded the same routers and the live identity did not change meanwhile. It is written once, as
 ``/var/lib/traefik-update-proofs/<version>-<YYYYMMDD>-<host>.json`` (``-2``, ``-3`` ... when
 taken), and printed. Exit 0: passed; 1: the proof ran and failed (``passed`` false);
 2: refused or an error before a proof existed, with ``error`` and no file.
@@ -97,6 +98,11 @@ DEADLINE = 90  # seconds Traefik gets to load every router
 SETTLE = 5  # router statuses unchanged this long: loaded (the file provider throttles 2 s)
 PATIENCE = 20  # unchanged this long although defined routers are missing: give up waiting
 POLL = 0.5  # seconds between two API polls
+# Traefik's own answer for a service whose backend it cannot reach, as in the isolated network
+# (503: a health check has taken the backend out before the probe).
+GATEWAY_ERRORS = frozenset({"502", "503", "504"})
+# What the record shows of the installed pair.
+PAIR_KEYS = ("router_count", "disabled", "missing", "unexpected", "api_reachable", "stable", "ingress_preserved")
 
 
 Router = tuple[str, str]  # (kind, name with provider): kinds keep their own namespaces
@@ -491,22 +497,68 @@ def inside(spec_path: Path) -> int:
                 probes = spec["probe_baseline"]["probes"]
                 with concurrent.futures.ThreadPoolExecutor(8) as pool:
                     observed = list(pool.map(namespace["observe_with_fingerprint"], probes))
-                previous = spec["probe_baseline"]["observations"]
-                require(len(observed) == len(previous), "proof probe cardinality mismatch")
-                result["ingress_preserved"] = all(
-                    after.get("exit") == 0
-                    and before.get("tls_sha256") == after.get("tls_sha256")
-                    and (not before["status"].startswith(("3", "4")) or before["status"] == after["status"])
-                    for before, after in zip(previous, observed, strict=True)
-                )
+                result["observations"] = observed
         finally:
             stop(process)
     (out / "result.json").write_text(json.dumps(result))
     return 0
 
 
-def pair(result: dict[str, Any], expected: set[Router]) -> dict[str, Any]:
-    """What one isolated start loaded, against the routers the dynamic files define."""
+def same_answer(one: str, other: str) -> bool:
+    return one == other or {one, other} <= GATEWAY_ERRORS
+
+
+def compare_ingress(
+    probe_baseline: dict[str, Any], installed: list[dict[str, Any]], observed: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """One pair's answers to the ingress probes, without backends, against live and the installed pair's.
+
+    ``installed`` is what the installed pair answered in its own isolated start. It runs the
+    live executable, config and routes, so where live answered 3xx/4xx and it answers a
+    gateway error, that status came from the backend: no isolated start can repeat it, and
+    the transaction's acceptance probe checks it on live ingress. Every other 3xx/4xx is
+    Traefik's own (redirect, authentication, no route) and must be the live one. Each pair
+    must answer every probe as the installed pair does, with the live certificate: a
+    candidate that loses an authentication or a route answers something else there.
+    """
+
+    probes, live = probe_baseline["probes"], probe_baseline["observations"]
+    require(len(probes) == len(live) == len(installed) == len(observed), "proof probe cardinality mismatch")
+    deviations: list[dict[str, Any]] = []
+    backend: list[str] = []
+    for probe, before, reference, after in zip(probes, live, installed, observed, strict=True):
+        name = f"{probe['scheme']}://{probe['host']}:{probe['port']}{probe.get('path', '/')}"
+        reasons = []
+        if after.get("exit") != 0:
+            reasons.append("request failed")
+        if before.get("tls_sha256") != after.get("tls_sha256"):
+            reasons.append("another certificate than live")
+        if before["status"].startswith(("3", "4")) and reference["status"] != before["status"]:
+            if reference["status"] in GATEWAY_ERRORS:
+                backend.append(name)
+            else:
+                reasons.append("the installed pair does not answer the live status")
+        if not same_answer(after["status"], reference["status"]):
+            reasons.append("another status than the installed pair")
+        if reasons:
+            deviations.append(
+                {
+                    "probe": name,
+                    "reasons": reasons,
+                    "live": before,
+                    "installed_status": reference["status"],
+                    "isolated": after,
+                }
+            )
+    return {"ingress_preserved": not deviations, "ingress_deviations": deviations, "backend_answers": backend}
+
+
+def pair(result: dict[str, Any], expected: set[Router], ingress: dict[str, Any] | None = None) -> dict[str, Any]:
+    """What one isolated start loaded, against the routers the dynamic files define.
+
+    ``ingress`` is :func:`compare_ingress` of a proof with probes; without it
+    ``ingress_preserved`` is ``None``: not checked.
+    """
 
     found = statuses(result.get("rawdata") or {})
     loaded = {router for router in found if router[1].endswith("@file")}
@@ -516,14 +568,17 @@ def pair(result: dict[str, Any], expected: set[Router]) -> dict[str, Any]:
         "missing": sorted(qualified(router) for router in expected - loaded),
         "unexpected": sorted(qualified(router) for router in loaded - expected),
         "api_reachable": result.get("api_reachable") is True,
+        "stable": result.get("stable") is True,
+        "ingress_preserved": None,
+        **(ingress or {}),
     }
     summary["passed"] = bool(
         summary["api_reachable"]
-        and result.get("stable") is True
+        and summary["stable"]
         and result.get("exited") is None
         and loaded
         and not (summary["disabled"] or summary["missing"] or summary["unexpected"])
-        and result.get("ingress_preserved", True) is True
+        and summary["ingress_preserved"] in (None, True)
     )
     summary["routers"] = sorted(found)
     return summary
@@ -552,11 +607,13 @@ def build_proof(
         "isolation_override": run["isolation_override"],
         "missing": candidate["missing"],
         "unexpected": candidate["unexpected"],
+        "stable": candidate["stable"],
+        "ingress_preserved": candidate["ingress_preserved"],
         "same_routers_as_baseline": same,
         "baseline_pair": {
             "version": live["version"],
             "binary_sha256": live["binary_sha256"],
-            **{key: baseline[key] for key in ("router_count", "disabled", "missing", "unexpected", "api_reachable")},
+            **{key: baseline[key] for key in PAIR_KEYS},
         },
         "passed": bool(candidate["passed"] and baseline["passed"] and same and error is None),
         "baseline_pair_passed": bool(baseline["passed"] and error is None),
@@ -824,6 +881,7 @@ def run_proof(request: dict[str, Any]) -> dict[str, Any]:
                 unit_text = routine.get("unit", engine.UNIT_PATH.read_text())
                 baseline_probe = request.get("probe_baseline")
                 require(isinstance(baseline_probe, dict), "routine proof requires ingress/TLS baseline")
+                assert baseline_probe is not None
                 source_probe = Path(__file__).resolve().parent / "health.py"
                 shutil.copy2(source_probe, workdir / "health.py")
                 spec.update(
@@ -838,6 +896,7 @@ def run_proof(request: dict[str, Any]) -> dict[str, Any]:
                 shutil.copytree(Path(policy["config_path"]).parent, isolated_config_root, symlinks=True)
                 mounts.setdefault("BindPaths", []).append((isolated_config_root, Path("/etc/traefik")))
                 results = {}
+                installed_answers: list[dict[str, Any]] = []
                 pairs = [
                     ("baseline", installed, config, workdir / "dynamic", baseline_properties),
                     ("candidate", candidate, candidate_config, candidate_dynamic, candidate_properties),
@@ -862,8 +921,12 @@ def run_proof(request: dict[str, Any]) -> dict[str, Any]:
                         "api": api_url(tomllib.loads(cfg.read_text())),
                         "unit_properties": properties,
                     }
+                    result = isolated_start(variant, binary, workdir, run_id, pair_mounts, cwd, pair_spec)
+                    observed = result["observations"]
+                    if variant == "baseline":  # the first pair: what live answers without its backends
+                        installed_answers = observed
                     results[variant] = pair(
-                        isolated_start(variant, binary, workdir, run_id, pair_mounts, cwd, pair_spec), expected
+                        result, expected, compare_ingress(baseline_probe, installed_answers, observed)
                     )
                     results[variant].update(
                         binary_sha256=engine.digest(binary),

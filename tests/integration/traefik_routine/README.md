@@ -12,7 +12,7 @@ The production ordinary API installs 3.7.13 and repeats without changes; an owne
 fixture enrollment then exercises 3.7.14 update, static configuration change, unit
 and owned certificate-list repair, missing-record refusal and full filesystem
 zero repeats. A fixture-only trust anchor and TLS certificate avoid ACME issuance.
-The real loopback nginx backend returns200 and stays enabled with the same PID;
+The real loopback nginx backend returns200, redirects `/login` itself and stays enabled with the same PID;
 UFW stays inactive with the intended rules. Isolated proofs cannot reach that
 backend, but still verify HTTPS certificate and redirect/auth expectations.
 Every no-op observation subprocess is traced for filesystem writes and payload

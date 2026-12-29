@@ -179,6 +179,8 @@ def fault_request(cfg: Any) -> tuple[dict[str, Any], str]:
             Probe(host="fixture.example.com", scheme="http", port=80, address="127.0.0.1"),
             Probe(host="fixture.example.com", scheme="https", port=443, address="127.0.0.1"),
             Probe(host="fixture.example.com", scheme="https", port=443, address="127.0.0.1", path="/protected"),
+            # The backend's own redirect: the isolated proof cannot repeat it.
+            Probe(host="fixture.example.com", scheme="https", port=443, address="127.0.0.1", path="/login"),
         ),
         entrypoints=("web", "web-secure", "traefik"),
         tls_fingerprints=True,
@@ -329,7 +331,8 @@ def main() -> None:
     )
     write(
         "/etc/nginx/sites-enabled/default",
-        'server { listen 127.0.0.1:18081; root /var/www/html; location / { return 200 "fixture backend"; } }\n',
+        'server { listen 127.0.0.1:18081; root /var/www/html; location / { return 200 "fixture backend"; } '
+        "location /login { return 302 /; } }\n",
     )
     run("nginx", "-t")
     run("systemctl", "enable", "--now", "nginx")
@@ -414,6 +417,8 @@ def main() -> None:
             Probe(host="fixture.example.com", scheme="http", port=80, address="127.0.0.1"),
             Probe(host="fixture.example.com", scheme="https", port=443, address="127.0.0.1"),
             Probe(host="fixture.example.com", scheme="https", port=443, address="127.0.0.1", path="/protected"),
+            # The backend's own redirect: the isolated proof cannot repeat it.
+            Probe(host="fixture.example.com", scheme="https", port=443, address="127.0.0.1", path="/login"),
         ),
         entrypoints=("web", "web-secure", "traefik"),
         tls_fingerprints=True,

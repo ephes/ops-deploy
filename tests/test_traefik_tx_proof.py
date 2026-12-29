@@ -40,6 +40,8 @@ import yaml
 from pydantic import SecretStr
 
 from ops_deploy.helpers.traefik import BasicAuth, HealthCheck, RedirectRegex, TraefikRoute, render_route
+from ops_deploy.infra.traefik_deploy import TraefikDeployConfig, render_unit
+from ops_deploy.infra.traefik_probes import PROGRAM
 from ops_deploy.infra.traefik_tx import engine, proof
 from tests.traefik_tx_fixtures import (
     MACHINE_ID,
@@ -195,7 +197,7 @@ insecure = config.get("api", {{}}).get("insecure") is True
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         found = insecure and self.path == "/api/rawdata"
-        self.send_response(200 if found else 404)
+        self.send_response(200 if found else mode.get("answers", {{}}).get(self.path, 404))
         self.end_headers()
         self.wfile.write(body if found else b"")
 
@@ -309,6 +311,42 @@ class ProofHost:
             "release": {"version": NEW, "sha256": sha256(archive.read_bytes())},
             "archive_path": str(archive),
         }
+
+    def routine_request(self, live: dict[str, str]) -> dict[str, Any]:
+        """A ``routine`` proof of the new release with another static config; ``live``: status per probed path."""
+
+        port = tomllib.loads(self.config.read_text())["entryPoints"]["traefik"]["address"].rpartition(":")[2]
+        cfg = TraefikDeployConfig(
+            checksum="sha256:" + "a" * 64,
+            letsencrypt_email="ops@example.invalid",
+            binary_path=str(self.binary),
+        )
+        unit = render_unit(cfg).replace(cfg.static_path, str(self.config))
+        (self.root / "traefik.service").write_text(unit)
+        # The transport puts the probe program next to the proof.
+        programs = self.root / "programs"
+        programs.mkdir()
+        shutil.copy(PROOF_PATH, programs / "proof.py")
+        (programs / "health.py").write_bytes(PROGRAM)
+        return {
+            **self.request(),
+            "routine_files": {"static": self.config.read_text().replace("checkNewVersion = true", "")},
+            "probe_baseline": {
+                "probes": [
+                    {"host": "app.example.test", "scheme": "http", "port": int(port), "address": "127.0.0.1", "path": p}
+                    for p in live
+                ],
+                "observations": [{"status": status, "exit": 0} for status in live.values()],
+            },
+        }
+
+    def routine(self, live: dict[str, str]) -> tuple[int, dict[str, Any]]:
+        request = self.routine_request(live)
+        with (
+            patch.object(proof, "__file__", str(self.root / "programs" / "proof.py")),
+            patch.object(engine, "UNIT_PATH", self.root / "traefik.service"),
+        ):
+            return self.main(request)
 
     def identity(self, policy: dict[str, Any]) -> dict[str, Any]:
         live = {
@@ -437,7 +475,10 @@ def test_a_compatible_candidate_passes_and_the_proof_is_written_once(host: Proof
         "missing": [],
         "unexpected": [],
         "api_reachable": True,
+        "stable": True,
+        "ingress_preserved": None,
     }
+    assert (printed["stable"], printed["ingress_preserved"]) == (True, None)
     assert printed["report_reference"] == str(report)
     assert printed["error"] is None
     assert sorted(path.name for path in host.proofs.iterdir()) == [report.name]  # work dir and temp file gone
@@ -639,6 +680,89 @@ def test_a_live_change_during_the_proof_fails_it(host: ProofHost) -> None:
     assert code == 1
     assert printed["error"] == "live identity changed during the proof"
     assert printed["passed"] is printed["baseline_pair_passed"] is False
+
+
+# -- ingress probes of a routine proof ------------------------------------------------------
+
+LIVE = {"/login": "302", "/auth": "401", "/gone": "404", "/site": "200", "/down": "502"}
+# The same probes without backends: only what Traefik answers itself stays.
+ISOLATED = {"/login": 502, "/auth": 401, "/gone": 404, "/site": 502, "/down": 502}
+
+
+def set_answers(host: ProofHost, baseline: dict[str, int], candidate: dict[str, int]) -> None:
+    raw = rawdata(FILE_ROUTERS + INTERNAL_ROUTERS)
+    host.set_mode("baseline", {"rawdata": raw, "answers": baseline})
+    host.set_mode("candidate", {"rawdata": raw, "answers": candidate})
+
+
+def probe_paths(names: list[str]) -> list[str]:
+    return ["/" + name.rpartition("/")[2] for name in names]
+
+
+def test_a_redirect_the_backend_sends_does_not_fail_the_isolated_proof(host: ProofHost) -> None:
+    set_answers(host, ISOLATED, {**ISOLATED, "/login": 503})  # 503: taken out by its health check
+
+    code, printed = host.routine(LIVE)
+
+    assert (code, printed["passed"], printed["baseline_pair_passed"]) == (0, True, True)
+    assert (printed["stable"], printed["ingress_preserved"]) == (True, True)
+    for pair in printed["routine_pairs"].values():
+        assert (pair["stable"], pair["ingress_preserved"], pair["ingress_deviations"]) == (True, True, [])
+        assert probe_paths(pair["backend_answers"]) == ["/login"]
+
+
+@pytest.mark.parametrize(
+    ("path", "status"),
+    [("/auth", 502), ("/login", 404), ("/login", 302), ("/site", 401), ("/down", 200)],
+    ids=["authentication lost", "route lost", "answered itself", "authentication added", "answers for a backend"],
+)
+def test_a_candidate_that_answers_unlike_the_installed_pair_fails_and_is_named(
+    host: ProofHost, path: str, status: int
+) -> None:
+    set_answers(host, ISOLATED, {**ISOLATED, path: status})
+
+    code, printed = host.routine(LIVE)
+
+    assert (code, printed["passed"], printed["baseline_pair_passed"]) == (1, False, True)
+    assert (printed["stable"], printed["ingress_preserved"]) == (True, False)
+    assert printed["baseline_pair"]["ingress_preserved"] is True
+    (deviation,) = printed["routine_pairs"]["candidate"]["ingress_deviations"]
+    assert probe_paths([deviation["probe"]]) == [path]
+    assert deviation["reasons"] == ["another status than the installed pair"]
+    assert deviation["live"]["status"] == LIVE[path]
+    assert deviation["installed_status"] == str(ISOLATED[path])
+    assert deviation["isolated"]["status"] == str(status)
+    assert json.loads(Path(printed["report_reference"]).read_text()) == printed
+
+
+def test_a_live_status_the_installed_pair_does_not_repeat_fails_both_pairs(host: ProofHost) -> None:
+    changed = {**ISOLATED, "/auth": 200}
+    set_answers(host, changed, changed)
+
+    code, printed = host.routine(LIVE)
+
+    assert (code, printed["baseline_pair_passed"]) == (1, False)
+    for pair in printed["routine_pairs"].values():
+        (deviation,) = pair["ingress_deviations"]
+        assert probe_paths([deviation["probe"]]) == ["/auth"]
+        assert deviation["reasons"] == ["the installed pair does not answer the live status"]
+
+
+def test_a_failed_request_and_another_certificate_are_deviations() -> None:
+    probe = {"host": "app.example.test", "scheme": "https", "port": 443, "address": "127.0.0.1"}
+    good = {"status": "401", "exit": 0, "tls_sha256": "a" * 64}
+    baseline = {"probes": [probe], "observations": [good]}
+
+    def reasons(after: dict[str, Any]) -> list[str]:
+        found = proof.compare_ingress(baseline, [good], [after])["ingress_deviations"]
+        assert [item["probe"] for item in found] in ([], ["https://app.example.test:443/"])
+        return [reason for item in found for reason in item["reasons"]]
+
+    assert reasons(good) == []
+    assert reasons({**good, "tls_sha256": "b" * 64}) == ["another certificate than live"]
+    assert reasons({**good, "exit": 60}) == ["request failed"]
+    with pytest.raises(engine.Refused, match="cardinality"):
+        proof.compare_ingress(baseline, [good], [])
 
 
 def assert_refused(host: ProofHost, error: str, request: dict[str, Any] | None = None) -> None:
@@ -1254,6 +1378,8 @@ def test_a_pair_passes_only_when_settled_running_and_complete() -> None:
     expected = routers(FILE_ROUTERS)
 
     assert proof.pair(good, expected)["passed"] is True
+    assert proof.pair(good, expected)["stable"] is True
+    assert proof.pair({**good, "stable": False}, expected)["stable"] is False
     for change in ({"stable": False}, {"exited": 1}, {"api_reachable": False}, {"rawdata": rawdata(INTERNAL_ROUTERS)}):
         assert proof.pair({**good, **change}, expected)["passed"] is False
     assert proof.pair({**good, "rawdata": rawdata(INTERNAL_ROUTERS)}, set())["passed"] is False  # no file router
