@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [cast_tenants](services/cast_tenants.md#two-parts): after a deploy that stopped between the files of the agent and its restart, the
+  next one restarts it. Before, it found all files as they should be, and the agent went on with the old tool and token. No new setting.
 - [cast_tenants](services/cast_tenants.md#backup-and-restore): a backup during a restore with `"replace": true` no longer has the
   database of one state and the files of the other. The snapshot notices the exchange and copies that site again.
 - [cast_tenants](services/cast_tenants.md#backup-and-restore): a restore with `"replace": true` that breaks off leaves a whole

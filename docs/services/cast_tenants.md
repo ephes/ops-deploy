@@ -47,8 +47,9 @@ Every site gets `ACCOUNT_URL`, from which the start page of its CMS links back t
 podcast. An existing site gets it with the update of the next deploy.
 
 A deploy that changes the tool, the settings or the token restarts the agent before it
-updates the sites. That stops the running orders, and the new agent goes on with them at
-once: each worker keeps its order in `/var/lib/cast-tenants-agent/<management site>/<id>.json`
+updates the sites. If it stops before that restart, the agent goes on with the old tool and token until the next deploy, which
+makes up for it: `/etc/cast-tenants/agent-restart` is there until an agent of the new tool runs. A restart stops the
+running orders, and the new agent goes on with them at once: each worker keeps its order in `/var/lib/cast-tenants-agent/<management site>/<id>.json`
 while it works on it. The same holds after a crash or a restart of the host. First the
 agent reports a step, which starts the 15 minutes of the management site again; if the
 order is over there (404, 409), it is dropped, and without an answer the agent waits. When
@@ -431,6 +432,7 @@ the processors are shared equally among the sites. What needs an order is the st
 | `/srv/cast-tenants/releases/<commit>/template-site` | an empty site; the parent process warms up with a copy of it |
 | `/etc/cast-tenants/parents/<commit>/<port>.json` | sites in shared mode: user, directory and environment file, root's alone |
 | `/etc/traefik/dynamic/cast-tenants-busy.yml` | what the routes of all sites share: the page for a site that does not answer, the notice of a suspended one, the longest wait |
+| `/etc/cast-tenants/agent-restart` | only while a deploy owes the agent a restart |
 | `/etc/cast-tenants/config.json` | `HostSettings`: domain, commits, limits |
 | `/etc/cast-tenants/tenants/<slug>.json` | record of the site, written first and removed last |
 | `/etc/cast-tenants/tenants/<slug>.env` | its environment, `0640`, readable by the site only |

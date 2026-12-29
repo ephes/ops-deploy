@@ -40,7 +40,7 @@ from ops_deploy.services.cast_tenants.config import (
     Tenant,
     check_agent_url,
 )
-from ops_deploy.services.cast_tenants.deploy import deploy_cast_tenants
+from ops_deploy.services.cast_tenants.deploy import COMMAND, deploy_cast_tenants
 from ops_deploy.testing import run_deploy_fake
 from tests import fakehost
 
@@ -1062,6 +1062,45 @@ def test_host_deploy(cfg: CastTenantsConfig) -> None:
     assert commands.index("cast-tenants-agent.service") < commands.index("cast-tenants update")
     # A complete release is never built again.
     assert "uv sync" not in commands
+
+
+MARK, RESTART = "/etc/cast-tenants/agent-restart", "systemctl restart cast-tenants-agent.service"
+
+
+def test_the_agent_restarts_although_an_earlier_deploy_has_written_its_files(cfg: CastTenantsConfig) -> None:
+    """It stopped between them and the restart. Now nothing the agent reads differs any more."""
+
+    ready = {f"test -e /srv/cast-tenants/{kind}": ["ready"] for kind in ("releases", "tools")}
+    known = {**fakehost.LINUX, **ready, **fakehost.service("cast-tenants-agent.service")}
+    first = run_deploy_fake(deploy_cast_tenants, cfg, SECRETS, responses={**known, "sysctl -w": {"success": False}})
+    assert not first.succeeded
+    commands = first.executed_commands
+    assert RESTART not in commands
+    # Said before the first of the files changes.
+    assert commands.index(f"touch {MARK}") < next(i for i, line in enumerate(commands) if "agent-token" in line)
+    assert not [line for line in commands if f"rm -f {MARK}" in line]
+
+    config, unit = "/etc/cast-tenants/config.json", "/etc/systemd/system/cast-tenants-agent.service"
+    whole = run_deploy_fake(deploy_cast_tenants, cfg, SECRETS, responses=known)
+    same = {
+        **known,
+        **fakehost.directory("/etc/cast-tenants"),
+        **fakehost.directory("/etc/systemd/system"),
+        **fakehost.directory("/usr/local/sbin"),
+        **fakehost.file(config, whole.upload(config).decode()),
+        **fakehost.file(unit, whole.upload(unit).decode()),
+        **fakehost.file("/etc/cast-tenants/agent-token", "fixture-token\n", mode="-rw-------"),
+        **fakehost.file(str(COMMAND), whole.upload(str(COMMAND)).decode(), mode="-rwxr-xr-x"),
+    }
+    for left, restarts in (("", 0), ("owed", 1)):
+        run = run_deploy_fake(deploy_cast_tenants, cfg, SECRETS, responses={f"test -e {MARK}": [left], **same})
+        assert run.succeeded, run.error
+        assert not {config, unit, str(COMMAND), "/etc/cast-tenants/agent-token"} & set(run.written_paths)
+        assert run.executed_commands.count(RESTART) == restarts
+        # Gone only when the process is that of this tool.
+        gone = [line for line in run.executed_commands if f"rm -f {MARK}" in line]
+        assert len(gone) == restarts
+        assert all(f"/srv/cast-tenants/tools/{'b' * 40}/" in line for line in gone)
 
 
 def test_host_deploy_serves_the_status_with_a_password(cfg: CastTenantsConfig) -> None:

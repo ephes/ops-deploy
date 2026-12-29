@@ -40,6 +40,8 @@ from ops_deploy.services.metrics_endpoint import common
 
 COMMAND = PurePosixPath("/usr/local/sbin/cast-tenants")
 AGENT = "cast-tenants-agent"
+# There from before the first file of the agent changes until it runs with all of them.
+AGENT_RESTART = ETC / "agent-restart"
 STATUS = "cast-tenants-status"
 BUSY = "cast-tenants-busy"
 SEND = "cast-tenants-packages"
@@ -279,6 +281,15 @@ def deploy_cast_tenants(
     # Before the settings and the command, whose change restarts the agent.
     _template_site(RELEASES / settings.release)
     tool = _tree("the site tool", cfg.tool, TOOLS, UV_SYNC, rsync=rsync)
+    owed_restart = host.get_fact(Command, command=f"test -e {AGENT_RESTART} && echo owed || true") == "owed"
+    # What the agent reads, filled in below. The next deploy finds the files as they should be, and could not tell that
+    # this one stopped before the restart.
+    agent_reads: list[OperationMeta] = []
+    mark = server.shell(
+        name="Mark the agent for a restart",
+        commands=[f"touch {AGENT_RESTART}"],
+        _if=lambda: owed_restart or any(op.will_change for op in agent_reads),
+    )
     changed: list[OperationMeta] = [
         files.put(
             name="Write the host's settings",
@@ -309,7 +320,17 @@ def deploy_cast_tenants(
     _package_sender(settings, tool)
     _visitors(settings, tool)
     unit = systemd_unit(AGENT, render(PACKAGE, "agent.service.j2", command=COMMAND))
-    service_rollout(AGENT, units=[unit], restart_when=changed)
+    agent_reads += [*changed, unit]
+    # The mark, too, as a unit: systemd may not have read the file that an earlier deploy wrote.
+    service_rollout(AGENT, units=[unit, mark], restart_when=changed)
+    process = f"/proc/$(systemctl show --property=MainPID --value {AGENT}.service)/cmdline"
+    server.shell(
+        name="The agent runs with this tool",
+        commands=[shlex.join(["sh", "-c", f'grep -qF {tool}/ "{process}" && rm -f {AGENT_RESTART}'])],
+        _if=mark.did_change,
+        _retries=10,
+        _retry_delay=1,
+    )
     _publish()
     _backup_and_status()
     if cfg.status is not None:
