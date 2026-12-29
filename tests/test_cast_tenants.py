@@ -31,7 +31,7 @@ from pyinfra.operations import server
 import ops_deploy
 from ops_deploy.core.config import ConfigValidationError
 from ops_deploy.core.secrets import SecretContent, SecretRef, SecretValues
-from ops_deploy.services.cast_tenants import agent, cli, site
+from ops_deploy.services.cast_tenants import agent, backup, cli, site
 from ops_deploy.services.cast_tenants.config import (
     CastTenantsConfig,
     HostSettings,
@@ -1131,6 +1131,17 @@ def test_host_deploy_prepares_backup_and_status(cfg: CastTenantsConfig) -> None:
     assert "SuccessExitStatus=3\n" in units["snapshot.service"]
     assert "ExecStart=/usr/local/sbin/cast-tenants status\n" in units["status.service"]
     assert "OnUnitActiveSec=300s\n" in units["status.timer"]
+
+
+def test_what_a_restore_leaves_behind_goes_after_a_day(cfg: CastTenantsConfig) -> None:
+    """An upload whose restore never began, because the connection broke, and what a killed restore has left."""
+
+    ready = {f"test -e /srv/cast-tenants/{kind}": ["ready"] for kind in ("releases", "tools")}
+    run = run_deploy_fake(deploy_cast_tenants, cfg, SECRETS, responses={**fakehost.LINUX, **ready})
+    rules = run.upload("/etc/tmpfiles.d/cast-tenants.conf").decode().splitlines()
+    assert f"e {backup.INCOMING} - - - 1d" in rules
+    # As ``take_in`` names it.
+    assert f"e {backup.INCOMING.parent}/.restoring-* - - - 1d" in rules
 
 
 def test_host_deploy_publishes_every_minute(cfg: CastTenantsConfig) -> None:

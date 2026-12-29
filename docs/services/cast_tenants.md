@@ -312,7 +312,8 @@ customer has left and the last backup with the site is gone.
 
 To restore, the runner's script checks one site's copy and uploads it
 (`--list SITE`, `--fetch SITE --as NAME [--run TIMESTAMP]`); then `cast-tenants restore`
-reads `{"source": NAME, "slug": SLUG, "replace": false}`:
+reads `{"source": NAME, "slug": SLUG, "replace": false}`. The upload is gone afterwards, also when the restore is refused. If the
+restore never begins because the connection broke, the daily run of systemd-tmpfiles removes the upload once it is a day old.
 
 - **A free name:** a new site with the content of the copy. With the name of the original
   it gets its record and secret key back and does not count against `new_names_per_week`, so a
@@ -437,7 +438,7 @@ the processors are shared equally among the sites. What needs an order is the st
 | `/etc/cast-tenants/tenants/<slug>.json` | record of the site, written first and removed last |
 | `/etc/cast-tenants/tenants/<slug>.env` | its environment, `0640`, readable by the site only |
 | `/srv/cast-tenants/packages/<slug>` | the package of a site for its owner and the notes about it, for seven days; in no backup |
-| `/etc/tmpfiles.d/cast-tenants.conf` | removes old packages |
+| `/etc/tmpfiles.d/cast-tenants.conf` | removes old packages and forgotten uploads for a restore |
 | `/srv/cast-tenants/export`, `incoming`, `replaced` | the last copy of each site, uploads for a restore, files of replaced sites |
 | `/var/lib/cast-tenants-agent/<management site>/<id>.json` | orders the agent works on, root's alone |
 | `/run/cast-tenants-publish.json` | time of the last `cast-tenants publish`, the sites that failed and the podcasts of each site |
@@ -522,7 +523,7 @@ the site first. `grep -l suspended /etc/cast-tenants/tenants/*.json` finds them.
 A tool from before `export` cannot read the record of a site with another time zone than `Europe/Berlin`, and then works for no
 site any more. Only `import-package` makes such records; `grep -l time_zone /etc/cast-tenants/tenants/*.json` finds them. With one of
 them keep the present tool and go back only with cast_hosting. Such a tool refuses the order `export`. It leaves
-`cast-tenants-packages.socket` and the rule for old packages in place, both harmless, but its routes no longer lead there.
+`cast-tenants-packages.socket` and the rules for old files in place, both harmless, but its routes no longer lead there.
 A tool from before `importing` cannot read the record of an import that did not come to its end, and then works for no site any
 more. That is on purpose: it would open the site. `grep -l importing /etc/cast-tenants/tenants/*.json` finds them; let a running
 import end and `remove` the others first.

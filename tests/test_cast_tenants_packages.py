@@ -873,7 +873,7 @@ def test_the_host_sends_and_removes_the_files(cfg: CastTenantsConfig) -> None:
     assert f"SupplementaryGroups={packages.SENDER}\n" in unit
     # Seven days for the owner and an hour more.
     rules = run.upload("/etc/tmpfiles.d/cast-tenants.conf").decode().splitlines()
-    assert [line for line in rules if not line.startswith("#")] == ["e /srv/cast-tenants/packages/* - - - m:7d1h"]
+    assert "e /srv/cast-tenants/packages/* - - - m:7d1h" in rules
 
     common = yaml.safe_load(run.upload("/etc/traefik/dynamic/cast-tenants-busy.yml"))["http"]
     routers = yaml.safe_load(site.render_route(tenant(), settings()))["http"]["routers"]

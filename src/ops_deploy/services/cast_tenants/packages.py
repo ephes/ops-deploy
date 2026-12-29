@@ -3,7 +3,7 @@
 Below ``/srv/cast-tenants/packages/<slug>``, which no backup has:
 
 - ``<number of the order>.zip`` for the owner. ``files/send_package.py`` sends it to whoever has a link with that
-  number, and systemd-tmpfiles removes it (``templates/packages.tmpfiles.j2``);
+  number, and systemd-tmpfiles removes it (``templates/tmpfiles.j2``);
 - ``<number of the order>.notes`` beside it, root's alone: what the customer should know, should the order come again;
 - ``by-hand.zip`` and ``import.zip`` only while an operator's command works with them.
 

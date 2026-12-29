@@ -118,13 +118,13 @@ def _status_endpoint(cfg: StatusEndpointConfig, value: str) -> None:
 
 
 def _package_sender(settings: HostSettings, tool: PurePosixPath) -> None:
-    """The directory for exports of whole sites, the service that sends them and the rule that removes them."""
+    """The directory for exports of whole sites, the service that sends them and the rules that remove what is old."""
 
     server.group(name=f"Ensure group {SENDER}", group=SENDER, system=True)
     files.directory(name=f"Ensure directory {PACKAGES}", path=str(PACKAGES), user="root", group="root", mode="0711")
     files.put(
-        name="Write the rule that removes old exports",
-        src=StringIO(render(PACKAGE, "packages.tmpfiles.j2", packages=PACKAGES)),
+        name="Write the rules that remove old exports and uploads",
+        src=StringIO(render(PACKAGE, "tmpfiles.j2", packages=PACKAGES, incoming=INCOMING)),
         dest="/etc/tmpfiles.d/cast-tenants.conf",
         user="root",
         group="root",

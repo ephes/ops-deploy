@@ -1,0 +1,8 @@
+# Managed by ops-deploy (cast_tenants). Local changes are overwritten.
+# systemd-tmpfiles-clean.timer looks once a day.
+# Exports of whole sites. Their owners were told seven days, counted from a little later than the end of the file.
+e {{ packages }}/* - - - m:7d1h
+# Copies for a restore that never began because the connection broke, and what a killed restore has left: a whole site
+# each. The time when a file arrived counts, and an upload has two hours, so none that is in use is a day old.
+e {{ incoming }} - - - 1d
+e {{ incoming.parent }}/.restoring-* - - - 1d
