@@ -6,7 +6,7 @@ import json
 import shlex
 from collections.abc import Callable, Generator
 from io import StringIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from pydantic import SecretStr
 from pyinfra import host, logger
@@ -241,6 +241,39 @@ def dovecot_time_sync(cfg: MailBackendConfig) -> None:
     systemd.daemon_reload(name="Reload systemd for the Dovecot clock wait", _if=lambda: stale or dropin.did_change())
 
 
+DOVECOT_STORAGE_DROPIN = "/etc/systemd/system/dovecot.service.d/10-mail-storage.conf"
+LOADED_MOUNTS = "systemctl show -p RequiresMountsFor --value dovecot.service"
+
+
+def render_dovecot_storage(vmail_path: str) -> str:
+    """The drop-in: Dovecot starts after the filesystem with the mailboxes, and not without it."""
+
+    return (
+        "# Managed by ops-deploy (mail_backend): without the mailboxes' filesystem\n"
+        "# Dovecot does not start; Postfix keeps the mail in its queue meanwhile.\n"
+        "[Unit]\n"
+        f"RequiresMountsFor={vmail_path}\n"
+    )
+
+
+def dovecot_storage(cfg: MailBackendConfig) -> None:
+    """Install the drop-in and reload systemd; Dovecot is not restarted for it."""
+
+    # systemd reports paths without a trailing or doubled slash.
+    vmail_path = str(PurePosixPath(cfg.vmail_path))
+    loaded = probe(LOADED_MOUNTS, name="The mounts Dovecot's loaded unit requires")
+    stale = vmail_path not in (loaded or "").split()
+    dropin = files.put(
+        name="Dovecot requires the filesystem with the mailboxes",
+        src=StringIO(render_dovecot_storage(vmail_path)),
+        dest=DOVECOT_STORAGE_DROPIN,
+        user="root",
+        group="root",
+        mode="0644",
+    )
+    systemd.daemon_reload(name="Reload systemd for Dovecot's mail storage", _if=lambda: stale or dropin.did_change())
+
+
 @deploy("Deploy native mail backend")
 def deploy_mail_backend(cfg: MailBackendConfig, secrets: SecretValues) -> None:
     postgres_password = _password(secrets, "postgres_password", connect_string=True)
@@ -459,6 +492,7 @@ def deploy_mail_backend(cfg: MailBackendConfig, secrets: SecretValues) -> None:
             always_restart=dkim.owed or "opendkim" not in installed,
         )
     dovecot_time_sync(cfg)
+    dovecot_storage(cfg)
     service_rollout(
         "dovecot",
         restart_when=[*dovecot_inputs, dovecot.operation],

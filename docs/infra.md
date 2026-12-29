@@ -515,20 +515,41 @@ deploy_encrypted_volume(
 ```
 
 Never done, by construction: format a device or mapper (`allow_format`),
-close a mapper, unmount, read or change the LUKS header or keyslots, or
-switch the device path (`device_by_id`; `device` is resolved with `realpath`
-and recorded in `/etc/crypttab` as the role does without `device_by_id`).
+close a mapper, unmount, or read or change the LUKS header or keyslots.
 Passphrase mode (`use_keyfile: false`), `validate_only`, `fs_label` and
 `no_log` are not ported.
+
+### Boot without the volume
+
+Both entries carry `nofail`: without the disk the host starts normally after
+systemd's 90 seconds of waiting for the device. Without `nofail` systemd goes
+to its maintenance prompt, which has no SSH. A stock Ubuntu 24.04 (systemd 255)
+gets out of it again by accident: that target also wants
+`grub-initrd-fallback.service`, which keeps the normal start alive. Without that
+link the machine stays there (both tried in a VM on 2026-12-29). `/etc/crypttab` names
+the container by its LUKS UUID, not by `device`: after a reboot `/dev/sda` can
+be another disk.
+
+With `nofail` nothing waits for the volume by itself any more. Every unit that
+uses it needs `RequiresMountsFor=<path on the volume>`; then it starts after
+the mount, and not at all without it. The deploys here that keep data on such
+a volume set it: Dovecot ([mail_backend](services/mail_backend.md#dovecot-and-the-mailboxes-filesystem)),
+Paperless, `rustfs`, `external_bind_storage` (Docker) and the units with
+`mounts_required`. SnappyMail is the exception: its PHP-FPM serves other sites,
+too, and runs on; without the disk SnappyMail shows an error, and it cannot
+create anything below a mount point that belongs to root. Deploy those before
+you deploy `nofail` to a host that has the entries without it. A changed entry
+takes effect at the next boot; nothing stops when systemd is reloaded before
+that.
 
 | Field | Default | Notes |
 |---|---|---|
 | `device`, `expected_luks_uuid` | required | the device must be a block device whose LUKS header has this UUID |
 | `mapper_name`, `mount_point` | `cryptdata`, `/mnt/cryptdata` | |
-| `fs_type`, `mount_opts`, `fstab_dump`, `fstab_passno` | `ext4`, `defaults,noatime`, `0`, `0` | the fstab entry's fields |
+| `fs_type`, `mount_opts`, `fstab_dump`, `fstab_passno` | `ext4`, `defaults,noatime,nofail`, `0`, `0` | the fstab entry's fields |
 | `keyfile_path` | `None` | `None`: `/root/.luks-key-<mapper_name>`; never on the volume itself |
 | `keyfile_owner`, `keyfile_group`, `keyfile_mode` | `root`, `root`, `0400` | |
-| `crypttab_options` | `luks` | |
+| `crypttab_options` | `luks,nofail` | |
 | `mount_owner`, `mount_group`, `mount_mode` | `root`, `root`, `0755` | the mount point (the filesystem's root once mounted) |
 | `packages` | `cryptsetup`, `cryptsetup-initramfs` | installed only while `cryptsetup` is missing |
 
@@ -560,7 +581,7 @@ admission and then
 
 1. opens the mapper with the keyfile when it is closed (`udevadm settle`
    afterwards);
-2. writes the crypttab line `<mapper> <device> <keyfile> <options>` with
+2. writes the crypttab line `<mapper> UUID=<LUKS UUID> <keyfile> <options>` with
    `lineinfile`'s semantics (the last line matching `^<mapper>\s` is
    replaced, otherwise the line is appended; other lines stay);
 3. writes the fstab entry with `ansible.posix.mount`'s semantics (matched by
@@ -577,9 +598,9 @@ an existing file's owner and mode. Afterwards `/etc/crypttab` is enforced
 `root:root 0640` and `/etc/fstab` `root:root 0644` (as the role does), and a
 final read-only probe must find nothing pending.
 
-On a converged host nothing is written and nothing is remounted. Equal
-inputs give the files the retired role wrote, so a host the role prepared
-needs no change.
+On a converged host nothing is written and nothing is remounted. A host with
+the entries of the retired role (kernel name, no `nofail`) gets both lines
+rewritten and one remount in place.
 
 ### Tests
 

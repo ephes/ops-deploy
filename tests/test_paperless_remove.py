@@ -20,7 +20,6 @@ SSHD = "/etc/ssh/sshd_config.d/sftp-scanner.conf"
 SITE = "/home/paperless/site"
 STORAGE = "/mnt/cryptdata/paperless"
 FSTAB_HELPER = host_command("scanner_fstab_absent")
-FSTAB_LINE = "/mnt/cryptdata/paperless/consume /srv/sftp-scanner/inbox none bind 0 0"
 # What `just remove-one paperless` passes besides the confirmation and the
 # three names the role never reads (ops-control justfiles/remove.just).
 RECIPE = (
@@ -205,7 +204,7 @@ def test_the_recipes_removal_follows_the_role_order() -> None:
     applied = [json.loads(data) for text, data in run.stdin if text == FSTAB_HELPER]
     assert [p["apply"] for p in applied] == [True]
     # The plan (--dry) lists it by its line.
-    assert f"Remove Paperless-ngx | Remove the /etc/fstab line '{FSTAB_LINE}'" in run.planned_changes
+    assert "Remove Paperless-ngx | Remove the /etc/fstab line of /srv/sftp-scanner/inbox" in run.planned_changes
 
 
 def test_role_defaults_keep_data_accounts_and_databases() -> None:
@@ -279,7 +278,7 @@ def test_an_absent_fstab_line_plans_no_change() -> None:
 
 def test_the_fstab_line_follows_the_storage_and_chroot_names() -> None:
     cfg = full(external_storage_root="/mnt/vault/ppl", sftp_chroot_dir="/srv/scan")
-    assert cfg.scanner_fstab_line == "/mnt/vault/ppl/consume /srv/scan/inbox none bind 0 0"
+    assert cfg.scanner_inbox_path == "/srv/scan/inbox"
     run = run_deploy_fake(remove_paperless, cfg, responses=host())
     assert run.succeeded, run.error
     payloads = [json.loads(data) for text, data in run.stdin if FSTAB_HELPER in text]

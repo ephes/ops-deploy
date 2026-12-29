@@ -70,7 +70,7 @@ def scanner_mount(cfg: PaperlessConfig, deferred: bool = False) -> Generator[Str
             value = json.loads(answer or "")
             if (
                 not isinstance(value, dict)
-                or set(value) != {"fstab", "mount"}
+                or set(value) != {"beneath", "fstab", "mount"}
                 or any(type(v) is not bool for v in value.values())
             ):
                 raise ValueError

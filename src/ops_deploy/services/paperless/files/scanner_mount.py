@@ -1,4 +1,9 @@
-"""Declared scanner bind mount/fstab only; healthy mounts are never remounted."""
+"""Declared scanner bind mount/fstab only; healthy mounts are never remounted.
+
+The fstab entry has ``nofail``: the host starts without the storage. The
+directory under the mount then lies open, so it belongs to root, and an upload
+fails instead of staying unseen on the system disk.
+"""
 
 import json
 import os
@@ -44,6 +49,24 @@ def mounted(source, target):
     return True
 
 
+# In a private mount namespace the bind mount of the parent onto itself hides
+# the inbox mount; the host's mounts do not change.
+BENEATH = 'mount --bind "$1" "$1" && cd "$1" && if [ "$3" = apply ]; then chown root:root "$2" && chmod 0755 "$2"; fi '\
+    '&& stat -c "%u:%g:%a" "$2"'
+
+
+def closed_beneath(target, apply):
+    """Whether the directory under the inbox mount is ``root:root 0755``; ``apply`` makes it so."""
+    result = subprocess.run(
+        ["unshare", "--mount", "--propagation", "private", "sh", "-c", BENEATH, "sh",
+         str(target.parent), target.name, "apply" if apply else "check"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
+    )
+    if result.returncode or not re.fullmatch(r"[0-9]+:[0-9]+:[0-7]+", result.stdout.strip()):
+        raise Refusal("directory under the scanner inbox mount is unreadable")
+    return result.stdout.strip() == "0:0:755"
+
+
 def fstab_change(path, source, target, apply):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
@@ -57,7 +80,7 @@ def fstab_change(path, source, target, apply):
     finally:
         os.close(fd)
     lines = body.decode().splitlines(keepends=True)
-    wanted = [str(source), str(target), "none", "bind", "0", "0"]
+    wanted = [str(source), str(target), "none", "bind,nofail", "0", "0"]
     selected = []
     for index, line in enumerate(lines):
         fields = line.split("#", 1)[0].split()
@@ -101,12 +124,15 @@ def reconcile(settings):
             raise Refusal("scanner mount roots must not be symlinks")
         if not path.is_dir():
             if not path.exists() and not settings["apply"]:
-                return {"fstab": True, "mount": True}
+                return {"beneath": True, "fstab": True, "mount": True}
             raise Refusal("scanner mount directories must exist")
     active = mounted(source, target)
+    beneath_change = not closed_beneath(target, False)
+    if beneath_change and settings["apply"] and not closed_beneath(target, True):
+        raise Refusal("directory under the scanner inbox mount stayed open")
     config_change = fstab_change(Path("/etc/fstab"), source, target, settings["apply"])
     if not settings["apply"]:
-        return {"fstab": config_change, "mount": not active}
+        return {"beneath": beneath_change, "fstab": config_change, "mount": not active}
     if not active:
         result = subprocess.run(
             ["mount", "--bind", str(source), str(target)], stdin=subprocess.DEVNULL,
@@ -114,7 +140,7 @@ def reconcile(settings):
         )
         if result.returncode or not mounted(source, target):
             raise Refusal("scanner bind mount failed after fstab convergence")
-    return {"fstab_changed": config_change, "mount_changed": not active}
+    return {"beneath_changed": beneath_change, "fstab_changed": config_change, "mount_changed": not active}
 
 
 def main():

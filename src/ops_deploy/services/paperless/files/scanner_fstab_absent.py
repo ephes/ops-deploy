@@ -1,9 +1,10 @@
 """Remove exactly the scanner bind line from /etc/fstab; every other line stays byte for byte.
 
 A line is the scanner's when its fields (comment stripped) are exactly
-``<source> <target> none bind 0 0``. Lines that differ in any field (another
-source, options such as ``nofail``, other dump/pass numbers) and commented-out
-lines stay; so does a missing line (nothing to do).
+``<source> <target> none bind,nofail 0 0`` or, as deploys wrote it until the
+end of 2026, with ``bind`` alone. Lines that differ in any field (another
+source, other options, other dump/pass numbers) and commented-out lines stay;
+so does a missing line (nothing to do).
 """
 
 import json
@@ -33,10 +34,10 @@ def wanted(settings):
             raise Refusal("invalid scanner fstab path")
         if any(part in {".", ".."} for part in value.split("/")[1:]):
             raise Refusal("invalid scanner fstab path")
-    return [settings["source"], settings["target"], "none", "bind", "0", "0"]
+    return [[settings["source"], settings["target"], "none", options, "0", "0"] for options in ("bind,nofail", "bind")]
 
 
-def fstab_absent(path, fields, apply):
+def fstab_absent(path, entries, apply):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         metadata = os.fstat(fd)
@@ -49,7 +50,7 @@ def fstab_absent(path, fields, apply):
     finally:
         os.close(fd)
     lines = body.decode().splitlines(keepends=True)
-    kept = [line for line in lines if line.split("#", 1)[0].split() != fields]
+    kept = [line for line in lines if line.split("#", 1)[0].split() not in entries]
     if len(kept) == len(lines):
         return False
     if not apply:

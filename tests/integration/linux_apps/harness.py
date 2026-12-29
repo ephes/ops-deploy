@@ -272,8 +272,8 @@ def ev(label: str, cfg: Any, **options: Any) -> dict[str, Any]:
 def our_lines(dev: dict[str, str]) -> tuple[str, str]:
     fs_uuid = sh("blkid", "-p", "-s", "UUID", "-o", "value", "/dev/mapper/cryptdata")
     return (
-        f"cryptdata {dev['loop']} {KEYFILE} luks\n",
-        f"UUID={fs_uuid} {MOUNT} ext4 defaults,noatime 0 0\n",
+        f"cryptdata UUID={dev['uuid']} {KEYFILE} luks,nofail\n",
+        f"UUID={fs_uuid} {MOUNT} ext4 defaults,noatime,nofail 0 0\n",
     )
 
 
@@ -360,7 +360,7 @@ def encrypted_volume_phases(dev: dict[str, str]) -> None:
 
     # Changed options: the entry is rewritten and only remounted (same mount, new options).
     Path("/etc/fstab").write_text(
-        Path("/etc/fstab").read_text().replace(fstab_line, fstab_line.replace("defaults,noatime", "defaults"))
+        Path("/etc/fstab").read_text().replace(fstab_line, fstab_line.replace("defaults,noatime,nofail", "defaults"))
     )
     sh("mount", "-o", "remount,relatime", MOUNT)
     mount_id = mounted_line().split()[0]

@@ -71,11 +71,13 @@ def configure_scanner(cfg: PaperlessConfig, credentials: PaperlessCredentials) -
     if mount_status not in {"mounted", "absent"}:
         raise DeployError("Paperless scanner inbox mount state is unknown")
     active = mount_status == "mounted"
+    # Under a bind mount the directory stays root's (files/scanner_mount.py).
+    owner = ("root", "root") if cfg.scanner_bind_mount_enabled else (cfg.scanner_username, cfg.scanner_group)
     files.directory(
         name="Ensure scanner inbox",
         path=inbox,
-        user=None if active else cfg.scanner_username,
-        group=None if active else cfg.scanner_group,
+        user=None if active else owner[0],
+        group=None if active else owner[1],
         mode=None if active else "0755",
     )
     if cfg.scanner_bind_mount_enabled:

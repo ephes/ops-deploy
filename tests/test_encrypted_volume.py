@@ -23,8 +23,8 @@ UUID = "e301d851-3454-4b1b-a3a2-5e71f18af8d7"
 FS_UUID = "169c4190-32ea-4ef1-b564-03da7eb18fea"
 PASSPHRASE = "encrypted-volume-fixture-passphrase"  # pragma: allowlist secret
 P = "Prepare encrypted volume | "
-CRYPTTAB_LINE = "cryptdata /dev/sda /root/.luks-key-cryptdata luks"
-FSTAB_LINE = f"UUID={FS_UUID} /mnt/cryptdata ext4 defaults,noatime 0 0"
+CRYPTTAB_LINE = f"cryptdata UUID={UUID} /root/.luks-key-cryptdata luks,nofail"
+FSTAB_LINE = f"UUID={FS_UUID} /mnt/cryptdata ext4 defaults,noatime,nofail 0 0"
 
 
 def load_script() -> ModuleType:
@@ -47,11 +47,11 @@ def cfg() -> EncryptedVolumeConfig:
 # -- config ------------------------------------------------------------------------
 
 
-def test_defaults_are_the_roles(cfg: EncryptedVolumeConfig) -> None:
+def test_defaults_are_the_roles_plus_nofail(cfg: EncryptedVolumeConfig) -> None:
     assert cfg.keyfile == "/root/.luks-key-cryptdata"
     assert cfg.mapper_path == "/dev/mapper/cryptdata"
-    assert (cfg.mount_point, cfg.fs_type, cfg.mount_opts) == ("/mnt/cryptdata", "ext4", "defaults,noatime")
-    assert (cfg.fstab_dump, cfg.fstab_passno, cfg.crypttab_options) == ("0", "0", "luks")
+    assert (cfg.mount_point, cfg.fs_type, cfg.mount_opts) == ("/mnt/cryptdata", "ext4", "defaults,noatime,nofail")
+    assert (cfg.fstab_dump, cfg.fstab_passno, cfg.crypttab_options) == ("0", "0", "luks,nofail")
     assert (cfg.keyfile_owner, cfg.keyfile_group, cfg.keyfile_mode) == ("root", "root", "0400")
     assert (cfg.mount_owner, cfg.mount_group, cfg.mount_mode) == ("root", "root", "0755")
     assert cfg.packages == ("cryptsetup", "cryptsetup-initramfs")
@@ -115,7 +115,7 @@ def entry(**overrides: str) -> dict[str, str]:
         "src": f"UUID={FS_UUID}",
         "name": "/mnt/cryptdata",
         "fstype": "ext4",
-        "opts": "defaults,noatime",
+        "opts": "defaults,noatime,nofail",
         "dump": "0",
         "passno": "0",
     }
@@ -132,13 +132,13 @@ def test_fstab_identical_entry_is_left_alone_whatever_the_whitespace() -> None:
 
 
 def test_fstab_differing_entry_is_rewritten_in_place() -> None:
-    new, matches = host_script.fstab_update(FSTAB, entry(opts="defaults,noatime,nofail"))
+    new, matches = host_script.fstab_update(FSTAB, entry(opts="defaults,noatime"))
     assert matches == 1
-    assert new == FSTAB.replace(FSTAB_LINE, f"UUID={FS_UUID} /mnt/cryptdata ext4 defaults,noatime,nofail 0 0")
+    assert new == FSTAB.replace(FSTAB_LINE, f"UUID={FS_UUID} /mnt/cryptdata ext4 defaults,noatime 0 0")
 
 
 def test_fstab_missing_dump_and_passno_count_as_different() -> None:
-    short = FSTAB.replace(FSTAB_LINE, f"UUID={FS_UUID} /mnt/cryptdata ext4 defaults,noatime")
+    short = FSTAB.replace(FSTAB_LINE, f"UUID={FS_UUID} /mnt/cryptdata ext4 defaults,noatime,nofail")
     new, _ = host_script.fstab_update(short, entry())
     assert new == FSTAB
 
@@ -148,7 +148,7 @@ def test_fstab_trailing_comment_is_dropped_only_on_rewrite() -> None:
     assert host_script.fstab_update(commented, entry()) == (None, 1)
     new, _ = host_script.fstab_update(commented, entry(src="/dev/mapper/cryptdata"))
     assert new is not None
-    assert "/dev/mapper/cryptdata /mnt/cryptdata ext4 defaults,noatime 0 0\n" in new
+    assert "/dev/mapper/cryptdata /mnt/cryptdata ext4 defaults,noatime,nofail 0 0\n" in new
     assert "# data" not in new
 
 
@@ -228,11 +228,29 @@ def test_unmounted_volume_is_mounted_without_fstab_change(cfg: EncryptedVolumeCo
 def test_changed_fstab_entry_remounts_and_crypttab_drift_is_rewritten(
     cfg: EncryptedVolumeConfig, fake_host: Host
 ) -> None:
-    fake_host.files["/etc/fstab"] = FSTAB.replace("defaults,noatime", "defaults")
+    fake_host.files["/etc/fstab"] = FSTAB.replace("defaults,noatime,nofail", "defaults")
     fake_host.files["/etc/crypttab"] = "cryptdata /dev/sdz /root/k luks\n"
     state = host_script.admit(script_cfg(cfg))
     assert state["pending"] == ["crypttab", "fstab", "remount"]
     assert state["crypttab"] == CRYPTTAB_LINE + "\n"
+
+
+def test_entries_that_stop_the_boot_without_the_disk_are_replaced(cfg: EncryptedVolumeConfig, fake_host: Host) -> None:
+    """The lines deploys wrote before: a kernel name for the disk, and no ``nofail``."""
+
+    fake_host.files["/etc/fstab"] = FSTAB.replace(",nofail", "")
+    fake_host.files["/etc/crypttab"] = "cryptdata /dev/sda /root/.luks-key-cryptdata luks\n"
+    state = host_script.admit(script_cfg(cfg))
+    assert state["pending"] == ["crypttab", "fstab", "remount"]
+    assert state["crypttab"] == CRYPTTAB_LINE + "\n"
+    assert state["fstab"] == FSTAB
+
+
+def test_crypttab_does_not_depend_on_the_disks_kernel_name(cfg: EncryptedVolumeConfig, fake_host: Host) -> None:
+    fake_host.block = {"/dev/sdb"}
+    fake_host.blkid["/dev/sdb"] = fake_host.blkid.pop("/dev/sda")
+    fake_host.lsblk["/dev/mapper/cryptdata"] = ("crypt", "/dev/sdb")
+    assert host_script.admit({**script_cfg(cfg), "device": "/dev/sdb"})["pending"] == []
 
 
 def test_added_fstab_entry_on_a_mounted_volume_does_not_remount(cfg: EncryptedVolumeConfig, fake_host: Host) -> None:
@@ -300,7 +318,7 @@ def test_apply_never_formats_closes_or_unmounts(cfg: EncryptedVolumeConfig, fake
     try:
         monkey.setattr(host_script, "run", lambda argv, check=True: calls.append(argv))
         monkey.setattr(host_script, "write_atomic", lambda *args: calls.append(["write", args[0]]))
-        fake_host.files["/etc/fstab"] = FSTAB.replace("defaults,noatime", "defaults")
+        fake_host.files["/etc/fstab"] = FSTAB.replace("defaults,noatime,nofail", "defaults")
         host_script.apply(script_cfg(cfg))
     finally:
         monkey.undo()

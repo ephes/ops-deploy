@@ -2,6 +2,7 @@
 Description=Paperless-ngx Document Consumer
 After=network.target redis-server.service postgresql.service {{ paperless_service_name }}.service
 Wants=redis-server.service postgresql.service {{ paperless_service_name }}.service
+RequiresMountsFor={{ paperless_external_storage_root }}
 
 [Service]
 Type=simple

@@ -13,6 +13,8 @@ calendar and service/user names. All six original scripts/unit templates ship
 in the package. The probe uses `/v3/<domain>/messages`, curl stdin authentication,
 a 0600 token and an unprivileged system account. Its state is readable by the
 existing metrics endpoint. Disabling the probe removes only its resources;
+the cleanup needs the filesystem with the mailboxes
+(`RequiresMountsFor=<site_path>`) and does not run without it;
 disabling cleanup leaves installed cleanup resources as the original role does.
 
 Pass `SecretValues` containing `monitor_password` and, when the relay is enabled,

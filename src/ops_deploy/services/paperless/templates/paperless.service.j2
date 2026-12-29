@@ -3,6 +3,7 @@ Description=Paperless-ngx Web Server
 After=network.target postgresql.service redis-server.service
 Wants=network-online.target
 Requires=postgresql.service redis-server.service
+RequiresMountsFor={{ paperless_external_storage_root }}
 
 [Service]
 Type=simple

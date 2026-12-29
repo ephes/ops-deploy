@@ -6,9 +6,13 @@ passphrase is written as the keyfile ``cryptsetup open`` and ``/etc/crypttab``
 use, and the filesystem inside is mounted through its ``/etc/fstab`` entry.
 
 Things the deploy never does, by construction: format a device or a mapper
-(the role's ``allow_format``), close a mapper, unmount, read or change the
-LUKS header or keyslots, or switch the device path (the role's
-``device_by_id``; ``device`` is resolved and recorded as it is today).
+(the role's ``allow_format``), close a mapper, unmount, or read or change the
+LUKS header or keyslots.
+
+The host boots without the volume: both entries carry ``nofail``, and
+``/etc/crypttab`` names the container by its LUKS UUID, not by ``device``. So
+nothing waits for the volume any more unless it says so: every unit that uses
+it needs ``RequiresMountsFor=<mount_point>``.
 
 Unlike the role, a converged host gets no write at all and nothing is
 remounted: one read-only admission on the host (``files/encrypted_volume_host.py``,
@@ -63,7 +67,7 @@ class EncryptedVolumeConfig(RoleConfig):
     """The ``encrypted_volume_*`` role variables of the configure path (role defaults).
 
     ``device`` and ``expected_luks_uuid`` have no default. Not ported:
-    ``device_by_id`` (the device path is never switched), ``use_keyfile``
+    ``device_by_id`` (``/etc/crypttab`` names the UUID), ``use_keyfile``
     (always the keyfile, the production setting), ``allow_format``,
     ``validate_only``, ``fs_label`` and ``no_log``.
     """
@@ -73,7 +77,7 @@ class EncryptedVolumeConfig(RoleConfig):
     mapper_name: MapperName = "cryptdata"
     mount_point: AbsolutePath = "/mnt/cryptdata"
     fs_type: Annotated[str, Field(pattern=r"^[a-z0-9]+$")] = "ext4"
-    mount_opts: Word = "defaults,noatime"
+    mount_opts: Word = "defaults,noatime,nofail"
     fstab_dump: Annotated[str, Field(pattern=r"^[0-9]$")] = "0"
     fstab_passno: Annotated[str, Field(pattern=r"^[0-9]$")] = "0"
     # None: the role's ``/root/.luks-key-<mapper_name>``.
@@ -81,7 +85,7 @@ class EncryptedVolumeConfig(RoleConfig):
     keyfile_owner: UnixUser = "root"
     keyfile_group: UnixUser = "root"
     keyfile_mode: Mode = "0400"
-    crypttab_options: Word = "luks"
+    crypttab_options: Word = "luks,nofail"
     mount_owner: UnixUser = "root"
     mount_group: UnixUser = "root"
     mount_mode: Mode = "0755"

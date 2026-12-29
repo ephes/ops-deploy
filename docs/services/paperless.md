@@ -305,6 +305,13 @@ below it. The scanner account writes to `consume` through its bind mount in the 
 chroot, which bypasses that directory; the chroot is therefore `root:<scanner_group> 0750`.
 `consume` stays `0775`, because Paperless reads the files of the scanner account as "other".
 
+All four units have `RequiresMountsFor=<external_storage_root>`: they start after the storage and
+not without it. The scanner's bind mount is optional at boot (`nofail`). The directory under it
+belongs to root (`0755`), so without the storage an upload fails at the scanner instead of staying
+unseen on the system disk. The deploy looks at that directory, and corrects it, in a private mount
+namespace; the mounted inbox is not touched. With `scanner_bind_mount_enabled: false` the inbox is a
+plain directory of the scanner account, as before.
+
 Existing Python trust floors are checked before dependencies change. The
 deployment reuses the uv, Redis and PostgreSQL implementations (PostgreSQL 17
 by default; a caller passes the host's major in `PostgresInstallConfig`, which
@@ -617,14 +624,15 @@ private group, as on Ubuntu), and neither sshd nor Traefik is reloaded.
 
 Unlike the role, the removal deletes the scanner inbox's own `/etc/fstab` bind
 line, the one the deploy writes: `<external_storage_root>/consume
-<sftp_chroot_dir>/inbox none bind 0 0` (on macmini
-`/mnt/cryptdata/paperless/consume /srv/sftp-scanner/inbox none bind 0 0`). It
-has no `nofail`, so left behind after its directories are gone it would fail
-the next boot. The step runs with `remove_sftp_chroot` (the recipe sets it),
+<sftp_chroot_dir>/inbox none bind,nofail 0 0` (on macmini
+`/mnt/cryptdata/paperless/consume /srv/sftp-scanner/inbox none bind,nofail 0 0`),
+or the same line without `nofail`, as deploys wrote it until the end of 2026;
+that one, left behind after its directories are gone, would send the next
+boot to systemd's maintenance prompt. The step runs with `remove_sftp_chroot` (the recipe sets it),
 right after the unmount; the plan lists it as `Remove the /etc/fstab line
-'<line>'` only while the line is there, so a repeat plans nothing. A helper
+of <inbox>` only while the line is there, so a repeat plans nothing. A helper
 matches the line by its fields (comment and spacing ignored): a line that
-differs in any field (`nofail`, another source or target, other dump/pass
+differs in any other field (more options, another source or target, other dump/pass
 numbers) and commented-out lines stay, and every other line is kept byte for
 byte. `/etc/fstab` is rewritten atomically with its owner and mode; a symlinked,
 oversized or undecodable fstab fails the plan before any change. Without

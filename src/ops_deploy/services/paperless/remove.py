@@ -10,10 +10,11 @@ Like the role: the external storage root itself, the scanner group (unless
 and every Echoport archive stay, and sshd is not reloaded after its drop-in is
 removed. Unlike the role: with ``remove_sftp_chroot`` the scanner inbox's
 ``/etc/fstab`` bind line (``<external_storage_root>/consume <sftp_chroot_dir>/inbox
-none bind 0 0``, the line the deploy writes) is deleted right after the inbox
-is unmounted; the role leaves it, and without ``nofail`` it fails the next
-boot once its directories are gone. Only a line with exactly these fields
-goes; every other line stays byte for byte. The route is removed
+none bind,nofail 0 0``, the line the deploy writes, or the former one with
+``bind`` alone) is deleted right after the inbox is unmounted; the role leaves
+it, and without ``nofail`` it fails the next boot once its directories are
+gone. Only a line with exactly these fields goes; every other line stays byte
+for byte. The route is removed
 behind the Traefik transaction guard; nothing reloads Traefik (the role does
 not either). The databases are dropped as ``postgres_become_user`` over the
 local socket on the default port, as the role's PostgreSQL modules do.
@@ -105,11 +106,6 @@ class PaperlessRemoveConfig(RoleConfig):
     @property
     def scanner_inbox_path(self) -> str:
         return f"{self.sftp_chroot_dir}/inbox"
-
-    @property
-    def scanner_fstab_line(self) -> str:
-        """The bind line the deploy writes (``operations.scanner_mount``)."""
-        return f"{self.external_storage_root}/consume {self.scanner_inbox_path} none bind 0 0"
 
 
 def _psql(cfg: PaperlessRemoveConfig, sql: str) -> str:
@@ -231,7 +227,7 @@ def remove_paperless(cfg: PaperlessRemoveConfig) -> None:
             absent(f"Remove {path}", path)
     if cfg.remove_sftp_chroot:
         _unmounted(name=f"Unmount the scanner inbox {cfg.scanner_inbox_path}", path=cfg.scanner_inbox_path)
-        _fstab_line_absent(name=f"Remove the /etc/fstab line '{cfg.scanner_fstab_line}'", cfg=cfg)
+        _fstab_line_absent(name=f"Remove the /etc/fstab line of {cfg.scanner_inbox_path}", cfg=cfg)
         absent(f"Remove {cfg.sftp_chroot_dir}", cfg.sftp_chroot_dir)
     if cfg.remove_user:
         user_absent(name=f"Remove user {cfg.username}", user=cfg.username, remove_home=cfg.remove_site_root)

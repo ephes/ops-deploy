@@ -11,7 +11,7 @@
 # writes the crypttab line and the fstab entry when they differ, mounts the
 # volume when it is not mounted and remounts it only when an existing fstab
 # entry was rewritten (an added entry leaves the mount as it is); it ends with the check output of the result. It never formats,
-# closes, unmounts or switches the device path. The config carries no secret:
+# closes or unmounts. The config carries no secret:
 # the passphrase reaches the host only as the keyfile (secret_file).
 import base64
 import json
@@ -194,7 +194,8 @@ def admit(cfg):
 
     state = {"real": real, "mapper": mapper, "active": active, "pending": [], "crypttab": None, "fstab": None}
     keyfile = cfg["keyfile"]
-    line = "%s %s %s %s" % (cfg["mapper_name"], real, keyfile, cfg["crypttab_options"])
+    # By UUID, checked above: a kernel name such as /dev/sda can be another disk after a reboot.
+    line = "%s UUID=%s %s %s" % (cfg["mapper_name"], cfg["expected_uuid"], keyfile, cfg["crypttab_options"])
     state["crypttab"] = crypttab_update(read_text(CRYPTTAB), line, cfg["mapper_name"])
     if state["crypttab"] is not None:
         state["pending"].append("crypttab")

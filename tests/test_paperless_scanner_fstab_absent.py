@@ -21,14 +21,15 @@ SPEC.loader.exec_module(MODULE)
 
 SOURCE = "/mnt/cryptdata/paperless/consume"
 TARGET = "/srv/sftp-scanner/inbox"
-LINE = f"{SOURCE} {TARGET} none bind 0 0\n"
-FIELDS = [SOURCE, TARGET, "none", "bind", "0", "0"]
+LINE = f"{SOURCE} {TARGET} none bind,nofail 0 0\n"
+OLD_LINE = f"{SOURCE} {TARGET} none bind 0 0\n"
+FIELDS = MODULE.wanted({"source": SOURCE, "target": TARGET, "apply": True})
 # Lines that look like the scanner's but are not exactly it: they all stay.
 PEERS = (
     "# synthetic fstab\n"
     "UUID=0000-fixture / ext4 defaults 0 1\n"
     f"# {LINE}"
-    f"{SOURCE} {TARGET} none bind,nofail 0 0\n"
+    f"{SOURCE} {TARGET} none bind,ro 0 0\n"
     f"{SOURCE} {TARGET}2 none bind 0 0\n"
     f"{SOURCE}2 {TARGET} none bind 0 0\n"
     f"{SOURCE} {TARGET} none bind 0 0 extra\n"
@@ -68,12 +69,13 @@ def test_a_second_run_changes_nothing(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "line",
     [
+        OLD_LINE,
         f"{SOURCE}\t{TARGET}\tnone\tbind\t0\t0\n",
         f"  {SOURCE} {TARGET} none bind 0 0 # written by the deploy\n",
         f"{SOURCE} {TARGET} none bind 0 0",  # last line without a newline
     ],
 )
-def test_the_same_fields_in_another_spacing_are_the_line(line: str, tmp_path: Path) -> None:
+def test_the_former_line_and_other_spacing_are_the_line(line: str, tmp_path: Path) -> None:
     path = table(tmp_path, PEERS + line)
     assert MODULE.fstab_absent(path, FIELDS, True) is True
     assert path.read_text() == PEERS

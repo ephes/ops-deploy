@@ -1,5 +1,6 @@
 [Unit]
 Description=Mail monitoring mailbox cleanup (expunge old messages)
+RequiresMountsFor={{ mail_monitoring_vmail_path }}
 
 [Service]
 Type=oneshot

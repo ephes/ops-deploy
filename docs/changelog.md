@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- [encrypted_volume](infra.md#boot-without-the-volume): **changed defaults.** A host starts without the volume's disk:
+  `mount_opts` and `crypttab_options` now have `nofail`, and `/etc/crypttab` names the disk by its LUKS UUID instead of
+  `device`. Before, a missing disk sent the boot to systemd's maintenance prompt (no SSH), and only a side effect of
+  Ubuntu's GRUB package could bring it back out. The next deploy rewrites both lines and remounts in place once; they
+  take effect at the next boot. First deploy the services that write to the volume (next entry).
+- [mail_backend](services/mail_backend.md#dovecot-and-the-mailboxes-filesystem),
+  [mail_monitoring](services/mail_monitoring.md) and [paperless](services/paperless.md#deployment-and-recovery): Dovecot,
+  the mailbox cleanup and the four Paperless units no longer start without the filesystem with their data
+  (`RequiresMountsFor`). Paperless restarts once with the next deploy, Dovecot does not. The scanner's bind mount is
+  optional at boot, too, and the directory under it belongs to root, so that no scan is left unseen on the system disk.
 - [traefik](traefik.md#ordinary-deployment-on-enrolled-hosts): the ordinary deployment of an enrolled host no longer
   fails its isolated proof because an application redirects or answers 404 itself. The proof compares every probe with
   the installed Traefik in the same isolation, and refuses more than before: a candidate that answers any probe

@@ -3,6 +3,7 @@ Description=Paperless-ngx Celery Scheduler
 After=network.target postgresql.service redis-server.service paperless.service
 Wants=network-online.target
 Requires=postgresql.service redis-server.service
+RequiresMountsFor=/mnt/cryptdata/paperless
 
 [Service]
 Type=simple

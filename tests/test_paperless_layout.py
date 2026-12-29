@@ -56,3 +56,30 @@ def test_only_the_scanner_enters_its_sftp_root(monkeypatch: pytest.MonkeyPatch) 
     assert run.succeeded, run.error
     commands = [c for c in run.executed_commands if c.startswith(("chmod", "chown", "chgrp"))]
     assert commands == [f"chmod 750 {cfg.sftp_chroot_dir}", f"chown root:{cfg.scanner_group} {cfg.sftp_chroot_dir}"]
+
+
+@pytest.mark.parametrize(("bind", "owner"), [(True, "root:root"), (False, "scanner:scanner")])
+def test_directory_under_the_inbox_mount_is_not_the_scanners(
+    bind: bool, owner: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without the storage the inbox is not mounted: an upload must fail, not land on the system disk."""
+
+    cfg = PaperlessConfig(
+        traefik_domain="home.example.test",
+        external_storage_root=ROOT,
+        scanner_enabled=True,
+        scanner_bind_mount_enabled=bind,
+    )
+    credentials = PaperlessCredentials(
+        **{name: SecretStr(f"synthetic-{name}-" + "x" * 50) for name in PaperlessCredentials.model_fields}
+    )
+    for helper in ("scanner_password", "scanner_mount", "scanner_ssh", "scanner_acl"):
+        monkeypatch.setattr(operations, helper, lambda **_: None)
+    monkeypatch.setattr(scanner, "restart_changed_ssh", lambda **_: None)
+    monkeypatch.setattr(scanner, "scanner_password_payload", lambda *_, **__: "{}")
+    monkeypatch.setattr(scanner, "render", lambda *_: "")
+    monkeypatch.setattr(scanner, "probe", lambda *_, **__: "absent")
+    run = run_deploy_fake(lambda: scanner.configure_scanner(cfg, credentials), responses=dict(fakehost.LINUX))
+
+    assert run.succeeded, run.error
+    assert f"chown {owner} {cfg.sftp_chroot_dir}/inbox" in run.executed_commands

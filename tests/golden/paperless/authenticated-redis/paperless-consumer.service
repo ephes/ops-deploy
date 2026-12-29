@@ -2,6 +2,7 @@
 Description=Paperless-ngx Document Consumer
 After=network.target redis-server.service postgresql.service paperless.service
 Wants=redis-server.service postgresql.service paperless.service
+RequiresMountsFor=/mnt/cryptdata/paperless
 
 [Service]
 Type=simple

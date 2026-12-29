@@ -152,6 +152,17 @@ the wait off, a wait an administrator configured in another drop-in does not
 count as this one; it takes effect at Dovecot's next start. The deploy stops
 if the wait binary is not an executable regular file. Tests: `tests/test_mail_backend_dovecot_time_sync.py`.
 
+## Dovecot and the mailboxes' filesystem
+
+`/etc/systemd/system/dovecot.service.d/10-mail-storage.conf` holds
+`RequiresMountsFor=<vmail_path>`: Dovecot starts after the filesystem with the
+mailboxes and does not start without it, for example when an optional
+(`nofail`) disk is missing at boot. Postfix runs on and keeps the mail in its
+queue until Dovecot is back. Where `vmail_path` is on the root filesystem the
+line changes nothing. A changed drop-in only reloads systemd, also when an
+earlier run still owes the reload; Dovecot is not restarted. Tests:
+`tests/test_mail_backend_dovecot_storage.py`.
+
 ## Rspamd learns from the user (IMAPSieve)
 
 `spam_learning_enabled` (default `false`) lets Rspamd's Bayes classifier learn
