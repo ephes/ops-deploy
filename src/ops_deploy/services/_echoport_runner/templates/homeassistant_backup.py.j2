@@ -303,22 +303,6 @@ def sqlite_backup(source_db: str, backup_path: Path) -> None:
         raise RuntimeError(f"SQLite backup of {source_db} failed: {error}")
 
 
-def rsync_dir(src_dir: Path, dst_dir: Path, delete: bool = True, excludes: list[str] | None = None) -> None:
-    """Rsync directory contents."""
-    if not src_dir.exists():
-        raise FileNotFoundError(f"Source directory does not exist: {src_dir}")
-
-    dst_dir.mkdir(parents=True, exist_ok=True)
-
-    args = ["rsync", "-a"]
-    if delete:
-        args.append("--delete")
-    for item in excludes or []:
-        args.extend(["--exclude", item])
-    args.extend([f"{src_dir}/", f"{dst_dir}/"])
-    run_cmd(args)
-
-
 def copy_file_optional(src: Path, dst: Path) -> bool:
     """Copy file if present and return whether copy happened."""
     if not src.exists() or not src.is_file():
@@ -377,92 +361,7 @@ def apply_ownership(path: Path, owner: str) -> None:
     run_cmd(["chown", "-R", owner, str(path)])
 
 
-def _is_safe_tar_member(member: tarfile.TarInfo, extract_dir: Path) -> tuple[bool, str]:
-    """Validate tar member for safe extraction."""
-    if member.isdev() or member.ischr() or member.isblk():
-        return False, f"Tarball contains device node: {member.name}"
-    if member.isfifo():
-        return False, f"Tarball contains FIFO: {member.name}"
-    if member.name.startswith("/"):
-        return False, f"Tarball contains absolute path: {member.name}"
-    if ".." in Path(member.name).parts:
-        return False, f"Tarball contains path traversal: {member.name}"
-
-    target_path = (extract_dir / member.name).resolve()
-    try:
-        target_path.relative_to(extract_dir.resolve())
-    except ValueError:
-        return False, f"Tarball member escapes extraction root: {member.name}"
-
-    if member.issym():
-        link_target = Path(member.linkname)
-        if link_target.is_absolute():
-            return False, f"Tarball contains symlink with absolute target: {member.name} -> {member.linkname}"
-        link_resolved = (target_path.parent / link_target).resolve()
-        try:
-            link_resolved.relative_to(extract_dir.resolve())
-        except ValueError:
-            return False, f"Tarball symlink escapes extraction root: {member.name} -> {member.linkname}"
-
-    if member.islnk():
-        link_target = (extract_dir / member.linkname).resolve()
-        try:
-            link_target.relative_to(extract_dir.resolve())
-        except ValueError:
-            return False, f"Tarball hardlink escapes extraction root: {member.name} -> {member.linkname}"
-
-    return True, ""
-
-
-def safe_extract_tarball(tarball_path: Path, extract_dir: Path) -> None:
-    """Safely extract tarball contents."""
-    with tarfile.open(tarball_path, "r:gz") as tar:
-        safe_members = []
-        for member in tar.getmembers():
-            is_safe, err = _is_safe_tar_member(member, extract_dir)
-            if not is_safe:
-                raise ValueError(err)
-            safe_members.append(member)
-        tar.extractall(extract_dir, members=safe_members)
-
-
-def make_checksum_manifest(root_dir: Path, manifest_path: Path) -> None:
-    """Generate SHA256 manifest for all files in root_dir, excluding manifest itself."""
-    entries: list[Path] = []
-    for path in root_dir.rglob("*"):
-        if not path.is_file():
-            continue
-        if path.resolve() == manifest_path.resolve():
-            continue
-        entries.append(path)
-
-    entries.sort(key=lambda p: p.relative_to(root_dir).as_posix())
-    lines: list[str] = []
-    for item in entries:
-        rel = item.relative_to(root_dir).as_posix()
-        lines.append(f"{calculate_sha256(item)}  ./{rel}")
-
-    manifest_path.write_text("\n".join(lines) + ("\n" if lines else ""))
-
-
-def verify_checksum_manifest(root_dir: Path, manifest_path: Path) -> None:
-    """Verify checksum manifest against extracted files."""
-    if not manifest_path.exists():
-        raise FileNotFoundError("manifest.sha256 missing from backup archive")
-
-    lines = [line.strip() for line in manifest_path.read_text().splitlines() if line.strip()]
-    for line in lines:
-        parts = line.split("  ", 1)
-        if len(parts) != 2:
-            raise ValueError(f"Invalid checksum manifest line: {line}")
-        expected, rel_path = parts
-        clean_rel = rel_path[2:] if rel_path.startswith("./") else rel_path
-        target = root_dir / clean_rel
-        if not target.exists() or not target.is_file():
-            raise FileNotFoundError(f"Checksum target missing: {clean_rel}")
-        actual = calculate_sha256(target)
-        if actual != expected:
-            raise ValueError(f"Checksum mismatch for {clean_rel}: expected {expected}, got {actual}")
+{% include '_file_trees.py.j2' %}
 
 
 def create_tarball(source_dir: Path, tarball_path: Path) -> None:
@@ -548,6 +447,9 @@ def count_logical_components(zigbee_present: bool, components: Dict[str, bool]) 
     return count
 
 
+{% include '_termination.py.j2' %}
+
+
 def backup(cenv: Dict) -> int:
     """Run Home Assistant backup flow."""
     target = cenv.get("ECHOPORT_TARGET") or "homeassistant"
@@ -557,6 +459,7 @@ def backup(cenv: Dict) -> int:
     work_dir = create_run_dir("ha-backup-")
     stage_dir = work_dir / "backup"
     stage_dir.mkdir(parents=True, exist_ok=True)
+    warnings: list[str] = []
 
     try:
         emit_step("init", "running", "Validating configuration")
@@ -593,30 +496,30 @@ def backup(cenv: Dict) -> int:
             # Anchored to the path; rsync never deletes excluded files, so the
             # snapshot above survives --delete.
             config_db_excludes += [f"/{rel}{suffix}" for suffix in ("", "-wal", "-shm", "-journal")]
-        rsync_dir(Path(CONFIG_PATH), stage_dir / "config", delete=True, excludes=CONFIG_EXCLUDES + config_db_excludes)
+        rsync_dir(Path(CONFIG_PATH), stage_dir / "config", excludes=CONFIG_EXCLUDES + config_db_excludes, live=warnings)
         emit_step("copy_config", "success", "Config directory copied")
 
         emit_step("copy_data", "running", "Copying data directory")
-        rsync_dir(Path(DATA_PATH), stage_dir / "data", delete=True)
+        rsync_dir(Path(DATA_PATH), stage_dir / "data", live=warnings)
         emit_step("copy_data", "success", "Data directory copied")
 
         emit_step("copy_logs", "running", "Copying logs directory")
         logs_included = False
         if INCLUDE_LOGS and Path(LOGS_PATH).exists() and Path(LOGS_PATH).is_dir():
-            rsync_dir(Path(LOGS_PATH), stage_dir / "logs", delete=True)
+            rsync_dir(Path(LOGS_PATH), stage_dir / "logs", live=warnings)
             logs_included = True
         emit_step("copy_logs", "success", "Logs copy complete")
 
         emit_step("copy_optional", "running", "Copying optional component paths")
         thread_included = False
         if THREAD_STATE_PATH and Path(THREAD_STATE_PATH).exists() and Path(THREAD_STATE_PATH).is_dir():
-            rsync_dir(Path(THREAD_STATE_PATH), stage_dir / "thread", delete=True)
+            rsync_dir(Path(THREAD_STATE_PATH), stage_dir / "thread", live=warnings)
             thread_included = True
 
         managed_chip_factory_path = get_managed_matter_chip_factory_path()
         matter_chip_included = False
         if managed_chip_factory_path and managed_chip_factory_path.exists() and managed_chip_factory_path.is_dir():
-            rsync_dir(managed_chip_factory_path, stage_dir / "matter-chip-factory", delete=True)
+            rsync_dir(managed_chip_factory_path, stage_dir / "matter-chip-factory", live=warnings)
             matter_chip_included = True
 
         unit_included = False
@@ -670,6 +573,7 @@ def backup(cenv: Dict) -> int:
         }
         (stage_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
         make_checksum_manifest(stage_dir, stage_dir / "manifest.sha256")
+        warnings += not_restorable(stage_dir)
 
         emit_step("upload", "running", "Creating archive and uploading to MinIO")
         # A fixed name in the private run dir: the timestamp is caller-supplied text.
@@ -680,7 +584,7 @@ def backup(cenv: Dict) -> int:
         key = backup_storage_key(cenv, target)
 
         run_cmd([MC_PATH, "cp", str(tarball_path), f"{MINIO_ALIAS}/{bucket}/{key}"])
-        emit_step("upload", "success", f"Uploaded {size_bytes:,} bytes")
+        emit_step("upload", "success", f"Uploaded {size_bytes:,} bytes{warning_note(warnings)}")
 
         emit_step("verify", "running", "Verifying uploaded object")
         run_cmd([MC_PATH, "stat", f"{MINIO_ALIAS}/{bucket}/{key}"])
@@ -694,7 +598,7 @@ def backup(cenv: Dict) -> int:
             checksum_sha256=checksum,
             file_count=file_count,
         )
-        finish_stdout("success", f"Backup completed: {bucket}/{key}")
+        finish_stdout("success", f"Backup completed: {bucket}/{key}{warning_note(warnings)}")
         return 0
     except Exception as exc:
         print(f"Backup failed: {exc}", file=sys.stderr)
@@ -846,8 +750,8 @@ def restore(cenv: Dict) -> int:
         emit_step("verify_checksum", "success", "Archive checksum verified")
 
         emit_step("extract", "running", "Extracting backup archive")
-        safe_extract_tarball(tarball_path, extract_dir)
-        emit_step("extract", "success", "Archive extracted safely")
+        left_out = safe_extract_tarball(tarball_path, extract_dir)
+        emit_step("extract", "success", f"Archive extracted safely{left_out_note(left_out)}")
 
         emit_step("validate", "running", "Validating manifest and archive contents")
         manifest_path = extract_dir / "manifest.json"
@@ -863,7 +767,10 @@ def restore(cenv: Dict) -> int:
                     f"Backup host mismatch: archive host={backup_host}, current host={current_host}"
                 )
 
-        verify_checksum_manifest(extract_dir, extract_dir / "manifest.sha256")
+        verify_checksum_manifest(extract_dir, extract_dir / "manifest.sha256", left_out)
+        for name in ("config", "data"):
+            if not (extract_dir / name).is_dir():
+                raise FileNotFoundError(f"Directory missing in archive: {name}")
 
         main_db_rel = manifest.get("database", {}).get("main", {}).get("filename", f"database/{Path(MAIN_DB_PATH).name}")
         main_db_backup = extract_dir / main_db_rel
@@ -894,25 +801,27 @@ def restore(cenv: Dict) -> int:
             suffix = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
             safety_snapshot_path = Path(f"{SITE_ROOT}.pre-restore-{suffix}")
             safety_snapshot_path.mkdir(parents=True, exist_ok=True)
-            rsync_dir(Path(SITE_ROOT), safety_snapshot_path, delete=True)
+            # The services still run; the copy after the stop decides.
+            rsync_dir(Path(SITE_ROOT), safety_snapshot_path, live=[])
             emit_step("safety_snapshot", "success", f"Created safety snapshot at {safety_snapshot_path}")
         else:
             emit_step("safety_snapshot", "success", "Safety snapshot disabled or site root missing")
 
         emit_step("stop_services", "running", "Stopping services before restore")
+        # Noted before each stop: a failed stop can still take effect.
         if service_state["homeassistant_available"]:
-            stop_service(SERVICE_NAME)
             services_stopped["homeassistant"] = True
+            stop_service(SERVICE_NAME)
         if service_state["matter_available"]:
-            stop_service(MATTER_SERVICE_NAME)
             services_stopped["matter"] = True
+            stop_service(MATTER_SERVICE_NAME)
         if service_state["otbr_available"]:
-            stop_service(OTBR_SERVICE_NAME)
             services_stopped["otbr"] = True
+            stop_service(OTBR_SERVICE_NAME)
         if safety_snapshot_path:
             # Taken while the services wrote: catch up, so that its databases
             # and their -wal and -journal belong together.
-            rsync_dir(Path(SITE_ROOT), safety_snapshot_path, delete=True)
+            rsync_dir(Path(SITE_ROOT), safety_snapshot_path)
         destructive_started = True
         emit_step("stop_services", "success", "Services stopped")
 
@@ -920,17 +829,17 @@ def restore(cenv: Dict) -> int:
         kept_databases.mkdir(mode=0o700)
         for database in databases.values():
             database.set_aside()
-        rsync_dir(extract_dir / "config", Path(CONFIG_PATH), delete=True)
+        rsync_dir(extract_dir / "config", Path(CONFIG_PATH))
         for path in (MAIN_DB_PATH, ZIGBEE_DB_PATH):
             if path:
                 # Older archives hold a -journal of the live file in config/; it
                 # does not belong to the database copy installed below.
                 databases[path].clear()
-        rsync_dir(extract_dir / "data", Path(DATA_PATH), delete=True)
+        rsync_dir(extract_dir / "data", Path(DATA_PATH))
 
         logs_backup = extract_dir / "logs"
         if logs_backup.exists():
-            rsync_dir(logs_backup, Path(LOGS_PATH), delete=True)
+            rsync_dir(logs_backup, Path(LOGS_PATH))
 
         managed_chip_factory_path = get_managed_matter_chip_factory_path()
         for name, path in (("thread", THREAD_STATE_PATH), ("matter-chip-factory", managed_chip_factory_path)):
@@ -938,7 +847,7 @@ def restore(cenv: Dict) -> int:
                 state = LocalSwitch(path, stamp)
                 other_state.append(state)
                 state.set_aside()
-                rsync_dir(extract_dir / name, Path(state.live), delete=True)
+                rsync_dir(extract_dir / name, Path(state.live))
 
         daemon_reload_needed = maybe_restore_system_files(extract_dir)
         if daemon_reload_needed:
@@ -979,6 +888,7 @@ def restore(cenv: Dict) -> int:
         if service_state["homeassistant_available"]:
             run_health_check()
         emit_step("health_check", "success", "Health check passed")
+        ignore_sigterm()  # the restored state is confirmed
 
         if safety_snapshot_path and CLEANUP_SAFETY_SNAPSHOT:
             shutil.rmtree(safety_snapshot_path, ignore_errors=True)
@@ -994,10 +904,11 @@ def restore(cenv: Dict) -> int:
             checksum_sha256=actual_checksum,
             file_count=restore_file_count,
         )
-        finish_stdout("success", "Restore completed successfully")
+        finish_stdout("success", f"Restore completed successfully{left_out_note(left_out)}")
         return 0
 
-    except Exception as exc:
+    except (Exception, Terminated) as exc:
+        ignore_sigterm()
         print(f"Restore failed: {exc}", file=sys.stderr)
 
         if destructive_started and ROLLBACK_ON_FAILURE and safety_snapshot_path and safety_snapshot_path.exists():
@@ -1008,7 +919,7 @@ def restore(cenv: Dict) -> int:
                     database.put_back()
                 for state in other_state:
                     state.put_back()
-                rsync_dir(safety_snapshot_path, Path(SITE_ROOT), delete=True)
+                rsync_dir(safety_snapshot_path, Path(SITE_ROOT))
                 apply_ownership(Path(SITE_ROOT), RESTORE_OWNER)
                 previous_data_back = True
                 remove_empty_tree(kept_databases)
@@ -1047,13 +958,10 @@ def restore(cenv: Dict) -> int:
                 suffix += f", previous {state.live}: {state.kept} (or still in place)"
         else:
             suffix = ""
-            # Nothing was replaced: best-effort restart of what was stopped.
-            if services_stopped["otbr"]:
-                run_cmd(["systemctl", "start", OTBR_SERVICE_NAME], check=False)
-            if services_stopped["matter"]:
-                run_cmd(["systemctl", "start", MATTER_SERVICE_NAME], check=False)
-            if services_stopped["homeassistant"]:
-                run_cmd(["systemctl", "start", SERVICE_NAME], check=False)
+            # Nothing was replaced: start what was stopped, each on its own.
+            for name, unit in (("otbr", OTBR_SERVICE_NAME), ("matter", MATTER_SERVICE_NAME), ("homeassistant", SERVICE_NAME)):
+                if services_stopped[name] and run_cmd(["systemctl", "start", unit], check=False).returncode != 0:
+                    suffix += f"; {unit} did not start again"
 
         emit_result(success=False, error=f"{exc}{suffix}")
         finish_stdout("failure", f"Restore failed: {exc}{suffix}")
@@ -1104,9 +1012,10 @@ if __name__ == "__main__":
         result = subprocess.run(["sudo", "-n", script_path] + sys.argv[1:], stdout=sys.stdout, stderr=sys.stderr)
         sys.exit(result.returncode)
 
+    fail_on_sigterm()
     try:
         sys.exit(main())
-    except Exception as exc:
+    except (Exception, Terminated) as exc:
         print(f"Backup/restore failed with error: {exc}", file=sys.stderr)
         emit_step("error", "failure", str(exc))
         emit_result(success=False, error=str(exc))

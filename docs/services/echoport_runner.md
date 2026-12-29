@@ -59,7 +59,8 @@ mutating operation.
 `_restore_scratch_local.py.j2`, `_restore_switch.py.j2`, `_hold_snapshot.py.j2`,
 `_postgres_switch.py.j2`, `_staging_postgres_restore.py.j2`, `_work_dir.py.j2`,
 `_sqlite_backup.py.j2`, `_sqlite_sidecar_copy.py.j2`, `_report.py.j2`,
-`_remote_copy.py.j2`, `_remote_dump.py.j2` and `_bucket_list.py.j2`; ops-deploy is their source
+`_remote_copy.py.j2`, `_remote_dump.py.j2`, `_file_trees.py.j2`,
+`_termination.py.j2` and `_bucket_list.py.j2`; ops-deploy is their source
 since ops-library was archived (2026-11-17), and later fixes (for example
 the FastDeploy restore recovery below) change them here only. The ones in
 `render.FORKED` had moved on before that: `unifi_backup.py.j2` and `minecraft_java_backup.py.j2`
@@ -164,7 +165,9 @@ stopped until the upload was verified, so a store that hung kept the site down.
   longer than 600 seconds. A command that does is killed with its children and
   counts as failed (exit 124).
 - At its runtime limit FastDeploy closes the runner's output, but the runner
-  goes on. It ignores the closed output and still starts the unit.
+  goes on. It ignores the closed output and still starts the unit. After a
+  SIGTERM it starts the unit, too
+  ([below](#a-run-that-is-ended-with-sigterm-_terminationpyj2)).
 
 A restore that cannot verify the old database still leaves the unit stopped
 (below). `villakunterbunt_staging_backup.py.j2` is not changed.
@@ -207,9 +210,9 @@ real escapes; the generic runner and GoToSocial extract with functions of their 
 
 ### Directory trees in an archive (`_file_trees.py.j2`)
 
-The FastDeploy, Weeknotes, Paperless, SnappyMail and Vaultwarden runners copy
-whole directories with `rsync` and check them against `manifest.sha256` on a
-restore.
+The FastDeploy, Weeknotes, Paperless, SnappyMail, Vaultwarden, Home Assistant,
+Minecraft Java, Graphyard, Delve and UniFi runners copy whole directories with
+`rsync` and check them against `manifest.sha256` on a restore.
 
 - **Links out of the archive** (an absolute target, or `..` beyond the
   archive's root), FIFOs and devices are left out by a restore. The backup
@@ -226,13 +229,73 @@ restore.
   a `WARNING`. A name that stays listed but cannot be read (a damaged file
   system) therefore still fails the backup, and so does every other error, at
   once. Where the service is stopped (safety snapshot, restore) nothing may
-  vanish, and status 24 is an error. Only the first of the two safety
-  copies of Paperless is made next to the running service.
+  vanish, and status 24 is an error. Only the first of the two safety copies
+  of Paperless and Home Assistant is made next to the running service. UniFi's
+  backup stops the service, so there a vanished file is an error, too.
 - The manifest lists regular files only. Names that end in a space or hold a
   line break or carriage return no longer fail the check.
+- Home Assistant refuses an archive without `config` or `data` before it stops
+  anything.
+
+The other runners need none of this. The generic runner leaves such links out
+already; marina and GoToSocial copy with `rsync --safe-links`, so links out of
+the copied directory never reach their archives; the rest archive database
+dumps and single files. The Heis and Villa Kunterbunt runners still refuse an
+archive with such a link.
 
 `tests/test_echoport_runner_file_trees.py` runs backup and extraction of these
 runners with real `rsync` and `tar`.
+
+### A run that is ended with SIGTERM (`_termination.py.j2`)
+
+SIGTERM (`kill <pid>` of the runner, a shutdown of the host) used to end a
+runner at once and left a stopped service stopped. Now it fails the run like an
+error, with `ended by SIGTERM` in the result:
+
+- Before the first change, whatever the run stopped starts again.
+- After it, the run rolls back like after a failed health check and starts the
+  service. Where a runner has no automatic rollback, or it is disabled, that
+  runner's rules for a failure apply.
+- Once the restored state is confirmed, the run finishes and reports success.
+- A second signal does not cut the rollback short. The rollback takes as long
+  as one after an error; at a shutdown systemd may kill the runner before that.
+- SIGKILL (the kernel out of memory, a lost host) cannot be handled. Each
+  runner's section describes what a run leaves behind then.
+
+Every runner that stops a service does this, also in the backups that stop one
+(marina, UniFi). A Minecraft backup turns automatic saving on again. Particular
+cases:
+
+- Graphyard, ended while the InfluxDB restore runs: only the docker client ends
+  with the runner, the restore in the container may go on. The runner writes
+  nothing next to it: the units stay stopped, and the result names the safety
+  snapshot.
+- marina: the signal waits for the check of the old database and for the rename
+  of the restored one. After the rename the site starts on the restored
+  database.
+- UniFi: a rollback returns MongoDB only
+  ([below](#recovering-a-partial-unifi-restore)). The signal therefore waits
+  until the data directory and the configuration are copied completely; UniFi
+  then starts on the old database with the archive's files, as after a failed
+  health check, and the result says what to reconcile.
+- homepage and python-podcast on staging: the signal waits for the unit that
+  switches the database.
+- Delve has its own rule
+  ([restore](delve.md#recovering-an-interrupted-echoport-restore)): after the
+  first change it stays stopped.
+- The Heis and Villa Kunterbunt runners do not handle SIGTERM.
+
+At its runtime limit FastDeploy does not end a root runner; it closes the
+runner's output. These runners ignore that and go on to their end. Before, the
+next line they printed ended them, with the service possibly stopped.
+
+A stop that reports a failure can still take effect. These runners start the
+service again in that case, too; the generic runner and Home Assistant name a
+service that does not start. Ctrl-C (SIGINT) works as before (described at each
+runner).
+
+`tests/test_echoport_runner_termination.py` and
+`tests/test_echoport_runner_postgres_restore.py` send real signals.
 
 ### SQLite files copied from a remote host
 

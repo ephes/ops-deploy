@@ -9,7 +9,14 @@
   Paperless, SnappyMail and Vaultwarden. A link out of a backed-up directory no longer makes the whole archive
   unusable: backup and restore name it in a warning, the restore leaves it out. Older archives are restorable, too. A
   file that the running service deletes during the copy no longer fails the backup; the copy is repeated until it is
-  complete. Takes effect when the runners are registered again, as do the next two entries.
+  complete. Takes effect when the runners are registered again, as do the next four entries.
+- [echoport_runner](services/echoport_runner.md#directory-trees-in-an-archive-_file_treespyj2): the same for Home
+  Assistant, Minecraft Java, Graphyard, Delve and UniFi. Home Assistant refuses an archive without `config` or `data`
+  before it stops anything.
+- [echoport_runner](services/echoport_runner.md#a-run-that-is-ended-with-sigterm-_terminationpyj2): a runner that
+  receives SIGTERM starts the services it stopped, after a rollback where it had changed something. An output that
+  FastDeploy closed at its time limit no longer ends a runner halfway. Applies to all runners that stop a service,
+  except Delve (own rule), Heis and Villa Kunterbunt.
 - [echoport_runner](services/echoport_runner.md#putting-a-restored-postgresql-database-in-place-_postgres_switchpyj2):
   the same runners and PostfixAdmin. A rollback removes files that only the restore created. After a failure or Ctrl-C
   before the first change the services start again, and the result names one that does not. A restored FastDeploy or

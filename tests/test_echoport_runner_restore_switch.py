@@ -733,55 +733,94 @@ def test_homeassistant_names_the_thread_state_when_the_rollback_fails(tmp_path: 
     assert str(kept) in case.result()["error"]
 
 
-def test_gotosocial_moves_the_journal_aside(tmp_path: Path) -> None:
-    r = _module("gotosocial-backup")
-    root = tmp_path / "host"
+@pytest.mark.parametrize("name", ["config", "data"])
+def test_homeassistant_refuses_an_archive_without_a_directory_it_replaces(tmp_path: Path, name: str) -> None:
+    case = Case("homeassistant-backup", tmp_path)
+    shutil.rmtree(case.stage / name)
+    case.runner.make_checksum_manifest(case.stage, case.stage / "manifest.sha256")
 
-    def local(path: str) -> Path:
-        return root / path.lstrip("/")
+    assert case.restore() == 1
+    assert f"Directory missing in archive: {name}" in case.result()["error"]
+    assert not case.systemctl
 
-    def remote(argv: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+
+def test_homeassistant_restores_an_archive_with_a_link_out_of_it(tmp_path: Path) -> None:
+    case = Case("homeassistant-backup", tmp_path)
+    (case.stage / "config" / "outside").symlink_to("/etc/hosts")
+
+    assert case.restore() == 0
+    (finish,) = [e["message"] for e in case.events if e.get("event") == "finish"]
+    assert "WARNING: left out 1 link(s) out of the archive or special file(s): config/outside" in finish
+    assert (case.site / "config" / "configuration.yaml").read_text() == "archive"
+    assert not (case.site / "config" / "outside").is_symlink()
+
+
+class GoToSocial:
+    """The runner with its remote host in a directory."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.runner = r = _module("gotosocial-backup")
+        self.root = tmp_path / "host"
+        self.calls: list[list[str]] = []
+        self.on_call: Callable[[list[str]], None] = lambda argv: None
+        self.db = self.local(r.DB_PATH)
+        _crashed_database(self.db)
+        self.local(r.STORAGE_DIR).mkdir(parents=True)
+        source = tmp_path / "archive.sqlite3"
+        _archive_db(source)
+
+        def extract(_tarball: Path, payload: Path) -> None:
+            shutil.copyfile(source, payload / r.ARCHIVE_DB)
+            (payload / r.ARCHIVE_STORAGE).mkdir(exist_ok=True)
+            (payload / "manifest.json").write_text(json.dumps({"domain_layout": "x"}))
+            (payload / "manifest.sha256").write_text("")
+
+        def open_run_dir(*_args: str) -> Path:
+            path = tmp_path / "run"
+            path.mkdir()
+            return path
+
+        def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if argv[0] == r.MC_PATH:
+                Path(argv[-1]).write_bytes(b"archive")
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return subprocess.run(argv, **kwargs)
+
+        r.subprocess = types.SimpleNamespace(**{**vars(subprocess), "run": run})
+        r.remote, r.open_run_dir, r.safe_extract = self.remote, open_run_dir, extract
+        r.checksum_lines = lambda payload: []
+        r.scp_from = lambda _path, target: target.write_text("x")
+        r.scp_to = lambda src, target: shutil.copyfile(src, self.local(target))
+        r.rsync_to = r.wait_ready = lambda *args: None
+
+    def local(self, path: str) -> Path:
+        return self.root / path.lstrip("/")
+
+    def remote(self, argv: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+        self.calls.append(argv)
         code = 0
         if argv[0] == "test":
-            code = int(not local(argv[2]).exists())
+            code = int(not self.local(argv[2]).exists())
         elif argv[0] == "mv":
-            local(argv[1]).rename(local(argv[2]))
+            self.local(argv[1]).rename(self.local(argv[2]))
         elif argv[0] == "mkdir":
-            local(argv[2]).mkdir()
+            self.local(argv[2]).mkdir()
+        self.on_call(argv)
         if code and check:
             raise subprocess.CalledProcessError(code, argv, "", "")
         return subprocess.CompletedProcess(argv, code, "", "")
 
-    db = local(r.DB_PATH)
-    _crashed_database(db)
-    local(r.STORAGE_DIR).mkdir(parents=True)
-    source = tmp_path / "archive.sqlite3"
-    _archive_db(source)
+    def restore(self) -> int:
+        return int(self.runner.restore("b", KEY, hashlib.sha256(b"archive").hexdigest()))
 
-    def extract(_tarball: Path, payload: Path) -> None:
-        shutil.copyfile(source, payload / r.ARCHIVE_DB)
-        (payload / r.ARCHIVE_STORAGE).mkdir(exist_ok=True)
-        (payload / "manifest.json").write_text(json.dumps({"domain_layout": "x"}))
-        (payload / "manifest.sha256").write_text("")
+    def systemctl(self) -> list[str]:
+        return [argv[1] for argv in self.calls if argv[0] == "systemctl"]
 
-    def open_run_dir(*_args: str) -> Path:
-        path = tmp_path / "run"
-        path.mkdir()
-        return path
 
-    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        if argv[0] == r.MC_PATH:
-            Path(argv[-1]).write_bytes(b"archive")
-            return subprocess.CompletedProcess(argv, 0, "", "")
-        return subprocess.run(argv, **kwargs)
-
-    r.subprocess = types.SimpleNamespace(**{**vars(subprocess), "run": run})
-    r.remote, r.open_run_dir, r.safe_extract = remote, open_run_dir, extract
-    r.checksum_lines = lambda payload: []
-    r.scp_from = lambda _path, target: target.write_text("x")
-    r.scp_to = lambda src, target: shutil.copyfile(src, local(target))
-    r.rsync_to = r.wait_ready = lambda *args: None
-    assert r.restore("b", KEY, hashlib.sha256(b"archive").hexdigest()) == 0
+def test_gotosocial_moves_the_journal_aside(tmp_path: Path) -> None:
+    host = GoToSocial(tmp_path)
+    db = host.db
+    assert host.restore() == 0
     assert _rows(db) == RESTORED
     kept = sorted(db.parent.glob(f"{db.name}.pre-restore-*"))
     assert len(kept) == 2

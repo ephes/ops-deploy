@@ -223,7 +223,7 @@ def validate_config_paths(action: str) -> None:
 
 
 def ensure_binaries() -> None:
-    needed = [MC_PATH, "sqlite3", "tar", "systemctl", "chown", "chmod"]
+    needed = [MC_PATH, "sqlite3", "rsync", "tar", "systemctl", "chown", "chmod"]
     for binary in needed:
         if binary.startswith("/"):
             if not Path(binary).exists():
@@ -331,88 +331,7 @@ def disk_space_precheck(tarball_path: Path, temp_root: Path) -> None:
         )
 
 
-def _is_safe_tar_member(member: tarfile.TarInfo, extract_dir: Path) -> tuple[bool, str]:
-    if member.isdev() or member.ischr() or member.isblk():
-        return False, f"Tarball contains device node: {member.name}"
-    if member.isfifo():
-        return False, f"Tarball contains FIFO: {member.name}"
-    if member.name.startswith("/"):
-        return False, f"Tarball contains absolute path: {member.name}"
-    if ".." in Path(member.name).parts:
-        return False, f"Tarball contains path traversal: {member.name}"
-
-    target_path = (extract_dir / member.name).resolve()
-    try:
-        target_path.relative_to(extract_dir.resolve())
-    except ValueError:
-        return False, f"Tarball member escapes extraction root: {member.name}"
-
-    if member.issym():
-        link_target = Path(member.linkname)
-        if link_target.is_absolute():
-            return False, f"Tarball symlink with absolute target: {member.name} -> {member.linkname}"
-        link_resolved = (target_path.parent / link_target).resolve()
-        try:
-            link_resolved.relative_to(extract_dir.resolve())
-        except ValueError:
-            return False, f"Tarball symlink escapes extraction root: {member.name} -> {member.linkname}"
-
-    if member.islnk():
-        link_target = (extract_dir / member.linkname).resolve()
-        try:
-            link_target.relative_to(extract_dir.resolve())
-        except ValueError:
-            return False, f"Tarball hardlink escapes extraction root: {member.name} -> {member.linkname}"
-
-    return True, ""
-
-
-def safe_extract_tarball(tarball_path: Path, extract_dir: Path) -> None:
-    with tarfile.open(tarball_path, "r:gz") as tar:
-        safe_members = []
-        for member in tar.getmembers():
-            is_safe, err = _is_safe_tar_member(member, extract_dir)
-            if not is_safe:
-                raise ValueError(err)
-            safe_members.append(member)
-        tar.extractall(extract_dir, members=safe_members)
-
-
-def make_checksum_manifest(root_dir: Path, manifest_path: Path) -> None:
-    entries: list[Path] = []
-    for path in root_dir.rglob("*"):
-        if not path.is_file():
-            continue
-        if path.resolve() == manifest_path.resolve():
-            continue
-        entries.append(path)
-
-    entries.sort(key=lambda p: p.relative_to(root_dir).as_posix())
-    lines: list[str] = []
-    for item in entries:
-        rel = item.relative_to(root_dir).as_posix()
-        lines.append(f"{calculate_sha256(item)}  ./{rel}")
-
-    manifest_path.write_text("\n".join(lines) + ("\n" if lines else ""))
-
-
-def verify_checksum_manifest(root_dir: Path, manifest_path: Path) -> None:
-    if not manifest_path.exists():
-        raise FileNotFoundError("manifest.sha256 missing from backup archive")
-
-    lines = [line.strip() for line in manifest_path.read_text().splitlines() if line.strip()]
-    for line in lines:
-        parts = line.split("  ", 1)
-        if len(parts) != 2:
-            raise ValueError(f"Invalid checksum manifest line: {line}")
-        expected, rel_path = parts
-        clean_rel = rel_path[2:] if rel_path.startswith("./") else rel_path
-        target = root_dir / clean_rel
-        if not target.exists() or not target.is_file():
-            raise FileNotFoundError(f"Checksum target missing: {clean_rel}")
-        actual = calculate_sha256(target)
-        if actual != expected:
-            raise ValueError(f"Checksum mismatch for {clean_rel}: expected {expected}, got {actual}")
+{% include '_file_trees.py.j2' %}
 
 
 def upload_to_minio(tarball_path: Path, bucket: str, key: str) -> None:
@@ -575,6 +494,7 @@ def backup_flow(cenv: Dict) -> int:
     emit_step("init", "success", f"Configuration loaded for {target_name} run {run_id}")
 
     work_dir = create_run_dir("delve_backup_")
+    warnings: list[str] = []
 
     try:
         payload = work_dir / "payload"
@@ -590,7 +510,7 @@ def backup_flow(cenv: Dict) -> int:
         # After the database: every image it names is on the disk by now.
         attachments = Path(DB_PATH).parent / ATTACHMENTS
         if attachments.is_dir():
-            shutil.copytree(attachments, data_out / ATTACHMENTS, symlinks=True)
+            rsync_dir(attachments, data_out / ATTACHMENTS, live=warnings)
         emit_step("backup_db", "success", "SQLite backup and feedback attachments created")
 
         emit_step("copy_config", "running", "Copying config and system files")
@@ -614,6 +534,7 @@ def backup_flow(cenv: Dict) -> int:
         }
         (payload / "manifest.json").write_text(json.dumps(manifest, indent=2))
         make_checksum_manifest(payload, payload / "manifest.sha256")
+        warnings += not_restorable(payload)
 
         emit_step("upload", "running", "Creating archive and uploading")
         tarball_path = work_dir / "backup.tar.gz"
@@ -621,7 +542,7 @@ def backup_flow(cenv: Dict) -> int:
         checksum = calculate_sha256(tarball_path)
         storage_key = f"{key_prefix}.tar.gz"
         upload_to_minio(tarball_path, bucket, storage_key)
-        emit_step("upload", "success", f"Uploaded {storage_key}")
+        emit_step("upload", "success", f"Uploaded {storage_key}{warning_note(warnings)}")
 
         emit_step("verify", "running", "Verifying object in MinIO")
         run_cmd([MC_PATH, "stat", f"{MINIO_ALIAS}/{bucket}/{storage_key}"])
@@ -636,7 +557,7 @@ def backup_flow(cenv: Dict) -> int:
             checksum_sha256=checksum,
             file_count=file_count,
         )
-        finish_stdout("success", f"Backup completed: {storage_key}")
+        finish_stdout("success", f"Backup completed: {storage_key}{warning_note(warnings)}")
         return 0
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
@@ -702,8 +623,8 @@ def restore_flow(cenv: Dict) -> int:
         emit_step("precheck", "success", "Disk space precheck passed")
 
         emit_step("extract", "running", "Extracting archive")
-        safe_extract_tarball(tarball_path, extract_dir)
-        verify_checksum_manifest(extract_dir, extract_dir / "manifest.sha256")
+        left_out = safe_extract_tarball(tarball_path, extract_dir)
+        verify_checksum_manifest(extract_dir, extract_dir / "manifest.sha256", left_out)
         restored_db = extract_dir / "data" / Path(DB_PATH).name
         if not restored_db.is_file():
             raise RuntimeError(f"Backup archive missing data/{Path(DB_PATH).name}")
@@ -711,7 +632,7 @@ def restore_flow(cenv: Dict) -> int:
         if restored_db.stat().st_size == 0:
             raise RuntimeError(f"Backup archive has an empty data/{Path(DB_PATH).name}")
         sqlite_integrity_check(str(restored_db))
-        emit_step("extract", "success", "Archive extracted and validated")
+        emit_step("extract", "success", f"Archive extracted and validated{left_out_note(left_out)}")
 
         units = {unit: unit_state(unit) for unit in (timer, collector, SERVICE_NAME)}
         for unit in (timer, SERVICE_NAME):
@@ -837,7 +758,7 @@ def restore_flow(cenv: Dict) -> int:
             checksum_sha256=actual_checksum,
             file_count=file_count,
         )
-        finish_stdout("success", "Restore completed")
+        finish_stdout("success", f"Restore completed{left_out_note(left_out)}")
         return 0
     except Exception as exc:
         message = str(exc)

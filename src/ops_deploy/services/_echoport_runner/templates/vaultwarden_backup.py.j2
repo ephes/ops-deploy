@@ -417,6 +417,9 @@ def restore_from_safety_snapshot(snapshot_dir: Path, absent: list) -> None:
     run_cmd(["systemctl", "daemon-reload"])
 
 
+{% include '_termination.py.j2' %}
+
+
 def backup_flow(cenv: Dict) -> int:
     emit_step("init", "running", "Validating backup configuration")
 
@@ -618,6 +621,7 @@ def restore_flow(cenv: Dict) -> int:
         emit_step("health_check", "running", "Running HTTP health check")
         run_health_check()
         emit_step("health_check", "success", "Service health check passed")
+        ignore_sigterm()  # the restored state is confirmed
 
         file_count = sum(1 for p in extract_dir.rglob("*") if p.is_file())
         emit_result(
@@ -632,7 +636,8 @@ def restore_flow(cenv: Dict) -> int:
         snapshot_needed = False
         finished = True
         return 0
-    except Exception as exc:
+    except (Exception, Terminated) as exc:
+        ignore_sigterm()
         rollback_error = None
         if destructive_started and ROLLBACK_ON_FAILURE and CREATE_SAFETY_SNAPSHOT and safety_snapshot_dir.exists():
             emit_step("rollback", "running", "Attempting rollback from safety snapshot")
@@ -737,9 +742,10 @@ if __name__ == "__main__":
         result = subprocess.run(["sudo", "-n", script_path] + sys.argv[1:], stdout=sys.stdout, stderr=sys.stderr)
         sys.exit(result.returncode)
 
+    fail_on_sigterm()
     try:
         sys.exit(main())
-    except Exception as exc:
+    except (Exception, Terminated) as exc:
         emit_step("error", "failure", str(exc))
         emit_result(False, error=str(exc))
         finish_stdout("failure", f"Unexpected error: {exc}")

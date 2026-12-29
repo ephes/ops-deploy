@@ -1,0 +1,69 @@
+# ── A run that is ended from outside (shared: templates/_termination.py.j2) ──
+# Without this, SIGTERM ends Python at once and a stopped service stays
+# stopped. fail_on_sigterm() is called at the entry point, so that only a real
+# run changes how its process reacts.
+import signal
+from contextlib import contextmanager
+
+
+class Terminated(BaseException):
+    """SIGTERM. No Exception: a retry loop must not take it for a failed attempt."""
+
+
+# A handler that returns, not SIG_IGN: commands would inherit that, and
+# `timeout` could not end a hanging one any more.
+_sigterm_deferred = _sigterm_arrived = False
+
+
+def _on_sigterm(signum=None, frame=None) -> None:
+    global _sigterm_arrived
+    _sigterm_arrived = True
+    if not _sigterm_deferred:
+        ignore_sigterm()
+        raise Terminated("ended by SIGTERM")
+
+
+def ignore_sigterm() -> None:
+    """For the failure path and once the result is certain: nothing cuts that short."""
+    global _sigterm_deferred
+    _sigterm_deferred = True
+
+
+@contextmanager
+def sigterm_deferred():
+    """A step that must not be cut short; SIGTERM takes effect after it."""
+    global _sigterm_deferred
+    before, _sigterm_deferred = _sigterm_deferred, True
+    yield  # after an error the run is on its failure path: still deferred
+    _sigterm_deferred = before
+    if _sigterm_arrived and not before:
+        _on_sigterm()
+
+
+class _Unheard:
+    """stdout or stderr that may have no reader any more: at its runtime limit
+    FastDeploy closes the output, while the run goes on and must reach its end."""
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+    def write(self, text):
+        try:
+            return self._stream.write(text)
+        except OSError:
+            return len(text)
+
+    def flush(self):
+        try:
+            self._stream.flush()
+        except OSError:
+            pass
+
+
+def fail_on_sigterm() -> None:
+    """SIGTERM fails the run like an error, once."""
+    sys.stdout, sys.stderr = _Unheard(sys.stdout), _Unheard(sys.stderr)
+    signal.signal(signal.SIGTERM, _on_sigterm)

@@ -1,9 +1,9 @@
 """Backup and restore of whole directories (``_file_trees.py.j2``) with real ``rsync`` and ``tar``.
 
-The rendered runners for FastDeploy, Weeknotes, Paperless, SnappyMail and
-Vaultwarden back up live directories below a temporary directory into a bucket
-that is a directory, too, and restore from it. systemd, ownership and the
-PostgreSQL dump are replaced.
+Every rendered runner that uses it backs up live directories below a temporary
+directory into a bucket that is a directory, too, and restores from it.
+systemd, ownership and the dumps of PostgreSQL, MongoDB and InfluxDB are
+replaced.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import subprocess
 import tarfile
 import tempfile
 import types
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +30,13 @@ TREES = {
     "paperless-backup": ("MEDIA_PATH", "DATA_PATH"),
     "snappymail-backup": ("DATA_DIR", "APP_DIR"),
     "vaultwarden-backup": ("ATTACHMENTS_DIR", "SENDS_DIR"),
+    "homeassistant-backup": ("CONFIG_PATH", "DATA_PATH"),
+    "minecraft-java-backup": ("SERVER_DIR/world", "SERVER_DIR/mods"),
+    "graphyard-backup": ("INFLUX_CONFIG_DIR",),
+    "delve-backup": ("DATA_DIR/feedback-attachments",),
+    "unifi-backup": ("DATA_DIR",),
 }
+STOPPED = "unifi-backup"  # the only one that copies with its service stopped
 NAME = "2026-12-29.tar.gz"
 
 
@@ -46,9 +52,9 @@ class Host:
         for key, value in list(vars(r).items()):
             if key.isupper() and isinstance(value, str) and value.startswith("/") and key != "MC_PATH":
                 setattr(r, key, str(self.live / key))
-        self.trees = [Path(getattr(r, key)) for key in TREES[name]]
+        self.trees = [Path(getattr(r, key.split("/")[0]), *key.split("/")[1:]) for key in TREES[name]]
         for tree in self.trees:
-            tree.mkdir()
+            tree.mkdir(parents=True)
             (tree / "value").write_text("original")
         for key in ("ENV_FILE", "CONFIG_FILE", "NGINX_SITE", "TRAEFIK_CONFIG"):
             if hasattr(r, key):
@@ -60,8 +66,21 @@ class Host:
             self.pool = Path(r.PHP_ROOT) / "8.3/fpm/pool.d/snappymail.conf"
             self.pool.parent.mkdir(parents=True)
             self.pool.write_text("original")
-        if name == "vaultwarden-backup":
-            subprocess.run(["sqlite3", r.DB_PATH, "CREATE TABLE t (v); INSERT INTO t VALUES (1);"], check=True)
+        if name == "delve-backup":
+            r.DB_PATH = f"{r.DATA_DIR}/delve.sqlite"
+        if name == "minecraft-java-backup":
+            Path(r.BACKUP_LOCK_DIR).mkdir()
+            Path(r.SERVER_PROPERTIES).write_text("level-name=world\n")
+            r.ALLOWED_ROOTS = [str(base)]
+            r.service_is_active = lambda: False
+        for key in ("DB_PATH", "MAIN_DB_PATH", "HEALTH_DB_PATH"):
+            if name not in ("fastdeploy-backup", "weeknotes-home-backup") and getattr(r, key, None):
+                sql = "CREATE TABLE t (v); INSERT INTO t VALUES (1);"
+                subprocess.run(["sqlite3", getattr(r, key), sql], check=True)
+        r.assert_influx_container_running = r.wait_service_active = lambda *args: None
+        r.run_influx_backup = lambda path, label: path.mkdir()
+        r.read_mongo_credentials = lambda: {"database": "unifi"}
+        r.mongo_dump = lambda creds, path: None
         r.SUDOERS_GLOB = str(base / "none-*")
         r._emit = self.events.append
         r.create_run_dir = lambda prefix: Path(tempfile.mkdtemp(prefix=prefix, dir=base))
@@ -115,6 +134,15 @@ class Host:
         return target, left_out
 
 
+@pytest.fixture(autouse=True)
+def keep_umask() -> Iterator[None]:
+    """UniFi's backup sets one for the rest of its process."""
+    before = os.umask(0o022)
+    os.umask(before)
+    yield
+    os.umask(before)
+
+
 @pytest.fixture(params=sorted(TREES))
 def host(request: pytest.FixtureRequest, tmp_path: Path) -> Host:
     return Host(request.param, tmp_path)
@@ -125,7 +153,7 @@ def test_a_plain_backup_has_no_warning(host: Host) -> None:
     assert "WARNING" not in json.dumps(host.events)
     target, left_out = host.extract()
     assert left_out == []
-    assert sum(path.name == "value" for path in target.rglob("*")) == 2
+    assert sum(path.name == "value" for path in target.rglob("*")) == len(host.trees)
 
 
 def venv(tree: Path) -> None:
@@ -219,11 +247,14 @@ def vanishing(host: Host, times: int, code: int = 24) -> Callable[..., subproces
 def test_a_file_that_vanishes_during_the_backup_is_a_warning(host: Host) -> None:
     (host.trees[0] / "old").write_text("x")
     host.runner.run_cmd = vanishing(host, 1)
+    if host.name == STOPPED:
+        assert "exit status 24" in host.backup()["error"]
+        return
     assert host.backup()["success"] is True
     assert f"WARNING: files vanished from {host.trees[0]} during the copy, complete after 2 passes" in host.finished()
     target, _ = host.extract()
     assert not list(target.rglob("old"))
-    assert sum(path.name == "value" for path in target.rglob("*")) == 2
+    assert sum(path.name == "value" for path in target.rglob("*")) == len(host.trees)
 
 
 @pytest.mark.parametrize(("times", "code"), [(100, 24), (1, 23), (1, 11)])
@@ -232,12 +263,12 @@ def test_a_file_that_never_turns_up_or_another_error_fails_the_backup(host: Host
     try:
         host.backup()
         error = host.result()["error"]
-    except RuntimeError as exc:  # Vaultwarden's flow leaves the report to main()
+    except RuntimeError as exc:  # some flows leave the report to main()
         error = str(exc)
     assert f"exit status {code}" in error
     assert not list(host.bucket.iterdir())
     copies = [args for args in host.calls if args[0] == "rsync" and args[-2] == f"{host.trees[0]}/"]
-    assert len(copies) == (host.runner.COPY_PASSES if code == 24 else 1)
+    assert len(copies) == (host.runner.COPY_PASSES if code == 24 and host.name != STOPPED else 1)
 
 
 def test_a_file_that_vanishes_with_the_service_stopped_is_an_error(host: Host) -> None:

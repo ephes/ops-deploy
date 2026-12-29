@@ -5,7 +5,8 @@
 # transaction; <site>-restore-switch-back undoes that. The deploy key can only
 # start these units, not rename a database itself. The previous database stays
 # as <db>_pre_restore until the next restore.
-# Needs ssh(), remote_unit_exists(), resolve_restore_units() and emit_step().
+# Needs ssh(), remote_unit_exists(), resolve_restore_units() and emit_step(),
+# and _termination.py.j2 before it.
 NEW_DB = f"{DB_NAME}_restore"
 KEPT_DB = f"{DB_NAME}_pre_restore"
 SWITCH_UNIT = re.sub(r"\.service$", "", SERVICE_NAME) + "-restore-switch.service"
@@ -104,6 +105,7 @@ def replace_staging_database(
         _restore_step("restore_database", f"Loading the dump into {NEW_DB}", "Dump loaded", load)
         units = resolve_restore_units(host, user)
     except BaseException:
+        ignore_sigterm()
         discard_new()
         raise
 
@@ -117,7 +119,8 @@ def replace_staging_database(
         nonlocal switched
         dropdb(KEPT_DB)  # the previous restore's; from here on it exists only after a switch
         switched = True  # noted first: a failed call can hide a completed switch
-        systemctl("start", SWITCH_UNIT)
+        with sigterm_deferred():  # the unit goes on without this run
+            systemctl("start", SWITCH_UNIT)
 
     def start() -> None:
         for unit in units:
@@ -145,7 +148,9 @@ def replace_staging_database(
             )
         _restore_step("start_service", f"Starting {names}", f"Started {names}", start)
         _restore_step("post_check", "Verifying database connectivity", "Database connectivity verified", post_check)
+        ignore_sigterm()  # the restored state is confirmed
     except BaseException as exc:
+        ignore_sigterm()
         outcome = _return_to_old_database(units, systemctl, switched)
         discard_new()
         raise RuntimeError(f"{restore_error(exc)}; {outcome}") from exc

@@ -290,17 +290,6 @@ def sqlite_integrity_check(db_path: str) -> None:
 {% include '_restore_switch.py.j2' %}
 
 
-def rsync_dir(src_dir: Path, dst_dir: Path, delete: bool = True) -> None:
-    if not src_dir.exists() or not src_dir.is_dir():
-        return
-    dst_dir.mkdir(parents=True, exist_ok=True)
-    args = ["rsync", "-a"]
-    if delete:
-        args.append("--delete")
-    args.extend([f"{src_dir}/", f"{dst_dir}/"])
-    run_cmd(args)
-
-
 def copy_file_optional(src: Path, dst: Path) -> bool:
     if not src.exists() or not src.is_file():
         return False
@@ -451,88 +440,7 @@ def disk_space_precheck(tarball_path: Path) -> None:
         )
 
 
-def _is_safe_tar_member(member: tarfile.TarInfo, extract_dir: Path) -> tuple[bool, str]:
-    if member.isdev() or member.ischr() or member.isblk():
-        return False, f"Tarball contains device node: {member.name}"
-    if member.isfifo():
-        return False, f"Tarball contains FIFO: {member.name}"
-    if member.name.startswith("/"):
-        return False, f"Tarball contains absolute path: {member.name}"
-    if ".." in Path(member.name).parts:
-        return False, f"Tarball contains path traversal: {member.name}"
-
-    target_path = (extract_dir / member.name).resolve()
-    try:
-        target_path.relative_to(extract_dir.resolve())
-    except ValueError:
-        return False, f"Tarball member escapes extraction root: {member.name}"
-
-    if member.issym():
-        link_target = Path(member.linkname)
-        if link_target.is_absolute():
-            return False, f"Tarball symlink with absolute target: {member.name} -> {member.linkname}"
-        link_resolved = (target_path.parent / link_target).resolve()
-        try:
-            link_resolved.relative_to(extract_dir.resolve())
-        except ValueError:
-            return False, f"Tarball symlink escapes extraction root: {member.name} -> {member.linkname}"
-
-    if member.islnk():
-        link_target = (extract_dir / member.linkname).resolve()
-        try:
-            link_target.relative_to(extract_dir.resolve())
-        except ValueError:
-            return False, f"Tarball hardlink escapes extraction root: {member.name} -> {member.linkname}"
-
-    return True, ""
-
-
-def safe_extract_tarball(tarball_path: Path, extract_dir: Path) -> None:
-    with tarfile.open(tarball_path, "r:gz") as tar:
-        safe_members = []
-        for member in tar.getmembers():
-            is_safe, error = _is_safe_tar_member(member, extract_dir)
-            if not is_safe:
-                raise ValueError(error)
-            safe_members.append(member)
-        tar.extractall(extract_dir, members=safe_members)
-
-
-def make_checksum_manifest(root_dir: Path, manifest_path: Path) -> None:
-    entries: list[Path] = []
-    for path in root_dir.rglob("*"):
-        if not path.is_file():
-            continue
-        if path.resolve() == manifest_path.resolve():
-            continue
-        entries.append(path)
-
-    entries.sort(key=lambda p: p.relative_to(root_dir).as_posix())
-    lines: list[str] = []
-    for item in entries:
-        rel = item.relative_to(root_dir).as_posix()
-        lines.append(f"{calculate_sha256(item)}  ./{rel}")
-
-    manifest_path.write_text("\n".join(lines) + ("\n" if lines else ""))
-
-
-def verify_checksum_manifest(root_dir: Path, manifest_path: Path) -> None:
-    if not manifest_path.exists():
-        raise FileNotFoundError("manifest.sha256 missing from backup archive")
-
-    lines = [line.strip() for line in manifest_path.read_text().splitlines() if line.strip()]
-    for line in lines:
-        parts = line.split("  ", 1)
-        if len(parts) != 2:
-            raise ValueError(f"Invalid checksum manifest line: {line}")
-        expected, rel_path = parts
-        clean_rel = rel_path[2:] if rel_path.startswith("./") else rel_path
-        target = root_dir / clean_rel
-        if not target.exists() or not target.is_file():
-            raise FileNotFoundError(f"Checksum target missing: {clean_rel}")
-        actual = calculate_sha256(target)
-        if actual != expected:
-            raise ValueError(f"Checksum mismatch for {clean_rel}: expected {expected}, got {actual}")
+{% include '_file_trees.py.j2' %}
 
 
 def create_tarball(source_dir: Path, tarball_path: Path) -> None:
@@ -663,7 +571,7 @@ def create_safety_snapshot(snapshot_dir: Path) -> None:
 
     copy_file_optional(Path(ENV_FILE), config_dir / "graphyard.env")
     if INCLUDE_INFLUX_CONFIG:
-        rsync_dir(Path(INFLUX_CONFIG_DIR), config_dir / "influxdb2-config", delete=True)
+        rsync_dir(Path(INFLUX_CONFIG_DIR), config_dir / "influxdb2-config", live=[])  # InfluxDB runs
 
     copy_file_optional(Path(WEB_UNIT), systemd_dir / "graphyard-web.service")
     copy_file_optional(Path(AGENT_UNIT), systemd_dir / "graphyard-agent.service")
@@ -680,7 +588,7 @@ def restore_config_from_stage(stage_dir: Path) -> None:
     if INCLUDE_INFLUX_CONFIG:
         influx_cfg_src = stage_dir / "config" / "influxdb2-config"
         if influx_cfg_src.exists():
-            rsync_dir(influx_cfg_src, Path(INFLUX_CONFIG_DIR), delete=True)
+            rsync_dir(influx_cfg_src, Path(INFLUX_CONFIG_DIR))
 
     web_src = stage_dir / "systemd" / "graphyard-web.service"
     if web_src.exists():
@@ -787,6 +695,9 @@ def maybe_trigger_restore_failpoint(failpoint: str, expected: str) -> None:
         raise RuntimeError(f"Injected restore failure at failpoint: {expected}")
 
 
+{% include '_termination.py.j2' %}
+
+
 def backup_flow(cenv: Dict[str, str]) -> int:
     target_name = cenv.get("ECHOPORT_TARGET", "graphyard")
     run_id = cenv.get("ECHOPORT_RUN_ID", "0")
@@ -797,6 +708,7 @@ def backup_flow(cenv: Dict[str, str]) -> int:
     work_dir = create_run_dir("graphyard-backup-")
     payload = work_dir / "payload"
     payload.mkdir(parents=True, exist_ok=True)
+    warnings: list[str] = []
 
     try:
         emit_step("init", "running", "Validating Graphyard backup configuration")
@@ -818,7 +730,7 @@ def backup_flow(cenv: Dict[str, str]) -> int:
         emit_step("copy_config", "running", "Copying Graphyard env and systemd payload")
         copy_file_optional(Path(ENV_FILE), payload / "config" / "graphyard.env")
         if INCLUDE_INFLUX_CONFIG:
-            rsync_dir(Path(INFLUX_CONFIG_DIR), payload / "config" / "influxdb2-config", delete=True)
+            rsync_dir(Path(INFLUX_CONFIG_DIR), payload / "config" / "influxdb2-config", live=warnings)
         copy_file_optional(Path(WEB_UNIT), payload / "systemd" / "graphyard-web.service")
         copy_file_optional(Path(AGENT_UNIT), payload / "systemd" / "graphyard-agent.service")
         emit_step("copy_config", "success", "Config and systemd payload copied")
@@ -871,6 +783,7 @@ def backup_flow(cenv: Dict[str, str]) -> int:
         }
         (payload / "manifest.json").write_text(json.dumps(manifest, indent=2))
         make_checksum_manifest(payload, payload / "manifest.sha256")
+        warnings += not_restorable(payload)
 
         emit_step("upload", "running", "Creating archive and uploading to MinIO")
         tarball_path = work_dir / f"{timestamp}.tar.gz"
@@ -878,7 +791,7 @@ def backup_flow(cenv: Dict[str, str]) -> int:
         checksum = calculate_sha256(tarball_path)
         storage_key = f"{key_prefix}.tar.gz"
         upload_to_minio(tarball_path, bucket, storage_key)
-        emit_step("upload", "success", f"Uploaded {storage_key}")
+        emit_step("upload", "success", f"Uploaded {storage_key}{warning_note(warnings)}")
 
         emit_step("verify", "running", "Verifying uploaded object in MinIO")
         run_cmd([MC_PATH, "stat", f"{MINIO_ALIAS}/{bucket}/{storage_key}"])
@@ -893,7 +806,7 @@ def backup_flow(cenv: Dict[str, str]) -> int:
             checksum_sha256=checksum,
             file_count=file_count,
         )
-        finish_stdout("success", f"Backup completed: {storage_key}")
+        finish_stdout("success", f"Backup completed: {storage_key}{warning_note(warnings)}")
         return 0
     except Exception as exc:  # noqa: BLE001
         message = safe_error(exc)
@@ -960,9 +873,9 @@ def restore_flow(cenv: Dict[str, str]) -> int:
         emit_step("verify_checksum", "success", "Archive checksum verified")
 
         emit_step("extract", "running", "Extracting archive")
-        safe_extract_tarball(tarball_path, extract_dir)
-        verify_checksum_manifest(extract_dir, extract_dir / "manifest.sha256")
-        emit_step("extract", "success", "Archive extracted and validated")
+        left_out = safe_extract_tarball(tarball_path, extract_dir)
+        verify_checksum_manifest(extract_dir, extract_dir / "manifest.sha256", left_out)
+        emit_step("extract", "success", f"Archive extracted and validated{left_out_note(left_out)}")
 
         emit_step("validate", "running", "Validating restore manifest")
         validate_archive(extract_dir)
@@ -1028,6 +941,7 @@ def restore_flow(cenv: Dict[str, str]) -> int:
         emit_step("health_check", "running", "Checking Graphyard health endpoint")
         run_health_check()
         emit_step("health_check", "success", "Graphyard health check passed")
+        ignore_sigterm()  # the restored state is confirmed
 
         emit_step("rollback", "success", "Rollback not required")
 
@@ -1043,11 +957,12 @@ def restore_flow(cenv: Dict[str, str]) -> int:
             checksum_sha256=actual_checksum,
             file_count=file_count,
         )
-        finish_stdout("success", "Restore completed")
+        finish_stdout("success", f"Restore completed{left_out_note(left_out)}")
         preserve_snapshot = False
         finished = True
         return 0
-    except Exception as exc:  # noqa: BLE001
+    except (Exception, Terminated) as exc:  # noqa: BLE001
+        ignore_sigterm()
         message = safe_error(exc)
         if pending:
             try:
@@ -1063,6 +978,9 @@ def restore_flow(cenv: Dict[str, str]) -> int:
                     raise RuntimeError("Could not stop Graphyard services: " + "; ".join(stop_errors))
                 if active_graphyard_services():
                     raise RuntimeError("Graphyard services still active before rollback")
+                if isinstance(exc, Terminated) and pending == ["influx"]:
+                    # Only the docker client ended with this run.
+                    raise RuntimeError("the InfluxDB restore may still be running in the container")
                 if safety_snapshot_dir is None or not ROLLBACK_ON_FAILURE:
                     raise RuntimeError("Automatic rollback unavailable")
                 emit_step("rollback", "running", "Restoring from safety snapshot")
@@ -1161,12 +1079,13 @@ def main() -> int:
         )
         return result.returncode
 
+    fail_on_sigterm()
     try:
         cenv = build_context(config)
         if cenv["ECHOPORT_ACTION"] == "backup":
             return backup_flow(cenv)
         return restore_flow(cenv)
-    except Exception as exc:  # noqa: BLE001
+    except (Exception, Terminated) as exc:  # noqa: BLE001
         message = safe_error(exc)
         emit_step("error", "failure", message)
         emit_result(success=False, error=message)

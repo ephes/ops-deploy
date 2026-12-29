@@ -763,6 +763,9 @@ def validate_archive(extract_dir: Path, creds: Dict[str, Any]) -> tuple[list[str
     return tables, config_files
 
 
+{% include '_termination.py.j2' %}
+
+
 def backup_flow(cenv: Dict) -> int:
     emit_step("init", "running", "Validating backup configuration")
     target_name = cenv.get("ECHOPORT_TARGET", "postfixadmin")
@@ -995,6 +998,7 @@ def restore_flow(cenv: Dict) -> int:
         run_health_check()
         admin_count_check(creds, expected_admin_count)
         emit_step("health_check", "success", "Health check passed")
+        ignore_sigterm()  # the restored state is confirmed
 
         file_count = sum(1 for p in extract_dir.rglob("*") if p.is_file())
         emit_result(
@@ -1009,7 +1013,8 @@ def restore_flow(cenv: Dict) -> int:
         finished = True
         shutil.rmtree(safety_snapshot_dir, ignore_errors=True)
         return 0
-    except Exception as exc:
+    except (Exception, Terminated) as exc:
+        ignore_sigterm()
         msg = safe_error(exc)
         rollback_error = ""
 
@@ -1091,9 +1096,10 @@ if __name__ == "__main__":
         )
         sys.exit(result.returncode)
 
+    fail_on_sigterm()
     try:
         sys.exit(main())
-    except Exception as exc:
+    except (Exception, Terminated) as exc:
         msg = safe_error(exc)
         emit_step("error", "failure", msg)
         emit_result(False, error=msg)

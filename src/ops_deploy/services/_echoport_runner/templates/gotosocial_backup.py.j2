@@ -317,6 +317,9 @@ def take_remote_snapshot(as_owner: list, remote_tmp: str) -> str:
     return taken["path"]
 
 
+{% include '_termination.py.j2' %}
+
+
 # --- backup ------------------------------------------------------------------
 
 def backup(bucket: str, key_prefix: str, timestamp: str) -> int:
@@ -479,8 +482,8 @@ def restore(bucket: str, key: str, expected_checksum: str) -> int:
         emit_step("extract", "success", f"Archive of {manifest.get('timestamp')} verified, layout {host_layout}")
 
         emit_step("stop_service", "running", f"Stopping {SERVICE_NAME}")
+        stopped = True  # a failed stop can still take effect
         remote(["systemctl", "stop", SERVICE_NAME])
-        stopped = True
         emit_step("stop_service", "success", "Stopped")
 
         emit_step("move_aside", "running", "Moving current database and storage aside")
@@ -517,6 +520,7 @@ def restore(bucket: str, key: str, expected_checksum: str) -> int:
         stopped = False
         wait_ready()
         emit_step("start_service", "success", "Ready")
+        ignore_sigterm()  # the restored state is confirmed
 
         emit_result(True, bucket=bucket, key=key, size_bytes=tarball.stat().st_size, checksum_sha256=actual,
                     file_count=1 + manifest.get("storage", {}).get("files", 0))
@@ -526,7 +530,8 @@ def restore(bucket: str, key: str, expected_checksum: str) -> int:
                     "`gotosocial-admin media prune all --dry-run=false`, start it")
         finish_stdout("success", f"Restore completed; previous data kept as {aside_db}, {aside_storage}{hint}")
         return 0
-    except Exception as e:  # noqa: BLE001
+    except (Exception, Terminated) as e:  # noqa: BLE001
+        ignore_sigterm()
         step = e.step if isinstance(e, StepFailure) else "error"
         message = str(e) if not isinstance(e, subprocess.CalledProcessError) else (e.stderr or "").strip()[:500]
         if moved:
@@ -622,7 +627,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    fail_on_sigterm()
     try:
         sys.exit(main())
-    except Exception as e:  # noqa: BLE001
+    except (Exception, Terminated) as e:  # noqa: BLE001
         sys.exit(fail("error", f"Unexpected error: {e}"))

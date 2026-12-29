@@ -29,6 +29,7 @@ from ops_deploy.base.echoport_command_guard import _guard_module
 from ops_deploy.services.django_site import PostgresDb, RestoreScrub
 from ops_deploy.services.django_site.deploy import restore_switch_back_sql, restore_switch_sql
 from tests.django_site_fixtures import site_config
+from tests.echoport_runner_signals import ENDED, first, own_process, terminate
 from tests.marina_fixtures import make_source
 from tests.test_echoport_runner_fresh_install import load_runner
 from tests.throwaway_postgres import PG_BIN, Cluster, cluster
@@ -1197,3 +1198,85 @@ def test_postfixadmin_rollback_returns_active(postfixadmin: Mail) -> None:
     postfixadmin.unhealthy()
     assert "rollback executed" in postfixadmin.restore()
     assert domain_admins(postfixadmin) == ["a@example.org@example.org=false"]
+
+
+# -- SIGTERM: like an error, not like Ctrl-C ----------------------------------------
+
+
+@pytest.fixture
+def own_process_again() -> Iterator[None]:
+    with own_process():
+        yield
+
+
+def end_run(host: Local | Mail, moment: str) -> None:
+    """The signal arrives when the first service has stopped, at the health check, or with the result."""
+    r = host.runner
+    r.fail_on_sigterm()
+    end = first(terminate)
+    if moment == "stop":
+        command = r.run_cmd
+
+        def run_cmd(args: list[str], **kwargs: Any) -> Any:
+            done = command(args, **kwargs)
+            if args[:2] == ["systemctl", "stop"]:
+                end()
+            return done
+
+        r.run_cmd = run_cmd
+    elif moment == "health check":
+        r.run_health_check = end
+    else:
+        emit = r.emit_result
+
+        def emit_result(*args: Any, **kwargs: Any) -> None:
+            end()
+            emit(*args, **kwargs)
+
+        r.emit_result = emit_result
+
+
+@pytest.mark.usefixtures("own_process_again")
+@pytest.mark.parametrize("moment", ["stop", "health check", "result"])
+def test_a_terminated_local_restore(local: Local, moment: str) -> None:
+    end_run(local, moment)
+    assert local.restore() == (moment != "result")
+    assert local.running()
+    assert local.value() == ("restored" if moment == "result" else "original")
+    assert local.file.read_text() == local.value()
+    assert (ENDED in local.error) == (moment != "result")
+    assert not local.leftovers()
+
+
+@pytest.mark.usefixtures("own_process_again")
+@pytest.mark.parametrize("moment", ["stop", "health check", "result"])
+def test_a_terminated_mail_restore(mail: Mail, moment: str) -> None:
+    end_run(mail, moment)
+    error = mail.restore()
+    assert (ENDED in error) == (moment != "result")
+    assert mail.running == {"nginx": True, "php-fpm": True}
+    assert mail.state() == (RESTORED if moment == "result" else ORIGINAL)[mail.name]
+
+
+@pytest.mark.usefixtures("own_process_again")
+@pytest.mark.parametrize("staging", sorted(STAGING), indirect=True)
+@pytest.mark.parametrize("moment", ["stop", "switch", "start", "rm"])
+def test_a_terminated_staging_restore(staging: Staging, moment: str) -> None:
+    """After the units stopped, during the switch (which is awaited), at the start, or in the final cleanup."""
+    staging.runner.fail_on_sigterm()
+    end = first(terminate)
+    word = {"switch": "-restore-switch.service", "rm": "rm -f"}.get(moment, f"systemctl {moment} {staging.units[0]}")
+
+    def signal_after(remote: str) -> bool:
+        if word in remote and "show" not in remote and (moment != "rm" or bool(staging.started_on)):
+            end()
+        return False
+
+    staging.fail_after = signal_after
+    finished = moment == "rm"
+    assert staging.restore() == (not finished)
+    assert (ENDED in staging.error) == (not finished)
+    assert staging.value() == ("restored" if finished else "original")
+    assert staging.running()
+    assert staging.tmp == []
+    assert not staging.leftovers()

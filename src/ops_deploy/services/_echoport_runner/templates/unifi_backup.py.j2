@@ -276,19 +276,6 @@ def service_is_active() -> bool:
     return result.stdout.strip() == "active"
 
 
-def rsync_dir(src: Path, dst: Path, delete: bool = True, excludes: list[str] | None = None) -> None:
-    if not src.exists() or not src.is_dir():
-        return
-    dst.mkdir(parents=True, exist_ok=True)
-    args = ["rsync", "-a"]
-    if delete:
-        args.append("--delete")
-    for item in excludes or []:
-        args.extend(["--exclude", item])
-    args.extend([f"{src}/", f"{dst}/"])
-    run_cmd(args)
-
-
 def copy_file_optional(src: Path, dst: Path) -> bool:
     if not src.exists() or not src.is_file():
         return False
@@ -374,70 +361,7 @@ def disk_space_precheck(tarball_path: Path, temp_root: Path) -> None:
         )
 
 
-def _is_safe_tar_member(member: tarfile.TarInfo, extract_dir: Path) -> tuple[bool, str]:
-    if member.isdev() or member.ischr() or member.isblk():
-        return False, f"Tarball contains device node: {member.name}"
-    if member.isfifo():
-        return False, f"Tarball contains FIFO: {member.name}"
-    if member.name.startswith("/"):
-        return False, f"Tarball contains absolute path: {member.name}"
-    if ".." in Path(member.name).parts:
-        return False, f"Tarball contains path traversal: {member.name}"
-
-    target_path = (extract_dir / member.name).resolve()
-    try:
-        target_path.relative_to(extract_dir.resolve())
-    except ValueError:
-        return False, f"Tarball member escapes extraction root: {member.name}"
-
-    return True, ""
-
-
-def safe_extract_tarball(tarball_path: Path, extract_dir: Path) -> None:
-    with tarfile.open(tarball_path, "r:gz") as tar:
-        safe_members = []
-        for member in tar.getmembers():
-            is_safe, err = _is_safe_tar_member(member, extract_dir)
-            if not is_safe:
-                raise ValueError(err)
-            safe_members.append(member)
-        tar.extractall(extract_dir, members=safe_members)
-
-
-def make_checksum_manifest(root_dir: Path, manifest_path: Path) -> None:
-    entries: list[Path] = []
-    for path in root_dir.rglob("*"):
-        if not path.is_file():
-            continue
-        if path.resolve() == manifest_path.resolve():
-            continue
-        entries.append(path)
-    entries.sort(key=lambda p: p.relative_to(root_dir).as_posix())
-
-    lines: list[str] = []
-    for item in entries:
-        rel = item.relative_to(root_dir).as_posix()
-        lines.append(f"{calculate_sha256(item)}  ./{rel}")
-    manifest_path.write_text("\n".join(lines) + ("\n" if lines else ""))
-
-
-def verify_checksum_manifest(root_dir: Path, manifest_path: Path) -> None:
-    if not manifest_path.exists():
-        raise FileNotFoundError("manifest.sha256 missing from backup archive")
-
-    lines = [line.strip() for line in manifest_path.read_text().splitlines() if line.strip()]
-    for line in lines:
-        parts = line.split("  ", 1)
-        if len(parts) != 2:
-            raise ValueError(f"Invalid checksum manifest line: {line}")
-        expected, rel_path = parts
-        clean_rel = rel_path[2:] if rel_path.startswith("./") else rel_path
-        target = root_dir / clean_rel
-        if not target.exists() or not target.is_file():
-            raise FileNotFoundError(f"Checksum target missing: {clean_rel}")
-        actual = calculate_sha256(target)
-        if actual != expected:
-            raise ValueError(f"Checksum mismatch for {clean_rel}: expected {expected}, got {actual}")
+{% include '_file_trees.py.j2' %}
 
 
 def upload_to_minio(tarball_path: Path, bucket: str, key: str) -> None:
@@ -605,6 +529,9 @@ def run_health_check() -> None:
     raise RuntimeError(f"Health check failed: {HEALTH_URL}")
 
 
+{% include '_termination.py.j2' %}
+
+
 def backup_flow(cenv: Dict) -> int:
     emit_step("init", "running", "Validating backup configuration")
     target_name = cenv.get("ECHOPORT_TARGET") or "unifi"
@@ -645,14 +572,14 @@ def backup_flow(cenv: Dict) -> int:
 
         if was_active:
             emit_step("stop_service", "running", f"Stopping {SERVICE_NAME}")
+            service_stopped = True  # a failed stop can still take effect
             run_cmd(["systemctl", "stop", SERVICE_NAME])
-            service_stopped = True
             emit_step("stop_service", "success", f"Stopped {SERVICE_NAME}")
         else:
             emit_step("stop_service", "success", "Service not active, stop skipped")
 
         emit_step("copy_data", "running", "Copying UniFi data directory")
-        rsync_dir(Path(DATA_DIR), data_out, delete=True, excludes=["db/*"])
+        rsync_dir(Path(DATA_DIR), data_out, excludes=["db/*"])
         emit_step("copy_data", "success", "Data directory copied")
 
         emit_step("copy_config", "running", "Copying config/system files")
@@ -693,6 +620,7 @@ def backup_flow(cenv: Dict) -> int:
         }
         (payload / "manifest.json").write_text(json.dumps(manifest, indent=2))
         make_checksum_manifest(payload, payload / "manifest.sha256")
+        warnings = not_restorable(payload)
 
         emit_step("upload", "running", "Creating archive and uploading")
         tarball_path = work_dir / "backup.tar.gz"
@@ -700,7 +628,7 @@ def backup_flow(cenv: Dict) -> int:
         checksum = calculate_sha256(tarball_path)
         storage_key = backup_storage_key(cenv, target_name)
         upload_to_minio(tarball_path, bucket, storage_key)
-        emit_step("upload", "success", f"Uploaded {storage_key}")
+        emit_step("upload", "success", f"Uploaded {storage_key}{warning_note(warnings)}")
 
         emit_step("verify", "running", "Verifying object in MinIO")
         run_cmd([MC_PATH, "stat", f"{MINIO_ALIAS}/{bucket}/{storage_key}"])
@@ -715,9 +643,10 @@ def backup_flow(cenv: Dict) -> int:
             checksum_sha256=checksum,
             file_count=file_count,
         )
-        finish_stdout("success", f"Backup completed: {storage_key}")
+        finish_stdout("success", f"Backup completed: {storage_key}{warning_note(warnings)}")
         return 0
-    except Exception as exc:
+    except (Exception, Terminated) as exc:
+        ignore_sigterm()
         msg = safe_error(exc)
         emit_step("error", "failure", msg)
         emit_result(False, error=msg)
@@ -787,15 +716,15 @@ def restore_flow(cenv: Dict) -> int:
         emit_step("precheck", "success", "Disk space precheck passed")
 
         emit_step("extract", "running", "Extracting archive")
-        safe_extract_tarball(tarball_path, extract_dir)
-        verify_checksum_manifest(extract_dir, extract_dir / "manifest.sha256")
-        emit_step("extract", "success", "Archive extracted and validated")
+        left_out = safe_extract_tarball(tarball_path, extract_dir)
+        verify_checksum_manifest(extract_dir, extract_dir / "manifest.sha256", left_out)
+        emit_step("extract", "success", f"Archive extracted and validated{left_out_note(left_out)}")
 
         emit_step("stop_service", "running", f"Stopping {SERVICE_NAME}")
         initially_active = service_is_active()
         if initially_active:
+            service_stopped = True  # a failed stop can still take effect
             run_cmd(["systemctl", "stop", SERVICE_NAME])
-            service_stopped = True
             emit_step("stop_service", "success", f"Stopped {SERVICE_NAME}")
         else:
             emit_step("stop_service", "success", "Service not active, stop skipped")
@@ -823,26 +752,29 @@ def restore_flow(cenv: Dict) -> int:
         mongo_restore(creds, dump_dir)
         emit_step("restore_db", "success", "MongoDB restored")
 
-        emit_step("restore_data", "running", "Restoring UniFi data directory")
-        # Keep DATA_DIR/db untouched during restore; MongoDB data is restored via mongorestore.
-        data_started = True
-        rsync_dir(extract_dir / "data", Path(DATA_DIR), delete=True, excludes=["db/*"])
-        emit_step("restore_data", "success", "Data directory restored")
+        # No rollback returns these files: a run that ends here must not leave
+        # half of them behind for the start on the old database.
+        with sigterm_deferred():
+            emit_step("restore_data", "running", "Restoring UniFi data directory")
+            # Keep DATA_DIR/db untouched during restore; MongoDB data is restored via mongorestore.
+            data_started = True
+            rsync_dir(extract_dir / "data", Path(DATA_DIR), excludes=["db/*"])
+            emit_step("restore_data", "success", "Data directory restored")
 
-        emit_step("restore_config", "running", "Restoring config/system files")
-        config_started = True
-        copy_file_optional(extract_dir / "config" / "system.properties", Path(SYSTEM_PROPERTIES))
-        copy_file_optional(extract_dir / "config" / "keystore", Path(KEYSTORE_PATH))
-        if copy_file_optional(extract_dir / "config" / "unifi.env", Path(ENV_FILE)):
-            run_cmd(["chmod", "0640", ENV_FILE])
-        if copy_file_optional(extract_dir / "system" / "unifi.service", Path(SYSTEMD_UNIT)):
-            run_cmd(["chmod", "0644", SYSTEMD_UNIT])
-        restore_private_file(extract_dir / "system" / "mongodb.jvmargs", Path(JVM_ARGS_FILE))
-        if copy_file_optional(extract_dir / "system" / "unifi.yml", Path(TRAEFIK_CONFIG)):
-            run_cmd(["chmod", "0644", TRAEFIK_CONFIG])
-        apply_ownership(Path(DATA_DIR))
-        run_cmd(["systemctl", "daemon-reload"])
-        emit_step("restore_config", "success", "Config/system files restored")
+            emit_step("restore_config", "running", "Restoring config/system files")
+            config_started = True
+            copy_file_optional(extract_dir / "config" / "system.properties", Path(SYSTEM_PROPERTIES))
+            copy_file_optional(extract_dir / "config" / "keystore", Path(KEYSTORE_PATH))
+            if copy_file_optional(extract_dir / "config" / "unifi.env", Path(ENV_FILE)):
+                run_cmd(["chmod", "0640", ENV_FILE])
+            if copy_file_optional(extract_dir / "system" / "unifi.service", Path(SYSTEMD_UNIT)):
+                run_cmd(["chmod", "0644", SYSTEMD_UNIT])
+            restore_private_file(extract_dir / "system" / "mongodb.jvmargs", Path(JVM_ARGS_FILE))
+            if copy_file_optional(extract_dir / "system" / "unifi.yml", Path(TRAEFIK_CONFIG)):
+                run_cmd(["chmod", "0644", TRAEFIK_CONFIG])
+            apply_ownership(Path(DATA_DIR))
+            run_cmd(["systemctl", "daemon-reload"])
+            emit_step("restore_config", "success", "Config/system files restored")
 
         emit_step("start_service", "running", f"Starting {SERVICE_NAME}")
         service_started = True
@@ -856,6 +788,7 @@ def restore_flow(cenv: Dict) -> int:
         mongo_dump_check(creds)
         run_health_check()
         emit_step("health_check", "success", "Service health checks passed")
+        ignore_sigterm()  # the restored state is confirmed
         emit_step("rollback", "success", "Rollback not required")
 
         file_count = sum(1 for p in extract_dir.rglob("*") if p.is_file())
@@ -867,10 +800,11 @@ def restore_flow(cenv: Dict) -> int:
             checksum_sha256=actual_checksum,
             file_count=file_count,
         )
-        finish_stdout("success", "Restore completed")
+        finish_stdout("success", f"Restore completed{left_out_note(left_out)}")
         keep_work_dir = False
         return 0
-    except Exception as exc:
+    except (Exception, Terminated) as exc:
+        ignore_sigterm()
         msg = safe_error(exc)
         if destructive_started:
             if safety_snapshot_dir is None:
@@ -980,9 +914,10 @@ if __name__ == "__main__":
         )
         sys.exit(result.returncode)
 
+    fail_on_sigterm()
     try:
         sys.exit(main())
-    except Exception as exc:
+    except (Exception, Terminated) as exc:
         msg = safe_error(exc)
         emit_step("error", "failure", msg)
         emit_result(False, error=msg)

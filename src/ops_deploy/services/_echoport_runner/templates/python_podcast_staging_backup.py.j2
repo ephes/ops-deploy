@@ -496,6 +496,9 @@ def backup(
     return 1  # Should not reach here, but return failure as safety
 
 
+{% include '_termination.py.j2' %}
+
+
 {% include '_staging_postgres_restore.py.j2' %}
 
 
@@ -730,9 +733,10 @@ if __name__ == "__main__":
     # Script runs as deploy user (has SSH access to staging via deploy key)
     # No sudo elevation needed - deploy user can SSH to staging as root
 
+    fail_on_sigterm()
     try:
         sys.exit(main())
-    except Exception as e:
+    except (Exception, Terminated) as e:
         print(f"Backup/restore failed with error: {e}", file=sys.stderr)
         emit_step("error", "failure", str(e))
         emit_result(success=False, error=str(e))

@@ -305,17 +305,6 @@ def rcon_cmd(port: int, password: str, command: str, timeout_seconds: int = 30) 
     return (result.stdout or "").strip()
 
 
-def rsync_dir(src: Path, dst: Path, delete: bool = True) -> None:
-    if not src.exists() or not src.is_dir():
-        return
-    dst.mkdir(parents=True, exist_ok=True)
-    args = ["rsync", "-a"]
-    if delete:
-        args.append("--delete")
-    args.extend([f"{src}/", f"{dst}/"])
-    run_cmd(args)
-
-
 def validate_world_name_for_archive(world_name: str) -> str:
     if not world_name or not world_name.strip():
         raise ValueError("world_name is empty in manifest")
@@ -419,87 +408,7 @@ def disk_space_precheck(tarball_path: Path, temp_root: Path, world_dir: Path) ->
         )
 
 
-def _is_safe_tar_member(member: tarfile.TarInfo, extract_dir: Path) -> tuple[bool, str]:
-    if member.isdev() or member.ischr() or member.isblk():
-        return False, f"Tarball contains device node: {member.name}"
-    if member.isfifo():
-        return False, f"Tarball contains FIFO: {member.name}"
-    if member.name.startswith("/"):
-        return False, f"Tarball contains absolute path: {member.name}"
-    if ".." in Path(member.name).parts:
-        return False, f"Tarball contains path traversal: {member.name}"
-
-    target_path = (extract_dir / member.name).resolve()
-    try:
-        target_path.relative_to(extract_dir.resolve())
-    except ValueError:
-        return False, f"Tarball member escapes extraction root: {member.name}"
-
-    if member.issym():
-        link_target = Path(member.linkname)
-        if link_target.is_absolute():
-            return False, f"Tarball symlink with absolute target: {member.name} -> {member.linkname}"
-        link_resolved = (target_path.parent / link_target).resolve()
-        try:
-            link_resolved.relative_to(extract_dir.resolve())
-        except ValueError:
-            return False, f"Tarball symlink escapes extraction root: {member.name} -> {member.linkname}"
-
-    if member.islnk():
-        link_target = (extract_dir / member.linkname).resolve()
-        try:
-            link_target.relative_to(extract_dir.resolve())
-        except ValueError:
-            return False, f"Tarball hardlink escapes extraction root: {member.name} -> {member.linkname}"
-
-    return True, ""
-
-
-def safe_extract_tarball(tarball_path: Path, extract_dir: Path) -> None:
-    with tarfile.open(tarball_path, "r:gz") as tar:
-        safe_members = []
-        for member in tar.getmembers():
-            is_safe, err = _is_safe_tar_member(member, extract_dir)
-            if not is_safe:
-                raise ValueError(err)
-            safe_members.append(member)
-        tar.extractall(extract_dir, members=safe_members)
-
-
-def make_checksum_manifest(root_dir: Path, manifest_path: Path) -> None:
-    entries: list[Path] = []
-    for path in root_dir.rglob("*"):
-        if not path.is_file():
-            continue
-        if path.resolve() == manifest_path.resolve():
-            continue
-        entries.append(path)
-
-    entries.sort(key=lambda p: p.relative_to(root_dir).as_posix())
-    lines: list[str] = []
-    for item in entries:
-        rel = item.relative_to(root_dir).as_posix()
-        lines.append(f"{calculate_sha256(item)}  ./{rel}")
-    manifest_path.write_text("\n".join(lines) + ("\n" if lines else ""))
-
-
-def verify_checksum_manifest(root_dir: Path, manifest_path: Path) -> None:
-    if not manifest_path.exists():
-        raise FileNotFoundError("manifest.sha256 missing from backup archive")
-
-    lines = [line.strip() for line in manifest_path.read_text().splitlines() if line.strip()]
-    for line in lines:
-        parts = line.split("  ", 1)
-        if len(parts) != 2:
-            raise ValueError(f"Invalid checksum manifest line: {line}")
-        expected, rel_path = parts
-        clean_rel = rel_path[2:] if rel_path.startswith("./") else rel_path
-        target = root_dir / clean_rel
-        if not target.exists() or not target.is_file():
-            raise FileNotFoundError(f"Checksum target missing: {clean_rel}")
-        actual = calculate_sha256(target)
-        if actual != expected:
-            raise ValueError(f"Checksum mismatch for {clean_rel}: expected {expected}, got {actual}")
+{% include '_file_trees.py.j2' %}
 
 
 def upload_to_minio(tarball_path: Path, bucket: str, key: str) -> None:
@@ -568,9 +477,9 @@ def create_safety_snapshot(snapshot_dir: Path, world_name: str, world_target: Pa
     system_out.mkdir(parents=True, exist_ok=True)
 
     if world_present:
-        rsync_dir(world_target, world_out / world_name, delete=True)
+        rsync_dir(world_target, world_out / world_name)
     for dirname in OPTIONAL_DIRS:
-        rsync_dir(Path(SERVER_DIR) / dirname, world_out / dirname, delete=True)
+        rsync_dir(Path(SERVER_DIR) / dirname, world_out / dirname)
 
     copy_file_optional(Path(SERVER_PROPERTIES), config_out / "server.properties")
     copy_file_optional(Path(ENV_FILE), config_out / "minecraft.env")
@@ -614,14 +523,14 @@ def restore_from_safety_snapshot(
     if world_present:
         if not (world_in / world_name).exists():
             raise RuntimeError("Safety snapshot missing world directory")
-        rsync_dir(world_in / world_name, world_target, delete=True)
+        rsync_dir(world_in / world_name, world_target)
     else:
         remove_restored_world(world_target)
     for dirname in OPTIONAL_DIRS:
         if dirname in absent:
             remove_restored_entry(Path(SERVER_DIR) / dirname)
         else:
-            rsync_dir(world_in / dirname, Path(SERVER_DIR) / dirname, delete=True)
+            rsync_dir(world_in / dirname, Path(SERVER_DIR) / dirname)
 
     if not copy_file_optional(snapshot_dir / "config" / "server.properties", Path(SERVER_PROPERTIES)):
         raise RuntimeError("Safety snapshot missing config/server.properties")
@@ -639,6 +548,9 @@ def restore_from_safety_snapshot(
     if Path(ENV_FILE).exists():
         run_cmd(["chmod", "0600", ENV_FILE])
     run_cmd(["systemctl", "daemon-reload"])
+
+
+{% include '_termination.py.j2' %}
 
 
 @contextmanager
@@ -682,9 +594,10 @@ def quiesce_world(service_active: bool, rcon_enabled: bool, port: int):
     finally:
         pending = sys.exc_info()[1]
         try:
-            enabled = rcon_cmd(port, password, "save-on", timeout_seconds=15)
-            if not enabled.lower().endswith(("automatic saving is now enabled", "saving is already turned on")):
-                raise RuntimeError("unconfirmed save-on response")
+            with sigterm_deferred():
+                enabled = rcon_cmd(port, password, "save-on", timeout_seconds=15)
+                if not enabled.lower().endswith(("automatic saving is now enabled", "saving is already turned on")):
+                    raise RuntimeError("unconfirmed save-on response")
         except Exception as exc:
             # The job log shows only the message: keep the earlier failure in it.
             message = f"Auto-save unconfirmed ({exc}): run save-on over RCON or restart {SERVICE_NAME} now"
@@ -704,6 +617,7 @@ def backup_flow(cenv: Dict) -> int:
     emit_step("init", "success", f"Configuration loaded for {target_name} run {run_id}")
 
     work_dir = create_run_dir("minecraft_backup_")
+    warnings: list[str] = []
 
     try:
         with maintenance_lock():
@@ -729,9 +643,9 @@ def backup_flow(cenv: Dict) -> int:
 
             with quiesce_world(service_active, rcon_enabled, rcon_port):
                 emit_step("copy_data", "running", "Copying world and runtime data")
-                rsync_dir(world_dir, world_out / world_name, delete=True)
+                rsync_dir(world_dir, world_out / world_name, live=warnings)
                 for dirname in OPTIONAL_DIRS:
-                    rsync_dir(Path(SERVER_DIR) / dirname, world_out / dirname, delete=True)
+                    rsync_dir(Path(SERVER_DIR) / dirname, world_out / dirname, live=warnings)
             emit_step("copy_data", "success", "World/runtime data copied")
 
             emit_step("copy_config", "running", "Copying server configuration")
@@ -759,6 +673,7 @@ def backup_flow(cenv: Dict) -> int:
         }
         (payload / "manifest.json").write_text(json.dumps(manifest, indent=2))
         make_checksum_manifest(payload, payload / "manifest.sha256")
+        warnings += not_restorable(payload)
 
         emit_step("upload", "running", "Creating archive and uploading")
         tarball_path = work_dir / "backup.tar.gz"
@@ -766,7 +681,7 @@ def backup_flow(cenv: Dict) -> int:
         checksum = calculate_sha256(tarball_path)
         storage_key = backup_storage_key(cenv, target_name)
         upload_to_minio(tarball_path, bucket, storage_key)
-        emit_step("upload", "success", f"Uploaded {storage_key}")
+        emit_step("upload", "success", f"Uploaded {storage_key}{warning_note(warnings)}")
 
         emit_step("verify", "running", "Verifying object in MinIO")
         run_cmd([MC_PATH, "stat", f"{MINIO_ALIAS}/{bucket}/{storage_key}"])
@@ -781,7 +696,7 @@ def backup_flow(cenv: Dict) -> int:
             checksum_sha256=checksum,
             file_count=file_count,
         )
-        finish_stdout("success", f"Backup completed: {storage_key}")
+        finish_stdout("success", f"Backup completed: {storage_key}{warning_note(warnings)}")
         return 0
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
@@ -848,9 +763,9 @@ def restore_locked(bucket: str, storage_key: str, expected_checksum: str) -> int
         emit_step("precheck", "success", "Disk space precheck passed")
 
         emit_step("extract", "running", "Extracting archive")
-        safe_extract_tarball(tarball_path, extract_dir)
-        verify_checksum_manifest(extract_dir, extract_dir / "manifest.sha256")
-        emit_step("extract", "success", "Archive extracted and validated")
+        left_out = safe_extract_tarball(tarball_path, extract_dir)
+        verify_checksum_manifest(extract_dir, extract_dir / "manifest.sha256", left_out)
+        emit_step("extract", "success", f"Archive extracted and validated{left_out_note(left_out)}")
 
         manifest = json.loads((extract_dir / "manifest.json").read_text())
         world_name = validate_world_name_for_archive(manifest.get("world_name", DEFAULT_WORLD_NAME))
@@ -874,8 +789,8 @@ def restore_locked(bucket: str, storage_key: str, expected_checksum: str) -> int
         was_active = service_is_active()
         # Always stop before the world is copied or replaced; a unit that is
         # not installed yet is no error (the archive can bring it).
+        service_stopped = was_active  # a failed stop can still take effect
         stop_service_unit()
-        service_stopped = was_active
         emit_step(
             "stop_service",
             "success",
@@ -900,9 +815,9 @@ def restore_locked(bucket: str, storage_key: str, expected_checksum: str) -> int
         destructive_started = True
 
         emit_step("restore_data", "running", "Restoring world and runtime directories")
-        rsync_dir(world_backup, world_target, delete=True)
+        rsync_dir(world_backup, world_target)
         for dirname in OPTIONAL_DIRS:
-            rsync_dir(extract_dir / "world" / dirname, Path(SERVER_DIR) / dirname, delete=True)
+            rsync_dir(extract_dir / "world" / dirname, Path(SERVER_DIR) / dirname)
         emit_step("restore_data", "success", "World/runtime directories restored")
 
         emit_step("restore_config", "running", "Restoring server configuration")
@@ -936,6 +851,7 @@ def restore_locked(bucket: str, storage_key: str, expected_checksum: str) -> int
             rcon_password = read_rcon_password()
             wait_rcon_ready(rcon_port, rcon_password, START_TIMEOUT)
         emit_step("health_check", "success", "Service and port checks passed")
+        ignore_sigterm()  # the restored state is confirmed
 
         file_count = sum(1 for p in extract_dir.rglob("*") if p.is_file())
         emit_result(
@@ -946,11 +862,12 @@ def restore_locked(bucket: str, storage_key: str, expected_checksum: str) -> int
             checksum_sha256=actual_checksum,
             file_count=file_count,
         )
-        finish_stdout("success", "Restore completed")
+        finish_stdout("success", f"Restore completed{left_out_note(left_out)}")
         # Only a fully reported success counts; a failing report rolls back.
         recovered = True
         return 0
-    except Exception as exc:
+    except (Exception, Terminated) as exc:
+        ignore_sigterm()
         rollback_error = ""
         if (
             destructive_started
@@ -1063,9 +980,10 @@ if __name__ == "__main__":
         )
         sys.exit(result.returncode)
 
+    fail_on_sigterm()
     try:
         sys.exit(main())
-    except Exception as exc:
+    except (Exception, Terminated) as exc:
         emit_step("error", "failure", str(exc))
         emit_result(False, error=str(exc))
         finish_stdout("failure", f"Unexpected error: {exc}")

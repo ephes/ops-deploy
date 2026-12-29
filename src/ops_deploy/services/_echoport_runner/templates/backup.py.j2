@@ -732,6 +732,9 @@ def undo_restore(service_name: str, switches: list) -> str:
 {% include '_restore_scratch_local.py.j2' %}
 
 
+{% include '_termination.py.j2' %}
+
+
 def main() -> int:
     """Main entry point - dispatch to backup or restore."""
     # Read configuration to determine action
@@ -838,6 +841,7 @@ def main_restore(config: Optional[Dict], context: Dict, cenv: Dict) -> int:
     if work_dir is None:
         return 1
     restore_dir = work_dir / "restore"
+    unchanged = ""  # the service to start again as long as nothing is replaced
     restore_dir.mkdir(parents=True)
 
     try:
@@ -889,11 +893,10 @@ def main_restore(config: Optional[Dict], context: Dict, cenv: Dict) -> int:
         # Stop service before restore
         if service_name:
             update_step("stop", "running", f"Stopping {service_name}")
-            if not stop_service(service_name):
+            unchanged = service_name
+            if not stop_service(service_name):  # it can still have taken effect
                 update_step("stop", "failure", f"Failed to stop {service_name}")
-                emit_echoport_result(False, error=f"Failed to stop service {service_name}")
-                finish_deployment("failure", "Service stop failed")
-                return 1
+                raise RuntimeError(f"Failed to stop service {service_name}")
             update_step("stop", "success", f"Stopped {service_name}")
 
         # Replace the database and files; the previous ones are kept.
@@ -901,6 +904,7 @@ def main_restore(config: Optional[Dict], context: Dict, cenv: Dict) -> int:
         switches: list = []
         failed_step = "restore"
         try:
+            unchanged = ""  # undo_restore starts the service
             files_restored = install_restored(restore_dir, db_path, backup_files, restore_owner, switches)
             if service_name:
                 failed_step = "start"
@@ -908,7 +912,9 @@ def main_restore(config: Optional[Dict], context: Dict, cenv: Dict) -> int:
                 if not start_service(service_name):
                     raise RuntimeError(f"Failed to start service {service_name}")
                 update_step("start", "success", f"Started {service_name}")
-        except Exception as e:
+            ignore_sigterm()  # the restored state is in place
+        except (Exception, Terminated) as e:
+            ignore_sigterm()
             message = f"{e}; {undo_restore(service_name, switches)}"
             print(f"Restore failed: {message}", file=sys.stderr)
             update_step(failed_step, "failure", message)
@@ -930,11 +936,15 @@ def main_restore(config: Optional[Dict], context: Dict, cenv: Dict) -> int:
         finish_deployment("success", f"Restore completed: {files_restored} file(s) restored; previous data kept: {kept}")
         return 0
 
-    except Exception as e:
-        print(f"Restore failed with error: {e}", file=sys.stderr)
-        update_step("error", "failure", str(e))
-        emit_echoport_result(False, error=str(e))
-        finish_deployment("failure", f"Unexpected error: {e}")
+    except (Exception, Terminated) as e:
+        ignore_sigterm()
+        message = str(e)
+        if unchanged and not start_service(unchanged):
+            message += f"; {unchanged} did not start again"
+        print(f"Restore failed with error: {message}", file=sys.stderr)
+        update_step("error", "failure", message)
+        emit_echoport_result(False, error=message)
+        finish_deployment("failure", f"Unexpected error: {message}")
         return 1
 
     finally:
@@ -1146,9 +1156,10 @@ if __name__ == "__main__":
         result = subprocess.run(args, stdout=sys.stdout, stderr=sys.stderr)
         sys.exit(result.returncode)
 
+    fail_on_sigterm()
     try:
         sys.exit(main())
-    except Exception as e:
+    except (Exception, Terminated) as e:
         print(f"Backup failed with error: {e}", file=sys.stderr)
         update_step("error", "failure", str(e))
         emit_echoport_result(False, error=str(e))

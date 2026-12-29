@@ -34,7 +34,6 @@ class Restore:
             "ensure_binaries",
             "assert_influx_container_running",
             "download_from_minio",
-            "safe_extract_tarball",
             "verify_checksum_manifest",
             "validate_archive",
             "disk_space_precheck",
@@ -42,6 +41,7 @@ class Restore:
             "run_health_check",
         ):
             setattr(r, name, Mock())
+        r.safe_extract_tarball = lambda *args: []
         r.calculate_sha256 = lambda path: "sum"
         r.emit_result = Mock()
         r.run_cmd = self.command

@@ -579,6 +579,9 @@ def disk_space_precheck(tarball_path: Path) -> None:
 
 # ── BACKUP FLOW ──────────────────────────────────────────────────────────────
 
+{% include '_termination.py.j2' %}
+
+
 def backup(cenv: Dict) -> int:
     target = cenv.get("ECHOPORT_TARGET", "echoport")
     timestamp = cenv.get("ECHOPORT_TIMESTAMP") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%S")
@@ -739,7 +742,7 @@ def restore(cenv: Dict) -> int:
     safety_snapshot_dir = work_dir / "safety"
     snapshot_needed = False
     absent: list = []
-    destructive_phase_started = False
+    stop_started = destructive_phase_started = False
     rollback_error: str | None = None
     pre_restore_crontab: str | None = None
     database = LocalSwitch(DB_PATH, restore_stamp(), database=True)
@@ -822,6 +825,7 @@ def restore(cenv: Dict) -> int:
 
         # stop_service
         emit_step("stop_service", "running", f"Stopping {SERVICE_NAME}")
+        stop_started = True  # a failed stop can still take effect
         stop_service()
         destructive_phase_started = snapshot_needed = True
         emit_step("stop_service", "success", f"Stopped {SERVICE_NAME}")
@@ -888,6 +892,7 @@ def restore(cenv: Dict) -> int:
         emit_step("health_check", "running", "Running health check")
         run_health_check()
         emit_step("health_check", "success", "Health check passed")
+        ignore_sigterm()  # the restored state is confirmed
 
         emit_step("rollback", "success", "Rollback not required")
 
@@ -904,7 +909,8 @@ def restore(cenv: Dict) -> int:
         snapshot_needed = False
         return 0
 
-    except Exception as exc:
+    except (Exception, Terminated) as exc:
+        ignore_sigterm()
         print(f"Restore failed: {exc}", file=sys.stderr)
         message = str(exc)
 
@@ -922,11 +928,12 @@ def restore(cenv: Dict) -> int:
         elif destructive_phase_started:
             rollback_error = "no safety snapshot, or rollback disabled"
             emit_step("rollback", "failure", f"Rollback skipped: {rollback_error}")
-        elif snapshot_needed:
-            # Only the crontab was changed; the failed stop can still take effect.
+        elif snapshot_needed or stop_started:
+            # At most the crontab was changed.
             try:
-                set_crontab(pre_restore_crontab)
-                snapshot_needed = False
+                if snapshot_needed:
+                    set_crontab(pre_restore_crontab)
+                    snapshot_needed = False
                 if database.in_place():
                     start_service()
                 emit_step("rollback", "success", "Crontab restored, nothing else was changed")
@@ -1012,9 +1019,10 @@ if __name__ == "__main__":
         result = subprocess.run(["sudo", "-n", script_path] + sys.argv[1:], stdout=sys.stdout, stderr=sys.stderr)
         sys.exit(result.returncode)
 
+    fail_on_sigterm()
     try:
         sys.exit(main())
-    except Exception as exc:
+    except (Exception, Terminated) as exc:
         print(f"Backup/restore failed with error: {exc}", file=sys.stderr)
         emit_step("error", "failure", str(exc))
         emit_result(success=False, error=str(exc))

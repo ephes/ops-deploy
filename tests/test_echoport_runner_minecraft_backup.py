@@ -56,7 +56,7 @@ def backup(tmp_path: Path) -> Backup:
         return subprocess.CompletedProcess(args, 0, "", "")
 
     runner.run_cmd = run_cmd
-    runner.rsync_dir = lambda src, dst, delete: events.append(src.name)
+    runner.rsync_dir = lambda src, dst, live: events.append(src.name)
 
     def archive(payload: Path, dest: Path) -> None:
         events.append("archive")
@@ -141,7 +141,7 @@ def test_rcon_failure_recovers_without_publishing(backup: Backup, command: str, 
 def test_failed_world_copy_still_resumes(backup: Backup) -> None:
     runner, events, _ = backup
 
-    def fail_copy(src: Path, dst: Path, delete: bool) -> None:
+    def fail_copy(src: Path, dst: Path, live: list[str]) -> None:
         events.append(src.name)
         raise OSError("copy failed")
 
@@ -162,7 +162,7 @@ def test_resume_failure_keeps_the_copy_failure_in_its_message(backup: Backup) ->
     runner, _events, replies = backup
     replies["save-on"] = 124
 
-    def fail_copy(src: Path, dst: Path, delete: bool) -> None:
+    def fail_copy(src: Path, dst: Path, live: list[str]) -> None:
         raise OSError("copy failed")
 
     runner.rsync_dir = fail_copy
@@ -174,7 +174,7 @@ def test_resume_failure_names_an_interruption_without_a_message(backup: Backup) 
     runner, _events, replies = backup
     replies["save-on"] = 124
 
-    def interrupt(src: Path, dst: Path, delete: bool) -> None:
+    def interrupt(src: Path, dst: Path, live: list[str]) -> None:
         raise KeyboardInterrupt
 
     runner.rsync_dir = interrupt

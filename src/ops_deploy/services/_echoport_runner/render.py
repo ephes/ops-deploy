@@ -39,6 +39,7 @@ INCLUDES = frozenset(
         "_sqlite_sidecar_copy.py.j2",
         "_hold_snapshot.py.j2",
         "_file_trees.py.j2",
+        "_termination.py.j2",
         "_mail_services.py.j2",
         "_postgres_switch.py.j2",
         "_restore_switch.py.j2",

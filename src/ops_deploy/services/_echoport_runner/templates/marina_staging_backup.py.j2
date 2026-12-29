@@ -596,6 +596,9 @@ def safe_extract_tarball(tarball_path: Path, extract_dir: Path) -> None:
 {% include '_sqlite_sidecar_copy.py.j2' %}
 
 
+{% include '_termination.py.j2' %}
+
+
 def backup(
     remote_host: str,
     remote_user: str,
@@ -808,13 +811,15 @@ def backup(
             "capabilities": RUNNER_CAPABILITIES,
         }
 
-    except Exception as e:
+    except (Exception, Terminated) as e:
+        ignore_sigterm()
         print(f"Backup failed with error: {e}", file=sys.stderr)
         emit_step("error", "failure", str(e))
         emit_result(success=False, error=str(e))
         finish_stdout("failure", f"Unexpected error: {e}")
         return 1
     finally:
+        ignore_sigterm()
         # Always restart service before emitting final result (after a failure,
         # or when the start above failed)
         restart_failed = False
@@ -1030,7 +1035,8 @@ def restore(
         # Keep the registered FastDeploy step name for compatibility.
         emit_step("clean_wal", "running", "Checking the old SQLite generation")
         try:
-            restart_safe = prepare_database_switch(remote_host, remote_user, db_path, restore_owner, work_dir)
+            with sigterm_deferred():
+                restart_safe = prepare_database_switch(remote_host, remote_user, db_path, restore_owner, work_dir)
             emit_step("clean_wal", "success", "Destination SQLite sidecars absent")
         except (RuntimeError, subprocess.CalledProcessError) as e:
             detail = sqlite_process_error(e) if isinstance(e, subprocess.CalledProcessError) else str(e)
@@ -1059,8 +1065,9 @@ def restore(
         # an acknowledged switch, or on an already verified old DB before it.
         restart_safe = False
         try:
-            ssh(remote_host, remote_user, f"mv {shlex.quote(temp_db_path)} {shlex.quote(db_path)}")
-            restart_safe = True
+            with sigterm_deferred():
+                ssh(remote_host, remote_user, f"mv {shlex.quote(temp_db_path)} {shlex.quote(db_path)}")
+                restart_safe = True
             emit_step("finalize_database", "success", "Database finalized")
         except subprocess.CalledProcessError as e:
             emit_step("finalize_database", "failure", f"Failed to finalize database: {e.stderr}")
@@ -1112,13 +1119,15 @@ def restore(
             "file_count": files_restored,
         }
 
-    except Exception as e:
+    except (Exception, Terminated) as e:
+        ignore_sigterm()
         print(f"Restore failed with error: {e}", file=sys.stderr)
         emit_step("error", "failure", str(e))
         emit_result(success=False, error=str(e))
         finish_stdout("failure", f"Unexpected error: {e}")
         return 1
     finally:
+        ignore_sigterm()
         restart_failed = False
         if service_stopped and restart_safe:
             restart_failed = not start_unit(remote_host, remote_user, service_name)
@@ -1258,9 +1267,10 @@ if __name__ == "__main__":
     # Script runs as deploy user (has SSH access to staging via deploy key)
     # No sudo elevation needed - deploy user can SSH to staging as root
 
+    fail_on_sigterm()
     try:
         sys.exit(main())
-    except Exception as e:
+    except (Exception, Terminated) as e:
         print(f"Backup/restore failed with error: {e}", file=sys.stderr)
         emit_step("error", "failure", str(e))
         emit_result(success=False, error=str(e))

@@ -377,6 +377,8 @@ def round_trip(delve: Restore, tmp_path: Path) -> Restore:
     r = delve.runner
     for name in ("safe_extract_tarball", "calculate_sha256", "verify_checksum_manifest"):
         setattr(r, name, getattr(real, name))
+    record = r.run_cmd
+    r.run_cmd = lambda args, check=True: (real.run_cmd if args[0] == "rsync" else record)(args, check)
     r.upload_to_minio = lambda archive, bucket, key: shutil.copyfile(archive, tmp_path / "bucket.tar.gz")
     r.download_from_minio = lambda bucket, key, dest: shutil.copyfile(tmp_path / "bucket.tar.gz", dest)
     return delve
