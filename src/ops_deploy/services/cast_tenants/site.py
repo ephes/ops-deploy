@@ -19,7 +19,7 @@ from ops_deploy.helpers import http_check, service_rollout, system_user, systemd
 from ops_deploy.helpers.systemd import UNIT_DIR
 from ops_deploy.helpers.traefik import DYNAMIC_DIR
 from ops_deploy.ops import secret_file
-from ops_deploy.services._traefik_routes import route_absent, route_put
+from ops_deploy.services._traefik_routes import route_absent, route_swap
 from ops_deploy.services.cast_tenants import shared
 from ops_deploy.services.cast_tenants.config import HostSettings, Tenant
 from ops_deploy.services.django_site.django import stdin_env
@@ -217,14 +217,14 @@ def _site_service(tenant: Tenant, settings: HostSettings) -> None:
 
 @deploy("address")
 def _site_address(tenant: Tenant, settings: HostSettings) -> None:
-    route_put(name="Write the route", src=render_route(tenant, settings), dest=str(route_path(tenant)))
+    route_swap(name="Write the route", src=render_route(tenant, settings), dest=str(route_path(tenant)))
     # From outside, with a valid certificate: Traefik orders it when the route appears.
     http_check(f"{tenant.url(settings)}/health/", retries=60, delay=2, name="Open it over HTTPS")
 
 
 @deploy("address")
 def _site_notice(tenant: Tenant, settings: HostSettings) -> None:
-    route_put(name="Write the route", src=render_route(tenant, settings), dest=str(route_path(tenant)))
+    route_swap(name="Write the route", src=render_route(tenant, settings), dest=str(route_path(tenant)))
 
 
 @deploy("Set up")

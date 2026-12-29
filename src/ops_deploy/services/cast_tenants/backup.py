@@ -27,13 +27,14 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator
 
 from ops_deploy.services.cast_tenants import shared, site
-from ops_deploy.services.cast_tenants.config import HostSettings, Order, Slug, Tenant
+from ops_deploy.services.cast_tenants.config import HostSettings, Order, Restored, Slug, Tenant
 
 SNAPSHOT = Path(__file__).parent / "files" / "snapshot_site.py"
 FILE_COLUMNS = Path(__file__).parent / "files" / "file_columns.py"
@@ -148,9 +149,13 @@ def snapshot_site(
     *,
     columns: list[list[str]],
     lost: list[str],
+    restored: Callable[[], Restored],
     export: Path = EXPORT,
 ) -> list[str]:
-    """Replace the site's export by a new one, or leave none. Returns the files that its database names in vain."""
+    """Replace the site's export by a new one, or leave none. Returns the files that its database names in vain.
+
+    ``restored`` reads that field of the present record: a restore may have begun since ``tenant`` was read.
+    """
 
     final, work, home = export / tenant.slug, export / f".new-{tenant.slug}", Path(site.home(tenant))
     job = {"home": str(home), "out": str(work), "known": _known(final), "columns": columns, "lost": lost}
@@ -162,6 +167,9 @@ def snapshot_site(
         work.mkdir(mode=0o700)
         shutil.chown(work, tenant.user, tenant.user)
         directory = home.stat().st_ino
+        # After that and before the copy: a restore writes it down before its files are in place, and takes it away when
+        # it has closed the site. So the copy never has its open database without the word that nobody may trust it.
+        unfinished = restored()
         result = subprocess.run(
             [*command, SNAPSHOT.read_text()],
             input=json.dumps(job),
@@ -181,7 +189,8 @@ def snapshot_site(
     folder = work / "site"
     folder.mkdir(mode=0o700)
     (work / "db.sqlite3").rename(folder / "db.sqlite3")
-    copy = SiteCopy(tenant=tenant, secret_key=key, release=settings.release, taken_at=now)
+    record = tenant.model_copy(update={"restored": unfinished})
+    copy = SiteCopy(tenant=record, secret_key=key, release=settings.release, taken_at=now)
     for name, text in (
         ("files.json", json.dumps([file.model_dump() for file in answer.files])),
         ("site.json", copy.model_dump_json(indent=2)),
@@ -205,11 +214,25 @@ def snapshot(store: Any, *, export: Path = EXPORT) -> int:
         if path.name not in state:  # of a site that is gone, or left by a run that was stopped
             shutil.rmtree(path, ignore_errors=True)
     failed = []
+
+    def restored(slug: str) -> Restored:
+        present = store.load(slug)
+        return "" if present is None else present.restored  # removed: then the copy goes, too
+
     for tenant in tenants:
         now, before = int(time.time()), missing.get(tenant.slug)
         try:
             key, lost = store.secret_key(tenant), list(before or {})
-            found = snapshot_site(tenant, settings, key, now, columns=columns, lost=lost, export=export)
+            found = snapshot_site(
+                tenant,
+                settings,
+                key,
+                now,
+                columns=columns,
+                lost=lost,
+                restored=partial(restored, tenant.slug),
+                export=export,
+            )
             current = store.load(tenant.slug)
             if current is None or (current.port, current.email) != (tenant.port, tenant.email):
                 raise LookupError("the site was removed meanwhile, and the name may be somebody else's")

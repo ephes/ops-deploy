@@ -571,7 +571,7 @@ def test_route_is_noindex_and_keeps_login_links_out_of_the_log() -> None:
 def test_routes_share_the_page_for_sites_that_do_not_answer(cfg: CastTenantsConfig) -> None:
     ready = {f"test -e /srv/cast-tenants/{kind}": ["ready"] for kind in ("releases", "tools")}
     run = run_deploy_fake(deploy_cast_tenants, cfg, SECRETS, responses={**fakehost.LINUX, **ready})
-    shared = yaml.safe_load(run.upload("/etc/traefik/dynamic/cast-tenants-busy.yml"))["http"]
+    shared = yaml.safe_load(run.written("/etc/traefik/dynamic/cast-tenants-busy.yml"))["http"]
     http = yaml.safe_load(site.render_route(tenant(), settings()))["http"]
     for router in http["routers"].values():
         assert router["middlewares"][-1] in shared["middlewares"]
@@ -696,7 +696,7 @@ def test_set_up_runs_the_steps_in_order() -> None:
     assert (str(site.env_path(tenant())), b"A=b\n") in run.secret_files
     setup = next(command for command in run.executed_commands if "setup_instance" in command)
     assert "runuser -u cast-20000" in setup
-    assert "/etc/traefik/dynamic/cast-tenant-my-podcast.yml" in " ".join(run.uploaded_paths + run.executed_commands)
+    assert "/etc/traefik/dynamic/cast-tenant-my-podcast.yml" in run.written_paths
 
 
 def test_a_site_for_a_package_gets_neither_a_process_nor_an_address() -> None:

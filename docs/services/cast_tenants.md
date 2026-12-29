@@ -70,6 +70,7 @@ management site hands it out again after 15 minutes, three times at most.
 | `cast-tenants transcripts` | goes on with the transcripts that customers ordered; with `<slug>` for one site, see [Transcripts](#transcripts) |
 | `cast-tenants snapshot` | lays every finished site out for the backup, see [Backup](#backup-and-restore) |
 | `cast-tenants restore` | sets a site up from a copy, as the JSON on standard input says |
+| `cast-tenants open-restored [<slug> …]` | opens podcasts for the public that came back closed after the loss of a host; without a name it lists them, see [After the loss of a host](#after-the-loss-of-a-host) |
 | `cast-tenants activate <slug>` | makes a copy from a restore an ordinary test site, which publishes what has a date, see [Backup](#backup-and-restore) |
 | `cast-tenants export <slug>` | writes the whole site as one file to standard output, see [A whole site as one file](#a-whole-site-as-one-file) |
 | `cast-tenants import-package` | sets up a new site from such a file; JSON line and file come on standard input |
@@ -396,13 +397,13 @@ site answers, whether it replaces a site, brings back a lost one or sets up a co
 | public | never private | public, nothing is closed |
 | public | private, or once private | private |
 | unknown: the host or its database is lost | from before private sites | public |
-| unknown | with the tables for private sites | private, also a podcast for the public |
+| unknown | with the tables for private sites | private, also a podcast for the public, until [somebody opens it](#after-the-loss-of-a-host) |
 
 **What people notice.** After every restore, everybody signs in to the CMS again, and every program needs a new access: Wagtail binds the tokens
 and Django the sessions to the key. The list in the CMS still shows the old accesses as if they worked; revoke them there. When the
 site is private, nobody is let in, and the link for the family is a new one; the names of the guests are still there. The command says on standard error
-that and why a site is closed. **To open it again**, sign in to its CMS and use Settings > Private site. When a whole host was lost, that has to be
-done for every podcast for the public that comes back, because only its owner knows that it is one.
+what the site was in the backup and when that was made, and why it is closed. **To open it again**, sign in to its CMS and use Settings > Private site, or see
+[After the loss of a host](#after-the-loss-of-a-host).
 
 **When it breaks off** the record still has `restored`. Until the steps above are done nothing starts or opens the site: no update, order, `resume`, timer or
 restart of the host (its unit is disabled), and nothing exports it. The next update or order does them first. `$.sites.down` reports the site meanwhile.
@@ -412,6 +413,29 @@ If a lost site has no files yet ("The files of this podcast are not there."), do
 is refused for `"replace": true`, and the present site goes on; with a free name it stays closed until a deploy brings a cast_hosting with the command.
 
 **What a restore does bring back** are accounts of the CMS that were deleted since, with the passwords they had. Look at Settings > Users.
+
+### After the loss of a host
+
+Nobody can tell what the sites were at last, so all of them come back private, podcasts for the public too. For those the operator does not
+have to wait until every owner has signed in. First restore all sites. Then
+
+```
+cast-tenants open-restored                        # which sites are closed only for this reason, with the time of their backup
+cast-tenants open-restored site-one site-two      # open those that you know to be for the public
+```
+
+A site opens at once, without a restart, and is again one that never was private, also in its next backup. The command says for each site what it did, goes on after
+one that it refuses, and then exits 1. It refuses, whatever you say:
+
+- a site that was private in its backup, or once before: the row of cast_hosting's switch is there from its first use on. Also one whose backup was made
+  while a restore had not come to its end, or that has another trace of having been private on this host;
+- a site in whose CMS somebody has signed in since the backup: they have seen that it is closed, and may want it so. They open it themselves;
+- a site whose restore has not come to its end: `cast-tenants update` first;
+- every site that was not closed for this reason. A second restore of the same site finds it closed and leaves it so: open it before, or let its owner do it.
+
+Nobody can tell whether an owner made the site private after the backup was made. So name only podcasts that you know, for example from a podcast app or a directory.
+Devices, personal links, sessions and accesses for programs from the backup stay invalid, also when the site is private again later.
+`/etc/cast-tenants/never-private.json` has the sites that can be opened.
 
 ### A copy to look at
 
@@ -534,6 +558,7 @@ the processors are shared equally among the sites. What needs an order is the st
 | `/run/cast-tenants-publish.json` | time of the last `cast-tenants publish`, the sites that failed, the podcasts of each site and the private sites |
 | `/run/cast-tenants-transcripts.json` | time of the last `cast-tenants transcripts` and the sites whose orders do not go on |
 | `/etc/cast-tenants/backups.json` | time of each site's last good copy |
+| `/etc/cast-tenants/never-private.json` | sites that a restore has closed though they never were private in their backup, with the time of that backup, see [After the loss of a host](#after-the-loss-of-a-host) |
 | `/etc/cast-tenants/missing-files.json` | for each site the files that its database names and that are lost, with the time when that was noticed (0: from its first copy on) |
 | `/etc/cast-tenants/names.json` | names with their first certificate order; a name that came back on a new host has a date a week before its return |
 
@@ -564,6 +589,9 @@ sites only know the public one.
   have to read every customer's files, and a link that a taken-over site puts into its
   directory could lead it to those of another. With a release without that file the
   worker is `gthread`, and four slow downloads keep others waiting.
+- **Routes are replaced as a whole** (`route_swap`): written beside their place and then renamed. All routes build on `cast-tenants-busy.yml`, and when
+  Traefik read it half-written, every site answered with 404 for two seconds, until Traefik read again. Traefik's log may name a directory
+  `.ops-secret.…` that is gone already; it reads again at once.
 - **Traefik packs only text.** Packed audio has no length and no byte ranges.
 - **The unit names the release** by its commit. An update therefore moves site by
   site, and a failed one does not affect the others. The failed one may already have the

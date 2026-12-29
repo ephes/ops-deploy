@@ -10,6 +10,10 @@ restore
    (``cli.finish_restore``). The accesses for programs hang on that key. Only then ``restored`` goes.
 
 As long as the record has it, nothing starts or opens the site.
+
+After the loss of a host nobody can tell what its sites were at last, so all of them come back private. The host keeps a
+list of those that never were private in their backup (``cli.Store.never_private``). The operator can open them, because
+somebody has to say that they are for the public: :func:`open_again`.
 """
 
 from __future__ import annotations
@@ -18,11 +22,13 @@ import json
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from ops_deploy.services.cast_tenants import site
 from ops_deploy.services.cast_tenants.config import HostSettings, Restored, Tenant
 
 SITE_ACCESS = Path(__file__).parent / "files" / "site_access.py"
+OPEN_SITE = Path(__file__).parent / "files" / "open_site.py"
 # In a release: it has private sites, and it has the command that closes them after a restore.
 PRIVATE_SITES = "hosting/private_site.py"
 CLOSE = "hosting/management/commands/close_restored_site.py"
@@ -33,6 +39,8 @@ class Access:
     # The database has the tables for guests.
     knows_guests: bool
     private: bool
+    # Now or at any time before.
+    ever_private: bool
 
 
 def knows_private_sites(settings: HostSettings) -> bool:
@@ -45,19 +53,33 @@ def can_close(settings: HostSettings) -> bool:
     return Path(site.release_dir(settings), CLOSE).exists()
 
 
+def _ask(tenant: Tenant, settings: HostSettings, script: Path, *arguments: str) -> str:
+    """What a script says that runs as the site's account."""
+
+    command = ["timeout", "60", "runuser", "-u", tenant.user, "--", "env", "-i", "LANG=C.UTF-8"]
+    command += [f"{site.release_dir(settings)}/.venv/bin/python", "-I", "-c", script.read_text(), *arguments]
+    return subprocess.run(command, stdout=subprocess.PIPE, text=True, cwd="/").stdout
+
+
 def ask_access(tenant: Tenant, settings: HostSettings, database: Path) -> Access | None:
-    """What this database of the site says, asked as the site's account; None if there is none or it gives no answer."""
+    """What this database of the site says; None if there is none or it gives no answer."""
 
     if not database.exists():
         return None
-    command = ["timeout", "60", "runuser", "-u", tenant.user, "--", "env", "-i", "LANG=C.UTF-8"]
-    command += [f"{site.release_dir(settings)}/.venv/bin/python", "-I", "-c", SITE_ACCESS.read_text(), str(database)]
-    result = subprocess.run(command, stdout=subprocess.PIPE, text=True, cwd="/")
     try:
-        answer = json.loads(result.stdout)
-        return Access(knows_guests=bool(answer["knows_guests"]), private=bool(answer["private"]))
+        answer = json.loads(_ask(tenant, settings, SITE_ACCESS, str(database)))
+        return Access(**{name: bool(answer[name]) for name in ("knows_guests", "private", "ever_private")})
     except (ValueError, TypeError, KeyError):
         return None
+
+
+def open_again(tenant: Tenant, settings: HostSettings, taken_at: int, wish: Literal["open", "look"]) -> str:
+    """Open a site whose backup of ``taken_at`` says that it never was private; the answers are in ``OPEN_SITE``.
+
+    Not after somebody has signed in: from then on it may be closed because its owner wants it so.
+    """
+
+    return _ask(tenant, settings, OPEN_SITE, f"{site.home(tenant)}/db.sqlite3", str(taken_at), wish).strip()
 
 
 def last_known(original: Tenant | None, copied: Tenant, copy: Access | None, settings: HostSettings) -> Restored:
@@ -79,3 +101,27 @@ def last_known(original: Tenant | None, copied: Tenant, copy: Access | None, set
     if copied.restored == "private":
         return "private"
     return "public" if copy is not None and not copy.knows_guests else "unknown"
+
+
+def never_private(original: Tenant | None, copied: Tenant, copy: Access | None, settings: HostSettings) -> bool:
+    """Whether nothing says that the site ever was private: neither its copy nor what is left of the site itself."""
+
+    if original is not None:
+        present = ask_access(original, settings, Path(site.home(original)) / "db.sqlite3")
+        if present is not None and present.ever_private:
+            return False
+    return copy is not None and not copy.ever_private and not copied.restored
+
+
+def in_words(copied: Tenant, copy: Access | None) -> str:
+    """What the copy says, for the operator."""
+
+    if copy is None:
+        return "nobody can tell whether it was private: the database gives no answer"
+    if copied.restored:
+        return "a restore of it had not come to its end"
+    if not copy.knows_guests:
+        return "it could not be private yet"
+    if copy.private:
+        return "it was private"
+    return "it was public, but private once" if copy.ever_private else "it never was private"

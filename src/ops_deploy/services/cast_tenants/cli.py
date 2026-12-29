@@ -13,6 +13,8 @@
 - ``publish`` publishes what customers gave a date (:mod:`~ops_deploy.services.cast_tenants.publish`).
 - ``transcripts`` goes on with the transcripts that customers ordered
   (:mod:`~ops_deploy.services.cast_tenants.transcripts`).
+- ``open-restored`` opens podcasts for the public that a restore has closed because nobody could tell what they were
+  (:mod:`~ops_deploy.services.cast_tenants.access`).
 - ``update`` brings every finished site to the installed release and settings;
   ``stale`` lists the sites that need it.
 
@@ -95,6 +97,8 @@ LOCK = Path("/run/cast-tenants.lock")
 IMPORT_LOCK = LOCK.with_name("cast-tenants.import.lock")
 # Outlives a restart of the host, unlike the locks.
 DESK = Path("/var/lib/cast-tenants-agent")
+# Below /etc/cast-tenants.
+NEVER_PRIVATE = "never-private.json"
 # What a customer reads when a step fails; the journal has the details.
 FAILURES = {
     "account": "The account for your podcast could not be created.",
@@ -151,6 +155,19 @@ class Store:
 
     def forget(self, tenant: Tenant) -> None:
         self.path(tenant.slug).unlink(missing_ok=True)
+        self.set_never_private(tenant.slug, None)
+
+    def never_private(self) -> dict[str, int]:
+        """Sites that a restore closed though they never were private in their backup, with the time of that backup."""
+
+        path = self.root / NEVER_PRIVATE
+        return dict(json.loads(path.read_text())) if path.exists() else {}
+
+    def set_never_private(self, slug: str, taken_at: int | None) -> None:
+        known = self.never_private()
+        others = {name: when for name, when in known.items() if name != slug}
+        if (wanted := others if taken_at is None else {**others, slug: taken_at}) != known:
+            self.write(self.root / NEVER_PRIVATE, json.dumps(wanted, indent=2) + "\n")
 
     def secret_key(self, tenant: Tenant) -> str:
         """The key the site already has, else a new one. Besides here it is only in the backup of the site."""
@@ -388,6 +405,11 @@ def finish_restore(tenant: Tenant, settings: HostSettings, store: Store) -> Tena
             f"cast-tenants: {tenant.slug} is closed to strangers, because {reason}, and nobody is let in yet. Its CMS "
             "has the new link for the family under Settings > Private site. A podcast for the public is opened there."
         )
+        if tenant.slug in store.never_private():
+            say(
+                "cast-tenants: if you know that it is for the public, you can open it until somebody signs in there: "
+                f"cast-tenants open-restored {tenant.slug}"
+            )
     return done
 
 
@@ -738,6 +760,10 @@ def run_transcripts(store: Store, slug: str, *, may_start: bool) -> int:
         return 0  # the next look is in a minute
 
 
+def when(seconds: int) -> str:
+    return datetime.datetime.fromtimestamp(seconds, datetime.UTC).strftime("%Y-%m-%d %H:%M UTC")
+
+
 def say(message: str) -> None:
     """Tell the operator; without anybody who hears it, because the connection is gone, the work goes on."""
 
@@ -745,8 +771,31 @@ def say(message: str) -> None:
         print(message, file=sys.stderr, flush=True)
 
 
+def judge_copy(
+    tenant: Tenant,
+    original: Tenant | None,
+    site_copy: backup.SiteCopy,
+    database: Path,
+    settings: HostSettings,
+    store: Store,
+) -> tuple[Restored, access.Access | None]:
+    """What the record gets as ``restored``, before the files of the copy are in place, and what their database says.
+
+    Tells the operator, and keeps in mind whether they may open the site.
+    """
+
+    copied = site_copy.tenant
+    copy = access.ask_access(tenant, settings, database)
+    restored = access.last_known(original, copied, copy, settings)
+    openable = restored == "unknown" and access.never_private(original, copied, copy, settings)
+    # Also takes away what an earlier restore has left there.
+    store.set_never_private(tenant.slug, site_copy.taken_at if openable else None)
+    say(f"cast-tenants: {tenant.slug}: in the backup of {when(site_copy.taken_at)} {access.in_words(copied, copy)}")
+    return restored, copy
+
+
 def replace_files(
-    existing: Tenant, private: Path, copied: Tenant, settings: HostSettings, store: Store, report: Reporter
+    existing: Tenant, private: Path, site_copy: backup.SiteCopy, settings: HostSettings, store: Store, report: Reporter
 ) -> Tenant:
     """Give a site the files of a copy. If that breaks off, it goes on with those it had."""
 
@@ -766,8 +815,7 @@ def replace_files(
     try:
         backup.stop_site(tenant)
         # Not earlier: until now somebody could make the site private.
-        copy = access.ask_access(existing, settings, ready / "db.sqlite3")
-        restored = access.last_known(existing, copied, copy, settings)
+        restored, copy = judge_copy(existing, existing, site_copy, ready / "db.sqlite3", settings, store)
         if not access.can_close(settings) and (restored != "public" or copy is None or copy.knows_guests):
             raise backup.RestoreError(
                 "The site or its copy may have guests, and the installed cast_hosting has no close_restored_site to "
@@ -808,7 +856,7 @@ def restore_site(store: Store, text: str, *, report: Reporter = lambda step: Non
                 # The name of a removed site may belong to somebody else by now.
                 raise backup.RestoreError("The copy belongs to another customer.")
             if existing is not None:
-                tenant = replace_files(existing, private, copy.tenant, settings, store, report)
+                tenant = replace_files(existing, private, copy, settings, store, report)
             else:
                 # After the loss of a host all its sites come back at once. Let's Encrypt does not count names
                 # that had a certificate before.
@@ -831,8 +879,7 @@ def restore_site(store: Store, text: str, *, report: Reporter = lambda step: Non
                 original = None if back else store.load(copy.tenant.slug)
                 if original is not None and original.email.lower() != copy.tenant.email.lower():
                     original = None  # the name of a removed site belongs to somebody else by now
-                found = access.ask_access(tenant, settings, ready / "db.sqlite3")
-                restored = access.last_known(original, copy.tenant, found, settings)
+                restored, _ = judge_copy(tenant, original, copy, ready / "db.sqlite3", settings, store)
                 tenant = tenant.model_copy(update={"restored": restored})
                 store.save(tenant)
                 backup.put_in_place(ready, Path(site.home(tenant)))
@@ -849,6 +896,55 @@ def restore_site(store: Store, text: str, *, report: Reporter = lambda step: Non
         backup.clean_up(private)
         # Uploaded for this order alone, also when it was refused.
         backup.clean_up(backup.INCOMING / request.source)
+
+
+def list_restored(store: Store) -> None:
+    """The sites that ``open-restored`` would open, and the command for all of them."""
+
+    settings, found = store.settings(), []
+    for slug, taken_at in sorted(store.never_private().items()):
+        tenant = store.load(slug)
+        if tenant is None or tenant.restored or access.open_again(tenant, settings, taken_at, "look") != "closed":
+            continue
+        found.append(slug)
+        print(f"{slug}: closed by its restore; in the backup of {when(taken_at)} it never was private")
+    if found:
+        print(f"Those that you know to be for the public: cast-tenants open-restored {' '.join(found)}")
+    else:
+        print("There is no site that a restore has closed and that you can open.")
+
+
+def open_restored(store: Store, slugs: Sequence[str]) -> int:
+    """Open the podcasts for the public among the sites that a restore has closed; the operator says which they are.
+
+    Whatever they say, a site stays closed that was private in its backup, or ever before.
+    """
+
+    left = 0
+    for slug in slugs:
+        with locked(path=site_lock(slug)), locked():
+            tenant, taken_at = store.load(slug), store.never_private().get(slug)
+            if tenant is None:
+                answer = "there is no such site"
+            elif taken_at is None:
+                answer = (
+                    "stays as it is: this opens only what a restore has closed and what never was private in its backup"
+                )
+            elif tenant.restored:
+                answer = "its restore has not come to its end; run cast-tenants update first"
+            else:
+                result = access.open_again(tenant, store.settings(), taken_at, "open")
+                if result in ("opened", "open"):
+                    store.set_never_private(slug, None)
+                    done = "is open to the public" if result == "opened" else "was open already"
+                    say(f"cast-tenants: {slug}: {done}{', but still suspended' if tenant.suspended else ''}")
+                    continue
+                answer = "its database gives no answer"
+                if result == "signed-in":
+                    answer = "somebody has signed in there since; it is opened in its CMS under Settings > Private site"
+        left += 1
+        say(f"cast-tenants: {slug}: {answer}")
+    return 1 if left else 0
 
 
 class NewSite(BaseModel):
@@ -975,6 +1071,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     activate.add_argument("slug")
     commands.add_parser("snapshot", help="lay every finished site out for the backup")
     commands.add_parser("restore", help="set a site up from a copy, as the order on standard input says")
+    opening = commands.add_parser("open-restored", help="open podcasts for the public that a restore has closed")
+    opening.add_argument("slugs", nargs="*", metavar="slug", help="none: list the sites that this can open")
     export = commands.add_parser("export", help="write the package of a site to standard output")
     export.add_argument("slug")
     commands.add_parser("import-package", help="set a new site up from a package, both from standard input")
@@ -1035,6 +1133,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (backup.RestoreError, OrderError, ValidationError) as error:
             print(f"cast-tenants: {error}", file=sys.stderr)
             return 1
+        return 0
+    if options.command == "open-restored":
+        if options.slugs:
+            return open_restored(store, options.slugs)
+        list_restored(store)
         return 0
     if options.command == "status":
         token = Path(site.ETC / "agent-token").read_text().strip()

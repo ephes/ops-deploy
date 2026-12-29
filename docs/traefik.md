@@ -588,7 +588,7 @@ nothing is written) while any process holds or waits for an `flock` on the
 transaction lock `/run/lock/traefik-transaction.lock`:
 
 - `traefik_route` (every service route) and the services' other dynamic files
-  through `ops_deploy.services._traefik_routes` (`route_put`, `route_absent`:
+  through `ops_deploy.services._traefik_routes` (`route_put`, `route_swap`, `route_absent`:
   gotosocial, django_site's noindex middleware, unifi, vaultwarden, zellij
   ingress, work_app removal);
 - `_lifecycle.remove_path` for paths below `/etc/traefik/dynamic` (the

@@ -13,6 +13,11 @@
   cast_hosting's `close_restored_site` has run, also after a restore that broke off, a restart of the host or an update. **Changed:** after every restore everybody signs in
   to the CMS again and every program needs a new access. When the present state of a site is lost, a copy with the tables for private sites comes back private; its owner opens
   it in the CMS. A cast_hosting without the command goes on restoring what is from before private sites.
+- [cast_tenants](services/cast_tenants.md#after-the-loss-of-a-host): after the loss of a host the operator can open the podcasts for the public, several at once, with
+  `cast-tenants open-restored <slug> …`; without a name it lists them. A site that was private in its backup, or once before, stays closed, and so does one in
+  whose CMS somebody has signed in since. Every restore now says what the site was in the backup and when that was made. No new setting.
+- [cast_tenants](services/cast_tenants.md#decisions): a deploy no longer lets all sites answer with 404 for up to two seconds. Traefik could read `cast-tenants-busy.yml`, or the
+  route of a site, while it was being written. These files are now replaced as a whole (`route_swap`). No new setting.
 - [cast_tenants](services/cast_tenants.md#status-for-the-monitoring): the monitoring no longer reports a private site as down and expects no public feed of it. For public
   sites it is as strict as before.
 - [cast_tenants](services/cast_tenants.md#going-back): a deploy of a cast_hosting that does not know private sites stops before its first change as long as there is one, and names them.

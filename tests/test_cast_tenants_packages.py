@@ -875,7 +875,7 @@ def test_the_host_sends_and_removes_the_files(cfg: CastTenantsConfig) -> None:
     rules = run.upload("/etc/tmpfiles.d/cast-tenants.conf").decode().splitlines()
     assert "e /srv/cast-tenants/packages/* - - - m:7d1h" in rules
 
-    common = yaml.safe_load(run.upload("/etc/traefik/dynamic/cast-tenants-busy.yml"))["http"]
+    common = yaml.safe_load(run.written("/etc/traefik/dynamic/cast-tenants-busy.yml"))["http"]
     routers = yaml.safe_load(site.render_route(tenant(), settings()))["http"]["routers"]
     route = routers.pop("package-cast-tenant-my-podcast")
     assert route["rule"] == f"Host(`{HOST}`) && Path(`/pdcst-export/`)"

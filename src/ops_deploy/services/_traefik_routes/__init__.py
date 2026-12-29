@@ -15,7 +15,9 @@ from typing import Any
 from pyinfra.api import operation
 from pyinfra.operations import files
 
+from ops_deploy.core.secrets import SecretContent
 from ops_deploy.helpers.traefik import guarded
+from ops_deploy.ops import secret_file
 
 
 @operation()
@@ -27,6 +29,19 @@ def route_put(src: str, dest: str, mode: str = "0644", create_remote_dir: bool =
             src=StringIO(src), dest=dest, user="root", group="root", mode=mode, create_remote_dir=create_remote_dir
         )
     )
+
+
+@operation()
+def route_swap(src: str, dest: str) -> Generator[Any, None, None]:
+    """The same for a file whose routes, or those of others that build on it, must not go away for a moment.
+
+    ``files.put`` empties the file and then fills it. When Traefik reads it in between, it answers with 404 until it
+    reads again, two seconds later. ``secret_file`` writes beside it and renames; the directory has to exist.
+    """
+
+    # Only for its part in ``--diff``, which ``secret_file`` does not have.
+    list(files.put._inner(src=StringIO(src), dest=dest, user="root", group="root", mode="0644"))
+    yield from guarded(secret_file._inner(dest, SecretContent(src), user="root", group="root", mode="0644"))
 
 
 @operation()

@@ -7,6 +7,7 @@ runs on any system and pins the kernel's device notation).
 
 from __future__ import annotations
 
+import logging
 import re
 import shlex
 import shutil
@@ -15,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pyinfra.api import deploy
+from pyinfra.api import Config, deploy
 
 from ops_deploy.helpers import TraefikRoute, traefik_route
 from ops_deploy.helpers.traefik import (
@@ -27,7 +28,7 @@ from ops_deploy.helpers.traefik import (
 )
 from ops_deploy.infra.traefik_tx import engine
 from ops_deploy.services._lifecycle import remove_path
-from ops_deploy.services._traefik_routes import route_absent, route_put
+from ops_deploy.services._traefik_routes import route_absent, route_put, route_swap
 from ops_deploy.services.fastdeploy import FastdeployRestoreConfig, deploy_fastdeploy_restore
 from ops_deploy.services.work_app.restore import _install_config
 from ops_deploy.testing import FakeRun, run_deploy_fake
@@ -163,6 +164,35 @@ def test_route_put_guards_a_write_and_stays_silent_when_unchanged() -> None:
     same = ok(run_deploy_fake(put("routes: same\n"), responses=responses("routes: same\n")))
     assert same.executed_commands == []
     assert same.changed_ops == []
+
+
+def swap(content: str) -> Any:
+    @deploy("Routes")
+    def _deploy() -> None:
+        route_swap(name="Write extra route", src=content, dest=ROUTE)
+
+    return _deploy
+
+
+def test_route_swap_never_writes_into_the_file(caplog: pytest.LogCaptureFixture) -> None:
+    """Traefik would read the half of it. The difference is shown as before."""
+
+    caplog.set_level(logging.INFO)
+    diff = Config(DIFF=True)
+    written = ok(run_deploy_fake(swap("routes: new\n"), responses=responses("routes: old\n"), pyinfra_config=diff))
+    assert written.executed_commands[0] == GUARD
+    assert written.uploaded_paths == []
+    assert written.secret_files == [(ROUTE, b"routes: new\n")]
+    assert "routes: old" in caplog.text
+    assert "routes: new" in caplog.text
+
+    same = ok(run_deploy_fake(swap("routes: same\n"), responses=responses("routes: same\n")))
+    assert same.executed_commands == same.changed_ops == []
+
+    held = {"traefik-route-guard": {"success": False}, **responses("routes: old\n")}
+    refused = run_deploy_fake(swap("routes: new\n"), responses=held)
+    assert not refused.succeeded
+    assert refused.secret_files == []
 
 
 def test_route_absent_guards_a_removal_and_skips_a_missing_file() -> None:

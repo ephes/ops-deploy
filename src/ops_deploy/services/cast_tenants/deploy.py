@@ -20,7 +20,7 @@ from ops_deploy.helpers import service_rollout, system_user, systemd_unit
 from ops_deploy.helpers.traefik import DYNAMIC_DIR
 from ops_deploy.ops import secret_file, sync_tree
 from ops_deploy.services import _metrics_httpd as metrics_httpd
-from ops_deploy.services._traefik_routes import route_put
+from ops_deploy.services._traefik_routes import route_swap
 from ops_deploy.services.cast_tenants import shared
 from ops_deploy.services.cast_tenants.access import PRIVATE_SITES, SITE_ACCESS
 from ops_deploy.services.cast_tenants.backup import EXPORT, INCOMING
@@ -171,7 +171,7 @@ def _visitors(settings: HostSettings, tool: PurePosixPath) -> None:
     service_rollout(f"{BUSY}.socket", restart_when=[socket])
     # Only for the next boot: now the sites run.
     systemd.service(name=f"Enable {START}", service=f"{START}.service", running=None, enabled=True)
-    route_put(
+    route_swap(
         name="Write what all routes share",
         src=render(
             PACKAGE,

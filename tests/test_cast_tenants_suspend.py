@@ -285,7 +285,7 @@ def test_every_address_of_a_suspended_site_leads_to_the_notice(cfg: CastTenantsC
     http = yaml.safe_load(site.render_route(tenant(suspended=True), settings()))["http"]
     ready = {f"test -e /srv/cast-tenants/{kind}": ["ready"] for kind in ("releases", "tools")}
     run = run_deploy_fake(deploy_cast_tenants, cfg, SECRETS, responses={**fakehost.LINUX, **ready})
-    common = yaml.safe_load(run.upload("/etc/traefik/dynamic/cast-tenants-busy.yml"))["http"]
+    common = yaml.safe_load(run.written("/etc/traefik/dynamic/cast-tenants-busy.yml"))["http"]
     assert set(http["routers"]) == set(before["routers"])
     for name, router in http["routers"].items():
         # The same names, and the resolver that renews the certificate.

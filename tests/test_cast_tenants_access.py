@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import shutil
@@ -144,10 +145,10 @@ def test_a_public_podcast_stays_online(world: Hosting, capsys: pytest.CaptureFix
     assert ("closed to strangers, because it was private once" in capsys.readouterr().err) == touched
 
 
-def lose(world: Hosting) -> None:
-    shutil.rmtree(world.srv / "sites" / SITE)
-    world.store.forget(tenant(slug=SITE))
-    (world.store.tenants / f"{SITE}.env").unlink()
+def lose(world: Hosting, slug: str = SITE) -> None:
+    shutil.rmtree(world.srv / "sites" / slug)
+    world.store.forget(tenant(slug=slug))
+    (world.store.tenants / f"{slug}.env").unlink()
 
 
 @pytest.mark.parametrize("lost", ["host", "database", "broken"])
@@ -169,6 +170,161 @@ def test_without_the_present_state_a_copy_counts_as_private(
     said = capsys.readouterr().err
     assert "nobody can tell here whether it was private at last" in said
     assert "Settings > Private site" in said
+
+
+TAKEN = 1798000000
+
+
+@pytest.fixture
+def lost(world: Hosting) -> Hosting:
+    """Three podcasts of a lost host: one never private, one private once, and one that was private in the backup."""
+
+    for number, slug in enumerate(("site-one", "site-two", "site-three")):
+        world.add(slug, 20000 + number)
+        world.sql(slug, GUESTS, "CREATE TABLE auth_user (last_login)")
+        world.sql(slug, "INSERT INTO auth_user VALUES ('2026-12-20 10:00:00'), (NULL)")
+        world.sql(slug, f"INSERT INTO hosting_device VALUES ('phone of {slug}')")
+    world.switch("site-two", private=False)
+    world.switch("site-three", private=True)
+    world.back_up()
+    for slug in ("site-one", "site-two", "site-three"):
+        lose(world, slug)
+    return world
+
+
+def opened(world: Hosting, *slugs: str) -> tuple[int, list[bool]]:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(cli, "Store", lambda: world.store)
+        code = cli.main(["open-restored", *slugs])
+    return code, [world.state(slug)[0] for slug in slugs]
+
+
+def test_the_operator_opens_the_podcasts_for_the_public_of_a_lost_host(
+    lost: Hosting, capsys: pytest.CaptureFixture[str]
+) -> None:
+    slugs = ("site-one", "site-two", "site-three")
+    taken = cli.when(backup.read_state(lost.store.root)[SITE])
+    for slug in slugs:
+        lost.restore(slug, slug)
+        assert lost.state(slug) == (True, [])
+    said = capsys.readouterr().err
+    assert f"site-one: in the backup of {taken} it never was private" in said
+    assert f"site-two: in the backup of {taken} it was public, but private once" in said
+    assert f"site-three: in the backup of {taken} it was private" in said
+    assert "cast-tenants open-restored site-one\n" in said
+    assert "open-restored site-two" not in said
+    assert "open-restored site-three" not in said
+
+    assert opened(lost) == (0, [])
+    listed = capsys.readouterr().out.splitlines()
+    assert listed[0] == f"site-one: closed by its restore; in the backup of {taken} it never was private"
+    assert listed[1:] == ["Those that you know to be for the public: cast-tenants open-restored site-one"]
+
+    key = lost.key("site-one")
+    # Whatever the operator says, the other two stay closed, and do not keep the first one from opening.
+    assert opened(lost, *reversed(slugs)) == (1, [True, True, False])
+    # Nobody from the backup is back, and no key that would let in programs or sessions.
+    assert lost.state("site-one") == (False, [])
+    assert lost.key("site-one") == key
+    # The next backup does not say either that it was private once.
+    found = access.ask_access(lost.record(), settings(), lost.srv / "sites/site-one/db.sqlite3")
+    assert found == access.Access(knows_guests=True, private=False, ever_private=False)
+    assert lost.store.never_private() == {}
+    capsys.readouterr()
+    opened(lost)
+    assert "no site that a restore has closed" in capsys.readouterr().out
+
+
+def test_nobody_opens_a_site_whose_owner_was_there(lost: Hosting, capsys: pytest.CaptureFixture[str]) -> None:
+    """They may have seen that it is closed, and want it so."""
+
+    lost.restore(SITE, SITE)
+    now = datetime.datetime.now(datetime.UTC).replace(tzinfo=None)  # as Django writes it
+    lost.sql(SITE, f"UPDATE auth_user SET last_login = '{now}' WHERE last_login IS NOT NULL")
+    assert opened(lost) == (0, [])
+    assert SITE not in capsys.readouterr().out
+    assert opened(lost, SITE) == (1, [True])
+    assert "somebody has signed in there since" in capsys.readouterr().err
+
+
+def test_what_one_restore_allows_ends_with_the_next(lost: Hosting) -> None:
+    """The next one finds a closed site, and nobody can tell any more whether its owner wants it so."""
+
+    lost.restore(SITE, SITE)
+    assert list(lost.store.never_private()) == [SITE]
+    lost.restore(SITE, SITE, replace=True)
+    assert lost.store.never_private() == {}
+    assert opened(lost, SITE) == (1, [True])
+
+
+def test_a_site_is_not_opened_before_its_restore_has_come_to_its_end(
+    lost: Hosting, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lost.breaks = "close_restored"
+    with pytest.raises(cli.OrderError):
+        lost.restore(SITE, SITE)
+    assert opened(lost, SITE)[0] == 1
+    assert "has not come to its end" in capsys.readouterr().err
+    assert lost.record().restored == "unknown"
+    # Then an update closes it, says how to open it, and what the backup said still holds.
+    lost.breaks = ""
+    assert cli.update_sites(lost.store) == 0
+    assert "cast-tenants open-restored site-one" in capsys.readouterr().err
+    assert opened(lost, SITE) == (0, [False])
+
+
+def test_a_backup_of_an_unfinished_restore_never_counts_as_public(world: Hosting) -> None:
+    world.add(SITE, 20000)
+    world.sql(SITE, GUESTS)
+    world.store.save(world.record().model_copy(update={"restored": "unknown"}))
+    world.back_up()
+    lose(world)
+    world.restore(SITE, SITE)
+    assert world.state(SITE) == (True, [])
+    assert world.store.never_private() == {}
+
+
+def test_a_backup_during_a_restore_does_not_say_that_the_site_never_was_private(
+    closed: Hosting, tmp_path: Path
+) -> None:
+    """The restore of an old copy puts its files in place while the snapshot runs, and has not closed them yet."""
+
+    shutil.copytree(closed.srv / "export" / SITE / "site", tmp_path / "copy")
+    record = closed.store.path(SITE)
+    marked = closed.record().model_copy(update={"restored": "private"}).model_dump_json()
+    closed.meanwhile = f"""copy = pathlib.Path({str(tmp_path / "copy")!r})
+    if home.name == {SITE!r} and copy.exists():
+        home.rename(copy.with_name('former'))
+        pathlib.Path({str(record)!r}).write_text({marked!r})
+        copy.rename(home)
+    """
+    closed.back_up("2026-12-25T05-30-00")
+    assert closed.record().restored == "private"
+    lose(closed)
+    closed.restore(SITE, SITE, run="2026-12-25T05-30-00")
+    assert closed.state(SITE) == (True, [])
+    assert closed.store.never_private() == {}
+
+
+def test_a_private_copy_in_between_is_not_forgotten(lost: Hosting) -> None:
+    """A restore of a private copy broke off; then comes an older copy of the same site that never was private."""
+
+    lost.breaks = "close_restored"
+    with pytest.raises(cli.OrderError):
+        lost.restore(SITE, SITE)
+    lost.switch(SITE, private=True)
+    lost.breaks = ""
+    lost.restore(SITE, SITE, replace=True)
+    assert lost.state(SITE) == (True, [])
+    assert lost.store.never_private() == {}
+
+
+def test_the_name_of_a_removed_site_says_nothing_about_the_next_one(world: Hosting) -> None:
+    world.add(SITE, 20000)
+    world.store.set_never_private(SITE, TAKEN)
+    world.store.set_never_private("site-two", TAKEN)
+    world.store.forget(world.record())
+    assert world.store.never_private() == {"site-two": TAKEN}
 
 
 def test_a_copy_from_before_private_sites_comes_back_as_it_was(
