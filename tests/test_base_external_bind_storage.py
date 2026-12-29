@@ -41,7 +41,7 @@ def host(*, states: tuple[str, ...] = ("enabled", "enabled", "enabled")) -> dict
     for engine in ("docker", "containerd"):
         responses.update(fakehost.directory(f"/etc/systemd/system/{engine}.service.d", mode="drwx------"))
     for path, content in unit_files(CFG).items():
-        responses.update(fakehost.file(path, content, mode="-rw-------"))
+        responses.update(fakehost.file(path, content, mode="-rw-r--r--"))
     responses.update(fakehost.file("/etc/docker/daemon.json", daemon_json(10_000_000_000), mode="-rw-------"))
     return responses
 
@@ -102,7 +102,7 @@ def test_fresh_host_writes_reloads_and_enables_without_starting() -> None:
     assert run.succeeded, run.error
     commands = run.executed_commands
     assert "chmod 700 /etc/systemd/system/docker.service.d" in commands
-    assert "chmod 600 /etc/systemd/system/opt-backups.mount" in commands
+    assert "chmod 644 /etc/systemd/system/opt-backups.mount" in commands
     assert run.upload("/etc/docker/daemon.json").decode() == daemon_json(10_000_000_000)
     reload = commands.index("systemctl daemon-reload")
     for unit in enabled_units(CFG):
@@ -148,7 +148,7 @@ ESCAPED = "/etc/systemd/system/var-backups-a\\x2db.mount"
 ESCAPED_CFG = CFG.model_copy(update={"sources": (BindSource(path="/var/backups/a-b"),), "engines": ()})
 
 
-def escaped_host(digest_of: str, *, mode: str = "-rw-------") -> dict[str, Any]:
+def escaped_host(digest_of: str, *, mode: str = "-rw-r--r--") -> dict[str, Any]:
     """GNU sha256sum escapes a backslash name, so only the stdin hash is answered."""
 
     stat = f"user=root group=root mode={mode} atime=0 mtime=0 ctime=0 size=10 '{ESCAPED}'"
@@ -173,7 +173,7 @@ def test_escaped_name_that_matches_changes_nothing() -> None:
     assert run.changed_ops == []
 
 
-@pytest.mark.parametrize(("digest_of", "mode"), [("other\n", "-rw-------"), (None, "-rw-r--r--")])
+@pytest.mark.parametrize(("digest_of", "mode"), [("other\n", "-rw-r--r--"), (None, "-rw-------")])
 def test_escaped_name_that_differs_is_written(digest_of: str | None, mode: str) -> None:
     content = unit_files(ESCAPED_CFG)[ESCAPED]
 

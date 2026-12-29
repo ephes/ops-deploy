@@ -15,6 +15,8 @@ Group={{ cfg.group }}
 Environment="DJANGO_SETTINGS_MODULE={{ cfg.django_settings_module }}"
 EnvironmentFile={{ cfg.env_path }}
 ExecStart={{ cfg.venv_bin }}/gunicorn --workers {{ cfg.workers }} --bind {{ cfg.app_host }}:{{ cfg.app_port }} --access-logfile - --forwarder-headers= {{ cfg.wsgi_module }}
+# journald drops the access lines of successful GET requests; Traefik logs them.
+LogFilterPatterns=~^[^ ]+ [^ ]+ [^ ]+ \[[^]]+\] "GET [^"]*" [23][0-9][0-9]
 
 # Security hardening
 NoNewPrivileges=true

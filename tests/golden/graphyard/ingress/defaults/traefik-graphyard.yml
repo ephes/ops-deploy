@@ -81,7 +81,7 @@ http:
       entryPoints:
         - web
       middlewares:
-        - redirect-to-https
+        - graphyard-redirect-to-https
       service: graphyard
 
     grafana-http:
@@ -89,7 +89,7 @@ http:
       entryPoints:
         - web
       middlewares:
-        - redirect-to-https
+        - graphyard-redirect-to-https
       service: grafana
 
   middlewares:
@@ -194,7 +194,7 @@ http:
     grafana-gzip:
       compress: {}
 
-    redirect-to-https:
+    graphyard-redirect-to-https:
       redirectScheme:
         scheme: https
         permanent: true

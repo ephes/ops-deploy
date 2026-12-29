@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- [work_app](services/work_app.md#journal): the journal no longer gets a line for every successful `GET` request. The
+  next deploy restarts the app once.
+- [logyard](services/logyard.md) (Vector): cancelled queries of Loki are no longer shipped as warnings and errors.
+- [traefik](traefik.md#deploy_traefik): new `https_read_timeout_seconds` for uploads that take longer than Traefik's
+  60 s. Without it the static configuration stays byte for byte as it was. Before pinning an older commit, take it out
+  of the config; the next deploy then goes back to 60 s and restarts Traefik.
+- [timer_schedules](base.md#timer_schedules): new base deploy that gives packaged timers a fixed time.
+- [cast_tenants](services/cast_tenants.md): a worker of the agent that has no order asks every ten seconds instead of
+  every five.
+- [external_bind_storage](base.md#external_bind_storage): unit files are 0644 instead of 0600; systemd warned about each
+  of them at every load.
+- graphyard and mailgun_relay: the HTTPS redirect of each route file has its own name. Both files defined
+  `redirect-to-https`, and Traefik used only one of the two.
 - [echoport](services/echoport.md#what-the-deploy-does): new daily `echoport-token-check.timer`. Its run fails when
   a FastDeploy service token that Echoport uses expires within `token_warn_days` (21) or is
   unusable, so that [timer_watch](services/timer_watch.md) reports it before backups fail. It renews nothing.

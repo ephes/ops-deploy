@@ -831,6 +831,21 @@ def test_an_interrupted_order_waits_for_the_word_of_the_site(
     assert desk.orders() == []
 
 
+def test_a_worker_waits_only_when_there_is_no_order(queue: Callable[..., Queue], desk: agent.Desk) -> None:
+    httpd = queue(ORDER, {**ORDER, "id": 8})
+    events: list[object] = []
+
+    def sleep(seconds: float) -> None:
+        events.append(seconds)
+        raise SystemExit
+
+    with pytest.raises(SystemExit):
+        agent.serve_orders(
+            agent.Api(httpd.origin, "token"), desk, sleep=sleep, work=lambda _, job: events.append(f"order {job['id']}")
+        )
+    assert events == ["order 7", "order 8", agent.POLL_SECONDS]
+
+
 def test_two_workers_never_have_the_same_order(queue: Callable[..., Queue], desk: agent.Desk) -> None:
     """Also not when the site hands an order out again that the other one has just gone on with."""
 

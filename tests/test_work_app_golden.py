@@ -6,6 +6,7 @@ mean the next deploy rewrites nothing and restarts nothing (see
 tests/goldens.py).
 """
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -62,3 +63,26 @@ def test_env_is_unquoted(source: Path) -> None:
     assert f"DJANGO_SECRET_KEY={KEY}" in lines
     assert "DJANGO_DEBUG=false" in lines
     assert "DATABASE_URL=sqlite:////home/work/site/db.sqlite3" in lines
+
+
+def test_journal_keeps_everything_but_successful_get_requests(source: Path) -> None:
+    cfg, _ = make(source)
+    unit = render("work-app.service.j2", cfg=cfg)
+    (rule,) = [line for line in unit.splitlines() if line.startswith("LogFilterPatterns=")]
+    assert rule.startswith("LogFilterPatterns=~")  # drop what matches
+    dropped = re.compile(rule.removeprefix("LogFilterPatterns=~"))
+
+    def access(request: str, status: int, agent: str = "Python-urllib/3.15") -> str:
+        return f'127.0.0.1 - - [29/Dec/2026:01:40:11 +0100] "{request}" {status} 68 "-" "{agent}"'
+
+    for request, status in (("GET /api/flags HTTP/1.1", 200), ("GET /items/?q=%22a%22 HTTP/1.1", 304)):
+        assert dropped.search(access(request, status))
+    for kept in (
+        access("GET /api/flags HTTP/1.1", 404),
+        access("GET /api/flags HTTP/1.1", 500),
+        access("POST /api/runs HTTP/1.1", 201),
+        access("POST /api/runs HTTP/1.1", 500, agent='"GET / HTTP/1.1" 200'),
+        "[2026-12-29 01:40:11 +0100] [1] [ERROR] Error handling request /api/flags",
+        'Traceback of "GET /api/flags HTTP/1.1" 200',
+    ):
+        assert not dropped.search(kept)

@@ -1,6 +1,7 @@
 """``deploy_traefik`` against the fake connector, and its host files against golden renders."""
 
 import subprocess
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -482,6 +483,7 @@ GOLDEN_CASES = {
             "https_port": 8443,
         }
     ),
+    "https-read-timeout": CFG.model_copy(update={"alias_policy": ALL_ALIASES, "https_read_timeout_seconds": 600}),
 }
 
 
@@ -495,6 +497,18 @@ def test_host_files_are_golden(name: str) -> None:
     assert_golden(GOLDEN / name / "traefik.logrotate", render_logrotate(cfg))
     if cfg.file_certificates:
         assert_golden(GOLDEN / name / "certificates.yml", render_certificates(cfg))
+
+
+def test_https_read_timeout_is_set_on_the_https_entrypoint_alone() -> None:
+    cfg = GOLDEN_CASES["https-read-timeout"]
+    plain = tomllib.loads(render_static(cfg.model_copy(update={"https_read_timeout_seconds": None})))
+    static = tomllib.loads(render_static(cfg))
+
+    # An integer is seconds for Traefik.
+    assert static["entryPoints"]["web-secure"].pop("transport") == {"respondingTimeouts": {"readTimeout": 600}}
+    assert static == plain
+    with pytest.raises(ValidationError):  # 0 would switch the limit off
+        TraefikDeployConfig(checksum=CHECKSUM, letsencrypt_email="a@example.org", https_read_timeout_seconds=0)
 
 
 def test_default_release_upgrades_old_binary_with_verified_checksum() -> None:

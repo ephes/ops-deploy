@@ -50,7 +50,8 @@ agent reports a step, which starts the 15 minutes of the management site again; 
 order is over there (404, 409), it is dropped, and without an answer the agent waits. When
 the result cannot be reported for four minutes, the order goes back too: the site hands it out again. An interrupted import leaves out the episodes that
 are there. The update of the sites does not wait for an import that goes on: its order
-has brought the site up to date before. An order that breaks its worker is not kept, and the
+has brought the site up to date before. A worker without an order asks for one every ten seconds; after an
+order it asks again at once. An order that breaks its worker is not kept, and the
 management site hands it out again after 15 minutes, three times at most.
 
 | Command | Does |
@@ -219,7 +220,8 @@ the processors are shared equally among the sites. What needs an order is the st
   neither cookies nor other headers of the visitor. The page does not reload by itself, because
   whoever sent a form would lose it.
 - **An answer that takes longer than two minutes** after the end of the request ends with the same page.
-  For the upload itself the limit is Traefik's `readTimeout` of the entry point, as before.
+  For the upload itself the limit is Traefik's `readTimeout` of the entry point
+  ([`https_read_timeout_seconds`](../traefik.md#deploy_traefik)), as before.
 - **Nobody takes the port of a site that is still down.** A service of its own may only open the port of its site
   (`SocketBindAllow`), like a copy of the parent process.
 

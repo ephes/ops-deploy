@@ -29,7 +29,11 @@ from pathlib import Path
 from typing import IO, Any, NoReturn
 
 WORKERS = 2
-POLL_SECONDS = 5
+# How long a worker without an order waits before it asks again. Setting up a site takes about half
+# a minute, so a new order may wait this long; every question is a line in two access logs.
+POLL_SECONDS = 10
+# How often the agent looks whether its workers still run.
+WATCH_SECONDS = 5
 ERROR_SECONDS = 30
 # A job is handed out again after 15 minutes without a step.
 RENEW_SECONDS = 300
@@ -340,7 +344,7 @@ def serve_side_by_side(command: Sequence[str], workers: int, *, sleep: Sleep = t
                 processes.remove(process)
             while len(processes) < workers:
                 processes.append(subprocess.Popen(command))
-            sleep(POLL_SECONDS)
+            sleep(WATCH_SECONDS)
     finally:
         for process in processes:
             process.terminate()

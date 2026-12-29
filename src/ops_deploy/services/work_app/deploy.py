@@ -3,8 +3,8 @@
 Port of the ``work_app_deploy`` Ansible role (rsync method) and of the
 operations wiring in ops-control's ``deploy-work-app.yml`` (port preflight,
 Echoport backup target, Nyxmon health check). The files it writes are
-byte-identical to the retired role's (goldens:
-``tests/test_work_app_golden.py``). The SQLite database lives in the site
+byte-identical to the retired role's, but for the unit's ``LogFilterPatterns=``
+(goldens: ``tests/test_work_app_golden.py``). The SQLite database lives in the site
 directory next to the synced trees and is never part of a sync; this deploy
 only runs ``migrate`` against it, as the role does.
 """

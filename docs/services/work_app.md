@@ -107,10 +107,18 @@ only use `A-Za-z0-9._:/@%+~*-`.
       still called "Work app login page" is reused and renamed.
     - Fails when the app is not installed on the host, as the former playbook did.
 
+## Journal
+
+gunicorn writes a line per request, and the app is asked several times a second. journald drops the lines of
+successful `GET` requests (status 2xx and 3xx, `LogFilterPatterns=` in the unit, systemd 253 or newer; an older one
+ignores the setting and keeps every line). Other methods, `GET` requests that fail and everything else the app logs
+stay. Traefik's access log has every request that comes through it, not those made on the host itself.
+
 ## Parity with the role and playbook
 
-The `.env`, unit and Traefik route are **byte-identical** to the retired
-role's output (which is why the route still says "Managed by Ansible"). With
+The `.env` and Traefik route are **byte-identical** to the retired
+role's output (which is why the route still says "Managed by Ansible"), and so is the
+unit but for `LogFilterPatterns=` ([above](#journal)). With
 the route hash reused, hosts the role set up were taken over without
 rewriting these files or restarting work-app or Traefik;
 `tests/test_work_app_golden.py` keeps them so, against goldens in

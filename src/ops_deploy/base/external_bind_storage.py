@@ -4,8 +4,10 @@ The persistent result of ops-library's ``host_storage_migrate`` tool after its
 cutover: one ``.mount`` unit per relocated directory (bound from
 ``root/<path>`` and tied to the external mount), an ``.automount`` guard for
 backup directories, drop-ins that make the container engines require their
-bind mounts, and Docker's builder cache limit in ``daemon.json``. Byte for
-byte what the tool writes, so a host it migrated shows no change.
+bind mounts, and Docker's builder cache limit in ``daemon.json``. The content
+is byte for byte what the tool wrote. The unit files are 0644, not the tool's
+0600: they hold no secret, and systemd warns about every unit file that is not
+world-readable each time it loads it.
 
 Nothing is copied, mounted, started or restarted: the units are written,
 systemd is reloaded and the units are enabled for the next boot. Moving data
@@ -171,10 +173,10 @@ def deploy_external_bind_storage(cfg: ExternalBindStorageConfig) -> None:
             mode="0700",
         )
     for path, content in unit_files(cfg).items():
-        if "\\" in path and installed(path, content, 600):
+        if "\\" in path and installed(path, content, 644):
             continue
         written.append(
-            files.put(name=f"Install {path}", src=StringIO(content), dest=path, user="root", group="root", mode="0600")
+            files.put(name=f"Install {path}", src=StringIO(content), dest=path, user="root", group="root", mode="0644")
         )
     systemd.daemon_reload(name="Reload systemd for the storage units", _if=any_changed(*written))
     for unit, state in unit_states(enabled_units(cfg)).items():

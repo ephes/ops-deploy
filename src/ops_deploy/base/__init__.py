@@ -5,8 +5,8 @@ their own (hostname, unit masks, headless mode, journald, shell basics, authoriz
 the Echoport remote command guard,
 SSH guard, dpkg foreign architectures, stale binary restart, unattended upgrades, IPv4 options drop, remote LUKS
 unlock, boot-visible i915, external bind storage, NFS client mounts, tlshd, default qdisc, CPU TCC offset,
-interface name pins) or as a step of a service deploy (uv, Node.js). They are deploys, not shared helpers, so
-they sit outside the size-capped helpers/ops/core layer.
+interface name pins, timer schedules) or as a step of a service deploy (uv, Node.js). They are deploys, not
+shared helpers, so they sit outside the size-capped helpers/ops/core layer.
 """
 
 from ops_deploy.base._common import RoleConfig
@@ -58,6 +58,7 @@ from ops_deploy.base.systemd_unit_masks import (
     UnitMask,
     deploy_systemd_unit_masks,
 )
+from ops_deploy.base.timer_schedules import TimerSchedule, TimerSchedulesConfig, deploy_timer_schedules
 from ops_deploy.base.tlshd import TlshdConfig, deploy_tlshd, tlshd_operations
 from ops_deploy.base.unattended_upgrades import UnattendedUpgradesConfig, deploy_unattended_upgrades
 from ops_deploy.base.uv_install import UvAliasConfig, UvInstallConfig, deploy_uv_install
@@ -95,6 +96,8 @@ __all__ = [
     "StaleExeRestartConfig",
     "StaleExeUnit",
     "SystemdUnitMasksConfig",
+    "TimerSchedule",
+    "TimerSchedulesConfig",
     "TlshdConfig",
     "UnattendedUpgradesConfig",
     "UnitMask",
@@ -122,6 +125,7 @@ __all__ = [
     "deploy_ssh_guard",
     "deploy_stale_exe_restart",
     "deploy_systemd_unit_masks",
+    "deploy_timer_schedules",
     "deploy_tlshd",
     "deploy_unattended_upgrades",
     "deploy_uv_install",

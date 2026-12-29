@@ -101,6 +101,10 @@ class TraefikDeployConfig(RoleConfig):
     http_port: Port = 80
     https_port: Port = 443
     http_redirect_to_https: bool = True
+    # ``respondingTimeouts.readTimeout`` of the HTTPS entrypoint: the time a
+    # request may take to arrive, body included, so the limit for one upload.
+    # None: Traefik's default (60 s).
+    https_read_timeout_seconds: int | None = Field(default=None, ge=1)
     metrics_enabled: bool = True
     metrics_bind_address: BindAddress = "127.0.0.1"
     metrics_port: Port = 8080
@@ -179,13 +183,19 @@ def _alias(cfg: TraefikDeployConfig, entrypoint: Entrypoint) -> str:
 
 
 def render_static(cfg: TraefikDeployConfig) -> str:
-    """``traefik.toml.j2`` from the role, byte for byte."""
+    """``traefik.toml.j2`` from the role, byte for byte unless ``https_read_timeout_seconds`` is set."""
 
     api = "[api]\n  dashboard = true\n  debug = false\n" if cfg.dashboard_enabled else ""
     redirect = (
         '    [entryPoints.web.http.redirections.entryPoint]\n      to = "web-secure"\n'
         '      scheme = "https"\n      permanent = true\n'
         if cfg.http_redirect_to_https
+        else ""
+    )
+    read_timeout = (
+        "    [entryPoints.web-secure.transport.respondingTimeouts]\n"
+        f"      readTimeout = {cfg.https_read_timeout_seconds}\n"
+        if cfg.https_read_timeout_seconds is not None
         else ""
     )
     if cfg.dashboard_enabled:
@@ -223,7 +233,7 @@ def render_static(cfg: TraefikDeployConfig) -> str:
         f"[entryPoints]\n  [entryPoints.web]\n{_alias(cfg, 'web')}"
         f'    address = ":{cfg.http_port}"\n{redirect}\n'
         f"  [entryPoints.web-secure]\n{_alias(cfg, 'web-secure')}"
-        f'    address = ":{cfg.https_port}"\n\n'
+        f'    address = ":{cfg.https_port}"\n{read_timeout}\n'
         f"{traefik_entry}\n"
         f'[certificatesResolvers.letsencrypt.acme]\n  email = "{cfg.letsencrypt_email}"\n'
         f'  storage = "{cfg.acme_storage_path}"\n  keyType = "EC256"\n'

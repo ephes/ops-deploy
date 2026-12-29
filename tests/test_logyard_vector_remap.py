@@ -74,6 +74,34 @@ CASES: list[dict[str, Any]] = [
     dropped("loki debug", loki("level=debug ts=2026-11-19T10:57:15Z msg=y")),
     kept("loki warning", loki("level=warn ts=2026-11-19T10:57:15Z msg=z"), level="warning", service="logyard-loki"),
     kept("loki error", loki("level=error ts=2026-11-19T10:57:15Z msg=z"), level="error", service="logyard-loki"),
+    # A cancelled query is no error of Loki's.
+    dropped(
+        "loki cancelled by the scheduler",
+        loki(
+            'level=error ts=2026-12-28T05:32:19.79Z caller=scheduler_processor.go:111 component=querier msg="error '
+            'processing requests from scheduler" err="rpc error: code = Canceled desc = context canceled" addr=[::1]:1'
+        ),
+    ),
+    dropped(
+        "loki cancelled iterator",
+        loki('level=error ts=2026-12-28T05:33:47.49Z org_id=fake message="closing iterator" error="context canceled"'),
+    ),
+    dropped(
+        "loki cancelled query plan",
+        loki('ts=2026-12-28T05:30:31Z level=warn msg="failed mapping AST" err="context canceled" query="{a=\\"b\\"}"'),
+    ),
+    kept(
+        "loki failure of a query about cancelled queries",
+        loki('level=error msg="query failed" err="disk full" query="{a=\\"b\\"} |= \\"err=\\\\\\"context canceled\\""'),
+        level="error",
+        service="logyard-loki",
+    ),
+    kept(
+        "a cancelled context elsewhere stays an error",
+        event('level=error msg=x err="context canceled"', unit="app.service"),
+        level="error",
+        service="app",
+    ),
     kept(
         "dockerd itself stays docker",
         event("Container failed to exit", unit="docker.service", priority="4", identifier="dockerd"),

@@ -43,6 +43,7 @@ change.
 | `remote_luks_unlock` | `remote_luks_unlock` | `RemoteLuksUnlockConfig` | `deploy_remote_luks_unlock` |
 | `boot_visible_i915` | `boot_visible_i915` | `BootVisibleI915Config` | `deploy_boot_visible_i915` |
 | `external_bind_storage` | none (result of `host_storage_migrate`) | `ExternalBindStorageConfig`, `BindSource`, `EngineBinds` | `deploy_external_bind_storage` |
+| `timer_schedules` | none (pyinfra only) | `TimerSchedulesConfig`, `TimerSchedule` | `deploy_timer_schedules` |
 | `tlshd` | none (new) | `TlshdConfig` | `deploy_tlshd` (`tlshd_operations` inside another deploy) |
 | `nfs_client_mount` | none (new) | `NfsClientConfig`, `NfsClientMount`, `NfsHostsEntry` | `deploy_nfs_client_mount` |
 | `default_qdisc` | none (pyinfra only) | `DefaultQdiscConfig` | `deploy_default_qdisc` |
@@ -1255,9 +1256,11 @@ changed.
 
 No ops-library role: the persistent result of ops-library's attended
 `host_storage_migrate` tool after its cutover, declared so a rebuilt host gets
-it back. Byte for byte what the tool writes:
+it back. The content is byte for byte what the tool writes. The unit files are
+0644 instead of the tool's 0600: they hold no secret, and systemd logs a warning
+for every unit file that is not world-readable each time it loads it.
 
-| Path (0600, directories 0700: the modes the tool left under root's umask 077) | |
+| Path (unit files 0644, `daemon.json` 0600, directories 0700) | |
 |---|---|
 | `/etc/systemd/system/<path>.mount` per source | binds `<root><path>` to `<path>`; `RequiresMountsFor=`, `BindsTo=` and `After=` the external mount's unit; `WantedBy=local-fs.target` |
 | `/etc/systemd/system/<path>.automount` per source with `automount` | `TimeoutIdleSec=0`: the path stays an autofs mount, so a root-run backup fails when the storage is gone instead of writing underneath |
@@ -1270,6 +1273,24 @@ not `/`, sources unique, every engine path a source and `root` below `mount`. sy
 automount (where there is one) or the mount is enabled. Nothing is copied,
 mounted, started or restarted: a new `daemon.json` takes effect at Docker's
 next start, the units at the next boot or an attended `systemctl start`.
+
+## timer_schedules
+
+Gives packaged timers a fixed time. Distributions spread theirs over hours: with
+`RandomizedDelaySec=24h` the monthly RAID check of `mdadm` runs at any time of a day.
+
+```python
+TimerSchedulesConfig(timers=(TimerSchedule(unit="mdcheck_start.timer", on_calendar="Sun *-*-1..7 05:00:00"),))
+```
+
+`on_calendar` is a systemd calendar expression in the host's time zone. For each entry of `timers` the
+deploy writes `/etc/systemd/system/<unit>.d/ops-deploy-schedule.conf` (`root:root 0644`), which
+replaces every trigger of the timer (`OnCalendar=`, also `OnBootSec=` and the like) and sets
+`RandomizedDelaySec=0`, and then reloads systemd. `Persistent=` stays as packaged: a time that has already passed
+since the last run is made up for at once, so do not deploy between the new time and the old one on the
+day of a run. Otherwise nothing is started. A timer the host does not have and a time systemd cannot read
+are refused before any change. An entry that is dropped leaves its drop-in on the host: remove the file and run
+`systemctl daemon-reload`.
 
 ## tlshd
 

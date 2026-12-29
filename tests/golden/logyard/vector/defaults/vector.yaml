@@ -153,6 +153,12 @@ transforms:
       if is_string(body_level) {
         level = string(body_level) ?? level
       }
+      # Loki cancels the rest of a query once it has enough lines or its client
+      # is gone, and logs that as warnings and errors. Only the error field
+      # counts, not the text of the query.
+      if service == "logyard-loki" && includes(["error", "warning"], level) && match(message, r'\berr(?:or)?="[^"\\]*\bcontext canceled"') {
+        level = "info"
+      }
       # The level label value is one of eight names, whatever the line says.
       if !includes(["emerg", "alert", "critical", "error", "warning", "notice", "info", "debug"], level) {
         level = "info"

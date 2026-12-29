@@ -28,7 +28,7 @@ http:
       entryPoints:
         - web
       middlewares:
-        - redirect-to-https
+        - mailgun-relay-redirect-to-https
       service: mailgun-relay
 
   middlewares:
@@ -49,7 +49,7 @@ http:
         maxRequestBodyBytes: {{ mailgun_relay_ingress_max_request_body_bytes }}
         memRequestBodyBytes: 1048576
 
-    redirect-to-https:
+    mailgun-relay-redirect-to-https:
       redirectScheme:
         scheme: https
         permanent: true

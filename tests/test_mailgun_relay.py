@@ -186,6 +186,14 @@ def test_ingress_source_rule_on_every_router(ranges: list[str] | None, suffix: s
     assert {router["rule"] for router in routers.values()} == {"Host(`relay.example.test`)" + suffix}
 
 
+def test_ingress_middlewares_carry_the_service_name() -> None:
+    """Traefik keeps one of two middlewares with the same name in two files and skips the other."""
+
+    http = yaml.safe_load(render_role("traefik-mailgun-relay.yml.j2", config(ingress_enabled=True)))["http"]
+    assert all(name.startswith("mailgun-relay-") for name in http["middlewares"])
+    assert {name for router in http["routers"].values() for name in router["middlewares"]} == set(http["middlewares"])
+
+
 def test_ingress_guards_changed_route_and_skips_unchanged() -> None:
     cfg = config(ingress_enabled=True)
     text = render_role("traefik-mailgun-relay.yml.j2", cfg)

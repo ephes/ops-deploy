@@ -194,7 +194,9 @@ The remap turns each journald entry into one Loki line with the labels
   the line says, `level` is one of `emerg`, `alert`, `critical`, `error`,
   `warning`, `notice`, `info`, `debug`. Programs that log everything to stderr (PRIORITY 3)
   therefore no longer show up as errors, and errors written to stdout no
-  longer show up as info.
+  longer show up as info. One exception: a warning or error of `logyard-loki` whose
+  `err=` or `error=` ends in `context canceled` counts as `info` and so is not shipped.
+  Loki writes several of them for each query it stops early or whose client is gone.
 - `min_levels` maps a `service` value to the least severe level that is still
   shipped (default `DEFAULT_MIN_LEVELS`: `logyard-loki` from `warning`,
   `otbr-agent` from `notice`). Loki's own query logs would otherwise come

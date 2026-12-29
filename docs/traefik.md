@@ -941,6 +941,7 @@ recovery is covered under [The rollback set](#the-rollback-set).
 | `log_level`, `log_format` | `INFO`, `json` | |
 | `dashboard_enabled`, `dashboard_port`, `dashboard_firewall_open` | `True`, `8090`, `False` | |
 | `http_port`, `https_port`, `http_redirect_to_https` | `80`, `443`, `True` | |
+| `https_read_timeout_seconds` | `None` | `readTimeout` of the HTTPS entrypoint: how long a request may take to arrive, body included, so the limit for one upload. `None`: Traefik's default, 60 s |
 | `metrics_enabled`, `metrics_bind_address`, `metrics_port` | `True`, `127.0.0.1`, `8080` | the bind is used only without the dashboard |
 | `force_update` | `False` | reinstall the binary even at the wanted version |
 | `configure_firewall` | `True` | UFW rules on Debian-family hosts with `ufw` |
