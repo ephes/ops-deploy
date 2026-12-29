@@ -22,8 +22,8 @@ from typing import Any
 
 import pytest
 
-from ops_deploy.services.cast_tenants import backup, cli, shared, site, status
-from tests.test_cast_tenants import _no_lock, settings, tenant
+from ops_deploy.services.cast_tenants import backup, cli, publish, shared, site, status
+from tests.test_cast_tenants import _no_lock, order, settings, tenant
 from tests.test_echoport_runner_fresh_install import load_runner
 
 RUN = "2026-12-24T05-30-00"
@@ -224,6 +224,76 @@ def test_a_site_comes_back_under_another_name(world: World) -> None:
     assert "key-of-site-one" not in (world.store.tenants / "site-copy.env").read_text()
     assert list((world.srv / "incoming").iterdir()) == []
     assert list(world.srv.glob(".restoring*")) == []
+
+
+def due(world: World, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The sites on which a run of the timer lets Wagtail publish."""
+
+    published: list[str] = []
+    monkeypatch.setattr(publish, "publish_site", lambda tenant, settings: published.append(tenant.slug))
+    assert publish.publish(world.store, _no_lock, report=world.store.root / "publish.json") == 0
+    return published
+
+
+@pytest.mark.parametrize("suspended", [False, True])
+def test_a_copy_to_look_at_publishes_nothing_and_can_always_go(
+    world: World, monkeypatch: pytest.MonkeyPatch, suspended: bool
+) -> None:
+    """The backup has a date for an episode that was called off since."""
+
+    home = world.add("site-one", 20000, test=False, suspended=suspended)
+    with closing(sqlite3.connect(home / "db.sqlite3")) as database:
+        database.executescript(
+            """CREATE TABLE wagtailcore_revision (approved_go_live_at datetime);
+            CREATE TABLE wagtailcore_page (live bool, expire_at datetime);
+            INSERT INTO wagtailcore_revision VALUES (datetime('now', '-1 minute'));"""
+        )
+    world.back_up()
+    with closing(sqlite3.connect(home / "db.sqlite3")) as database:
+        database.execute("DELETE FROM wagtailcore_revision")
+        database.commit()
+
+    world.restore("site-one", "site-copy")
+    assert due(world, monkeypatch) == []
+    # Its own backup, an update and "resume" leave it what it is.
+    world.back_up("2026-12-25T05-30-00")
+    email = "site-one@example.org"
+    if suspended:
+        cli.carry_out(order(kind="resume", slug="site-copy", email=email), world.store, print)
+    (world.store.root / "config.json").write_text(settings(release="c" * 40).model_dump_json())
+    assert cli.update_sites(world.store) == 0
+    assert due(world, monkeypatch) == []
+
+    if suspended:
+        cli.carry_out(order(kind="suspend", slug="site-copy", email=email), world.store, print)
+    cli.carry_out(order(kind="remove", slug="site-copy", email=email), world.store, print)
+    assert world.store.load("site-copy") is None
+    shutil.rmtree(world.srv / "sites/site-copy")
+    # Lost and restored under its own name it is still a copy.
+    world.restore("site-copy", "site-copy", run="2026-12-25T05-30-00")
+    assert due(world, monkeypatch) == []
+
+
+def test_only_a_decision_of_its_own_makes_a_copy_publish(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = world.add("site-one", 20000)
+    with closing(sqlite3.connect(home / "db.sqlite3")) as database:
+        database.executescript(
+            """CREATE TABLE wagtailcore_revision (approved_go_live_at datetime);
+            CREATE TABLE wagtailcore_page (live bool, expire_at datetime);
+            INSERT INTO wagtailcore_revision VALUES (datetime('now', '-1 minute'));"""
+        )
+    world.back_up()
+    world.restore("site-one", "site-copy")
+    assert due(world, monkeypatch) == ["site-one"]  # a test site, but no copy
+
+    monkeypatch.setattr(cli, "Store", lambda: world.store)
+    assert cli.main(["activate", "site-copy"]) == 0
+    assert due(world, monkeypatch) == ["site-copy", "site-one"]
+    record = world.store.load("site-copy")
+    assert record is not None
+    assert (record.test, record.check_copy) == (True, False)
+    # Neither a site that is none nor one that is not there.
+    assert [cli.main(["activate", slug]) for slug in ("site-one", "site-copy", "nobody")] == [1, 1, 1]
 
 
 def test_a_lost_site_comes_back_as_it_was(world: World) -> None:

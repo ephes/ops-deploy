@@ -220,6 +220,7 @@ def reserve(
     had_certificate: bool = False,
     suspended: bool = False,
     importing: bool = False,
+    check_copy: bool = False,
     time_zone: str = DEFAULT_TIME_ZONE,
 ) -> Tenant:
     """The site's record: the existing one unchanged, else a new one with a port of its own."""
@@ -235,7 +236,8 @@ def reserve(
     if port is None:
         raise OrderError("There is no room for another podcast at the moment.")
     fields = order.model_dump(include={"slug", "title", "language", "theme", "email", "test"})
-    tenant = Tenant(port=port, suspended=suspended, importing=importing, time_zone=time_zone, **fields)
+    state = {"suspended": suspended, "importing": importing, "check_copy": check_copy, "time_zone": time_zone}
+    tenant = Tenant(port=port, **state, **fields)
     today, limit = datetime.date.today(), settings.new_names_per_week
     store.add_name(tenant.host(settings), today, limit, had_certificate=had_certificate)
     store.save(tenant)
@@ -329,7 +331,7 @@ def remove_site(order: Order, store: Store, report: Reporter) -> None:
         raise OrderError("Only test sites can be removed.")
     if tenant.email.lower() != order.email.lower():
         raise OrderError("This address belongs to somebody else.")
-    if tenant.suspended:
+    if tenant.suspended and not tenant.check_copy:
         # No way leads from a suspended site to a deleted one.
         raise OrderError("This podcast is suspended. Please resume it first.")
     converge(site.take_down, report, dict.fromkeys(FAILURES, REMOVE_FAILURE), tenant=tenant)
@@ -602,6 +604,16 @@ def set_mode(store: Store, slug: str, mode: str) -> None:
             raise OrderError(f"{slug} did not work as {mode} and is back in its old mode.") from None
 
 
+def activate_site(store: Store, slug: str) -> None:
+    """Make a copy to look at a site like every other: what has a date is published, overdue episodes at once."""
+
+    with locked(path=site_lock(slug)), locked():
+        tenant = store.load(slug)
+        if tenant is None or not tenant.check_copy:
+            raise OrderError(f"{slug} is no copy that a restore has set up under another name.")
+        store.save(tenant.model_copy(update={"check_copy": False}))
+
+
 def restore_site(store: Store, text: str, *, report: Reporter = lambda step: None) -> str:
     """Set a site up from a copy of the backup and return its address."""
 
@@ -640,6 +652,7 @@ def restore_site(store: Store, text: str, *, report: Reporter = lambda step: Non
                     store,
                     had_certificate=back,
                     suspended=suspended,
+                    check_copy=copy.tenant.check_copy or not back,
                     time_zone=copy.tenant.time_zone,
                 )
                 # The same site gets its key back, a copy of it one of its own.
@@ -654,6 +667,8 @@ def restore_site(store: Store, text: str, *, report: Reporter = lambda step: Non
             set_up(tenant, settings, store, report)
             if tenant.suspended:
                 print(f"cast-tenants: {tenant.slug} is suspended, as before", file=sys.stderr)
+            if tenant.check_copy:
+                print(f"cast-tenants: {tenant.slug} is a copy to look at and publishes nothing", file=sys.stderr)
             return f"{tenant.url(settings)}/"
     finally:
         backup.clean_up(private)
@@ -781,6 +796,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     mode = commands.add_parser("mode", help="run a site alone or as a copy of its release's parent process")
     mode.add_argument("slug")
     mode.add_argument("mode", choices=("own", "shared"))
+    activate = commands.add_parser("activate", help="let a copy from a restore publish what has a date")
+    activate.add_argument("slug")
     commands.add_parser("snapshot", help="lay every finished site out for the backup")
     commands.add_parser("restore", help="set a site up from a copy, as the order on standard input says")
     export = commands.add_parser("export", help="write the package of a site to standard output")
@@ -811,6 +828,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if options.command == "mode":
         try:
             set_mode(store, options.slug, options.mode)
+        except OrderError as error:
+            print(f"cast-tenants: {error}", file=sys.stderr)
+            return 1
+        return 0
+    if options.command == "activate":
+        try:
+            activate_site(store, options.slug)
         except OrderError as error:
             print(f"cast-tenants: {error}", file=sys.stderr)
             return 1

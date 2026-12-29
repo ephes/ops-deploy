@@ -305,7 +305,7 @@ def _drop_site_data(tenant: Tenant) -> None:
 def take_down(tenant: Tenant) -> None:
     if not tenant.test:
         raise ValueError("only test sites may be removed")
-    if tenant.suspended:
+    if tenant.suspended and not tenant.check_copy:
         raise ValueError("a suspended site is kept")
     _drop_site_address(tenant=tenant)
     _drop_site_service(tenant=tenant)

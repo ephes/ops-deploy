@@ -68,6 +68,7 @@ management site hands it out again after 15 minutes, three times at most.
 | `cast-tenants publish` | publishes on every site what has a date that has come, see [Episodes with a date](#episodes-with-a-date) |
 | `cast-tenants snapshot` | lays every finished site out for the backup, see [Backup](#backup-and-restore) |
 | `cast-tenants restore` | sets a site up from a copy, as the JSON on standard input says |
+| `cast-tenants activate <slug>` | lets a copy from a restore publish what has a date, see [Backup](#backup-and-restore) |
 | `cast-tenants export <slug>` | writes the whole site as one file to standard output, see [A whole site as one file](#a-whole-site-as-one-file) |
 | `cast-tenants import-package` | sets up a new site from such a file; JSON line and file come on standard input |
 | `cast-tenants status` | writes the report for the monitoring, see [Status](#status-for-the-monitoring) |
@@ -246,6 +247,7 @@ through the records of all finished sites, in both modes, so there is nothing to
   fails, for example because a new Wagtail has other tables, the command runs anyway.
 - **Nothing is lost:** what became due while the timer or the host was down is published by the next run.
 - It waits while another command changes the host, and the other way round. An import does not hold it up.
+- A copy that a [restore](#backup-and-restore) has set up under another name publishes nothing.
 - A site that fails does not stop the others and is tried again a minute later. `$.schedule.late` in the
   [status](#status-for-the-monitoring) names it, and says so when there was no run for 15 minutes.
 - Log: `journalctl -u cast-tenants-publish`.
@@ -309,14 +311,30 @@ reads `{"source": NAME, "slug": SLUG, "replace": false}`:
 
 - **A free name:** a new site with the content of the copy. With the name of the original
   it gets its record and secret key back and does not count against `new_names_per_week`, so a
-  lost host gets all its sites back at once (below the same `domain`: another one needs new certificates); with another name it is a copy that counts as a
-  test site and has a key of its own.
+  lost host gets all its sites back at once (below the same `domain`: another one needs new certificates); with another name it is a
+  [copy to look at](#a-copy-to-look-at).
 - **An existing name** is refused. With `"replace": true` a site goes back to its own
   copy, and only to one of the same customer: it stops, its files move to `/srv/cast-tenants/replaced/<slug>-<time>` and stay
   there until somebody deletes them.
 
 Should the set-up fail after the data is in place, send a `create` order for the site; it
 goes on from there and keeps the data. For a suspended site send `suspend` instead, or leave it to the next deploy. Move a copy only to a release that is at least as new.
+
+### A copy to look at
+
+A site that comes back under another name is a second site with the content of the backup, beside the original. It counts as
+a test site and has a key of its own, and its record says `check_copy`. Its dates are as old as the backup, and what
+was called off in the original since then would go online. So:
+
+- **Nothing happens on it by itself.** `cast-tenants publish` passes it by: no episode goes online, and none offline. This stays so after an
+  update, after `suspend` and `resume`, and when the copy itself comes back from a backup. An editor who signs in can still publish by hand.
+- **No site can send mail or order transcripts at present**: its environment has neither a mail server nor access to Voxhelm.
+  Whoever adds one, or a timer that works on the sites, has to leave out the records with `check_copy`; a test keeps watch over the environment.
+- **It can always go:** the order `remove` with the site's mail address takes it away, also when it is suspended because
+  the original was. A copy of a suspended site is suspended at first; `resume` opens it, still without publishing.
+- **Only `cast-tenants activate <slug>`** makes it an ordinary test site. Everything that is overdue is published within a minute.
+
+What the original had online at the time of the backup is online in the copy as well, at another address that search engines do not index.
 
 ## Status for the monitoring
 
@@ -499,6 +517,9 @@ them keep the present tool and go back only with cast_hosting. Such a tool refus
 A tool from before `importing` cannot read the record of an import that did not come to its end, and then works for no site any
 more. That is on purpose: it would open the site. `grep -l importing /etc/cast-tenants/tenants/*.json` finds them; let a running
 import end and `remove` the others first.
+
+A tool from before `check_copy` cannot read the record of a copy to look at, and then works for no site any more. That is on purpose: it
+would publish what is due there. `grep -l check_copy /etc/cast-tenants/tenants/*.json` finds them; `remove` them first.
 
 A cast_hosting from before `export_site` gives a site that has only a blog an empty podcast at `/show/` with the next update, and
 its start page leads there.

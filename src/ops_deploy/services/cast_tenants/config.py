@@ -283,6 +283,10 @@ class Tenant(_Model):
     # For a package that is not in yet: account and database, but neither a service nor a route, because everybody
     # could load the files of its drafts before their rows are there. Only the same import or ``remove`` goes on.
     importing: StrictBool = False
+    # Set up by a restore under another name, only to look at. Its dates are as old as the backup: what was called off
+    # since would go online. So nothing happens on it by itself (no dates, and no mails or jobs, should sites get them),
+    # and it can always be removed. Only ``cast-tenants activate`` changes that.
+    check_copy: StrictBool = False
     # HostSettings.digest of the last complete setup; empty: never finished; INTERRUPTED: a later run, or the
     # suspension of a site in any state, has not come to its end, and the next update finishes it.
     applied: str = ""
@@ -290,9 +294,10 @@ class Tenant(_Model):
     @model_serializer(mode="wrap")
     def _as_before(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # A tool from before these fields refuses them. For a suspended site and an unfinished import that is right:
-        # it would open them.
+        # it would open them. A copy to look at would publish.
         data: dict[str, Any] = handler(self)
-        usual = {"shared": False, "suspended": False, "importing": False, "time_zone": DEFAULT_TIME_ZONE}
+        usual: dict[str, Any] = {"shared": False, "suspended": False, "importing": False, "check_copy": False}
+        usual["time_zone"] = DEFAULT_TIME_ZONE
         return {key: value for key, value in data.items() if key not in usual or value != usual[key]}
 
     @property

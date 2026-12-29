@@ -63,7 +63,8 @@ def publish(store: Any, host_lock: Callable[[], AbstractContextManager[None]], *
                 continue
             due, names = look(tenant, settings)
             podcasts[slug] = names
-            if not due:
+            # The dates of a copy to look at are those of its backup.
+            if not due or tenant.check_copy:
                 continue
             try:
                 if tenant.applied != settings.digest:

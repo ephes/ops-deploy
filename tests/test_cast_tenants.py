@@ -540,6 +540,15 @@ def test_unit_and_environment() -> None:
     assert "ACCOUNT_URL=\n" in site.render_env(tenant(), local, "secret").reveal().decode()
 
 
+def test_a_copy_to_look_at_can_neither_send_mail_nor_order_transcripts() -> None:
+    """Whoever gives the sites one of these has to leave out the copies: the subscribers are those of the original."""
+
+    env = site.render_env(tenant(check_copy=True), settings(), "s" * 50).reveal().decode()
+    names = {line.partition("=")[0] for line in env.splitlines()}
+    assert "SITE_URL" in names
+    assert not {name for name in names if "EMAIL" in name or "VOXHELM" in name}
+
+
 def test_route_is_noindex_and_keeps_login_links_out_of_the_log() -> None:
     http = yaml.safe_load(site.render_route(tenant(), settings()))["http"]
     name = "cast-tenant-my-podcast"

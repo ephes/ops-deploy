@@ -202,6 +202,9 @@ def test_a_change_of_the_mode_leaves_it_closed(machine: Machine, monkeypatch: py
 def test_an_older_tool_reads_every_record_but_that_of_a_suspended_site() -> None:
     assert "suspended" not in json.loads(tenant().model_dump_json())
     assert json.loads(tenant(suspended=True).model_dump_json())["suspended"] is True
+    # The same for a copy to look at, which an older tool would let publish.
+    assert "check_copy" not in json.loads(tenant().model_dump_json())
+    assert json.loads(tenant(check_copy=True).model_dump_json())["check_copy"] is True
 
 
 @pytest.mark.parametrize(
@@ -273,6 +276,8 @@ def test_the_deploys_refuse_what_they_are_not_for() -> None:
         run_deploy_fake(site.close_site, tenant(), settings(), responses=_host(user=True))
     with pytest.raises(ValueError, match="is kept"):
         run_deploy_fake(site.take_down, tenant(suspended=True), responses=_host(user=True))
+    copy = run_deploy_fake(site.take_down, tenant(suspended=True, check_copy=True), responses=_host(user=True))
+    assert copy.succeeded, copy.error
 
 
 def test_every_address_of_a_suspended_site_leads_to_the_notice(cfg: CastTenantsConfig) -> None:

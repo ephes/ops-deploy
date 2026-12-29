@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- [cast_tenants](services/cast_tenants.md#a-copy-to-look-at): a site that a restore sets up under another name publishes nothing by
+  itself any more. Before, the timer went by the dates of the backup and put episodes online that were called off in the
+  original since. Such a copy can also be removed when the original was suspended. `cast-tenants activate <slug>` makes it an
+  ordinary test site. Copies from before this change are not marked: remove them before the deploy. Before pinning an older commit,
+  remove the copies ([Going back](services/cast_tenants.md#going-back)). No new setting.
 - [cast_tenants](services/cast_tenants.md#a-whole-site-as-one-file): when the result of an `export` got lost and the order came
   again, the owner no longer read that files are missing in the package. The host keeps the notes beside it and repeats them.
 - [cast_tenants](services/cast_tenants.md#backup-and-restore): a file that an editor deletes while the backup copies the site no
