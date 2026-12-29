@@ -20,6 +20,7 @@ from ops_deploy.backups.restore_upload import (
     RestoreUploadError,
     upload_restore_archives,
 )
+from tests.processes import count_timeouts_from, wait_ended, written
 
 TEMPORARY = "/tmp/_backup_upload.AbCdEf0123"
 TARGET = SshTarget("inventory.example", user="root", port=2222, key="/owned/key", options=(("ConnectTimeout", "20"),))
@@ -267,24 +268,18 @@ def test_failures_stop_and_retain_partial_effect_identity(tmp_path: Path, stage:
     assert all("rm -rf" not in call[0] for call in calls.calls)
 
 
-def test_actual_transfer_timeout_reaps_owned_child(tmp_path: Path) -> None:
+def test_actual_transfer_timeout_reaps_owned_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "one.tar.gz").touch()
     pid = tmp_path / "child.pid"
     local = SubprocessRunner(stop_grace=0.1)
+    count_timeouts_from(monkeypatch, lambda: written(pid))
 
     def transfer(_script: str, _args: object, _timeout: float) -> CommandResult:
-        return local('sleep 60 &\nprintf "%s" "$!" > "$1"\nwait\n', (str(pid),), 0.2)
+        return local('sleep 60 &\necho "$!" > "$1"\nwait\n', (str(pid),), 0.2)
 
     with pytest.raises(RestoreUploadError, match="transfer"):
         upload_restore_archives(TARGET, tmp_path, "/backup", remote=Calls(), transfer=transfer)
-    child = int(pid.read_text())
-    try:
-        os.kill(child, 0)
-    except ProcessLookupError:
-        return
-    # Linux can leave an already-dead orphan awaiting its init reaper.
-    state = subprocess.run(["ps", "-o", "stat=", "-p", str(child)], capture_output=True, text=True, check=False)
-    assert state.stdout.strip().startswith("Z")
+    wait_ended(int(pid.read_text()))
 
 
 @pytest.mark.skipif(

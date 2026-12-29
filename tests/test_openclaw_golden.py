@@ -13,6 +13,8 @@ itself).
 
 from __future__ import annotations
 
+import copy
+import functools
 import hashlib
 import importlib.util
 import json
@@ -56,9 +58,16 @@ def inputs(name: str) -> tuple[OpenClawConfig, OpenClawSecrets]:
     return OpenClawConfig(variables=public, httpd=HttpdReleaseFields(**PIN)), OpenClawSecrets(variables=secret)
 
 
-def role_variables(name: str) -> dict[str, Any]:
+@functools.cache
+def _role_variables(name: str) -> dict[str, Any]:
     cfg, secrets = inputs(name)
     return cfg.role_variables(secrets)
+
+
+def role_variables(name: str) -> dict[str, Any]:
+    """A copy per caller; evaluating the role's checks takes 0.2 s, once per process and case."""
+
+    return copy.deepcopy(_role_variables(name))
 
 
 def planned_files(v: dict[str, Any], *, existing: bool, present: set[str]) -> list[layout.FileSpec]:

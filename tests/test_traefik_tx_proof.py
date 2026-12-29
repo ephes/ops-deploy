@@ -1300,14 +1300,18 @@ def serving(answers: list[dict[str, Any]]) -> Iterator[str]:
         server.server_close()
 
 
+# The production times (proof.POLL and so on) divided by about seven.
+POLL, SETTLE, PATIENCE = 0.07, 0.17, 0.42
+
+
 def observe(url: str, expected: list[str]) -> tuple[dict[str, Any], float]:
     spec = {
         "api": url,
         "expected": [list(r) for r in sorted(routers(expected))],
         "deadline": 20,
-        "settle": 1.2,
-        "patience": 3,
-        "poll": proof.POLL,
+        "settle": SETTLE,
+        "patience": PATIENCE,
+        "poll": POLL,
     }
     started = time.monotonic()
     result = proof.observe(Running(), spec)  # type: ignore[arg-type]
@@ -1320,7 +1324,7 @@ def test_observation_waits_until_the_routers_settle() -> None:
         result, took = observe(url, FILE_ROUTERS)
 
     assert result == {"api_reachable": True, "stable": True, "exited": None, "rawdata": loaded}
-    assert took >= 1.2 + 1.0  # two polls before the routers arrived, then the settle time
+    assert took >= SETTLE + 2 * POLL  # two polls before the routers arrived, then the settle time
 
 
 def test_observation_waits_longer_for_defined_routers_then_gives_up_waiting() -> None:
@@ -1329,7 +1333,7 @@ def test_observation_waits_longer_for_defined_routers_then_gives_up_waiting() ->
         result, took = observe(url, FILE_ROUTERS)
 
     assert result == {"api_reachable": True, "stable": True, "exited": None, "rawdata": partial}
-    assert took >= 3
+    assert took >= PATIENCE
 
 
 def test_observation_reports_a_traefik_that_exits_or_never_answers() -> None:
@@ -1342,10 +1346,10 @@ def test_observation_reports_a_traefik_that_exits_or_never_answers() -> None:
     spec = {
         "api": "http://127.0.0.1:9/api/rawdata",
         "expected": [],
-        "deadline": 1.2,
-        "settle": 1,
-        "patience": 1,
-        "poll": proof.POLL,
+        "deadline": 0.3,
+        "settle": 0.2,
+        "patience": 0.2,
+        "poll": POLL,
     }
     assert proof.observe(Exited(), spec) == {  # type: ignore[arg-type]
         "api_reachable": False,

@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,6 +30,7 @@ import jinja2
 import pytest
 
 import ops_deploy
+from tests.processes import wait_until
 
 SRC = Path(ops_deploy.__file__).parent
 CANONICAL_PATH = SRC / "services" / "_metrics_httpd" / "files" / "bounded_httpd.py"
@@ -199,18 +201,20 @@ def test_idle_partial_and_dripping_clients_do_not_stall_the_endpoint(running: in
     idle = socket.create_connection(("127.0.0.1", port), timeout=3)
     partial = socket.create_connection(("127.0.0.1", port), timeout=3)
     partial.sendall(b"GET " + PROBE.encode() + b" HTTP/1.1\r\nHost: fixture\r\n")
-    try:
-        time.sleep(0.2)
-        # A scrape in parallel to the idle and the half-sent request still gets an answer.
-        assert scrape(port).status in {200, 401, 404, 500, 503}
-        # Both stalled clients are closed once the header deadline passes.
-        assert closed_by_server(idle, DEADLINE + 3)
-        assert closed_by_server(partial, DEADLINE + 3)
-    finally:
-        idle.close()
-        partial.close()
-    # A client that drips a byte every 0.5 s never hits a read timeout; the deadline cuts it.
-    elapsed = drip_until_closed(port, DEADLINE + 6)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            # A client that drips a byte every 0.5 s never hits a read timeout; the deadline cuts it.
+            dripping = pool.submit(drip_until_closed, port, DEADLINE + 6)
+            time.sleep(0.2)
+            # A scrape in parallel to the idle, the half-sent and the dripping request still gets an answer.
+            assert scrape(port).status in {200, 401, 404, 500, 503}
+            # Both stalled clients are closed once the header deadline passes.
+            assert closed_by_server(idle, DEADLINE + 3)
+            assert closed_by_server(partial, DEADLINE + 3)
+        finally:
+            idle.close()
+            partial.close()
+        elapsed = dripping.result()
     assert elapsed is not None, "a dripping client held its connection past the header deadline"
     assert elapsed >= DEADLINE - 0.5
     assert scrape(port).status in {200, 401, 404, 500, 503}
@@ -300,8 +304,14 @@ def test_connections_beyond_the_cap_are_closed_and_slots_come_back(canonical_ser
         extra.close()
     for sock in held:
         sock.close()
-    time.sleep(0.3)
-    assert scrape(port).status == 200
+
+    def served() -> bool:
+        try:
+            return scrape(port).status == 200
+        except OSError:  # closed at accept: the server has not noticed the ends yet
+            return False
+
+    wait_until(served, "a free slot")
 
 
 def test_a_burst_of_connections_fits_the_listen_backlog() -> None:
@@ -346,7 +356,7 @@ def test_a_slow_but_steady_request_within_the_deadline_is_served(canonical_serve
     try:
         for chunk in (b"GET /probe HTTP/1.1\r\n", b"Host: fixture\r\n", b"Connection: close\r\n", b"\r\n"):
             sock.sendall(chunk)
-            time.sleep(0.3)
+            time.sleep(0.1)
         data = sock.recv(4096)
         assert data.startswith(b"HTTP/1.1 200 ")
     finally:

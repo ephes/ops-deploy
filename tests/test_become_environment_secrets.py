@@ -48,11 +48,17 @@ under another name (an injected runner).
 
 The per-service tests complement this with the fixture secrets: a secret
 value never appears in any recorded command (``FakeRun.all_text()``).
+
+Several tests scan the whole package. Each file is parsed once per process, and
+what the scan reads from a tree is kept (``functools.cache``). So a test never
+changes a shared tree: it puts a tree of its own in its place and changes that
+before the first scan.
 """
 
 from __future__ import annotations
 
 import ast
+import functools
 import re
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -184,6 +190,7 @@ def _called(node: ast.Call) -> str | None:
     return None
 
 
+@functools.cache
 def _spells_a_switch(function: ast.AST) -> bool:
     for node in ast.walk(function):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -193,10 +200,19 @@ def _spells_a_switch(function: ast.AST) -> bool:
     return False
 
 
-def _functions(tree: ast.AST) -> Iterator[ast.FunctionDef | ast.AsyncFunctionDef]:
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            yield node
+@functools.cache
+def _nodes(tree: ast.AST) -> tuple[ast.AST, ...]:
+    return tuple(ast.walk(tree))
+
+
+@functools.cache
+def _functions(tree: ast.AST) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...]:
+    return tuple(node for node in _nodes(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef))
+
+
+@functools.cache
+def _calls(function: ast.AST) -> frozenset[str | None]:
+    return frozenset(_called(node) for node in ast.walk(function) if isinstance(node, ast.Call))
 
 
 def _host_script(relative: str) -> bool:
@@ -212,6 +228,7 @@ def _module(relative: str) -> str:
     return ".".join(("ops_deploy", *(parts[:-1] if parts[-1] == "__init__" else parts)))
 
 
+@functools.cache
 def _imported(relative: str, tree: ast.AST) -> set[str]:
     """Every module an import in ``relative`` may name, relative imports resolved (``from a import b``: a, a.b)."""
 
@@ -219,7 +236,7 @@ def _imported(relative: str, tree: ast.AST) -> set[str]:
     if not relative.endswith("__init__.py"):
         package = package[:-1]
     names: set[str] = set()
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Import):
             names |= {alias.name for alias in node.names}
         elif isinstance(node, ast.ImportFrom):
@@ -230,10 +247,11 @@ def _imported(relative: str, tree: ast.AST) -> set[str]:
     return names
 
 
+@functools.cache
 def _uses_a_loader(tree: ast.AST) -> bool:
     """Whether ``tree`` calls a module loader, imports one (also under another name) or takes one as a value."""
 
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Name) and node.id in MODULE_LOADERS:
             return True
         if isinstance(node, ast.Attribute) and node.attr in MODULE_LOADERS:
@@ -243,10 +261,15 @@ def _uses_a_loader(tree: ast.AST) -> bool:
     return False
 
 
+@functools.cache
+def _words(tree: ast.AST) -> frozenset[str]:
+    return frozenset(word for _, text in string_constants(tree) for word in re.findall(r"\w+", text))
+
+
 def _named(tree: ast.AST, scripts: Iterable[str]) -> set[str]:
     """The host scripts a string in ``tree`` names (``"x.py"``, ``".../files/x.py"``, ``"ops_deploy....files.x"``)."""
 
-    words = {word for _, text in string_constants(tree) for word in re.findall(r"\w+", text)}
+    words = _words(tree)
     return {script for script in scripts if Path(script).stem in words}
 
 
@@ -298,12 +321,7 @@ def switch_builders(trees: dict[str, ast.AST]) -> dict[str, set[str]]:
 
     shared = reach(package)
     sees = {relative: shared if relative in shared else reach({relative}) for relative in trees}
-    functions = {relative: list(_functions(tree)) for relative, tree in trees.items()}
-    calls = {
-        id(function): {_called(node) for node in ast.walk(function) if isinstance(node, ast.Call)}
-        for found in functions.values()
-        for function in found
-    }
+    functions = {relative: _functions(tree) for relative, tree in trees.items()}
     builders = {relative: {f.name for f in functions[relative] if _spells_a_switch(f)} for relative in trees}
     while True:
         names = set[str]().union(*(builders[relative] for relative in shared))
@@ -312,7 +330,7 @@ def switch_builders(trees: dict[str, ast.AST]) -> dict[str, set[str]]:
             for relative in trees
         }
         grown = {
-            relative: builders[relative] | {f.name for f in functions[relative] if calls[id(f)] & scopes[relative]}
+            relative: builders[relative] | {f.name for f in functions[relative] if _calls(f) & scopes[relative]}
             for relative in trees
         }
         if grown == builders:
@@ -374,11 +392,11 @@ def environment_findings(tree: ast.AST, builders: set[str]) -> list[tuple[int, s
 
 
 def env_keyword_findings(tree: ast.AST) -> list[int]:
-    return [node.lineno for node in ast.walk(tree) if isinstance(node, ast.keyword) and node.arg == "_env"]
+    return [node.lineno for node in _nodes(tree) if isinstance(node, ast.keyword) and node.arg == "_env"]
 
 
 def string_constants(tree: ast.AST) -> Iterator[tuple[int, str]]:
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             yield node.lineno, node.value
         elif isinstance(node, ast.JoinedStr):
@@ -395,8 +413,13 @@ def _relative(path: Path) -> str:
     return str(path.relative_to(PACKAGE))
 
 
+@functools.cache
+def _parsed(path: Path) -> ast.AST:
+    return ast.parse(path.read_text(), filename=str(path))
+
+
 def _trees() -> dict[str, ast.AST]:
-    return {_relative(path): ast.parse(path.read_text(), filename=str(path)) for path in PYTHON_SOURCES}
+    return {_relative(path): _parsed(path) for path in PYTHON_SOURCES}
 
 
 def python_findings(trees: dict[str, ast.AST]) -> list[tuple[str, str, str]]:
@@ -812,6 +835,7 @@ def test_homeassistant_virtualenv_remains_scanned_after_specific_builder_naming(
     relative = "services/homeassistant/environment.py"
     trees = _trees()
     assert "_prepare_virtualenv" in switch_builders(trees)[relative]
+    trees[relative] = ast.parse((PACKAGE / relative).read_text())
     function = next(node for node in _functions(trees[relative]) if node.name == "_prepare_virtualenv")
     function.body.append(ast.parse("leaking = {'OWNED_SYNTHETIC_TOKEN': 'fixture'}").body[0])
     assert (relative, "OWNED_SYNTHETIC_TOKEN") in {(path, name) for path, name, _ in python_findings(trees)}

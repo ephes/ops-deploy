@@ -15,6 +15,10 @@ tests, whose ``mkdir()`` then creates ``0700`` directories.
 Stub executables written with :func:`tests.stubs.install` share one cache
 directory per run (see that module).
 
+An HTTP server a test runs in a thread ends within 10 ms of ``shutdown()``:
+``serve_forever()`` looks for it every 0.5 s by default, and every test with a
+server waited that long in its teardown.
+
 The suite runs with a locale in the environment (``LANG=C`` when none is
 set, which is what an unset locale means anyway). Without one, Homebrew's
 bash on macOS asks CoreFoundation for the default locale around a temporary
@@ -28,6 +32,7 @@ run such a script pass ``LANG`` along themselves.
 from __future__ import annotations
 
 import os
+import socketserver
 from collections.abc import Iterator
 
 import pytest
@@ -39,6 +44,10 @@ _CONTEXTS = (ctx_state, ctx_inventory, ctx_config, ctx_host)
 
 if not any(os.environ.get(name) for name in ("LC_ALL", "LANG")):
     os.environ["LANG"] = "C"
+
+# The default of ``poll_interval``, its only parameter; a test that passes its own keeps it.
+assert socketserver.BaseServer.serve_forever.__defaults__ == (0.5,)
+socketserver.BaseServer.serve_forever.__defaults__ = (0.01,)
 
 
 @pytest.fixture(autouse=True, scope="session")

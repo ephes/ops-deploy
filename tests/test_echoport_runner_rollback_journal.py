@@ -16,6 +16,7 @@ operations on it and ``mc`` by a local "bucket" directory.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import shlex
@@ -23,6 +24,7 @@ import shutil
 import sqlite3
 import subprocess
 import tarfile
+import tempfile
 import types
 from pathlib import Path
 from typing import Any
@@ -135,39 +137,46 @@ ROWS = 400
 COMMITTED = ["committed"] * ROWS
 
 
+@functools.cache
+def _crashed_files() -> tuple[bytes, bytes]:
+    """The database file and its journal, for :func:`_crashed_database`: made once per process."""
+
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "db"
+        writer = sqlite3.connect(path, isolation_level=None)
+        writer.execute("PRAGMA journal_mode=DELETE")
+        writer.execute("PRAGMA page_size=1024")
+        writer.execute("CREATE TABLE t (v TEXT)")
+        writer.executemany("INSERT INTO t VALUES (?)", [("committed",) for _ in range(ROWS)])
+        writer.execute("PRAGMA cache_size=1")
+        writer.execute("PRAGMA cache_spill=1")
+        writer.execute("BEGIN")
+        writer.execute("UPDATE t SET v = 'uncommitted-' || rowid || '-' || hex(randomblob(40))")
+        database, journal = path.read_bytes(), Path(f"{path}-journal").read_bytes()
+        writer.execute("ROLLBACK")
+        writer.close()
+        assert journal
+        without_journal = Path(directory) / "without-journal"
+        without_journal.write_bytes(database)
+        with contextlib.suppress(sqlite3.DatabaseError):  # a torn file is just as wrong
+            assert _rows(without_journal) != COMMITTED
+    return database, journal
+
+
 def _crashed_database(path: Path) -> None:
     """A rollback-journal database caught in the middle of a transaction.
 
     ``ROWS`` committed rows fill many pages; the open transaction rewrites
     every one of them, and a tiny page cache spills those changed pages into
-    the database file. The files are copied while the transaction is open,
+    the database file. The files are read while the transaction is open,
     which is what a writer that dies at that moment leaves behind. The
     fixture checks that the database file without its journal does not read
     as the committed state, so the journal really matters.
     """
+    database, journal = _crashed_files()
     path.parent.mkdir(parents=True, exist_ok=True)
-    writer = sqlite3.connect(path, isolation_level=None)
-    writer.execute("PRAGMA journal_mode=DELETE")
-    writer.execute("PRAGMA page_size=1024")
-    writer.execute("CREATE TABLE t (v TEXT)")
-    writer.executemany("INSERT INTO t VALUES (?)", [("committed",) for _ in range(ROWS)])
-    writer.execute("PRAGMA cache_size=1")
-    writer.execute("PRAGMA cache_spill=1")
-    writer.execute("BEGIN")
-    writer.execute("UPDATE t SET v = 'uncommitted-' || rowid || '-' || hex(randomblob(40))")
-    snapshot = path.parent.with_name("snapshot")
-    shutil.copytree(path.parent, snapshot)
-    writer.execute("ROLLBACK")
-    writer.close()
-    shutil.rmtree(path.parent)
-    snapshot.rename(path.parent)
-    assert Path(f"{path}-journal").stat().st_size > 0
-    without_journal = path.parent.with_name("without-journal")
-    without_journal.mkdir()
-    shutil.copyfile(path, without_journal / path.name)
-    with contextlib.suppress(sqlite3.DatabaseError):  # a torn file is just as wrong
-        assert _rows(without_journal / path.name) != COMMITTED
-    shutil.rmtree(without_journal)
+    path.write_bytes(database)
+    Path(f"{path}-journal").write_bytes(journal)
 
 
 def _clean_database(path: Path) -> None:

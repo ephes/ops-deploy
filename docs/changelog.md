@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tests: the suite waits and computes less, and tests of timeouts and kills no longer depend on the machine's load
+  ([Development](development.md)). No change to a deploy.
 - [work_app](services/work_app.md#journal): the journal no longer gets a line for every successful `GET` request. The
   next deploy restarts the app once.
 - [logyard](services/logyard.md) (Vector): cancelled queries of Loki are no longer shipped as warnings and errors.

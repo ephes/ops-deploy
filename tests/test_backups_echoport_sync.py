@@ -10,9 +10,8 @@ from __future__ import annotations
 import errno
 import hashlib
 import os
+import shlex
 import stat
-import subprocess
-import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,6 +37,7 @@ from ops_deploy.backups.echoport_sync import (
     parse_stat_output,
 )
 from ops_deploy.backups.remote import check_arg, ssh_command
+from tests.processes import count_timeouts_from, process_ended, wait_ended, written
 
 SITE = EchoportSite(site_path="/srv/echoport/site", user="echoport", minio_alias="minio")
 KEY = "nyxmon/2026-10-22T04-20-07.tar.gz"
@@ -301,54 +301,27 @@ def test_remote_timeout_wraps_the_command_and_reports_a_stop(tmp_path: Path) -> 
         runner("exit 7", [], 5)
 
 
-def test_local_timeout_stops_the_process_group(tmp_path: Path) -> None:
+def test_local_timeout_stops_the_process_group(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     marker = tmp_path / "partial"
     script = (
         'cleanup() { rm -f "$1"; }\nstop() { cleanup "$1"; exit 1; }\ntrap "stop $1" TERM\n: >"$1"\nsleep 60 &\nwait\n'
     )
+    count_timeouts_from(monkeypatch, marker.exists)
     with pytest.raises(RemoteCommandError, match="no result within 1s; stopped"):
         SubprocessRunner()(script, [str(marker)], 1)
     assert not marker.exists()
 
 
-def test_timeout_kills_group_members_that_ignore_sigterm(tmp_path: Path) -> None:
+def test_timeout_kills_group_members_that_ignore_sigterm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pid_file = tmp_path / "child.pid"
-    script = '(trap "" TERM; exec sleep 60 </dev/null >/dev/null 2>&1) &\necho $! >"$1"\nwait\n'
-    runner = SubprocessRunner(stop_grace=1)
+    # The member writes its pid once it ignores SIGTERM.
+    member = """trap "" TERM; echo $$ >"$1"; exec sleep 60 </dev/null >/dev/null 2>&1"""
+    script = f'sh -c {shlex.quote(member)} sh "$1" &\nwait\n'
+    count_timeouts_from(monkeypatch, lambda: written(pid_file))
+    runner = SubprocessRunner(stop_grace=0.5)
     with pytest.raises(RemoteCommandError, match="stopped"):
-        runner(script, [str(pid_file)], 1)
-    pid = int(pid_file.read_text())
-    # The member was reparented when the leader died; until its new parent
-    # reaps it, a killed member is a zombie that still answers signal 0 (Linux).
-    deadline = time.monotonic() + 5
-    while not _process_ended(pid):
-        assert time.monotonic() < deadline, f"group member {pid} still runs after the stop"
-        time.sleep(0.05)
-
-
-def _process_ended(pid: int) -> bool:
-    """Whether ``pid`` is gone or a zombie, i.e. can never run again."""
-
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    if Path("/proc/self/stat").exists():
-        try:
-            fields = (Path("/proc") / str(pid) / "stat").read_text().rpartition(")")[2].split()
-        except (FileNotFoundError, ProcessLookupError):
-            return True
-        return fields[0] in ("Z", "X")
-    ps = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False)
-    state = ps.stdout.strip()
-    if not state:
-        # Gone between the two probes, or ps failed: only signal 0 can tell.
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        return False
-    return state.startswith("Z")
+        runner(script, [str(pid_file)], 0.2)
+    wait_ended(int(pid_file.read_text()))
 
 
 @pytest.mark.parametrize("error_number", [errno.ENOENT, errno.ESRCH, errno.EACCES])
@@ -371,9 +344,9 @@ def test_process_ended_proc_races_do_not_hide_permission_errors(
         patch.setattr(Path, "read_text", read_stat)
         if error_number == errno.EACCES:
             with pytest.raises(PermissionError):
-                _process_ended(pid)
+                process_ended(pid)
         else:
-            assert _process_ended(pid)
+            assert process_ended(pid)
     assert reads == [stat_path]
 
 

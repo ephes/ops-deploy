@@ -1722,12 +1722,10 @@ def test_a_busy_lock_sends_nothing_and_exits_3(tmp_path: Path, monkeypatch: pyte
 
 
 def test_masking_long_words_is_bounded() -> None:
-    import time as clock
-
-    started = clock.monotonic()
+    started = time.thread_time()  # its own CPU time: a busy machine does not count
     for _ in range(50):
         pack.mask("x" * 8000 + " failed")
-    assert clock.monotonic() - started < 2
+    assert time.thread_time() - started < 2
 
 
 def test_only_a_triage_that_ran_refreshes_its_freshness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2907,21 +2905,20 @@ def test_the_query_action_drops_to_nyxmon_before_reading_input(
 def test_a_hanging_query_is_abandoned_at_the_wall_clock_limit(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import time as clock
-
     monkeypatch.setattr(ctl, "QUERY_TIMEOUT", -4.7)  # joins for 0.3 s
     release = threading.Event()
+    answered = threading.Event()
 
     def loki(path: str, params: dict[str, str]) -> Any:
-        release.wait(5)  # a server that keeps trickling
+        release.wait(60)  # a server that keeps trickling
+        answered.set()
 
-    started = clock.monotonic()
     specs = [{"kind": "loki", "query": "{}"}, {"kind": "influx", "query": "metric=a"}]
     _code, answer = run_queries({"queries": specs}, capsys, loki=loki)
 
-    elapsed = clock.monotonic() - started
+    abandoned = not answered.is_set()
     release.set()
-    assert elapsed < 2
+    assert abandoned
     assert answer["results"][0]["error"].startswith("no answer within")
     assert answer["results"][1]["rows"] == []
 
@@ -3353,6 +3350,13 @@ def test_an_abandoned_timemachine_writer_lets_go_of_the_lock(tmp_path: Path, mon
     def kill(pid: int, sig: int) -> None:
         survivors.append(pid)  # left alive: as a child stuck in uninterruptible I/O
 
+    write_as = ctl.write_as
+
+    def write_with_less_grace(*args: Any, grace: float, **options: Any) -> None:
+        assert grace == 5.0
+        write_as(*args, grace=0.3, **options)
+
+    monkeypatch.setattr(ctl, "write_as", write_with_less_grace)
     monkeypatch.setattr(ctl, "_write_json", lambda path, data: time_mod.sleep(30))
     monkeypatch.setattr(ctl.os, "kill", kill)
     try:

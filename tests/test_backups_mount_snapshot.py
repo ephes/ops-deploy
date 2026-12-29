@@ -30,6 +30,7 @@ from ops_deploy.backups.local_snapshot import SNAPSHOT_SCRIPT
 from ops_deploy.backups.mounts import MOUNT_GUARD_SCRIPT
 from ops_deploy.testing import fish_unsafe
 from tests import stubs
+from tests.processes import count_timeouts_from, wait_ended, written
 
 FINDMNT = """#!/usr/bin/env python3
 import os, sys
@@ -222,22 +223,16 @@ def test_snapshot_refuses_a_dangling_symlink_at_the_archive_name(host: Host) -> 
     assert [p.name for p in folder.iterdir()] == [f"runtime-{stamp}.tar.gz"]
 
 
-def test_timed_out_snapshot_is_stopped_and_cleaned_up(host: Host) -> None:
+def test_timed_out_snapshot_is_stopped_and_cleaned_up(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
     started = host.root / "tar-started"
     stub = host.root / "bin" / "tar"
-    stub.write_text(
-        f'#!/usr/bin/env bash\n[ "$*" != --warm ] || exit 0\necho $$ >{started}\nprintf partial\nexec sleep 60\n'
-    )
+    stub.write_text(f"#!/usr/bin/env bash\necho $$ >{started}\nprintf partial\nexec sleep 60\n")
     stub.chmod(0o755)
-    # The first exec of a new file can take over a second on macOS (tests/stubs.py): pay it before the 1s timeout.
-    subprocess.run([stub, "--warm"], check=True)
-    subprocess.run([host.findmnt, "--mountpoint", "/nowhere", "--output", "TARGET"], env=host.env(), check=False)
+    count_timeouts_from(monkeypatch, lambda: written(started))
     with pytest.raises(SnapshotError, match="no result within 1s; stopped"):
         local_snapshot(host.runner(), host.policy(), "ha", "runtime", [host.source()], timeout=1)
     assert list((host.disk / "rollback" / "ha").iterdir()) == []
-    pid = int(started.read_text())
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
+    wait_ended(int(started.read_text()))
 
 
 def test_failing_retention_fails_the_run_but_keeps_the_archive(host: Host) -> None:

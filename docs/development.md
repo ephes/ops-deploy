@@ -43,7 +43,7 @@ module-scoped fixtures once per worker. Most of the time goes into waiting
 on subprocesses, so the speedup is large (on an 18-core M5 Max: about 12
 minutes serial, about a minute and a half with 9 workers, `PYTEST_JOBS=9`).
 
-Two more things keep the suite fast:
+More things keep the suite fast:
 
 - **Bytecode.** The recipe unsets `PYTHONDONTWRITEBYTECODE` (agent sessions
   set it) and points `PYTHONPYCACHEPREFIX` at `~/.cache/ops-deploy/pycache`
@@ -81,6 +81,34 @@ Two more things keep the suite fast:
   from `$0` or `sys.argv[0]`): a stub with a test's path in it is new for
   every test. A test with a short timeout around a fresh stub runs it once
   beforehand (`test_backups_mount_snapshot`).
+
+- **Fake tools of the fan controller** (`tests/drive_fan_control_fixtures.py`).
+  One calibration runs up to 190 commands. The same fake script answers them
+  inside the test process; one full calibration, the timeout test and a
+  comparison of both ways still start real processes (`real_processes`).
+- **HTTP servers in a thread** end within 10 ms of `shutdown()`:
+  `tests/conftest.py` lowers the default poll interval of `serve_forever()`
+  (0.5 s, which every such test waited in its teardown).
+
+A test must not depend on how busy the machine is. On a loaded Mac a program
+start takes many times as long, so "one second is plenty" is wrong now and
+then. `tests/processes.py` has the tools for tests of timeouts and kills:
+
+- `count_timeouts_from(monkeypatch, ready)` starts the clock of
+  `subprocess` timeouts once the child is ready (its pid written, its trap
+  set), for code that runs in the test process; the timeout itself can then be
+  short;
+- `limit_for(argv)` measures what a child needs right now, for a program that
+  runs on its own and takes its limit as a setting;
+- `wait_ended(pid)` sees that a process was killed. Do not sleep past the
+  moment at which a survivor would have written a file: that takes seconds, and
+  under load it passes without having shown anything;
+- `wait_until(condition, what)` waits for a state instead of a fixed pause.
+
+Prove "it gave up in time" by what did not happen (the stalled answer was still
+outstanding), not by an upper bound on the wall clock; measure your own work
+with `time.thread_time()`. A fake clock is better than either where the code
+takes its time from a module it imports.
 
 Waits that only stand in for a
 production timeout are shortened in the test, not slept out: the

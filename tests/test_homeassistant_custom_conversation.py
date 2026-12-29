@@ -24,6 +24,7 @@ from ops_deploy.services.homeassistant.custom_conversation import (
 from ops_deploy.services.homeassistant.integration_flows import HomeAssistantApiConfig
 from ops_deploy.services.homeassistant.runtime_config import HomeAssistantRuntimeConfig
 from tests.fakehost import command_host
+from tests.processes import wait_until
 
 PROGRAM = Path(str(files("ops_deploy.services.homeassistant").joinpath("files/custom_conversation.py")))
 DEFAULT = (
@@ -443,7 +444,6 @@ def test_invalid_report_resets_prior_success_without_body_disclosure(raw: str) -
 
 def test_actual_localconnector_timeout_keeps_remote_activity_uncertainty(tmp_path: Path) -> None:
     import shlex
-    import time
 
     from pyinfra.api import Config, Inventory, OperationError, State
     from pyinfra.api.connect import connect_all, disconnect_all
@@ -462,10 +462,7 @@ def test_actual_localconnector_timeout_keeps_remote_activity_uncertainty(tmp_pat
             _execute(state, state.inventory.get_host("@local"), command, SecretStr("{}"), 1, True, result)
         assert not result.completed
         assert result.reported_changed is None
-        deadline = time.monotonic() + 5
-        while not marker.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert marker.exists()
+        wait_until(marker.exists, "the end of the child")
     finally:
         disconnect_all(state)
 

@@ -28,6 +28,7 @@ from ops_deploy.services.os_apt_maintenance import deploy as module
 from ops_deploy.testing import FakeRun, run_deploy_fake
 from tests import fakehost
 from tests.metrics_httpd_fixtures import PIN, running
+from tests.processes import limit_for
 
 VALUE = "fixture-endpoint-password"
 SECRETS = SecretValues(SecretRef("secrets/fixture.yml"), {"endpoint_password": VALUE})
@@ -619,12 +620,12 @@ exit 0
     assert calls.read_text().splitlines() == ["dist-upgrade", "autoremove", "autoclean"]
 
 
-@pytest.mark.parametrize(("timeout", "exit_code"), [(10, 23), (1, 124)])
-def test_weekly_run_records_noisy_step(tmp_path: Path, timeout: int, exit_code: int) -> None:
+@pytest.mark.parametrize("exit_code", [23, 124])
+def test_weekly_run_records_noisy_step(tmp_path: Path, exit_code: int) -> None:
     apt = tmp_path / "apt"
     apt.write_text(
         f"#!{sys.executable}\n"
-        "import os, threading, time\n"
+        "import os, sys, threading, time\n"
         "def emit(fd, label):\n"
         "    for _ in range(64):\n"
         "        os.write(fd, b'x' * 8192)\n"
@@ -632,16 +633,20 @@ def test_weekly_run_records_noisy_step(tmp_path: Path, timeout: int, exit_code: 
         "writer = threading.Thread(target=emit, args=(2, b'stderr'))\n"
         "writer.start()\n"
         "emit(1, b'stdout')\n"
-        "writer.join()\n" + ("time.sleep(30)\n" if exit_code == 124 else "raise SystemExit(23)\n")
+        "writer.join()\n"
+        "if sys.argv[1:] == ['--measure']: raise SystemExit\n"
+        + ("time.sleep(600)\n" if exit_code == 124 else "raise SystemExit(23)\n")
     )
     apt.chmod(0o755)
+    # Long enough for the whole output: what the step's record keeps of it is the point here.
+    timeout = limit_for([apt, "--measure"])
     state_file = tmp_path / "state.json"
     cfg = config(
         apt_get_path=str(apt), lock_file=str(tmp_path / "lock"), state_file=str(state_file), command_timeout=timeout
     )
     runner = tmp_path / "maintenance.py"
     runner.write_text(module.render_role("os_apt_maintenance.py.j2", cfg, BIND))
-    completed = subprocess.run([sys.executable, str(runner)], timeout=15, check=False)
+    completed = subprocess.run([sys.executable, str(runner)], timeout=timeout + 60, check=False)
     assert completed.returncode == exit_code
     state = json.loads(state_file.read_text())
     assert state["last_status"] == "failed"
@@ -665,18 +670,24 @@ def test_refresh_timeout_logs_captured_diagnostics(tmp_path: Path) -> None:
         "import sys, time\n"
         "print('Err:1 mirror unreachable', flush=True)\n"
         "print(' ', file=sys.stderr, flush=True)\n"
-        "time.sleep(30)\n"
+        "if sys.argv[1:] == ['--measure']: raise SystemExit\n"
+        "time.sleep(600)\n"
     )
     apt.chmod(0o755)
+    limit = limit_for([apt, "--measure"])
     cfg = config(
-        apt_get_path=str(apt), lock_file=str(tmp_path / "lock"), state_dir=str(tmp_path), refresh_command_timeout=1
+        apt_get_path=str(apt), lock_file=str(tmp_path / "lock"), state_dir=str(tmp_path), refresh_command_timeout=limit
     )
     runner = tmp_path / "maintenance.py"
     runner.write_text(module.render_role("os_apt_maintenance.py.j2", cfg, BIND))
     completed = subprocess.run(
-        [sys.executable, str(runner), "--refresh-only"], capture_output=True, text=True, timeout=15, check=False
+        [sys.executable, str(runner), "--refresh-only"],
+        capture_output=True,
+        text=True,
+        timeout=limit + 60,
+        check=False,
     )
     assert completed.returncode == 1
     assert "exit 124" in completed.stderr
-    assert "timed out after 1 seconds" in completed.stderr
+    assert f"timed out after {limit} seconds" in completed.stderr
     assert "Err:1 mirror unreachable" in completed.stderr

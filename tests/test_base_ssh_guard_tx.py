@@ -19,14 +19,15 @@ import shlex
 import stat
 import subprocess
 import sys
-import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from tests import stubs
+from tests.processes import wait_ended, wait_until
 
 PROGRAM = Path(__file__).parents[1] / "src" / "ops_deploy" / "base" / "files" / "ssh_guard_tx.py"
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
@@ -597,22 +598,29 @@ def test_a_died_apply_is_reverted_by_the_timer_without_the_digest_check(world: W
 def test_the_revert_waits_for_a_running_apply(world: World) -> None:
     world.unit("ssh")
     bundle = world.standard()
+    slow, go_on = world.tmp / "slow", world.tmp / "go-on"
+    # The step before the reload lasts until the test lets it end.
+    command = f"touch {shlex.quote(str(slow))}; until [ -e {shlex.quote(str(go_on))} ]; do sleep 0.05; done"
     bundle["steps"].insert(
         6,
-        {"id": "s9", "kind": "shell", "name": "Slow", "command": "sleep 3", "when": [], "always": True},
+        {"id": "s9", "kind": "shell", "name": "Slow", "command": command, "when": [], "always": True},
     )
-    outcome: dict[str, subprocess.CompletedProcess[str]] = {}
-    runner = threading.Thread(target=lambda: outcome.setdefault("run", world.run(bundle)))
-    runner.start()
-    for _ in range(100):
-        if world.timers():
-            break
-        time.sleep(0.05)
-    fired = world.fire()  # blocks on the lock until the apply has finished
-    runner.join()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        run = pool.submit(world.run, bundle)
+        try:
+            wait_until(lambda: slow.exists() or run.done(), "the slow step")
+            assert world.timers()
+            # Blocks on the lock until the apply has finished (without it, on the end of the apply unit).
+            fire = pool.submit(world.fire)
+            with pytest.raises(TimeoutError):
+                fire.result(timeout=0.7)
+            assert world.state()["status"] == "applying"
+        finally:
+            go_on.touch()
+        outcome, fired = run.result(), fire.result()
 
     # The run may report "armed" or, if the revert won the race to its poll, "reverted".
-    assert outcome["run"].returncode in (0, 1)
+    assert outcome.returncode in (0, 1)
     assert fired.returncode == 0
     state = world.state()
     assert state["status"] == "reverted"
@@ -718,7 +726,7 @@ def test_status_hides_the_callers(world: World) -> None:
 def test_a_timed_out_step_and_its_children_are_killed_before_the_revert(world: World) -> None:
     Path(world.dropin).write_text("PerSourceMaxStartups 9\n")
     world.unit("ssh")
-    late = shlex.quote(world.dropin)
+    pid_file = world.tmp / "child.pid"
     bundle = world.standard()
     bundle["steps"].insert(
         6,
@@ -727,7 +735,8 @@ def test_a_timed_out_step_and_its_children_are_killed_before_the_revert(world: W
             "kind": "shell",
             "name": "Hang",
             # A child in the step's process group that would write after the rollback.
-            "command": f"(sleep 3; echo late > {late}) & sleep 30",
+            "command": f"(sleep 60; echo late > {shlex.quote(world.dropin)}) & "
+            f"echo $! > {shlex.quote(str(pid_file))}; sleep 60",
             "when": [],
             "always": True,
             "timeout": 1,
@@ -739,13 +748,13 @@ def test_a_timed_out_step_and_its_children_are_killed_before_the_revert(world: W
     assert result.returncode == 1
     assert world.state()["reason"] == "step failed: Hang"
     assert world.state()["status"] == "reverted"
-    time.sleep(4)
+    wait_ended(int(pid_file.read_text()))
     assert Path(world.dropin).read_text() == "PerSourceMaxStartups 9\n"
 
 
 def test_a_step_leaves_no_process_behind(world: World) -> None:
     world.unit("ssh")
-    marker = world.tmp / "late"
+    pid_file = world.tmp / "child.pid"
     bundle = world.standard()
     bundle["steps"].insert(
         6,
@@ -753,15 +762,14 @@ def test_a_step_leaves_no_process_behind(world: World) -> None:
             "id": "s9",
             "kind": "shell",
             "name": "Background",
-            "command": f"(sleep 2; touch {shlex.quote(str(marker))}) & exit 0",
+            "command": f"sleep 60 & echo $! > {shlex.quote(str(pid_file))}; exit 0",
             "when": [],
             "always": True,
         },
     )
 
     assert world.run(bundle).returncode == 0
-    time.sleep(3)
-    assert not marker.exists()
+    wait_ended(int(pid_file.read_text()))
 
 
 @pytest.mark.parametrize("limit", [0, 901, True, "5"])
@@ -805,7 +813,7 @@ def with_quiesce_wait(world: World, seconds: int) -> None:
 
 def test_a_revert_that_cannot_see_the_apply_unit_end_restores_nothing(world: World) -> None:
     # The real wait is 60 s; the behaviour is the same with a shorter one.
-    quiesce = 2
+    quiesce = 1
     with_quiesce_wait(world, quiesce)
     world.unit("ssh")
     assert world.run(world.standard()).returncode == 0

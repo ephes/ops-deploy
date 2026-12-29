@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 import tomllib
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -602,15 +602,19 @@ def test_verify_refuses_a_runtime_entry_that_overrides_the_block(wanted: dict[st
 def test_health_requests_stay_within_the_timeout(wanted: dict[str, Any]) -> None:
     host = load()
     seen: list[float] = []
+    now = [100.0]
 
     def slow(cfg: Any, path: str, timeout: float) -> tuple[int, dict[str, Any]]:
         seen.append(timeout)
+        now[0] += 0.5
         return 503, {}
 
-    with patch.object(host, "api", slow):
+    clock = SimpleNamespace(monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds))
+    with patch.object(host, "api", slow), patch.object(host, "time", clock):
         assert host.remote_ready(dict(wanted, health_timeout=5), "vibe-studio")[0] is False
-    assert seen
-    assert all(0 < t <= 5 for t in seen)
+    # A request every 3 s, each bounded by what is left of the budget; none starts after it.
+    assert seen == [5.0, 1.5]
+    assert now[0] == 105.0
     seen.clear()
     with patch.object(host, "api", slow):
         assert host.remote_ready(dict(wanted, health_timeout=0), "vibe-studio")[0] is False

@@ -19,8 +19,10 @@ from ops_deploy.infra.tailscale import TailscaleConfig, TailscaleMetricsConfig
 from ops_deploy.infra.tailscale.metrics import render_endpoint_unit, schema
 from ops_deploy.infra.tailscale.nyxmon import TailscaleNyxmonTarget, check_row
 from ops_deploy.infra.tailscale.render import render
+from tests import stubs
 from tests.goldens import assert_golden
 from tests.metrics_httpd_fixtures import PIN
+from tests.processes import limit_for
 
 ROOT = Path(__file__).parents[1]
 
@@ -245,48 +247,47 @@ def _nvme_exporter(
 ) -> dict[str, Any]:
     """The rendered collector's namespace, reading ``reports`` through a fake smartctl."""
 
-    fixtures = tmp_path / "reports.json"
-    fixtures.write_text(json.dumps(reports))
-    fake = tmp_path / "smartctl"
-    fake.write_text(
+    # The stubs find their files next to them, so their text is the same for every test (tests/stubs.py).
+    (tmp_path / "reports.json").write_text(json.dumps(reports))
+    fake = stubs.install(
+        tmp_path / "smartctl",
         f"#!{sys.executable}\n"
-        "import json, sys\n"
-        f"reports = json.load(open({str(fixtures)!r}))\n"
+        "import json, os, sys\n"
+        "reports = json.load(open(os.path.join(os.path.dirname(sys.argv[0]), 'reports.json')))\n"
         "device = sys.argv[-1]\n"
         "if reports.get(device) == 'hang':\n"
-        "    import time; time.sleep(60)\n"
+        "    import time; time.sleep(600)\n"
         "if device not in reports:\n"
         "    print('Smartctl open device: ' + device + ' failed: No such device', file=sys.stderr)\n"
         "    sys.exit(2)\n"
         "print(json.dumps(reports[device]))\n"
         "status = reports[device].get('smart_status')\n"
         "failed = isinstance(status, dict) and status.get('passed') is False\n"
-        "sys.exit(reports[device].get('exit', 8 if failed else 0))\n"
+        "sys.exit(reports[device].get('exit', 8 if failed else 0))\n",
     )
-    fake.chmod(0o755)
     # Stands in for ``systemd-run --scope``: records its options, then becomes the reader.
-    launcher = tmp_path / "systemd-run"
-    launcher.write_text(
+    launcher = stubs.install(
+        tmp_path / "systemd-run",
         f"#!{sys.executable}\n"
         "import os, sys\n"
+        "here = os.path.dirname(sys.argv[0])\n"
         "args = sys.argv[1:]\n"
         "options = []\n"
         "while args and args[0].startswith('--'):\n"
         "    options.append(args.pop(0))\n"
         "unit = next(o for o in options if o.startswith('--unit='))[7:]\n"
-        f"if os.path.exists(os.path.join({str(tmp_path)!r}, 'active-' + unit)):\n"
+        "if os.path.exists(os.path.join(here, 'active-' + unit)):\n"
         "    message = 'Failed to start transient scope unit: Unit ' + unit + '.scope was already loaded'\n"
         "    print(message, file=sys.stderr)\n"
         "    sys.exit(1)\n"
-        f"with open({str(tmp_path / 'scopes.log')!r}, 'a') as log:\n"
+        "with open(os.path.join(here, 'scopes.log'), 'a') as log:\n"
         "    log.write(' '.join(options) + ' | ' + ' '.join(args) + '\\n')\n"
         "try:\n"
         "    os.execv(args[0], args)\n"
         "except OSError as err:\n"
         "    print('Failed to execute ' + args[0] + ': ' + str(err), file=sys.stderr)\n"
-        "    sys.exit(1)\n"
+        "    sys.exit(1)\n",
     )
-    launcher.chmod(0o755)
     cfg = TailscaleMetricsConfig(
         smartctl_bin=str(fake),
         systemd_run_bin=str(launcher),
@@ -422,12 +423,13 @@ def test_nvme_probe_does_not_wait_for_a_hung_reader(tmp_path: Path) -> None:
     ns = _nvme_exporter(
         tmp_path, {"/dev/nvme0": "hang", "/dev/nvme1": {"nvme_smart_health_information_log": _health_log()}}
     )
-    ns["NVME_DEADLINE_SECONDS"] = 1
+    limit = 2 * limit_for([tmp_path / "systemd-run", "--unit=measure", tmp_path / "smartctl", "/dev/nvme1"])
+    ns["NVME_DEADLINE_SECONDS"] = limit
     started = time.monotonic()
     healthy, devices, detail = ns["probe_nvme"]()
-    assert time.monotonic() - started < 10
+    assert time.monotonic() - started < 300  # the reader hangs for 600 s
     assert healthy is False
-    assert detail == "nvme0: smartctl did not answer within 1 seconds"
+    assert detail == f"nvme0: smartctl did not answer within {limit} seconds"
     assert devices[1]["healthy"] is True
 
 

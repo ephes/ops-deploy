@@ -31,6 +31,7 @@ from ops_deploy.services._lifecycle.wagtail import (
     deploy_wagtail_restore,
 )
 from ops_deploy.testing import FakeRun, run_deploy_fake
+from tests import stubs as stub_files
 
 STAMP = "20261104T120000"
 PASSWORD = "pg:secret\\value"
@@ -242,11 +243,13 @@ def stubs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     flags = tmp_path / "flags"
     flags.mkdir()
     for name, body in STUBS.items():
-        path = bin_dir / name
-        # The host program gives its children a clean environment: settings come from files.
-        header = f'STUB_LOG={log}\nfor f in {flags}/*; do [ -f "$f" ] && export "$(basename "$f")=$(cat "$f")"; done\n'
-        path.write_text(f'#!/bin/bash\n{header}echo "{name} $*" >> "$STUB_LOG"\n{body}\n')
-        path.chmod(0o755)
+        # The host program gives its children a clean environment: settings come from files next to bin/.
+        # So the text is the same for every test, and macOS checks each stub once per run (tests/stubs.py).
+        header = (
+            "base=${0%/*}/..\nSTUB_LOG=$base/calls.log\n"
+            'for f in "$base"/flags/*; do [ -f "$f" ] && export "${f##*/}=$(cat "$f")"; done\n'
+        )
+        stub_files.install(bin_dir / name, f'#!/bin/bash\n{header}echo "{name} $*" >> "$STUB_LOG"\n{body}\n')
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
     log.write_text("")
     return log

@@ -126,20 +126,21 @@ def test_poll_attempt_deadline_interrupts_a_stalled_request(monkeypatch: pytest.
     original_sleep = time.sleep
     previous_handler = signal.getsignal(signal.SIGALRM)
     attempts: list[int] = []
+    slept_through: list[int] = []
 
     def stalled(port: int) -> None:
         attempts.append(port)
         original_sleep(5)
+        slept_through.append(port)
 
     monkeypatch.setattr(HEALTH, "inspect_endpoint", stalled)
     monkeypatch.setattr(HEALTH.sys, "stdin", io.StringIO('{"port":10030}'))
     monkeypatch.setattr(HEALTH.time, "sleep", lambda delay: None)
     monkeypatch.setattr(HEALTH.signal, "setitimer", lambda which, delay: original_timer(which, min(delay, 0.02)))
-    start = time.monotonic()
     try:
         assert HEALTH.main() == 1
         assert attempts == [10030] * 10
-        assert time.monotonic() - start < 2
+        assert slept_through == []  # the alarm ended every attempt
     finally:
         original_timer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous_handler)

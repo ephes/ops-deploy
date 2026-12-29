@@ -2,7 +2,8 @@
 
 Everything runs against the fake host of :mod:`tests.drive_fan_control_fixtures`
 (fake ``ipmitool``/``hdparm``/``smartctl``/``zpool`` executables, a sysfs
-tree, a fake clock), through the controller's real command runner.
+tree, a fake clock), through the controller's real command runner. The fake
+tools run inside the test process unless a test asks for ``real_processes``.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import subprocess
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -26,6 +28,7 @@ from tests.drive_fan_control_fixtures import (
     MODE0,
     NO_SCAN_LINE,
     FakeHost,
+    InThisProcess,
     config,
     config_dict,
     no_backslashes,
@@ -33,8 +36,14 @@ from tests.drive_fan_control_fixtures import (
 
 
 @pytest.fixture
-def host(tmp_path: Path) -> FakeHost:
+def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeHost:
+    monkeypatch.setattr(DFC, "subprocess", InThisProcess())
     return FakeHost(tmp_path)
+
+
+@pytest.fixture
+def real_processes(host: FakeHost, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(DFC, "subprocess", subprocess)
 
 
 @pytest.fixture(autouse=True)
@@ -329,6 +338,47 @@ def test_scans() -> None:
         DFC.parse_scan_states(text, ["missing"])
 
 
+# -- the fake tools ------------------------------------------------------------------
+
+
+def test_the_fake_tools_answer_alike_as_processes_and_in_this_process(
+    host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host.update(hdparm={DEV_HDD1: "active/idle", DEV_HDD2: {"rc": 5}}, noise=True, fail={"get_duty": 3})
+    ipmi = ["ipmitool", "-I", "open"]
+    commands = [
+        [*ipmi, "mc", "info"],
+        [*ipmi, "raw", "0x3a", "0xd0", "0x11", *["0x02"] * 16],
+        [*ipmi, "raw", "0x3a", "0xd0", "0x12"],
+        [*ipmi, "sdr", "type", "fan"],
+        [*ipmi, "raw", "0x3a", "0xd0", "0x0f"],  # fails with a message
+        [*ipmi, "raw", "0x3a", "0xd0", "0x11", "0x02"],  # an assertion in the tool: status 1
+        ["hdparm", "-C", DEV_HDD1],
+        ["hdparm", "-C", DEV_HDD2],
+        ["smartctl", "-n", "standby", "-d", "sat", "-A", "-j", DEV_HDD1],
+        ["zpool", "status", "-p", "tank", "fast"],
+        ["no-such-tool"],
+    ]
+    before = host.load()
+
+    def answers() -> tuple[list[tuple[int, str, str]], Any, Any]:
+        host.state = before
+        host.save()
+        (host.bin / "calls.jsonl").unlink(missing_ok=True)
+        results = [host.runner()(argv, 30) for argv in commands]
+        # A traceback names other lines in a process: its last line is the error.
+        shown = [
+            (r.returncode, r.stdout, r.stderr.splitlines()[-1] if "Traceback" in r.stderr else r.stderr)
+            for r in results
+        ]
+        return shown, host.load(), host.calls()
+
+    here = answers()
+    monkeypatch.setattr(DFC, "subprocess", subprocess)
+    assert here == answers()
+    assert [code for code, _, _ in here[0]] == [0, 0, 0, 0, 3, 1, 0, 5, 0, 0, 127]
+
+
 # -- readers -------------------------------------------------------------------------
 
 
@@ -363,6 +413,7 @@ def test_reader_failures_are_errors(host: FakeHost, hdparm: Any, smart: Any) -> 
     assert DFC.read_hdd(config().hdd[0], host.runner()).state == "error"
 
 
+@pytest.mark.usefixtures("real_processes")
 def test_a_hanging_tool_times_out(host: FakeHost, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(DFC, "TIMEOUT_HDPARM", 0.3)
     host.update(sleep={"hdparm": 3})
@@ -985,6 +1036,7 @@ def calibrate_config(**changes: Any) -> Any:
     return config(mode="calibrate", calibration={**CALIBRATION, **changes})
 
 
+@pytest.mark.usefixtures("real_processes")
 def test_calibration_maps_measures_restores_and_runs_once(host: FakeHost) -> None:
     code, _ = run(host, calibrate_config(), 2)
 

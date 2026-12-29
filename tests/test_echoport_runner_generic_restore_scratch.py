@@ -18,6 +18,7 @@ import pytest
 
 from ops_deploy.services._echoport_runner.render import render_runner
 from tests.echoport_runner_data import INPUTS
+from tests.processes import count_timeouts_from, wait_ended, written
 
 
 def _results(runner: Any) -> list[dict[str, Any]]:
@@ -309,14 +310,14 @@ def test_the_read_back_streams_within_the_size(scratch: Any, tmp_path: Path) -> 
     assert (verify / "db.sqlite3").stat().st_size == (1 << 20) + 1
 
 
-def test_a_step_over_time_is_killed_with_its_group(scratch: Any, tmp_path: Path) -> None:
+def test_a_step_over_time_is_killed_with_its_group(
+    scratch: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     runner, *_ = scratch
-    runner.SCRATCH_STEP_TIMEOUT = 1
-    marker = tmp_path / "late"
-    script = f"(sleep 3; touch {marker}) & wait"
+    runner.SCRATCH_STEP_TIMEOUT = 0.2
+    pid_file = tmp_path / "pid"
+    count_timeouts_from(monkeypatch, lambda: written(pid_file))
+    script = f"sleep 60 & echo $! > {pid_file}; wait"
     with pytest.raises(runner.ScratchError, match="took longer"):
         runner._scratch_run("app", "app", ["sh", "-c", script])
-    import time
-
-    time.sleep(3.5)
-    assert not marker.exists()
+    wait_ended(int(pid_file.read_text()))

@@ -5,19 +5,35 @@ script (four links to it) that answers from ``state.json`` next to it and
 appends every call to ``calls.jsonl``. ``ipmitool`` keeps the BMC's 16 mode and
 16 duty bytes in the state, so writes change what later reads return, unless
 the state says to fail or ignore them. The controller runs them through its
-real :class:`Runner` (``subprocess``, timeouts, a clean environment).
+real :class:`Runner`.
+
+A calibration runs up to 190 commands, and starting an interpreter for each
+took nearly all of the tests' time. So :class:`InThisProcess` runs the same
+script, read from the same file, inside the test process: it replaces
+``subprocess`` in the controller module and answers what a process would (exit
+status, output, a missing command, a timeout). Tests about the processes
+themselves ask for the real ones (``real_processes``), and one test compares
+both.
 """
 
 from __future__ import annotations
 
+import contextlib
+import functools
+import io
 import json
 import os
+import shutil
+import subprocess
 import sys
+import time
+import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from types import ModuleType
+from types import CodeType, ModuleType
 from typing import Any
+from unittest.mock import patch
 
 from ops_deploy.services.thermal_monitoring.fan_control import controller_module
 from tests import stubs
@@ -153,6 +169,56 @@ elif tool == "zpool":
             continue
         print(f"  pool: {pool}\n state: ONLINE\n  scan: {scan}\nconfig:\n")
 """
+
+
+@functools.cache
+def _compiled(source: str) -> CodeType:
+    return compile(source, "fake_tool.py", "exec")
+
+
+class InThisProcess:
+    """``subprocess`` for the controller module: runs the fake tools without starting a process."""
+
+    DEVNULL = subprocess.DEVNULL
+    TimeoutExpired = subprocess.TimeoutExpired
+
+    def run(self, argv: list[str], *, env: dict[str, str], timeout: float, **options: Any) -> Any:
+        # What the controller relies on; anything else needs a real process.
+        assert options == {
+            "capture_output": True,
+            "text": True,
+            "errors": "replace",
+            "check": False,
+            "stdin": subprocess.DEVNULL,
+        }
+        assert all(isinstance(word, str) for word in argv)
+        path = shutil.which(argv[0], path=env["PATH"])
+        if path is None:
+            raise FileNotFoundError(argv[0])
+        assert Path(path).resolve().name == "fake_tool.py", f"{path} is not a fake tool"
+
+        def sleep(seconds: float) -> None:
+            if seconds >= timeout:
+                raise subprocess.TimeoutExpired(argv, timeout)
+
+        out, err = io.StringIO(), io.StringIO()
+        code: Any = 0
+        with (
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+            patch.object(sys, "argv", [path, *argv[1:]]),
+            patch.object(time, "sleep", sleep),
+        ):
+            try:
+                exec(_compiled(Path(path).read_text()), {"__name__": "__main__"})
+            except SystemExit as stop:
+                code = stop.code or 0
+            except subprocess.TimeoutExpired:
+                raise
+            except Exception:
+                traceback.print_exc()
+                code = 1
+        return subprocess.CompletedProcess(argv, code, out.getvalue(), err.getvalue())
 
 
 @dataclass

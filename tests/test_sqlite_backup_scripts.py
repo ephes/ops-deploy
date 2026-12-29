@@ -15,6 +15,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from contextlib import closing
 from pathlib import Path
@@ -28,14 +29,14 @@ from tests import stubs as stub_files
 
 SQLITE3 = shutil.which("sqlite3")
 pytestmark = pytest.mark.skipif(SQLITE3 is None, reason="needs the sqlite3 CLI")
-LOCK_SECONDS = 3
+LOCK_SECONDS = 1
 HOLD_LOCK = """
-import sqlite3, sys, time
+import sqlite3, sys
 conn = sqlite3.connect(sys.argv[1], isolation_level=None)
 conn.execute("BEGIN EXCLUSIVE")
 conn.execute("INSERT INTO t(v) VALUES ('written-under-the-lock')")
 print("locked", flush=True)
-time.sleep(float(sys.argv[2]))
+sys.stdin.readline()
 conn.execute("COMMIT")
 """
 
@@ -104,6 +105,8 @@ def stubs(
         "systemctl": 'echo "$*" >> "${0%/*}/../systemctl.log"\nif [ "$1" = show ]; then echo active; fi\n',
         "flock": "exit 0\n",
         "chown": "exit 0\n",
+        # The pause between two attempts is only recorded.
+        "sleep": 'echo "$*" >> "${0%/*}/../sleep.log"\n',
         "stat": "echo stub\n",
         "runuser": '[ "$1 $2 $3" = "-u stub --" ] || exit 1; shift 3; TMPDIR="${0%/*}/.." exec "$@"\n',
     }
@@ -132,20 +135,31 @@ def systemctl_calls(tmp_path: Path) -> list[str]:
 
 
 class LockHolder:
-    """Another process in an exclusive transaction that commits after ``seconds``."""
+    """Another process in an exclusive transaction that commits when told to."""
 
-    def __init__(self, db: Path, seconds: float) -> None:
+    def __init__(self, db: Path) -> None:
         self.process = subprocess.Popen(
-            [sys.executable, "-c", HOLD_LOCK, str(db), str(seconds)], stdout=subprocess.PIPE, text=True
+            [sys.executable, "-c", HOLD_LOCK, str(db)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
         )
         assert self.process.stdout is not None
         assert self.process.stdout.readline().strip() == "locked"
+
+    def commit(self) -> None:
+        assert self.process.stdin is not None
+        self.process.stdin.close()
+
+    def commit_in(self, seconds: float) -> None:
+        """The backup starts now: whatever the machine is busy with, it meets the lock for this long."""
+
+        threading.Timer(seconds, self.commit).start()
 
     def __enter__(self) -> LockHolder:
         return self
 
     def __exit__(self, *exc: object) -> None:
-        assert self.process.wait(timeout=60) == 0
+        if exc[0] is not None:
+            self.process.kill()
+        assert self.process.wait(timeout=60) == 0 or exc[0] is not None
 
 
 def assert_really_locked(db: Path, tmp_path: Path) -> None:
@@ -179,14 +193,15 @@ def test_work_app_waits_for_a_writer_instead_of_stopping_the_service(tmp_path: P
     db = make_db(tmp_path / "db.sqlite3")
     env = stubs(tmp_path)
 
-    with LockHolder(db, LOCK_SECONDS):
+    with LockHolder(db) as holder:
         assert_really_locked(db, tmp_path)
         started = time.monotonic()
+        holder.commit_in(LOCK_SECONDS)
         result = work_app(tmp_path, env)
         waited = time.monotonic() - started
 
     assert result.returncode == 0, result.stderr
-    assert waited >= LOCK_SECONDS - 1  # the busy handler waited for the commit
+    assert waited >= LOCK_SECONDS  # the busy handler waited for the commit
     assert "attempt" not in result.stderr  # first attempt, no retry
     assert mode(tmp_path) == "hot"
     assert systemctl_calls(tmp_path) == []  # no service interruption
@@ -202,6 +217,7 @@ def test_work_app_corrupt_hot_copy_fails_without_an_offline_copy(tmp_path: Path)
     assert result.returncode != 0
     assert "integrity check of" in result.stderr
     assert "attempt 2/2 failed" in result.stderr
+    assert (tmp_path / "sleep.log").read_text() == "2\n"  # one pause, before the second attempt
     assert "no offline copy" in result.stderr
     assert systemctl_calls(tmp_path) == []  # the service is not stopped for a hopeless copy
     assert not (tmp_path / "copy.sqlite3").exists()
@@ -357,14 +373,15 @@ def test_nyxmon_waits_for_a_writer(tmp_path: Path) -> None:
     db = make_db(tmp_path / "db.sqlite3")
     env = stubs(tmp_path)
 
-    with LockHolder(db, LOCK_SECONDS):
+    with LockHolder(db) as holder:
         assert_really_locked(db, tmp_path)
         started = time.monotonic()
+        holder.commit_in(LOCK_SECONDS)
         result = nyxmon(tmp_path, env)
         waited = time.monotonic() - started
 
     assert result.returncode == 0, result.stderr
-    assert waited >= LOCK_SECONDS - 1
+    assert waited >= LOCK_SECONDS
     assert "attempt" not in result.stderr
     assert rows(nyxmon_copy(tmp_path))[-1] == "written-under-the-lock"
     assert integrity(nyxmon_copy(tmp_path)).strip() == "ok"

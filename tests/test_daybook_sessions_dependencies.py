@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from tests.processes import limit_for, process_ended
 from tests.test_daybook_sessions_controls import RESOURCES, load_module
 from tests.test_daybook_sessions_resources import config
 
@@ -117,6 +118,10 @@ def probe_cfg(tmp_path: Path, code: str, *, timeout: int = 5) -> dict[str, Any]:
     )
 
 
+# What a probe starts before it does anything: its timeout has to leave room for that.
+STARTUP = [sys.executable, "-I", "-B", "-c", "import json,os,pathlib,subprocess"]
+
+
 def test_actual_owned_synthetic_probe_retains_exact_input_and_login_environment(tmp_path: Path) -> None:
     cfg = probe_cfg(
         tmp_path,
@@ -129,13 +134,12 @@ def test_actual_owned_synthetic_probe_retains_exact_input_and_login_environment(
 
 def test_actual_owned_probe_timeout_is_failure_and_terminates_its_group(tmp_path: Path) -> None:
     marker = tmp_path.resolve() / "owned-process-id"
-    code = f"import os,pathlib,time;pathlib.Path({str(marker)!r}).write_text(str(os.getpid()));time.sleep(30)"
-    cfg = probe_cfg(tmp_path, code, timeout=1)
+    code = f"import os,pathlib,time;pathlib.Path({str(marker)!r}).write_text(str(os.getpid()));time.sleep(600)"
+    cfg = probe_cfg(tmp_path, code, timeout=limit_for(["/bin/bash", "-c", shlex.join(STARTUP)]))
     with pytest.raises(RuntimeError, match=r"^sessions_classifier_probe_timed_out$"):
         MODULE.Dependencies(cfg).probe()
     pid = int(marker.read_text())
-    checked = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "state="], text=True, capture_output=True, timeout=3)
-    assert checked.stdout.strip() in {"", "Z"}
+    assert process_ended(pid)
 
 
 def test_actual_owned_probe_wrong_or_private_output_is_fixed_failure(tmp_path: Path) -> None:
@@ -229,22 +233,19 @@ def test_owned_timeout_stops_pipe_holding_descendant_after_group_leader_exits(tm
     background = (
         "import json,os,pathlib,time;"
         f"pathlib.Path({str(marker)!r}).write_text(json.dumps({{'pid':os.getpid(),'pgid':os.getpgrp(),'uid':os.geteuid()}}));"
-        "time.sleep(30)"
+        "time.sleep(600)"
     )
     code = (
         "import subprocess,sys;subprocess.Popen([sys.executable,'-I','-B','-c'," + repr(background) + "]);print('OK')"
     )
-    cfg = probe_cfg(tmp_path, code, timeout=1)
+    cfg = probe_cfg(tmp_path, code, timeout=2 * limit_for(["/bin/bash", "-c", shlex.join(STARTUP)]))
     try:
         with pytest.raises(RuntimeError, match=r"^sessions_classifier_probe_timed_out$"):
             MODULE.Dependencies(cfg).probe()
         identity = json.loads(marker.read_text())
         assert identity["uid"] == os.geteuid()
         assert identity["pgid"] != os.getpgrp()
-        checked = subprocess.run(
-            ["/bin/ps", "-p", str(identity["pid"]), "-o", "state="], text=True, capture_output=True, timeout=3
-        )
-        assert checked.stdout.strip() in {"", "Z"}
+        assert process_ended(identity["pid"])
     finally:
         # A surviving descendant fails the assertion first. Fixture backstop
         # signals only the declared synthetic PID in its original owned group.

@@ -964,8 +964,8 @@ def test_a_crashed_run_is_reported(queue: Callable[..., Queue]) -> None:
 def test_a_silent_step_keeps_the_job(queue: Callable[..., Queue]) -> None:
     httpd = queue()
     step = {"name": "episodes", "state": "running", "current": 1, "total": 2}
-    command = _command(step, tail="import time; time.sleep(1.5)")
-    agent.work(agent.Api(httpd.origin, "token"), ORDER, command=command, renew=0.4)
+    command = _command(step, tail="import time; time.sleep(0.6)")
+    agent.work(agent.Api(httpd.origin, "token"), ORDER, command=command, renew=0.1)
     steps = [body for method, _, body in httpd.seen if method == "POST"]
     assert len(steps) >= 2
     assert all(body == step for body in steps)

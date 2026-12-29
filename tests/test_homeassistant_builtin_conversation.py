@@ -24,6 +24,7 @@ from ops_deploy.services.homeassistant.builtin_conversation import (
 from ops_deploy.services.homeassistant.integration_flows import HomeAssistantApiConfig
 from ops_deploy.services.homeassistant.runtime_config import HomeAssistantRuntimeConfig
 from tests.fakehost import command_host
+from tests.processes import wait_until
 
 PROGRAM = Path(str(files("ops_deploy.services.homeassistant").joinpath("files/llama_cpp_provision.py")))
 SPEC = importlib.util.spec_from_file_location("owned_builtin_helper", PROGRAM)
@@ -340,11 +341,6 @@ def test_actual_localconnector_timeout_clears_result_and_retains_uncertainty(tmp
             _execute(state, target, command, SecretStr("{}"), 1, "ensure", result)
         assert not result.completed
         assert result.reported_changed is None
-        import time
-
-        deadline = time.monotonic() + 5
-        while not marker.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert marker.exists()
+        wait_until(marker.exists, "the end of the child")
     finally:
         disconnect_all(state)

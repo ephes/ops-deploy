@@ -12,6 +12,8 @@ from typing import Any
 
 import pytest
 
+from tests.processes import LIMIT, count_timeouts_from
+
 
 def health_module() -> Any:
     path = Path(__file__).parents[1] / "src/ops_deploy/services/unifi/files/health.py"
@@ -88,12 +90,11 @@ def test_real_http_wait_and_deadline(monkeypatch: pytest.MonkeyPatch, mode: str)
     assert clock[0] == (2 if mode == "startup_then_ready" else 3)
 
 
-def test_stalled_http_body_respects_total_timeout() -> None:
-    import time
-
+def test_stalled_http_body_respects_total_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     module = health_module()
     started = threading.Event()
     release = threading.Event()
+    finished = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
@@ -103,7 +104,8 @@ def test_stalled_http_body_respects_total_timeout() -> None:
             self.wfile.write(b'{"meta":')
             self.wfile.flush()
             started.set()
-            release.wait(5)
+            release.wait(LIMIT)
+            finished.set()
 
         def log_message(self, *args: Any) -> None:
             pass
@@ -112,10 +114,11 @@ def test_stalled_http_body_respects_total_timeout() -> None:
     thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01))
     thread.start()
     try:
-        before = time.monotonic()
+        count_timeouts_from(monkeypatch, started.is_set)
         assert not module.wait_ready(0.2, f"http://127.0.0.1:{server.server_port}/status")
-        assert time.monotonic() - before < 1.5
+        # It gave up while the body was still outstanding.
         assert started.is_set()
+        assert not finished.is_set()
     finally:
         release.set()
         server.shutdown()
