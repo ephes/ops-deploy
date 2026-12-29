@@ -287,6 +287,9 @@ class Tenant(_Model):
     # since would go online. So nothing happens on it by itself (no dates, and no mails or jobs, should sites get them),
     # and it can always be removed. Only ``cast-tenants activate`` changes that.
     check_copy: StrictBool = False
+    # While a restore exchanges the files of the site: the directory below ``replaced`` for the former ones. Whatever
+    # sets the site up looks first which files are there (``backup.settle``).
+    replacing: Annotated[StrictStr, Field(pattern=r"^([a-z0-9-]+-[0-9]{8}T[0-9]{6})?$")] = ""
     # HostSettings.digest of the last complete setup; empty: never finished; INTERRUPTED: a later run, or the
     # suspension of a site in any state, has not come to its end, and the next update finishes it.
     applied: str = ""
@@ -294,10 +297,10 @@ class Tenant(_Model):
     @model_serializer(mode="wrap")
     def _as_before(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # A tool from before these fields refuses them. For a suspended site and an unfinished import that is right:
-        # it would open them. A copy to look at would publish.
+        # it would open them. A copy to look at would publish, and an unfinished exchange become an empty site.
         data: dict[str, Any] = handler(self)
         usual: dict[str, Any] = {"shared": False, "suspended": False, "importing": False, "check_copy": False}
-        usual["time_zone"] = DEFAULT_TIME_ZONE
+        usual |= {"replacing": "", "time_zone": DEFAULT_TIME_ZONE}
         return {key: value for key, value in data.items() if key not in usual or value != usual[key]}
 
     @property

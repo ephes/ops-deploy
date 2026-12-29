@@ -266,35 +266,65 @@ def _check(private: Path) -> None:
         raise RestoreError("The files of the copy differ from its list.")
 
 
-def put_in_place(private: Path, tenant: Tenant, home: Path) -> None:
-    """Move the copy's database and files into the empty directory of the site."""
+def prepare(private: Path, tenant: Tenant) -> Path:
+    """The whole directory of a site from the copy, beside the present one. The account has to be there."""
 
-    if any(home.iterdir()):
-        raise RestoreError(f"{home} is not empty; nothing was changed there.")
-    os.rename(private / "db.sqlite3", home / "db.sqlite3")
+    ready = private / "home"
+    ready.mkdir(mode=0o700)
+    os.rename(private / "db.sqlite3", ready / "db.sqlite3")
     if (private / "data").is_dir():
         for entry in (private / "data").iterdir():
-            os.rename(entry, home / entry.name)
-    for directory, names, files in os.walk(home):
+            os.rename(entry, ready / entry.name)
+    for directory, names, files in os.walk(ready):
         for name in names:
             os.chmod(os.path.join(directory, name), 0o700)
         for name in files:
             os.chmod(os.path.join(directory, name), 0o600)
         for name in (*names, *files):
             shutil.chown(os.path.join(directory, name), tenant.user, tenant.user)
+    shutil.chown(ready, tenant.user, tenant.user)
+    # Else a power cut after the exchange could leave the names of the files without their content.
+    os.sync()
+    return ready
 
 
-def set_aside(tenant: Tenant, home: Path, *, replaced: Path = REPLACED) -> Path:
-    """Stop a site and keep its files; its account and address stay."""
+def put_in_place(ready: Path, home: Path) -> None:
+    """The directory of a new site, which is empty."""
+
+    if any(home.iterdir()):
+        raise RestoreError(f"{home} is not empty; nothing was changed there.")
+    os.rename(ready, home)
+
+
+def kept_name(tenant: Tenant) -> str:
+    return f"{tenant.slug}-{time.strftime('%Y%m%dT%H%M%S')}"
+
+
+def exchange(ready: Path, tenant: Tenant, home: Path) -> None:
+    """Stop a site, keep its files and put others in their place; its account and address stay.
+
+    The record has to say ``replacing`` before: whenever this stops, :func:`settle` finds a whole directory.
+    """
 
     subprocess.run(["systemctl", "stop", f"{tenant.import_unit}.service"], check=False, stderr=subprocess.DEVNULL)
     shared.stop(tenant)
-    replaced.mkdir(mode=0o700, exist_ok=True)
-    kept = replaced / f"{tenant.slug}-{time.strftime('%Y%m%dT%H%M%S')}"
-    home.rename(kept)
-    home.mkdir(mode=0o700)
-    shutil.chown(home, tenant.user, tenant.user)
-    return kept
+    REPLACED.mkdir(mode=0o700, exist_ok=True)
+    with contextlib.suppress(FileNotFoundError):  # lost, and therefore restored
+        os.rename(home, REPLACED / tenant.replacing)
+    os.rename(ready, home)
+    os.sync()
+
+
+def settle(tenant: Tenant, home: Path) -> bool:
+    """After an :func:`exchange` that may have stopped: the new files if they are in place, else the former ones.
+
+    Returns whether there are any.
+    """
+
+    kept = REPLACED / tenant.replacing
+    if not (home / "db.sqlite3").exists() and kept.is_dir():
+        os.rename(kept, home)  # which is not there, or empty
+    return (home / "db.sqlite3").exists()
 
 
 def order_for(copy: SiteCopy, slug: str) -> Order:

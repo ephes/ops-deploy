@@ -102,6 +102,7 @@ FAILURES = {
 }
 REMOVE_FAILURE = "The site could not be removed completely. Please try again."
 SUSPEND_FAILURE = "The podcast could not be suspended completely. Please try again."
+NO_FILES = "The files of this podcast are not there."
 UNFINISHED_IMPORT = "The import of this podcast has not come to its end."
 
 
@@ -308,11 +309,23 @@ def ask_for_certificate(tenant: Tenant, settings: HostSettings) -> None:
         time.sleep(3)
 
 
+def settle_exchange(tenant: Tenant, store: Store) -> Tenant:
+    """A restore exchanged the files of the site and may have stopped half-way. Never go on with an empty directory."""
+
+    if not backup.settle(tenant, Path(site.home(tenant))):
+        raise OrderError(NO_FILES)
+    tenant = tenant.model_copy(update={"replacing": ""})
+    store.save(tenant)
+    return tenant
+
+
 def set_up(tenant: Tenant, settings: HostSettings, store: Store, report: Reporter) -> None:
     """Bring a site to what its record, the release and the settings say; a suspended one stays closed."""
 
     if tenant.importing:
         raise OrderError(UNFINISHED_IMPORT)
+    if tenant.replacing:
+        tenant = settle_exchange(tenant, store)
     if tenant.applied:
         # Should this run stop half-way, the site counts as stale for every release, the old one included.
         store.save(tenant.model_copy(update={"applied": INTERRUPTED}))
@@ -614,6 +627,38 @@ def activate_site(store: Store, slug: str) -> None:
         store.save(tenant.model_copy(update={"check_copy": False}))
 
 
+def say(message: str) -> None:
+    """Tell the operator; without anybody who hears it, because the connection is gone, the work goes on."""
+
+    with contextlib.suppress(OSError):
+        print(message, file=sys.stderr, flush=True)
+
+
+def replace_files(existing: Tenant, private: Path, settings: HostSettings, store: Store, report: Reporter) -> Tenant:
+    """Give a site the files of a copy. If that breaks off, it goes on with those it had."""
+
+    home = Path(site.home(existing))
+    if existing.replacing:
+        with contextlib.suppress(OrderError):
+            existing = settle_exchange(existing, store)
+    ready = backup.prepare(private, existing)
+    # From here on every update finishes what stops half-way.
+    tenant = existing.model_copy(update={"applied": INTERRUPTED, "replacing": backup.kept_name(existing)})
+    store.save(tenant)
+    kept = backup.REPLACED / tenant.replacing
+    try:
+        backup.exchange(ready, tenant, home)
+    except BaseException:
+        with contextlib.suppress(OrderError, OSError):
+            set_up(tenant, settings, store, report)
+        now = "those of the copy" if kept.exists() else "those from before"
+        say(f"cast-tenants: the exchange broke off; the files of {tenant.slug} are {now}")
+        raise
+    if kept.exists():
+        say(f"The files until now are in {kept}")
+    return settle_exchange(tenant, store)
+
+
 def restore_site(store: Store, text: str, *, report: Reporter = lambda step: None) -> str:
     """Set a site up from a copy of the backup and return its address."""
 
@@ -634,12 +679,7 @@ def restore_site(store: Store, text: str, *, report: Reporter = lambda step: Non
                 # The name of a removed site may belong to somebody else by now.
                 raise backup.RestoreError("The copy belongs to another customer.")
             if existing is not None:
-                tenant = existing.model_copy(update={"applied": INTERRUPTED})
-                store.save(tenant)
-                print(
-                    f"The files until now are in {backup.set_aside(existing, Path(site.home(existing)))}",
-                    file=sys.stderr,
-                )
+                tenant = replace_files(existing, private, settings, store, report)
             else:
                 # After the loss of a host all its sites come back at once. Let's Encrypt does not count names
                 # that had a certificate before.
@@ -659,16 +699,16 @@ def restore_site(store: Store, text: str, *, report: Reporter = lambda step: Non
                 key = copy.secret_key if back else store.secret_key(tenant)
                 env = site.render_env(tenant, settings, key)
                 converge(site.set_up_account, report, FAILURES, tenant=tenant, env=env)
-            backup.put_in_place(private, tenant, Path(site.home(tenant)))
+                backup.put_in_place(backup.prepare(private, tenant), Path(site.home(tenant)))
             if tenant.suspended:
                 # Should the rest fail, the next update finishes it: a "create" would open it.
                 tenant = tenant.model_copy(update={"applied": INTERRUPTED})
                 store.save(tenant)
             set_up(tenant, settings, store, report)
             if tenant.suspended:
-                print(f"cast-tenants: {tenant.slug} is suspended, as before", file=sys.stderr)
+                say(f"cast-tenants: {tenant.slug} is suspended, as before")
             if tenant.check_copy:
-                print(f"cast-tenants: {tenant.slug} is a copy to look at and publishes nothing", file=sys.stderr)
+                say(f"cast-tenants: {tenant.slug} is a copy to look at and publishes nothing")
             return f"{tenant.url(settings)}/"
     finally:
         backup.clean_up(private)

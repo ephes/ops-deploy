@@ -6,6 +6,7 @@ accounts, systemd, ssh and mc are stand-ins.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import fcntl
 import json
@@ -59,7 +60,7 @@ class World:
         monkeypatch.setattr(site, "home", lambda t: self.srv / "sites" / t.slug)
         monkeypatch.setattr(backup, "INCOMING", self.srv / "incoming")
         monkeypatch.setattr(backup.take_in, "__kwdefaults__", {"incoming": self.srv / "incoming"})
-        monkeypatch.setattr(backup.set_aside, "__kwdefaults__", {"replaced": self.srv / "replaced"})
+        monkeypatch.setattr(backup, "REPLACED", self.srv / "replaced")
         monkeypatch.setattr(os, "chown", lambda *_: None)
         monkeypatch.setattr(shutil, "chown", lambda *_: None)
         self.stopped: list[str] = []
@@ -354,6 +355,122 @@ def test_an_existing_site_is_only_replaced_on_demand_and_kept(
     (kept,) = (world.srv / "replaced").iterdir()
     assert content(kept) == now
     assert world.stopped == ["cast-import-site-one.service", "cast-tenant-site-one.service"]
+
+
+@pytest.fixture
+def damaged(world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, dict[str, Any], list[Any]]:
+    """A site that has changed since its backup: its directory, its content, and what every set-up finds there."""
+
+    monkeypatch.setattr(shared, "PARENTS", tmp_path / "parents")
+    home = world.add("site-one", 20000)
+    world.back_up()
+    (home / "media/neu.txt").write_text("after the backup")
+    found: list[Any] = []
+
+    def converge(change: Any, report: Any, failures: Any, **arguments: Any) -> None:
+        found.append(content(home) if (home / "db.sqlite3").exists() else "nothing")
+
+    monkeypatch.setattr(cli, "converge", converge)
+    return home, content(home), found
+
+
+@pytest.mark.parametrize("error", [OSError(5, "the disk"), SystemExit(143)], ids=["disk", "terminal"])
+@pytest.mark.parametrize("step", [1, 2])
+def test_a_replacement_that_breaks_off_leaves_the_site_as_it_was(
+    world: World, damaged: Any, monkeypatch: pytest.MonkeyPatch, step: int, error: BaseException
+) -> None:
+    home, now, found = damaged
+    rename, moves = os.rename, []
+
+    def breaks(source: Any, target: Any, **options: Any) -> None:
+        if home in (Path(source), Path(target), *Path(target).parents):
+            moves.append(target)
+            if len(moves) == step:
+                raise error
+        rename(source, target, **options)
+
+    monkeypatch.setattr(os, "rename", breaks)
+    with pytest.raises(type(error)):
+        world.restore("site-one", "site-one", replace=True)
+    assert len(moves) >= step
+    assert content(home) == now
+    assert found == [now]  # it runs again
+    assert cli.update_sites(world.store) == 0
+    assert set(map(str, found)) == {str(now)}
+    assert list(world.srv.glob(".restoring*")) == []
+
+    monkeypatch.setattr(os, "rename", rename)
+    world.restore("site-one", "site-one", replace=True)
+    assert "media/neu.txt" not in content(home)
+
+
+def test_a_replacement_goes_on_when_nobody_listens_any_more(
+    world: World, damaged: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The connection is gone, and with it the terminal that the messages go to."""
+
+    home, _, found = damaged
+    reader, writer = os.pipe()
+    os.close(reader)
+    with os.fdopen(writer, "w") as nobody, monkeypatch.context() as patch:
+        patch.setattr(sys, "stderr", nobody)
+        world.restore("site-one", "site-one", replace=True)
+        os.dup2(os.open(os.devnull, os.O_WRONLY), writer)  # so that it can be closed
+    assert found == [content(home)]
+    record = world.store.load("site-one")
+    assert record is not None
+    assert (record.replacing, record.applied) == ("", settings().digest)
+
+
+@pytest.mark.parametrize("killed", ["before", "between", "after"])
+def test_an_update_after_a_killed_replacement_finds_a_whole_site(
+    world: World, damaged: Any, monkeypatch: pytest.MonkeyPatch, killed: str
+) -> None:
+    """Nothing cleans up after a power cut."""
+
+    home, now, found = damaged
+    copy_of = {key: value for key, value in now.items() if key != "media/neu.txt"}
+    exchange = backup.exchange
+
+    class Killed(BaseException):
+        pass
+
+    def power_cut(ready: Path, *arguments: Any) -> None:
+        if killed == "after":
+            exchange(ready, *arguments)
+        if killed == "between":
+            ready.rename(ready.with_name("gone"))
+            with contextlib.suppress(OSError):
+                exchange(ready, *arguments)
+        monkeypatch.setattr(cli, "set_up", lambda *_: None)
+        raise Killed
+
+    set_up = cli.set_up
+    monkeypatch.setattr(backup, "exchange", power_cut)
+    with pytest.raises(Killed):
+        world.restore("site-one", "site-one", replace=True)
+    monkeypatch.setattr(cli, "set_up", set_up)
+    assert home.exists() == (killed != "between")
+
+    assert [tenant.slug for tenant in cli.stale(world.store)] == ["site-one"]
+    assert cli.update_sites(world.store) == 0
+    assert found == [copy_of if killed == "after" else now]
+    record = world.store.load("site-one")
+    assert record is not None
+    assert (record.replacing, record.applied) == ("", settings().digest)
+
+
+def test_a_site_without_its_files_is_not_set_up_as_an_empty_one(world: World, damaged: Any) -> None:
+    home, _, found = damaged
+    record = world.store.load("site-one")
+    assert record is not None
+    world.store.save(record.model_copy(update={"applied": "interrupted", "replacing": "site-one-20261229T120000"}))
+    shutil.rmtree(home)
+    assert cli.update_sites(world.store) == 1
+    assert found == []
+    # Only the backup helps.
+    world.restore("site-one", "site-one", replace=True)
+    assert content(home)["rows"] == [("site-one",)]
 
 
 def test_an_unfinished_import_is_not_replaced(world: World) -> None:

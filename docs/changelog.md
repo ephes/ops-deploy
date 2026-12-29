@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [cast_tenants](services/cast_tenants.md#backup-and-restore): a restore with `"replace": true` that breaks off leaves a whole
+  site. Before, the directory of the site could stay empty or half full, and the next update set up an empty podcast there. The copy
+  is now prepared beside the site and takes its place at once; when that fails, the former files come back and the site
+  starts again, after a hard stop with the next update. No new setting.
 - [cast_tenants](services/cast_tenants.md#a-copy-to-look-at): a site that a restore sets up under another name publishes nothing by
   itself any more. Before, the timer went by the dates of the backup and put episodes online that were called off in the
   original since. Such a copy can also be removed when the original was suspended. `cast-tenants activate <slug>` makes it an

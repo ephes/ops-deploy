@@ -315,7 +315,10 @@ reads `{"source": NAME, "slug": SLUG, "replace": false}`:
   [copy to look at](#a-copy-to-look-at).
 - **An existing name** is refused. With `"replace": true` a site goes back to its own
   copy, and only to one of the same customer: it stops, its files move to `/srv/cast-tenants/replaced/<slug>-<time>` and stay
-  there until somebody deletes them.
+  there until somebody deletes them. The new directory is prepared beside the site before it stops, and then takes the place of the
+  present one as a whole. When this breaks off (a full disk, a lost connection), the former files come back and the site
+  starts again. After a hard stop the record still says `replacing`: the next update or order looks which files
+  are in place, the former or the new ones, always all of them, and goes on with those. A site without any files is never set up as an empty one.
 
 Should the set-up fail after the data is in place, send a `create` order for the site; it
 goes on from there and keeps the data. For a suspended site send `suspend` instead, or leave it to the next deploy. Move a copy only to a release that is at least as new.
@@ -520,6 +523,7 @@ import end and `remove` the others first.
 
 A tool from before `check_copy` cannot read the record of a copy to look at, and then works for no site any more. That is on purpose: it
 would publish what is due there. `grep -l check_copy /etc/cast-tenants/tenants/*.json` finds them; `remove` them first.
+The same goes for a site whose restore with `"replace": true` was stopped hard (`grep -l replacing`): run `cast-tenants update` first.
 
 A cast_hosting from before `export_site` gives a site that has only a blog an empty podcast at `/show/` with the next update, and
 its start page leads there.
