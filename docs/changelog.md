@@ -85,6 +85,9 @@
   An account that reads there under its own name (a web server, a log shipper) needs the service's group or an ACL
   first. Deploying an older commit opens them again.
 - [private_paths](base.md#private_paths): new base deploy that closes leftovers of removed services to other users.
+- Tests: the Traefik transaction tests no longer fail at random with several workers ("cached stub ... was changed in
+  place"). One helper rewrote stubs that all workers share. Any such write now fails the next use of the stub, in a
+  serial run too.
 - Tests: the suite waits and computes less, and tests of timeouts and kills no longer depend on the machine's load
   ([Development](development.md)). No change to a deploy.
 - [work_app](services/work_app.md#journal): the journal no longer gets a line for every successful `GET` request. The

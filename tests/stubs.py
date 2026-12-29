@@ -12,12 +12,15 @@ cache directory under pytest's base temp directory (shared by all xdist
 workers of the run) and gives the test a **hard link** to it at the path it
 asked for. The test sees a regular file with the content and mode it wrote:
 same path, same ``$0``/``sys.argv[0]``, same directory listing, so the stub
-behaves exactly as before. The one visible difference is the link count.
+behaves exactly as before. The visible differences are the link count and an
+old modification time (:data:`STAMP`).
 
-A stub must not be changed in place through its path after :func:`install`
-(that would change the shared copy): write a new one with :func:`install`, or
-unlink it first. :func:`install` re-checks the cached content on every reuse
-and fails loudly if a test did change it.
+A stub must not be written in place through its path after :func:`install`,
+not even with the content it has: that empties the shared copy for a moment,
+and a test in another xdist worker reads or runs the empty file. Write a new
+one with :func:`install`, or unlink it first. Any write moves the modification
+time away from :data:`STAMP`, so the next :func:`install` of that stub fails
+loudly, in a serial run too.
 
 Outside a pytest session (no cache directory), or across filesystems, it
 falls back to writing the file.
@@ -29,6 +32,8 @@ import hashlib
 import os
 import uuid
 from pathlib import Path
+
+STAMP = 1_000_000_000  # modification time of every cached stub, seconds since the epoch
 
 _cache: Path | None = None
 
@@ -48,13 +53,15 @@ def _cached(data: bytes, mode: int) -> Path | None:
     key = hashlib.sha256(data + b"\0" + oct(mode).encode()).hexdigest()[:40]
     cached = _cache / key
     if cached.exists():
-        if cached.read_bytes() != data or cached.stat().st_mode & 0o7777 != mode:
-            raise RuntimeError(f"cached stub {cached} was changed in place through a hard link to it")
+        info = cached.stat()
+        if info.st_mtime != STAMP or info.st_mode & 0o7777 != mode or cached.read_bytes() != data:
+            raise RuntimeError(f"cached stub {cached} was written in place through a hard link to it")
         return cached
     # Written under a unique name and linked into place: other workers see the whole file or none.
     scratch = _cache / f".{key}.{os.getpid()}.{uuid.uuid4().hex}"
     scratch.write_bytes(data)
     scratch.chmod(mode)
+    os.utime(scratch, (STAMP, STAMP))
     try:
         os.link(scratch, cached)
     except FileExistsError:

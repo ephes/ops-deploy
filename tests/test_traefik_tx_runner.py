@@ -78,14 +78,17 @@ def freeze(root: Path) -> Frozen:
 
 
 def thaw(root: Path, frozen: Frozen) -> None:
-    """Put ``root`` back to ``frozen``: what a kill at that moment leaves on disk."""
+    """Put ``root`` back to ``frozen``: what a kill at that moment leaves on disk.
+
+    Files are written anew, never in place: some are hard links to stubs that other
+    xdist workers use at the same time (``tests/stubs.py``).
+    """
 
     for path in sorted(root.rglob("*"), reverse=True):
-        if str(path.relative_to(root)) not in frozen:
-            if path.is_dir() and not path.is_symlink():
-                path.rmdir()
-            else:
-                path.unlink()
+        if path.is_symlink() or not path.is_dir():
+            path.unlink()
+        elif str(path.relative_to(root)) not in frozen:
+            path.rmdir()
     for name, (mode, content) in frozen.items():
         path = root / name
         if content is None:
@@ -93,6 +96,18 @@ def thaw(root: Path, frozen: Frozen) -> None:
         else:
             path.write_bytes(content)
         path.chmod(mode)
+
+
+def test_thaw_leaves_other_links_to_a_file_alone(tmp_path: Path) -> None:
+    root, shared = tmp_path / "root", tmp_path / "shared"
+    root.mkdir()
+    shared.write_bytes(b"stub")
+    os.link(shared, root / "stub")
+    frozen, before = freeze(root), shared.stat()
+    thaw(root, frozen)
+    assert freeze(root) == frozen
+    after = shared.stat()
+    assert (after.st_nlink, after.st_mtime_ns) == (1, before.st_mtime_ns)
 
 
 @dataclass

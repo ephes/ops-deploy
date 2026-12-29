@@ -71,10 +71,12 @@ More things keep the suite fast:
   stub once per run into a cache under pytest's base temp directory and
   hard-links it to `path`, so a stub every test writes anew costs that once.
   The test sees a regular file with the same path, content and mode (only
-  the link count differs), so use it for stubs the code under test runs, not
-  for files it inspects (several host scripts refuse files with other hard
-  links), and do not write a stub in place afterwards (install the new
-  content instead; the helper fails loudly if a cached copy changed). Keep
+  the link count and the modification time differ), so use it for stubs the
+  code under test runs, not for files it inspects (several host scripts
+  refuse files with other hard links). Do not write a stub in place
+  afterwards, not even with the same content: other workers would see it
+  empty for a moment. Install it again or unlink it first; the helper fails
+  loudly, also in a serial run, once a cached copy was written to. Keep
   per-test paths out of a stub's text where that is equivalent (derive them
   from `$0` or `sys.argv[0]`): a stub with a test's path in it is new for
   every test. A short timeout around a fresh stub must not count that first
