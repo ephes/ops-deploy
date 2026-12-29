@@ -212,6 +212,7 @@ def remove_paperless(cfg: PaperlessRemoveConfig) -> None:
     application: list[tuple[bool, str]] = [
         (cfg.remove_site_root, site),
         (cfg.remove_virtualenv, f"{site}/.venv"),
+        (cfg.remove_virtualenv, f"{site}/.venv.previous"),
         (cfg.remove_current_symlink, f"{site}/paperless-ngx"),
         (cfg.remove_site_root, f"{site}/.env"),
         (cfg.remove_temp_dir, cfg.temp_dir),

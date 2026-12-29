@@ -50,7 +50,7 @@ The official `paperless-ngx-v3.6.1.tar.xz` SHA-256 is
 - **Settings:** the environment template needs no change. 3.6.0 adds the
   optional `PAPERLESS_COOKIE_SECURE` and signs Redis cache entries.
 - **Runtime:** psycopg/psycopg-c 3.3.8 (was 3.3.4), psycopg-pool 3.3.3
-  unchanged (`files/runtime_state.py`); Django 5.2.20 in the lock (security
+  unchanged; Django 5.2.20 in the lock (security
   release). The former final `fido2==1.1.3` install is gone: 3.6.1 requires
   `cryptography>=50`, fido2 1.1.3 allows only `cryptography<45`, so it
   downgraded cryptography, and `uv pip check` then requested the installs, a
@@ -104,8 +104,8 @@ The official `paperless-ngx-v3.5.1.tar.xz` SHA-256 is
   (only the `PAPERLESS_URL` host and `localhost` when `PAPERLESS_URL` is set
   and `PAPERLESS_ALLOWED_HOSTS` is not) does not apply: the template sets
   `PAPERLESS_ALLOWED_HOSTS` to the domain, `localhost` and `127.0.0.1`.
-- **Runtime:** psycopg/psycopg-c 3.3.4 and psycopg-pool 3.3.3 unchanged
-  (`files/runtime_state.py`); Django 5.2.18 in the lock. django-allauth
+- **Runtime:** psycopg/psycopg-c 3.3.4 and psycopg-pool 3.3.3 unchanged;
+  Django 5.2.18 in the lock. django-allauth
   65.21.1 still requires `fido2>=1.1.2,<3`, so the final `fido2==1.1.3`
   install stays valid. Python 3.14 and uv 0.13.15 remain suitable.
 - Bulk edit and metadata operations now run asynchronously through Celery
@@ -317,14 +317,10 @@ If the declared database role needs its login/password repaired, Django probes
 wait for that managed prerequisite instead of attempting authentication with
 the old role state during planning.
 
-The archive checksum, versioned release and editable distribution source are
-checked independently of the historical install marker. Missing or broken
-Python3.14 environments and missing application/supporting distributions request
-repair. `uv pip check` inspects dependency metadata without importing the app:
-exit1 requests repair, while inspection errors refuse. The explicit PostgreSQL
-extra distributions and fido2 (django-allauth's `mfa` extra, any version) are
-checked separately. The original editable installation,
-then the supporting packages, remain in order. Healthy environments
+The archive checksum and the versioned release are checked independently of the
+historical install marker. A missing or broken Python 3.14 environment requests
+repair. The packages follow the release's `uv.lock`, see [below](#python-packages).
+Healthy environments
 are neither recreated nor recursively chowned; only ownership mismatches in
 the installed venv are changed. Ownership traversal pins ancestor and directory
 descriptors so a renamed service-owned directory cannot redirect a root write.
@@ -408,6 +404,52 @@ The Traefik route retains the original template and watcher behavior. Final
 health checks require all four units active and the loopback `/api/` response
 to follow only the validated same-origin schema-UI redirect and terminate at
 HTTP200.
+
+## Python packages
+
+The environment holds exactly what the release's `uv.lock` names for Linux with the
+`postgres` extra, plus gunicorn: the units run gunicorn, the release locks another web
+server. Its version and hash are in `python_runtime.py`. The application is not
+installed as a package (the release sets `package = false`); every command runs it from
+the release's `src` directory.
+
+Each deploy asks `uv sync --dry-run` what it would change. Anything besides gunicorn
+(another version, a package that is not in the lock, a missing one) makes the deploy:
+
+1. copy the environment to `.venv.previous` (about 1.6 GB, replaces the copy before),
+2. stop the four units,
+3. run `uv sync --frozen` and fail if `uv sync --check` still finds a difference,
+4. install gunicorn.
+
+The rollout then starts the units. Paperless is offline from step 2 until then, which
+includes the downloads and one rebuild of the search index. A deploy that fails in between
+leaves the units stopped; run it again. The copy stays the one from before the first
+attempt.
+
+Before selecting another release, check that its `uv.lock` has at least the certifi (and
+pip, if it is there) of `SECURITY_FLOORS` in `services/_python_security`. The deploy
+verifies this only after the installation, with the units stopped. The lock of 3.6.2 has
+certifi 2026.11.20 and no pip.
+
+`force_reinstall` installs every package again. An environment that uv cannot repair (a
+package with broken metadata) is rebuilt by the next deploy after `.venv` was renamed.
+
+### Way back
+
+The package change itself touches neither the database nor the documents. To return to
+the environment before it, as root on the host:
+
+```bash
+cd /home/paperless/site
+systemctl stop paperless paperless-worker paperless-scheduler paperless-consumer
+mv .venv .venv.failed && mv .venv.previous .venv
+systemctl start paperless paperless-worker paperless-scheduler paperless-consumer
+```
+
+Pin an ops-deploy revision from before this rule (2026-12-29) before the next deploy;
+the current one installs the lock again. After a release change with migrations the
+database has to go back too, as described with that upgrade. Any locked environment can
+also be built anew: deploy the revision that selects that release.
 
 ## Owned qualification and inventory adoption
 

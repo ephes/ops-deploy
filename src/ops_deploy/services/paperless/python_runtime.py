@@ -1,8 +1,7 @@
-"""Pinned-major Python environment and change-gated original editable installs."""
+"""Pinned-major Python environment, installed exactly as the release's ``uv.lock`` says."""
 
 from __future__ import annotations
 
-import json
 import shlex
 from collections.abc import Generator
 
@@ -10,15 +9,17 @@ from pyinfra import state
 from pyinfra.api import DeployError, StringCommand, operation
 
 from ops_deploy.helpers.probes import probe
-from ops_deploy.services._python_security import SECURITY_FLOORS
 
-from .commands import host_command
 from .config import PaperlessConfig
+from .django import stop_units_command
 from .operations import as_service
 
-
-def constraints_text() -> str:
-    return "".join(f"{name}>={'.'.join(map(str, floor))}\n" for name, floor in sorted(SECURITY_FLOORS.items()))
+# The one package the environment has besides the lock: the units run gunicorn,
+# the release locks another web server. 23 is the first gunicorn that takes the
+# unit's --forwarder-headers= (services/_gunicorn); its only dependency,
+# packaging, is in the lock.
+GUNICORN_VERSION = "23.0.0"
+GUNICORN_SHA256 = "ec400d38950de4dfd418cff8328b2c8faed0edb0d517d3394e457c317908ca4d"
 
 
 def interpreter_probe(cfg: PaperlessConfig) -> str:
@@ -74,76 +75,72 @@ def ensure_venv(cfg: PaperlessConfig, deferred: bool = False) -> Generator[Strin
     )
 
 
-def package_state(cfg: PaperlessConfig) -> dict[str, bool]:
-    command = as_service(cfg, host_command("runtime_state", interpreter=f"{cfg.site_root}/.venv/bin/python"))
-    answer = probe(
-        command,
-        name="Paperless installed distribution metadata",
-        stdin=json.dumps({"release_dir": f"{cfg.site_root}/paperless-ngx-v{cfg.version}"}),
+def sync_command(cfg: PaperlessConfig, *extra: str) -> str:
+    """The release's locked runtime dependencies; without ``--inexact`` uv removes every other package.
+
+    The release sets ``package = false``: the application itself is not
+    installed, every command runs it from the release's ``src`` directory.
+    """
+    release = f"{cfg.site_root}/paperless-ngx-v{cfg.version}"
+    argv = ["env", f"UV_PROJECT_ENVIRONMENT={cfg.site_root}/.venv", cfg.uv_binary, "sync", "--project", release]
+    argv += ["--frozen", "--no-dev", "--no-default-groups", "--extra", "postgres"]
+    argv += ["--python", cfg.python_version, "--no-python-downloads", *extra]
+    return shlex.join(argv)
+
+
+def packages_probe(cfg: PaperlessConfig) -> str:
+    """Read-only: ``current`` when gunicorn is the only package ``uv sync`` would touch, else ``pending``.
+
+    ``uv sync --check`` alone cannot answer this, since gunicorn is not in the lock.
+    An output this does not recognise is ``pending``, never ``current``.
+    """
+    # uv prints one " - name==version", " + ..." or " ~ ..." line per package it would touch.
+    expected = shlex.quote(f" - gunicorn=={GUNICORN_VERSION}")
+    script = (
+        f"plan=$({sync_command(cfg, '--dry-run', '--color', 'never')} 2>&1) || "
+        "{ printf '%s\\n' \"$plan\" >&2; exit 1; }; "
+        f"if [ \"$(printf '%s\\n' \"$plan\" | grep '^ [-+~] ')\" = {expected} ]; "
+        "then echo current; else echo pending; fi"
     )
-    try:
-        value = json.loads(answer or "")
-        if (
-            not isinstance(value, dict)
-            or set(value) != {"python", "application", "supporting", "gunicorn_repair"}
-            or any(type(item) is not bool for item in value.values())
-            or value["python"] is not True
-        ):
-            raise ValueError
-    except ValueError:
-        raise DeployError("Paperless runtime metadata inspection failed after interpreter preparation") from None
-    if not dependencies_current(cfg):
-        value["application"] = False
-    return value
+    return as_service(cfg, script)
 
 
-def dependencies_current(cfg: PaperlessConfig) -> bool:
-    command = as_service(
-        cfg,
-        shlex.join([cfg.uv_binary, "pip", "check", "--python", f"{cfg.site_root}/.venv/bin/python"]),
+def packages_current(cfg: PaperlessConfig) -> bool:
+    answer = probe(packages_probe(cfg), name="Paperless locked packages")
+    if answer not in {"current", "pending"}:
+        raise DeployError("Paperless package inspection failed; refusing unknown package changes")
+    return answer == "current"
+
+
+def install_commands(cfg: PaperlessConfig) -> tuple[str, ...]:
+    """Keep the environment, stop the units, install the lock, check it, add gunicorn.
+
+    gunicorn leaves first and comes last, so an environment without it is one
+    whose change did not finish: a retry then keeps the copy made before it.
+    Nothing that can fail may follow gunicorn.
+    """
+    python = shlex.quote(f"{cfg.site_root}/.venv/bin/python")
+    pip = f"{shlex.quote(cfg.uv_binary)} pip"
+    keep = (
+        "if [ -x .venv/bin/gunicorn ]; then rm -rf .venv.previous.new && cp -a .venv .venv.previous.new && "
+        "rm -rf .venv.previous && mv .venv.previous.new .venv.previous; fi"
     )
-    # uv distinguishes dependency inconsistencies (1) from inspection failures
-    # (2). Never export its package/path diagnostics into inventory logs.
-    script = f"{command} >/dev/null 2>&1; rc=$?; case $rc in 0) echo current ;; 1) echo pending ;; *) exit 1 ;; esac"
-    result = probe(shlex.join(["sh", "-c", script]), name="Paperless dependency consistency")
-    if result not in {"current", "pending"}:
-        raise DeployError("Paperless dependency inspection failed; refusing unknown package changes")
-    return result == "current"
-
-
-def install_commands(
-    cfg: PaperlessConfig, *, application: bool, supporting: bool, gunicorn_repair: bool = False
-) -> tuple[str, ...]:
-    base = [cfg.uv_binary, "pip", "install", "--python", f"{cfg.site_root}/.venv"]
-    if cfg.python_security_floor_enabled:
-        base += ["--constraint", f"{cfg.site_root}/.python-security-constraints.txt"]
-    commands = []
-    if gunicorn_repair:
-        # A gunicorn without readable version metadata: a plain install cannot
-        # replace it, and the installs below would inspect it first.
-        commands.append(as_service(cfg, shlex.join([*base, "--reinstall-package", "gunicorn", "gunicorn>=23"])))
-    if application:
-        commands.append(
-            as_service(cfg, shlex.join([*base, "-e", f"{cfg.site_root}/paperless-ngx-v{cfg.version}[postgres]"]))
-        )
-    if supporting:
-        # gunicorn>=23: the unit's --forwarder-headers= (runtime_state.GUNICORN_MIN_MAJOR).
-        commands.append(as_service(cfg, shlex.join([*base, "gunicorn>=23", "whitenoise", "setproctitle"])))
-    return tuple(commands)
+    requirement = shlex.quote(f"gunicorn=={GUNICORN_VERSION} --hash=sha256:{GUNICORN_SHA256}")
+    gunicorn = f"printf '%s\\n' {requirement} | {pip} install --python {python} --no-deps --require-hashes -r -"
+    return (
+        as_service(cfg, keep),
+        stop_units_command(cfg),
+        as_service(cfg, f"{pip} uninstall --python {python} gunicorn"),
+        as_service(cfg, sync_command(cfg, *(["--reinstall"] if cfg.force_reinstall else []))),
+        as_service(cfg, sync_command(cfg, "--check")),
+        as_service(cfg, gunicorn),
+    )
 
 
 @operation()
 def install_packages(cfg: PaperlessConfig, deferred: bool = False) -> Generator[StringCommand, None, None]:
-    gunicorn_repair = False
-    if deferred and not state.is_executing:
-        application = supporting = True
-    else:
-        actual = package_state(cfg)
-        application = cfg.force_reinstall or not actual["application"]
-        # The supporting install follows every application installation.
-        supporting = application or not actual["supporting"]
-        gunicorn_repair = actual["gunicorn_repair"]
-    for command in install_commands(
-        cfg, application=application, supporting=supporting, gunicorn_repair=gunicorn_repair
-    ):
+    planning_change = deferred and not state.is_executing
+    if not planning_change and not cfg.force_reinstall and packages_current(cfg):
+        return
+    for command in install_commands(cfg):
         yield StringCommand(command)

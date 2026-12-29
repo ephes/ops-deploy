@@ -191,15 +191,6 @@ def deploy_paperless(
     )
     if cfg.create_venv_symlink:
         layout.link(cfg, f"{cfg.site_root}/venv", f"{cfg.site_root}/.venv")
-    if cfg.python_security_floor_enabled:
-        files.put(
-            name="Write Paperless Python security constraints",
-            src=StringIO(python_runtime.constraints_text()),
-            dest=f"{cfg.site_root}/.python-security-constraints.txt",
-            user=cfg.username,
-            group=cfg.group,
-            mode="0644",
-        )
     archive = f"paperless-ngx-v{cfg.version}.tar.xz"
     files.download(
         name="Download checksum-bound Paperless release",
@@ -221,7 +212,7 @@ def deploy_paperless(
         _if=lambda: bool(release.did_change()),
     )
     packages = python_runtime.install_packages(
-        name="Repair Paperless editable application and dependencies",
+        name="Install the packages of the Paperless release's uv.lock",
         cfg=cfg,
         deferred=uv_missing or venv.will_change or release.will_change,
     )

@@ -190,7 +190,7 @@ def test_the_sweep_sees_bare_executables_and_nested_templates(tmp_path: Path) ->
 
 # Role -> the unit template name its deploy renders. Each checks the venv's
 # gunicorn (23 or newer) before it writes or restarts that unit; paperless also
-# repairs it first (files/runtime_state.py, gunicorn>=23).
+# installs it itself (python_runtime.GUNICORN_VERSION).
 CHECKED_ROLES = {
     "archive": '"archive.service.j2"',
     "daybook_operations_api": "systemd_unit(",

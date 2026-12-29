@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- [paperless](services/paperless.md#python-packages): the Python environment now holds exactly the versions of the
+  release's `uv.lock`, plus gunicorn at a pinned version; packages outside the lock are removed. The next deploy
+  installs the packages once, with Paperless offline during it and one rebuild of the search index. The environment
+  before the change stays in `.venv.previous` for the way back. No migration, no new setting. The file
+  `.python-security-constraints.txt` in the site is no longer used.
 - [gotosocial](services/gotosocial.md): release 0.22.3 -> 0.22.6 (0.22.4 was never published, 0.22.5 withdrawn). It
   closes a hole through which a remote account could change another remote account's posts, and no longer advertises
   OAuth code challenges, which it never supported. No migration, no new setting. The next deploy restarts the

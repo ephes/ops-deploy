@@ -7,11 +7,11 @@ import json
 import shlex
 from importlib.resources import files
 
-from .config import PaperlessConfig, PaperlessCredentials, canonical_path, validate_credentials
+from .config import PaperlessConfig, PaperlessCredentials, validate_credentials
 from .index_contract import expected_index_sentinels
 
 
-def host_command(script: str, *, interpreter: str = "python3") -> str:
+def host_command(script: str) -> str:
     if script not in {
         "index_state",
         "reindex",
@@ -20,18 +20,15 @@ def host_command(script: str, *, interpreter: str = "python3") -> str:
         "scanner_mount",
         "scanner_fstab_absent",
         "scanner_ssh",
-        "runtime_state",
         "python_assets",
         "release",
         "health",
     }:
         raise ValueError("unknown Paperless host helper")
-    if interpreter != "python3":
-        canonical_path(interpreter)
     source = files("ops_deploy.services.paperless").joinpath(f"files/{script}.py").read_bytes()
     encoded = base64.b64encode(source).decode("ascii")
     loader = f"import base64;exec(compile(base64.b64decode('{encoded}'),'<paperless-host>','exec'))"
-    return shlex.join([interpreter, "-I", "-B", "-c", loader])
+    return shlex.join(["python3", "-I", "-B", "-c", loader])
 
 
 def index_payload(cfg: PaperlessConfig, document_count: int, triggers: tuple[str, ...] = ()) -> str:
