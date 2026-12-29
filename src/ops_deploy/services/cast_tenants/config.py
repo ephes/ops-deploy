@@ -280,15 +280,19 @@ class Tenant(_Model):
     shared: StrictBool = False
     # Closed to visitors until it is resumed: a notice instead of the site, no process, everything else kept.
     suspended: StrictBool = False
+    # For a package that is not in yet: account and database, but neither a service nor a route, because everybody
+    # could load the files of its drafts before their rows are there. Only the same import or ``remove`` goes on.
+    importing: StrictBool = False
     # HostSettings.digest of the last complete setup; empty: never finished; INTERRUPTED: a later run, or the
     # suspension of a site in any state, has not come to its end, and the next update finishes it.
     applied: str = ""
 
     @model_serializer(mode="wrap")
     def _as_before(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        # A tool from before these fields refuses them. For a suspended site that is right: it would open it.
+        # A tool from before these fields refuses them. For a suspended site and an unfinished import that is right:
+        # it would open them.
         data: dict[str, Any] = handler(self)
-        usual = {"shared": False, "suspended": False, "time_zone": DEFAULT_TIME_ZONE}
+        usual = {"shared": False, "suspended": False, "importing": False, "time_zone": DEFAULT_TIME_ZONE}
         return {key: value for key, value in data.items() if key not in usual or value != usual[key]}
 
     @property

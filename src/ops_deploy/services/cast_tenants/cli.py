@@ -102,6 +102,7 @@ FAILURES = {
 }
 REMOVE_FAILURE = "The site could not be removed completely. Please try again."
 SUSPEND_FAILURE = "The podcast could not be suspended completely. Please try again."
+UNFINISHED_IMPORT = "The import of this podcast has not come to its end."
 
 
 class OrderError(Exception):
@@ -218,6 +219,7 @@ def reserve(
     *,
     had_certificate: bool = False,
     suspended: bool = False,
+    importing: bool = False,
     time_zone: str = DEFAULT_TIME_ZONE,
 ) -> Tenant:
     """The site's record: the existing one unchanged, else a new one with a port of its own."""
@@ -233,7 +235,7 @@ def reserve(
     if port is None:
         raise OrderError("There is no room for another podcast at the moment.")
     fields = order.model_dump(include={"slug", "title", "language", "theme", "email", "test"})
-    tenant = Tenant(port=port, suspended=suspended, time_zone=time_zone, **fields)
+    tenant = Tenant(port=port, suspended=suspended, importing=importing, time_zone=time_zone, **fields)
     today, limit = datetime.date.today(), settings.new_names_per_week
     store.add_name(tenant.host(settings), today, limit, had_certificate=had_certificate)
     store.save(tenant)
@@ -307,6 +309,8 @@ def ask_for_certificate(tenant: Tenant, settings: HostSettings) -> None:
 def set_up(tenant: Tenant, settings: HostSettings, store: Store, report: Reporter) -> None:
     """Bring a site to what its record, the release and the settings say; a suspended one stays closed."""
 
+    if tenant.importing:
+        raise OrderError(UNFINISHED_IMPORT)
     if tenant.applied:
         # Should this run stop half-way, the site counts as stale for every release, the old one included.
         store.save(tenant.model_copy(update={"applied": INTERRUPTED}))
@@ -338,6 +342,8 @@ def _known(order: Order, store: Store) -> Tenant:
         raise OrderError("There is no such podcast.")
     if tenant.email.lower() != order.email.lower():
         raise OrderError("This address belongs to somebody else.")
+    if tenant.importing:
+        raise OrderError(UNFINISHED_IMPORT)
     return tenant
 
 
@@ -438,6 +444,8 @@ def export_by_hand(store: Store, slug: str, report: Reporter) -> tuple[IO[bytes]
         tenant = store.load(slug)
         if tenant is None:
             raise OrderError(f"There is no site {slug}.")
+        if tenant.importing:
+            raise OrderError(UNFINISHED_IMPORT)
         settings = bring_up_to_date(tenant, store, wait)
         with locked(wait, IMPORT_LOCK):
             notes = packages.write_package(tenant, settings, packages.BY_HAND, report)
@@ -602,6 +610,8 @@ def restore_site(store: Store, text: str, *, report: Reporter = lambda step: Non
             settings, existing = store.settings(), store.load(request.slug)
             if existing is not None and not request.replace:
                 raise backup.RestoreError(f"{request.slug} exists; nothing was changed.")
+            if existing is not None and existing.importing:
+                raise backup.RestoreError(f"{request.slug} is an import that did not come to its end. Remove it first.")
             private = backup.take_in(request.source)
             copy = backup.SiteCopy.model_validate_json((private / "site.json").read_text())
             if request.replace and (existing is None or copy.tenant.slug != request.slug):
@@ -664,38 +674,55 @@ class NewSite(BaseModel):
 def import_package(store: Store, source: IO[bytes], report: Reporter) -> tuple[str, str]:
     """Set a new site up for the package that arrives on ``source`` and fill it: its address and the notes.
 
-    Until the package is in, the record says that it is a test site: what a failure leaves is an empty site, and
-    those are the ones that ``remove`` takes away.
+    Until the package is in, the record says ``importing``: nobody can reach the site, and nothing opens it. It also
+    says that it is a test site, so ``remove`` takes away what a failure leaves. The same import may come again.
     """
 
     request = NewSite.model_validate_json(source.readline(65536))
     values: dict[str, Any] = {"kind": "create", "slug": request.slug, "email": request.email, "test": True}
     # Refuses reserved names before anything arrives.
-    Order(title="Podcast", language="en", theme="bootstrap5", **values)
+    order = Order(title="Podcast", language="en", theme="bootstrap5", **values)
     with locked(path=site_lock(request.slug)):
-        if store.load(request.slug) is not None:
-            raise OrderError(f"{request.slug} exists; nothing was changed.")
+        existing = store.load(request.slug)
+        if existing is not None:
+            if not existing.importing or existing.email.lower() != request.email.lower():
+                raise OrderError(f"{request.slug} exists; nothing was changed.")
+            # An earlier run was stopped, perhaps between the files and the rows, perhaps with another package.
+            with locked():
+                remove_site(order, store, lambda step: None)
         if not packages.enough_space(request.size):
             raise OrderError("There is not enough free space on the server.")
+        notes = ""
         try:
             path = packages.receive(source, request.size, request.slug)
             found = packages.describe(path)
             order = Order(title=found.title, language=found.language, theme=found.theme, **values)
             with locked():
                 settings = store.settings()
-                tenant = reserve(order, settings, store, time_zone=found.time_zone)
-                set_up(tenant, settings, store, report)
+                tenant = reserve(order, settings, store, time_zone=found.time_zone, importing=True)
+                env = site.render_env(tenant, settings, store.secret_key(tenant))
+                converge(site.set_up_unopened, report, FAILURES, tenant=tenant, settings=settings, env=env)
             with locked(path=IMPORT_LOCK):
                 notes = packages.fill_new_site(tenant, settings, path, report)
-            filled = store.load(tenant.slug)
-            assert filled is not None
-            store.save(filled.model_copy(update={"test": request.test}))
+            # Never empty: from here on it is a site like every other, which an update opens if this run stops.
+            tenant = tenant.model_copy(update={"importing": False, "test": request.test, "applied": INTERRUPTED})
+            with locked():
+                settings = store.settings()
+                set_up(tenant, settings, store, report)
             return f"{tenant.url(settings)}/", notes
         except BaseException:
-            if store.load(request.slug) is not None:
+            left = store.load(request.slug)
+            if left is not None and left.importing:
                 print(
-                    f"cast-tenants: the new site {request.slug} is there, but its import did not come to its end. "
-                    f'It is marked as a test: the order "remove" with {request.email} takes it away.',
+                    f"cast-tenants: the import into {request.slug} did not come to its end, and the site stays closed. "
+                    f"The same command begins again from the beginning. "
+                    f'The order "remove" with {request.email} takes it away.',
+                    file=sys.stderr,
+                )
+            elif left is not None:
+                print(
+                    f"cast-tenants: the content of {request.slug} is there, but the site did not open. "
+                    f'The order "create" with {request.email} or the next deploy goes on. {notes}',
                     file=sys.stderr,
                 )
             raise

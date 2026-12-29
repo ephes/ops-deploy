@@ -131,7 +131,7 @@ def host(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
 
     def converge(change: Any, report: cli.Reporter, failures: dict[str, str], **arguments: Any) -> None:
         ran.append(change.__name__)
-        if change is site.set_up:
+        if "env" in arguments:
             env = tmp_path / "tenants" / f"{arguments['tenant'].slug}.env"
             env.write_bytes(arguments["env"].reveal())
 
@@ -688,6 +688,16 @@ def test_set_up_runs_the_steps_in_order() -> None:
     setup = next(command for command in run.executed_commands if "setup_instance" in command)
     assert "runuser -u cast-20000" in setup
     assert "/etc/traefik/dynamic/cast-tenant-my-podcast.yml" in " ".join(run.uploaded_paths + run.executed_commands)
+
+
+def test_a_site_for_a_package_gets_neither_a_process_nor_an_address() -> None:
+    env = SecretContent("A=b\n")
+    run = run_deploy_fake(site.set_up_unopened, tenant(), settings(), env, responses=_host(user=False))
+    assert run.succeeded, run.error
+    assert list(dict.fromkeys(op.name.split(" | ")[1] for op in run.ops)) == ["account", "database"]
+    done = " ".join(run.uploaded_paths + run.executed_commands)
+    assert "setup_instance" in done
+    assert not [word for word in ("traefik", "systemctl", "/etc/systemd", "cast-parent") if word in done]
 
 
 def test_take_down_removes_everything_and_refuses_customers() -> None:

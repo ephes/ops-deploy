@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- [cast_tenants](services/cast_tenants.md#a-whole-site-as-one-file): `import-package` opens the new site only when the package is
+  in. Before, service and address came first, and while the import ran, and after a hard stop for good, everybody who knew the
+  address of a file could load audio and pictures of drafts. An import that did not come to its end stays closed through restarts,
+  updates and orders; the same command begins it again, `remove` takes it away. No new setting. Before pinning an older commit,
+  remove unfinished imports ([Going back](services/cast_tenants.md#going-back)).
 - [echoport_runner](services/echoport_runner.md): every step that a runner starts gets a result. The Daybook operations bridge
   never reported `backup` and `upload` as done, and the note on removed old work directories left `init` open in runners
   that do not report on it again (podcast sites, uploaded files). Such a note about directories that could not be removed

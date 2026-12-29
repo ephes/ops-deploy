@@ -151,14 +151,21 @@ cast-tenants export my-podcast > my-podcast.zip
   | cast-tenants import-package
 ```
 
-The export leaves the owner's file alone and nothing of its own on the host. The import sets up a new site, with the title,
-language, time zone and theme from the package, then checks the whole package (`import_site --check`) and only then imports it:
+The export leaves the owner's file alone and nothing of its own on the host. The import creates the account and the database of
+a new site, with the title, language, time zone and theme from the package, then checks the whole package
+(`import_site --check`), imports it, and only then opens the site:
 
+- **Nobody can reach the site before the package is in.** The files of a package get to their places before the rows that say
+  which of them belong to a draft, and a file without a row is public. So until then the site has no service, no route, no
+  certificate, no episodes with a date and no backup. Its record says `importing`, which outlives a restart, and
+  updates leave it alone. All orders but `remove` are refused.
 - **A site that exists is never overwritten**, the command refuses.
 - A file that is no package, is not complete or finds too little space is refused before there is a site.
-- **When the check or the import fails or is interrupted, the new site is left over**, without content or with a part of it.
-  Its record says `test` until the import has succeeded. So the order `remove` with the same mail address takes it away, and
-  the command can be repeated. The error says so. The received file is gone, except after `SIGKILL` or a power cut, and then `remove` takes it, too.
+- **When the check or the import fails or is interrupted, the closed site is left over**, without content or with a part of it.
+  The same command with the same mail address removes it and begins again, also with another package. The order `remove`
+  takes it away for good, because the record says `test` until the import has succeeded. The error says so. The received file is gone, except after `SIGKILL` or a power cut; then both of them take it, too.
+- **When the content is in, but the site does not open** (for example without a certificate), it is a site like every other: the
+  order `create` or the next update goes on, and the content stays.
 - With `"test": true` it stays a test site, which can be removed later on.
 - **Pictures of the new site are loaded in full size at first**, because a package has no scaled ones. This makes them, with the
   `port` from the site's record and the `release` from `/etc/cast-tenants/config.json`:
@@ -472,6 +479,10 @@ A tool from before `export` cannot read the record of a site with another time z
 site any more. Only `import-package` makes such records; `grep -l time_zone /etc/cast-tenants/tenants/*.json` finds them. With one of
 them keep the present tool and go back only with cast_hosting. Such a tool refuses the order `export`. It leaves
 `cast-tenants-packages.socket` and the rule for old packages in place, both harmless, but its routes no longer lead there.
+A tool from before `importing` cannot read the record of an import that did not come to its end, and then works for no site any
+more. That is on purpose: it would open the site. `grep -l importing /etc/cast-tenants/tenants/*.json` finds them; let a running
+import end and `remove` the others first.
+
 A cast_hosting from before `export_site` gives a site that has only a blog an empty podcast at `/show/` with the next update, and
 its start page leads there.
 

@@ -259,6 +259,18 @@ def test_an_existing_site_is_only_replaced_on_demand_and_kept(
     assert world.stopped == ["cast-import-site-one.service", "cast-tenant-site-one.service"]
 
 
+def test_an_unfinished_import_is_not_replaced(world: World) -> None:
+    """The name of a site that is in the backup, but was removed since."""
+
+    world.add("site-one", 20000)
+    world.back_up()
+    now = tenant(slug="site-one", port=20000, importing=True, email="site-one@example.org")
+    world.store.save(now)
+    with pytest.raises(backup.RestoreError, match="did not come to its end"):
+        world.restore("site-one", "site-one", replace=True)
+    assert (world.stopped, world.store.load("site-one")) == ([], now)
+
+
 def test_a_name_that_changed_hands_does_not_get_the_old_data(world: World) -> None:
     world.add("site-one", 20000)
     world.back_up()

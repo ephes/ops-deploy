@@ -217,6 +217,14 @@ def set_up(tenant: Tenant, settings: HostSettings, env: SecretContent) -> None:
 
 
 @deploy("Set up")
+def set_up_unopened(tenant: Tenant, settings: HostSettings, env: SecretContent) -> None:
+    """Account and database, but no process and no address: a package comes first."""
+
+    _site_account(tenant=tenant, env=env)
+    _site_database(tenant=tenant, settings=settings)
+
+
+@deploy("Set up")
 def set_up_account(tenant: Tenant, env: SecretContent) -> None:
     """Only the account and its settings, for a restore that puts the data in between."""
 

@@ -28,13 +28,13 @@ import yaml
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 import ops_deploy
-from ops_deploy.services.cast_tenants import cli, packages, site
+from ops_deploy.services.cast_tenants import backup, cli, packages, publish, site
 from ops_deploy.services.cast_tenants.agent import CRASHED
 from ops_deploy.services.cast_tenants.config import CastTenantsConfig, Tenant
 from ops_deploy.services.cast_tenants.deploy import deploy_cast_tenants
 from ops_deploy.testing import run_deploy_fake
 from tests import fakehost
-from tests.test_cast_tenants import SECRETS, cfg, host, order, settings, store, tenant
+from tests.test_cast_tenants import SECRETS, _no_lock, cfg, host, order, settings, store, tenant
 from tests.test_cast_tenants_backup import World, world
 
 __all__ = ["cfg", "host", "store", "world"]  # fixtures
@@ -579,9 +579,17 @@ def upload(content: bytes, *, size: int | None = None, **changes: Any) -> Upload
     return Upload(json.dumps(first).encode() + b"\n" + content)
 
 
-def test_a_new_site_is_set_up_as_the_package_says_and_filled(store: cli.Store, commands: Commands) -> None:
+def test_a_new_site_is_set_up_as_the_package_says_and_filled(
+    store: cli.Store, commands: Commands, host: list[str]
+) -> None:
     during: list[Tenant | None] = []
-    commands.during = lambda: during.append(store.load(SLUG))
+    ran: list[list[str]] = []
+
+    def look() -> None:
+        during.append(store.load(SLUG))
+        ran.append(list(host))
+
+    commands.during = look
     steps: list[dict[str, Any]] = []
     commands.results["import_site"] = {"state": "ok", "notes": [{"en": "The newsletter is off.", "de": "x"}]}
 
@@ -604,9 +612,11 @@ def test_a_new_site_is_set_up_as_the_package_says_and_filled(store: cli.Store, c
     )
     assert "DJANGO_TIME_ZONE=America/New_York\n" in (store.tenants / f"{SLUG}.env").read_text()
     assert record.applied == settings().digest
-    # Could be removed until it was finished.
-    assert [t.test for t in during if t] == [True, True]
-    assert record.test is False
+    # Could be removed until it was finished, and had neither a service nor an address.
+    assert [(t.test, t.importing, t.applied) for t in during if t] == [(True, True, "")] * 2
+    assert ran == [["set_up_unopened"]] * 2
+    assert host == ["set_up_unopened", "set_up"]
+    assert (record.test, record.importing) == (False, False)
     # The site may read its package, and nothing of it stays.
     assert commands.owners[-2:] == [(SLUG, "cast-20000", "cast-20000"), ("import.zip", "cast-20000", "cast-20000")]
     assert not (commands.root / SLUG).exists()
@@ -625,23 +635,133 @@ def test_an_existing_site_is_never_touched(store: cli.Store, commands: Commands,
     assert (store.load(SLUG), host, commands.ran, files(commands)) == (before, [], [], ["7.zip"])
 
 
+def stopped_import(store: cli.Store, commands: Commands, **changes: Any) -> None:
+    """An import that was killed while its command ran: nobody could clean up."""
+
+    def killed() -> None:
+        raise KeyboardInterrupt
+
+    commands.during = killed
+    with pytest.raises(KeyboardInterrupt):
+        cli.import_package(store, upload(package(), **changes), lambda step: None)
+    commands.during = lambda: None
+
+
 @pytest.mark.parametrize("failing", ["import_site --check", "import_site"])
-def test_a_failed_import_leaves_an_empty_site_that_can_be_removed(
+def test_a_failed_import_never_opens_the_site(
     store: cli.Store, commands: Commands, host: list[str], capsys: pytest.CaptureFixture[str], failing: str
 ) -> None:
     commands.results[failing] = {"state": "failed", "code": "older", "texts": {"en": "It is too old.", "de": "x"}}
     with pytest.raises(packages.PackageError, match="It is too old"):
         cli.import_package(store, upload(package()), lambda step: None)
     assert len(commands.ran) == (1 if "--check" in failing else 2)
+    assert host == ["set_up_unopened"]
     said = capsys.readouterr().err
-    assert "the new site my-podcast is there, but its import did not come to its end" in said
-    assert 'the order "remove" with me@example.org takes it away' in said
+    assert "the import into my-podcast did not come to its end, and the site stays closed" in said
+    assert 'The order "remove" with me@example.org takes it away' in said
     assert not (commands.root / SLUG).exists()
 
     cli.carry_out(order(kind="remove", email="me@example.org"), store, lambda step: None)
     assert store.load(SLUG) is None
     commands.results.clear()
     cli.import_package(store, upload(package()), lambda step: None)
+
+
+def test_nothing_opens_a_site_whose_import_was_stopped(
+    store: cli.Store, commands: Commands, host: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    stopped_import(store, commands)
+    before = store.load(SLUG)
+    assert before is not None
+    assert before.importing
+    host.clear()
+
+    # A restart of the host, a deploy with another release, the timer, the backup and the monitoring.
+    started: list[str] = []
+    monkeypatch.setattr(cli, "start_site", lambda tenant, settings: started.append(tenant.slug))
+    cli.start_sites(store)
+    store.write(store.root / "config.json", settings(release="c" * 40).model_dump_json())
+    assert cli.stale(store) == []
+    assert cli.update_sites(store) == 0
+    report = tmp_path / "publish.json"
+    assert publish.publish(store, _no_lock, report=report) == 0
+    assert json.loads(report.read_text())["podcasts"] == {}
+    (tmp_path / "export").mkdir()
+    assert backup.snapshot(store, export=tmp_path / "export") == 0
+    assert list((tmp_path / "export").iterdir()) == []
+    # Orders, by hand or from the management site.
+    for kind in ("create", "import", "suspend", "resume"):
+        feed = {"feed_url": "https://example.org/feed.xml"} if kind == "import" else {}
+        with pytest.raises(cli.OrderError, match=r"^The import of this podcast has not come to its end\.$"):
+            cli.carry_out(order(kind=kind, email="me@example.org", **feed), store, lambda step: None)
+    assert export(store, email="me@example.org") == 1
+    with pytest.raises(cli.OrderError, match="has not come to its end"):
+        cli.export_by_hand(store, SLUG, lambda step: None)
+    with pytest.raises(cli.OrderError):
+        cli.set_mode(store, SLUG, "shared")
+    assert (started, host, store.load(SLUG)) == ([], [], before)
+
+
+def test_a_stopped_import_is_repeated_from_the_beginning(store: cli.Store, commands: Commands, host: list[str]) -> None:
+    stopped_import(store, commands)
+    commands.root.joinpath(SLUG).mkdir(exist_ok=True)
+    (commands.root / SLUG / "import.zip").touch()  # after a power cut
+    host.clear()
+    commands.ran.clear()
+
+    # A slip in the address does not lead to somebody else's site.
+    with pytest.raises(cli.OrderError, match="exists; nothing was changed"):
+        cli.import_package(store, upload(package(), email="other@example.org"), lambda step: None)
+    assert host == []
+
+    # Perhaps with another package. What the first one left is removed, as rows and files of it may be there.
+    cli.import_package(store, upload(package(title="Second")), lambda step: None)
+    assert host == ["take_down", "set_up_unopened", "set_up"]
+    record = store.load(SLUG)
+    assert record is not None
+    assert (record.title, record.importing, record.applied) == ("Second", False, settings().digest)
+    with pytest.raises(cli.OrderError, match="exists; nothing was changed"):
+        cli.import_package(store, upload(package()), lambda step: None)
+
+
+def test_a_filled_site_that_does_not_open_is_opened_by_the_next_deploy(
+    store: cli.Store,
+    commands: Commands,
+    host: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    works = cli.converge
+
+    def fail(change: Any, *arguments: Any, **options: Any) -> None:
+        if change is site.set_up:
+            raise cli.OrderError("no answer over HTTPS")
+        works(change, *arguments, **options)
+
+    monkeypatch.setattr(cli, "converge", fail)
+    commands.results["import_site"] = {"state": "ok", "notes": [{"en": "Missing files: 1.", "de": "x"}]}
+    with pytest.raises(cli.OrderError, match="no answer over HTTPS"):
+        cli.import_package(store, upload(package()), lambda step: None)
+    said = capsys.readouterr().err
+    assert "the content of my-podcast is there, but the site did not open" in said
+    assert "Missing files: 1." in said  # nobody says it again
+    record = store.load(SLUG)
+    assert record is not None
+    # The content of a customer: not to be removed, nor to be imported again.
+    assert (record.test, record.importing) == (False, False)
+
+    monkeypatch.setattr(cli, "converge", works)
+    assert cli.update_sites(store) == 0
+    assert host == ["set_up_unopened", "set_up"]
+
+
+def test_a_deploy_during_the_import_opens_the_site_with_its_release(store: cli.Store, commands: Commands) -> None:
+    newer = settings(release="c" * 40)
+    commands.during = lambda: store.write(store.root / "config.json", newer.model_dump_json())
+    cli.import_package(store, upload(package()), lambda step: None)
+    record = store.load(SLUG)
+    assert record is not None
+    assert record.applied == newer.digest
 
 
 @pytest.mark.parametrize(
@@ -695,7 +815,7 @@ def test_what_a_new_site_cannot_have_is_left_to_the_import(tmp_path: Path) -> No
 
 
 def test_an_older_tool_reads_every_record_with_the_usual_time_zone() -> None:
-    assert "time_zone" not in json.loads(tenant().model_dump_json())
+    assert not {"time_zone", "importing"} & json.loads(tenant().model_dump_json()).keys()
     other = tenant(time_zone="UTC").model_dump_json()
     assert json.loads(other)["time_zone"] == "UTC"
     assert Tenant.model_validate_json(other).time_zone == "UTC"
