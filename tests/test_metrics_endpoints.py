@@ -119,6 +119,11 @@ def converged(kind: str, **changes: Any) -> tuple[Any, dict[str, Any]]:
     return cfg, responses
 
 
+def test_a_hanging_torrent_collector_ends() -> None:
+    unit = torrent.render_role("torrent-vpn-metrics-collector.service.j2", config("torrent"), BIND)
+    assert "TimeoutStartSec=10min\n" in unit
+
+
 @pytest.mark.parametrize("kind", ["mail", "torrent"])
 def test_converged_deploy_performs_no_mutations(kind: str) -> None:
     cfg, responses = converged(kind)

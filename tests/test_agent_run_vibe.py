@@ -495,11 +495,11 @@ def test_private_code_arrives_as_a_bundle_without_any_login(
     prog: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: int
 ) -> None:
     source, home = tmp_path / "source", tmp_path / "home/vibe"
-    git = [GIT, "-C", source, "-c", "user.name=x", "-c", "user.email=x@example.org"]
+    git = [str(GIT), "-C", str(source), "-c", "user.name=x", "-c", "user.email=x@example.org"]
     source.mkdir()
-    for args in (["init", "-q", "-b", "trunk"], ["commit", "-q", "--allow-empty", "-m", "one"], ["tag", "v1"]):
-        subprocess.run([*git, *args], check=True)
-    subprocess.run([*git, "bundle", "create", "-q", tmp_path / "b", "refs/heads/trunk", "--tags"], check=True)
+    for step in (["init", "-q", "-b", "trunk"], ["commit", "-q", "--allow-empty", "-m", "one"], ["tag", "v1"]):
+        subprocess.run([*git, *step], check=True)
+    subprocess.run([*git, "bundle", "create", "-q", str(tmp_path / "b"), "refs/heads/trunk", "--tags"], check=True)
     ws, rdir = home / "workspaces/ws-x-0b6c3f4e", tmp_path / "run"
     (ws / ".agent-run").mkdir(parents=True)
     rdir.mkdir()
@@ -515,7 +515,7 @@ def test_private_code_arrives_as_a_bundle_without_any_login(
     real = os.read
     monkeypatch.setattr(prog.os, "read", lambda fd, count: real(empty if fd == 0 else fd, count))
     job = json.loads(spec(**{**CODE, "repo": "ephes/secret", "base": "trunk", "source": len(data), "author": AUTHOR}))
-    args = (cfg, job, str(ws), {"signal": None}, {}, str(rdir), data[: len(data) - missing])
+    args: Any = (cfg, job, str(ws), {"signal": None}, {}, str(rdir), data[: len(data) - missing])
     if missing:
         with pytest.raises(prog.Refused):
             prog.clone(*args)

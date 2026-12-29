@@ -21,6 +21,7 @@ def test_all_six_templates_are_packaged() -> None:
     assert len(list(directory.glob("*.j2"))) == 6
     for template in directory.glob("*.j2"):
         assert "{{" not in render_role(template.name, cfg)
+    assert "TimeoutStartSec=1h\n" in render_role("mail-monitoring-cleanup.service.j2", cfg)
     script = render_role("mailgun-relay-probe.sh.j2", cfg)
     assert "curl --config -" in script
     assert "/v3/${domain}/messages" in script

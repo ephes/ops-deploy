@@ -68,6 +68,10 @@ def test_actual_release_caller_converged_has_zero_mutations() -> None:
     assert "fixture-secret-sentinel" not in repr(run.ops)
 
 
+def test_a_hanging_maintenance_run_ends() -> None:
+    assert "TimeoutStartSec=3h\n" in render(release_config(), "maintenance.service.j2")
+
+
 def test_release_orders_cache_clear_then_single_app_restart_then_health() -> None:
     cfg = release_config()
     observed = inspection(source=True, env=True, pending_migrations=["20260102000000"])

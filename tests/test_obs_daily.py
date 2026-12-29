@@ -2432,13 +2432,14 @@ def test_a_day_with_a_skipped_window_stays_out_of_the_baseline(tmp_path: Path) -
     assert any("incomplete" in e for e in ctx.errors)
 
 
-def test_a_trimmed_pack_keeps_every_nyxmon_check() -> None:
+@pytest.mark.parametrize("log_lines", [20, 1000], ids=["checks-longest", "logs-longest"])
+def test_a_trimmed_pack_keeps_every_nyxmon_check(log_lines: int) -> None:
     checks = [{"service": "s", "check": f"check {i}", "failing": ["$.a", "$.b"]} for i in range(100)]
-    big: dict[str, Any] = {"errors": [], "logs": {"x": ["y" * 100] * 1000}, "nyxmon_not_ok": list(checks)}
+    big: dict[str, Any] = {"errors": [], "logs": {"x": ["y" * 100] * log_lines}, "nyxmon_not_ok": list(checks)}
 
-    pack.fit_pack(big, limit=30_000)
+    pack.fit_pack(big, limit=11_000)
 
-    assert big["errors"] == ["pack: lists trimmed to fit 30000 bytes"]
+    assert big["errors"] == ["pack: lists trimmed to fit 11000 bytes"]
     assert big["nyxmon_not_ok"] == checks
 
 
