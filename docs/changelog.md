@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- [vaultwarden](services/echoport_runner.md#putting-a-restored-database-in-place-_restore_switchpyj2): the backup includes the settings
+  saved in the admin panel (`data/config.json`). Before, a restore reported success, but settings saved after the backup stayed in
+  force, so the admin panel and registration could stand open. On an empty host the settings were gone. A restore now moves the
+  host's file aside, also when the archive has none (all archives until now), and warns if the restored settings open the admin panel or
+  registration. Holds for the Echoport runner (register `vaultwarden-backup` again) and for `files/backup.sh` and
+  `files/restore.sh`. No new setting.
+- [vaultwarden](services/vaultwarden.md#what-the-deploy-does): the deploy recognizes the disabled admin panel of Vaultwarden 1.38.0, which answers with
+  404 instead of 200. Before, every deploy restarted Vaultwarden and ended with "admin panel did not return the disabled page".
 - [cast_tenants](services/cast_tenants.md#backup-and-restore): the backup of the podcast sites notices a damaged stored file. Before, it
   recognized one by name and size only and reported success, while no backup that names the file could be restored. Every
   stored file is now read once a week, spread over the runs, and a damaged one is replaced from the host. If the host no longer has

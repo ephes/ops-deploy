@@ -140,7 +140,11 @@ def test_restore_dry_run_uploads_nothing(tmp_path: Path) -> None:
     assert result.succeeded, result.error
     assert result.stdin == []
     assert assignments(body(result))["DRY_RUN"] == "1"
-    assert result.changed_ops == ["Vaultwarden restore | Restore Vaultwarden (dry run)"]
+    assert result.changed_ops == [
+        "Vaultwarden restore | Restore Vaultwarden (dry run)",
+        "Vaultwarden restore | Show the restore report",
+    ]
+    assert result.function_calls == ["report"]
 
 
 def test_select_archive_takes_the_newest_plain_or_encrypted(tmp_path: Path) -> None:
@@ -222,6 +226,7 @@ def tree(tmp_path: Path) -> dict[str, Path]:
     (p["data"] / "attachments").mkdir()
     (p["data"] / "attachments" / "a.bin").write_text("original\n")
     (p["data"] / "rsa_key.pem").write_text("fixture key\n")
+    (p["data"] / "config.json").write_text("original\n")
     p["etc"].mkdir()
     (p["etc"] / "vaultwarden.env").write_text("DOMAIN=https://vault.example\n")
     (p["etc"] / "override.d").mkdir()
@@ -302,6 +307,7 @@ def test_backup_script_writes_the_role_archive(tmp_path: Path) -> None:
         "data/db.sqlite3",
         "data/attachments/a.bin",
         "data/rsa_key.pem",
+        "data/config.json",
         "config/vaultwarden.env",
         "systemd/override.conf",
         "traefik/vaultwarden.yml",
@@ -378,6 +384,7 @@ def test_restore_script_overwrites_with_a_safety_copy(tmp_path: Path) -> None:
     vault(p["data"], "changed")
     damage(p["data"] / "attachments" / "a.bin")
     (p["data"] / "db.sqlite3-wal").write_text("stale\n")
+    (p["data"] / "config.json").write_text("changed\n")
     (p["etc"] / "vaultwarden.env").write_text("DOMAIN=changed\n")
 
     done = run_restore(p, tmp_path, archive)
@@ -386,14 +393,34 @@ def test_restore_script_overwrites_with_a_safety_copy(tmp_path: Path) -> None:
     assert (p["data"] / "attachments" / "a.bin").read_text() == "original\n"
     assert read_vault(p["data"]) == [("original",)]
     assert not (p["data"] / "db.sqlite3-wal").exists()
+    assert (p["data"] / "config.json").read_text() == "original\n"
+    assert (p["data"] / "config.json").stat().st_mode & 0o777 == 0o600
     assert (p["etc"] / "vaultwarden.env").read_text() == "DOMAIN=https://vault.example\n"
     safety = p["safety"] / UTC
     assert read_vault(safety / "data") == [("changed",)]
+    assert (safety / "data" / "config.json").read_text() == "changed\n"
     assert (safety / "files" / "config").read_text() == "DOMAIN=changed\n"
     assert not p["staging"].exists()
     log = calls(tmp_path)
     assert log.index("systemctl stop vaultwarden") < log.index("systemctl restart vaultwarden")
     assert "systemctl enable vaultwarden" in log
+
+
+@needs_gnu
+@pytest.mark.parametrize("stubs", ["", "chown_tree() { return 1; }\n"])
+def test_restore_script_keeps_no_saved_settings_the_archive_lacks(tmp_path: Path, stubs: str) -> None:
+    """As with archives from before 2026-12-29; a failed restore puts them back."""
+    p = tree(tmp_path)
+    (p["data"] / "config.json").unlink()
+    archive = take_backup(p, tmp_path)
+    (p["data"] / "config.json").write_text("live\n")
+
+    done = run_restore(p, tmp_path, archive, stubs=stubs)
+
+    assert (done.returncode != 0) == bool(stubs)
+    assert (p["data"] / "config.json").exists() == bool(stubs)
+    assert ("The archive has no data/config.json" in done.stdout) != bool(stubs)
+    assert (p["safety"] / UTC / "data" / "config.json").read_text() == "live\n"
 
 
 @needs_gnu

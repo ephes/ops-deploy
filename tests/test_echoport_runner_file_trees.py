@@ -359,6 +359,19 @@ def test_snappymail_needs_its_php_pool_and_reports_a_missing_route(tmp_path: Pat
     assert not list(host.bucket.iterdir())
 
 
+@pytest.mark.parametrize("present", [True, False])
+def test_vaultwarden_backs_up_the_saved_settings(tmp_path: Path, present: bool) -> None:
+    host = Host("vaultwarden-backup", tmp_path)
+    if present:
+        Path(host.runner.SAVED_SETTINGS).write_text('{"signups_allowed": false}')
+    assert host.backup()["file_count"] == 7 + present
+    target, _ = host.extract()
+    saved = target / "data" / "config.json"
+    assert saved.exists() == present
+    assert json.loads((target / "manifest.json").read_text())["saved_settings"] is present
+    assert ("./data/config.json" in (target / "manifest.sha256").read_text()) == present
+
+
 @pytest.mark.parametrize("moment", ["before", "after"])
 def test_an_interrupted_vaultwarden_restore(tmp_path: Path, moment: str) -> None:
     """Ctrl-C before the first change starts Vaultwarden again, after it Vaultwarden stays stopped."""

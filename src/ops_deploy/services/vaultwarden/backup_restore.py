@@ -2,8 +2,9 @@
 
 A backup is ``<root>/<prefix>-<timestamp>.tar.gz`` holding the directory
 ``<prefix>-<timestamp>/`` with ``data/`` (``db.sqlite3`` as a ``sqlite3
-.backup`` copy, ``attachments/``, ``sends/``, the RSA keys), ``config/``,
-``systemd/override.conf``, ``traefik/`` and ``manifest.yml``, exactly as the
+.backup`` copy, ``attachments/``, ``sends/``, the RSA keys and, when the admin
+panel saved settings, ``config.json``), ``config/``,
+``systemd/override.conf``, ``traefik/`` and ``manifest.yml``, otherwise exactly as the
 role writes it; with ``encrypt`` the archive is age-encrypted for
 ``age_recipient`` (``.tar.gz.age``) and the plain archive removed. The
 archive is fetched into ``~/backups/vaultwarden``.
@@ -30,6 +31,12 @@ script, which keeps the role's safety contract:
 
 Deliberate differences from the roles:
 
+- ``data/config.json`` is in the archive. Vaultwarden prefers it to the
+  environment file, so the restore never leaves the live one in force: the
+  archive's takes its place or, when the archive has none, it goes (the safety
+  copy keeps it).
+- The restore script's output is logged after the operation; pyinfra shows it
+  only at ``-vvv``.
 - ``archive`` is ``latest`` or a name directly in the controller directory,
   never an absolute path.
 - ``dry_run`` selects the archive on the controller (no decryption), checks
@@ -64,11 +71,14 @@ from pathlib import Path, PurePosixPath
 from typing import Annotated, Self
 
 from pydantic import Field, StrictBool, model_validator
+from pyinfra import host, logger
 from pyinfra.api import DeployError, deploy
+from pyinfra.api.operation import OperationMeta
 from pyinfra.operations import apt, files, python, server
 
 from ops_deploy.base._common import output
 from ops_deploy.core.config import ServiceName, UnixUser
+from ops_deploy.helpers import mark_read_only
 from ops_deploy.helpers.probes import stdin_arguments
 from ops_deploy.helpers.traefik import route_guard_command
 from ops_deploy.services._lifecycle import flag, private_local_dir, script
@@ -264,6 +274,13 @@ def select_archive(local_dir: Path, archive: str) -> Path:
     return selected
 
 
+def report(op: OperationMeta) -> None:
+    """Log the restore script's output; pyinfra prints it only at ``-vvv`` (or when the script fails)."""
+
+    for line in op.stdout_lines:
+        logger.info(f"{host.print_prefix}{line}")
+
+
 def archive_bytes(selected: Path, identity: Path) -> bytes:
     """The plain archive: read, or decrypted with ``age`` in memory (no plaintext file)."""
 
@@ -329,13 +346,14 @@ def deploy_vaultwarden_restore(cfg: VaultwardenRestoreConfig) -> None:
             },
         )
     ]
-    server.shell(
+    restore = server.shell(
         name="Restore Vaultwarden" + (" (dry run)" if cfg.dry_run else ""),
         commands=commands,
         _shell_executable="bash",
         # No pty: it would echo the archive back (stdin_arguments).
         **stdin_arguments(payload or None),
     )
+    mark_read_only(python.call(name="Show the restore report", function=report, op=restore))
 
 
 __all__ = [

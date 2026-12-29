@@ -118,6 +118,7 @@ class Case:
         r.ATTACHMENTS_DIR, r.SENDS_DIR = str(self.db.parent / "attachments"), str(self.db.parent / "sends")
         for name in ("RSA_KEY_PATH", "RSA_PUB_PATH", "CONFIG_FILE", "SYSTEMD_OVERRIDE", "TRAEFIK_CONFIG"):
             setattr(r, name, str(self.site / name.lower()))
+        r.SAVED_SETTINGS = str(self.db.parent / "config.json")
         self.settings = Path(r.CONFIG_FILE).parent
         _archive_db(self.stage / "data" / "db.sqlite3")
         r.make_checksum_manifest(self.stage, self.stage / "manifest.sha256")
@@ -557,6 +558,115 @@ def test_vaultwarden_rollback_removes_what_the_restore_created(tmp_path: Path) -
     assert case.started_on == [RESTORED, COMMITTED]
     for path in (r.ATTACHMENTS_DIR, r.RSA_KEY_PATH, r.SYSTEMD_OVERRIDE):
         assert not Path(path).exists()
+
+
+def _finish(case: Case) -> str:
+    (message,) = [e["message"] for e in case.events if e.get("event") == "finish"]
+    return str(message)
+
+
+CLOSED = '{"signups_allowed": false}'
+OPEN = '{"admin_token": "fixture-token", "signups_allowed": true}'
+
+
+@pytest.mark.parametrize("live", [OPEN, None])
+@pytest.mark.parametrize("archived", [CLOSED, None])
+def test_vaultwarden_saved_settings_are_those_of_the_archive(
+    tmp_path: Path, archived: str | None, live: str | None
+) -> None:
+    """Also none, as in archives from before 2026-12-29: the host's file never stays in force."""
+    case = Case("vaultwarden-backup", tmp_path)
+    r = case.runner
+    saved = Path(r.SAVED_SETTINGS)
+    Path(r.CONFIG_FILE).write_text("SIGNUPS_ALLOWED=false\n")
+    if archived:
+        (case.stage / "data" / "config.json").write_text(archived)
+        r.make_checksum_manifest(case.stage, case.stage / "manifest.sha256")
+    if live:
+        saved.write_text(live)
+    owners: list[tuple[str, str, str | None]] = []
+    real = r.set_owner_and_mode
+
+    def set_owner_and_mode(path: Path, owner: str, mode: str | None = None, recursive: bool = False) -> None:
+        owners.append((str(path), owner, mode))
+        real(path, owner, mode, recursive)
+
+    r.set_owner_and_mode = set_owner_and_mode
+    assert case.restore() == 0
+    assert (saved.read_text() if saved.exists() else None) == archived
+    assert ((str(saved), r.DATA_OWNER, "0600") in owners) == bool(archived)
+    assert [path.read_text() for path in saved.parent.glob("config.json.pre-restore-*")] == [live] * bool(live)
+    assert not list(saved.parent.glob("*.restore-*"))
+    assert ("the archive has no data/config.json" in _finish(case)) == (live is not None and archived is None)
+    assert "restored settings open" not in _finish(case)
+    assert "fixture-token" not in str(case.events)
+
+
+@pytest.mark.parametrize("live", [OPEN, None])
+@pytest.mark.parametrize("archived", [CLOSED, None])
+def test_vaultwarden_rollback_puts_the_saved_settings_back(
+    tmp_path: Path, archived: str | None, live: str | None
+) -> None:
+    case = Case("vaultwarden-backup", tmp_path)
+    saved = Path(case.runner.SAVED_SETTINGS)
+    if archived:
+        (case.stage / "data" / "config.json").write_text(archived)
+        case.runner.make_checksum_manifest(case.stage, case.stage / "manifest.sha256")
+    if live:
+        saved.write_text(live)
+        saved.chmod(0o600)
+    _unhealthy_once(case)
+    assert case.restore() == 1
+    assert "rollback executed" in case.result()["error"]
+    assert (saved.read_text() if saved.exists() else None) == live
+    if live:
+        assert saved.stat().st_mode & 0o777 == 0o600
+    assert not list(saved.parent.glob("config.json.*"))
+
+
+def test_vaultwarden_safety_snapshot_holds_the_saved_settings(tmp_path: Path) -> None:
+    case = Case("vaultwarden-backup", tmp_path)
+    Path(case.runner.SAVED_SETTINGS).write_text(OPEN)
+
+    def interrupted() -> None:
+        raise KeyboardInterrupt
+
+    case.runner.start_service = interrupted
+    with pytest.raises(KeyboardInterrupt):
+        case.restore()
+    (kept,) = case.work.iterdir()
+    assert (kept / "data" / "config.json").read_text() == OPEN
+
+
+ADMIN, REGISTRATION = "the restored settings open the admin panel", "the restored settings open registration"
+
+
+@pytest.mark.parametrize(
+    ("environment", "saved", "expected"),
+    [
+        ("SIGNUPS_ALLOWED=false\n# ADMIN_TOKEN=\n", None, []),
+        ("SIGNUPS_ALLOWED=false\nADMIN_TOKEN=x\n", None, [ADMIN]),
+        ("SIGNUPS_ALLOWED=false\n", OPEN, [ADMIN, REGISTRATION]),
+        ("SIGNUPS_ALLOWED=true\nADMIN_TOKEN=x\n", '{"admin_token": "", "signups_allowed": false}', []),
+        ("SIGNUPS_ALLOWED=false\n", '{"disable_admin_token": true, "signups_allowed": null}', [ADMIN]),
+        ("SIGNUPS_ALLOWED=false\n", '{"signups_domains_whitelist": "example.com"}', [REGISTRATION]),
+        ("SIGNUPS_ALLOWED='false'\n", "{", []),
+        ("SIGNUPS_ALLOWED=false\n", "[]", []),
+        ("", None, [REGISTRATION]),
+        (None, None, [REGISTRATION]),
+    ],
+)
+def test_vaultwarden_restore_reports_open_access(
+    tmp_path: Path, environment: str | None, saved: str | None, expected: list[str]
+) -> None:
+    case = Case("vaultwarden-backup", tmp_path)
+    for name, text in (("config/config_file", environment), ("data/config.json", saved)):
+        if text is not None:
+            (case.stage / name).parent.mkdir(exist_ok=True)
+            (case.stage / name).write_text(text)
+    case.runner.make_checksum_manifest(case.stage, case.stage / "manifest.sha256")
+    assert case.restore() == 0
+    assert _finish(case) == "Restore completed" + case.runner.warning_note(expected)
 
 
 def test_homeassistant_ignores_journals_of_the_live_files_in_an_archive(tmp_path: Path) -> None:

@@ -393,6 +393,14 @@ What differs per runner:
 - Vaultwarden: the service stops before the safety snapshot, which holds
   attachments, sends, keys and configuration only. A damaged live database
   therefore no longer prevents a restore.
+- Vaultwarden's saved settings (`data/config.json`, written by the admin panel)
+  win over the environment file. Until 2026-12-29 they were not in the archive,
+  and a restore left the host's file in force. Now a missing file is recorded
+  (`saved_settings` in `manifest.json`), and the host's file always moves to
+  `config.json.pre-restore-<UTC stamp>`. The archive's file takes its place
+  (`0600`). If the archive has none, as in older ones, only the environment
+  file counts, and the final message says so. A rollback puts the old file back.
+  The final message also warns if the restored settings open the admin panel or registration.
 - Vaultwarden and Echoport hold the snapshot outside the run directory, as
   `<work dir>/vaultwarden-recovery-<run>` and `echoport-recovery-<run>`, from
   before the first change until the restore or the rollback is complete. After

@@ -107,7 +107,7 @@ def write(path, merged, uid, gid):
         raise
 
 
-# Vaultwarden 1.37.5, src/api/admin.rs, admin_disabled.
+# src/api/admin.rs, admin_disabled: with status 404 since Vaultwarden 1.38.0, before that 200.
 DISABLED = b"The admin panel is disabled, please configure the 'ADMIN_TOKEN' variable to enable it"
 
 
@@ -153,6 +153,7 @@ def poll(url, attempts, body=None):
     ]
     if body is None:
         command.extend(["-o", os.devnull])
+    answers = [b"200"] if body is None else [body + b"200", body + b"404"]
     for attempt in range(attempts):
         if attempt:
             time.sleep(5)
@@ -161,7 +162,7 @@ def poll(url, attempts, body=None):
         except FileNotFoundError:
             # curl may not have been installed yet during first-deploy planning.
             return False
-        if result.returncode == 0 and result.stdout == (body or b"") + b"200":
+        if result.returncode == 0 and result.stdout in answers:
             return True
     return False
 

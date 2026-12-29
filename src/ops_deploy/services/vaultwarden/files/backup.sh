@@ -33,8 +33,8 @@ if [ "$INCLUDE_DATA_DIR" = 1 ]; then
     for sub in attachments sends; do
         if [ -e "$DATA/$sub" ]; then rsync -a "$DATA/$sub/" "$DIR/data/$sub/"; fi
     done
-    # The role ignores a missing key file (failed_when: false).
-    for key in rsa_key.pem rsa_key.pub.pem; do
+    # The role ignores a missing key file (failed_when: false). config.json: what the admin panel saved.
+    for key in rsa_key.pem rsa_key.pub.pem config.json; do
         if [ -e "$DATA/$key" ]; then copy_file "$OWNER" "$GROUP" "$FILE_MODE" "$DATA/$key" "$DIR/data/"; fi
     done
 fi

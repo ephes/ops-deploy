@@ -394,7 +394,8 @@ def test_probe_refuses_symlink(config: Path) -> None:
         {"PAGE": "<html>" + DISABLED + "</html>"},
         {"PAGE": DISABLED + "\n"},
         {"STATUS": "302"},
-        {"STATUS": "404"},
+        {"STATUS": "404", "PAGE": "Not found"},
+        {"STATUS": "403"},
         {"RC": "18"},
     ],
 )
@@ -403,6 +404,12 @@ def test_only_the_complete_disabled_response_passes(config: Path, response: dict
     result = probe(config, responses=response)
     assert result.returncode != 0
     assert "The admin panel" not in result.stdout + result.stderr
+
+
+def test_the_404_of_vaultwarden_1_38_passes(config: Path) -> None:
+    assert probe(config, "inspect", responses={"STATUS": "404"}).stdout == "disabled\n"
+    assert probe(config, responses={"STATUS": "404"}).returncode == 0
+    assert probe(config, responses={"STATUS": "404", "HEALTH": "404"}).returncode != 0
 
 
 def test_bad_health_stops_before_admin(config: Path) -> None:

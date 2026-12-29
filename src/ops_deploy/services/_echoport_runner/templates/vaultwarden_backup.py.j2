@@ -57,6 +57,8 @@ RSA_PUB_PATH = "{{ vaultwarden_echoport_backup_rsa_pub_path }}"
 CONFIG_FILE = "{{ vaultwarden_echoport_backup_config_file }}"
 SYSTEMD_OVERRIDE = "{{ vaultwarden_echoport_backup_systemd_override }}"
 TRAEFIK_CONFIG = "{{ vaultwarden_echoport_backup_traefik_config }}"
+# Written by the admin panel. Vaultwarden prefers it to CONFIG_FILE.
+SAVED_SETTINGS = os.path.join(DATA_DIR, "config.json")
 
 DATA_OWNER = "{{ vaultwarden_echoport_backup_data_owner }}"
 CONFIG_OWNER = "{{ vaultwarden_echoport_backup_config_owner }}"
@@ -377,6 +379,37 @@ def run_health_check() -> None:
     )
 
 
+def open_access() -> list[str]:
+    """A warning each if the settings on the host open the admin panel or registration.
+
+    Read as Vaultwarden 1.38.0 does: the saved settings win over the
+    environment file, a damaged saved file is ignored, registration is open
+    unless a setting closes it, and a domain whitelist opens it in any case.
+    """
+    settings: Dict = {}
+    if Path(CONFIG_FILE).is_file():
+        for line in Path(CONFIG_FILE).read_text(errors="replace").splitlines():
+            key, separator, value = line.strip().partition("=")
+            if separator and not key.startswith("#"):
+                settings[key.strip().lower()] = value.strip().strip("\"'")
+    try:
+        saved = json.loads(Path(SAVED_SETTINGS).read_bytes())
+    except (OSError, ValueError):
+        saved = None
+    if isinstance(saved, dict):
+        settings.update({key: value for key, value in saved.items() if value is not None})
+
+    def setting(key: str) -> str:
+        return str(settings.get(key, "")).strip().lower()
+
+    warnings = []
+    if setting("admin_token") or setting("disable_admin_token") in ("true", "t", "yes", "y", "1"):
+        warnings.append("the restored settings open the admin panel")
+    if setting("signups_domains_whitelist") or setting("signups_allowed") not in ("false", "f", "no", "n", "0"):
+        warnings.append("the restored settings open registration")
+    return warnings
+
+
 def create_safety_snapshot(snapshot_dir: Path) -> None:
     data_out = snapshot_dir / "data"
     config_out = snapshot_dir / "config"
@@ -391,6 +424,8 @@ def create_safety_snapshot(snapshot_dir: Path) -> None:
     rsync_dir(Path(SENDS_DIR), data_out / "sends")
     copy_file_optional(Path(RSA_KEY_PATH), data_out / "rsa_key.pem")
     copy_file_optional(Path(RSA_PUB_PATH), data_out / "rsa_key.pub.pem")
+    # For a rollback by hand; the runner's own renames the file back (LocalSwitch).
+    copy_file_optional(Path(SAVED_SETTINGS), data_out / "config.json")
     copy_file_optional(Path(CONFIG_FILE), config_out / Path(CONFIG_FILE).name)
     copy_file_optional(Path(SYSTEMD_OVERRIDE), system_out / "override.conf")
     copy_file_optional(Path(TRAEFIK_CONFIG), system_out / Path(TRAEFIK_CONFIG).name)
@@ -454,6 +489,7 @@ def backup_flow(cenv: Dict) -> int:
         rsync_dir(Path(SENDS_DIR), data_out / "sends", live=warnings)
         copy_file_optional(Path(RSA_KEY_PATH), data_out / "rsa_key.pem")
         copy_file_optional(Path(RSA_PUB_PATH), data_out / "rsa_key.pub.pem")
+        saved_settings = copy_file_optional(Path(SAVED_SETTINGS), data_out / "config.json")
         emit_step("copy_data", "success", "Data directories copied")
 
         emit_step("copy_config", "running", "Copying config and system files")
@@ -474,6 +510,8 @@ def backup_flow(cenv: Dict) -> int:
                 "systemd_override": SYSTEMD_OVERRIDE,
                 "traefik_config": TRAEFIK_CONFIG,
             },
+            # Older archives do not say whether the host had data/config.json.
+            "saved_settings": saved_settings,
         }
         (payload / "manifest.json").write_text(json.dumps(manifest, indent=2))
         make_checksum_manifest(payload, payload / "manifest.sha256")
@@ -535,7 +573,10 @@ def restore_flow(cenv: Dict) -> int:
     absent: list = []
     # Set right before each regular return; anything else (Ctrl-C) is handled in finally.
     finished = False
-    database = LocalSwitch(DB_PATH, restore_stamp(), database=True)
+    stamp = restore_stamp()
+    database = LocalSwitch(DB_PATH, stamp, database=True)
+    saved_settings = LocalSwitch(SAVED_SETTINGS, stamp)
+    warnings: list[str] = []
 
     try:
         tarball_path = work_dir / "backup.tar.gz"
@@ -596,6 +637,15 @@ def restore_flow(cenv: Dict) -> int:
         copy_file_optional(extract_dir / "data" / "rsa_key.pem", Path(RSA_KEY_PATH))
         copy_file_optional(extract_dir / "data" / "rsa_key.pub.pem", Path(RSA_PUB_PATH))
         set_owner_and_mode(Path(RSA_KEY_PATH), DATA_OWNER, "0600")
+        # The host's file never stays in force: it could open what the backup had closed.
+        restored_settings = extract_dir / "data" / "config.json"
+        if restored_settings.is_file():
+            saved_settings.install(restored_settings)
+            set_owner_and_mode(Path(SAVED_SETTINGS), DATA_OWNER, "0600")
+        else:
+            saved_settings.set_aside()
+            if saved_settings.aside:
+                warnings.append(f"the archive has no data/config.json, so the host's was moved to {saved_settings.kept}")
         emit_step("restore_data", "success", "Data files restored")
 
         emit_step("restore_config", "running", "Restoring config and system files")
@@ -610,7 +660,8 @@ def restore_flow(cenv: Dict) -> int:
 
         set_owner_and_mode(Path(DATA_DIR), DATA_OWNER, recursive=True)
         run_cmd(["systemctl", "daemon-reload"])
-        emit_step("restore_config", "success", "Config/system files restored")
+        warnings += open_access()
+        emit_step("restore_config", "success", f"Config/system files restored{warning_note(warnings)}")
 
         emit_step("start_service", "running", f"Starting {SERVICE_NAME}")
         start_service()
@@ -632,7 +683,7 @@ def restore_flow(cenv: Dict) -> int:
             checksum_sha256=actual_checksum,
             file_count=file_count,
         )
-        finish_stdout("success", f"Restore completed{left_out_note(left_out)}")
+        finish_stdout("success", f"Restore completed{left_out_note(left_out)}{warning_note(warnings)}")
         snapshot_needed = False
         finished = True
         return 0
@@ -644,6 +695,7 @@ def restore_flow(cenv: Dict) -> int:
             try:
                 stop_service()
                 database.put_back()
+                saved_settings.put_back()
                 restore_from_safety_snapshot(safety_snapshot_dir, absent)
                 previous_data_back = True
                 if not database.in_place():

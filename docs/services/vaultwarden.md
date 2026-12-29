@@ -143,10 +143,11 @@ and the Molecule helpers (`vaultwarden_skip_*`) do not exist.
     the configured `domain`. An unreadable file or invalid URL aborts the
     check. The saved URL and response bodies stay on the host.
 
-    Both endpoints must return HTTP 200. For `/admin` the complete body
-    must also match [Vaultwarden 1.37.5's disabled response](https://github.com/dani-garcia/vaultwarden/blob/1.37.5/src/api/admin.rs#L92-L96)
-    within 24 attempts, five seconds apart. Check that response when
-    upgrading Vaultwarden. The deploy fails if either saved admin key
+    `/alive` must return HTTP 200. For `/admin` the complete body
+    must match [Vaultwarden's disabled response](https://github.com/dani-garcia/vaultwarden/blob/1.38.0/src/api/admin.rs#L100-L103)
+    within 24 attempts, five seconds apart. Its status is 404 since 1.38.0
+    and 200 before that. Both count, any other answer does not. Check that
+    response when upgrading Vaultwarden. The deploy fails if either saved admin key
     remains or reappears, or the effective path changes during verification.
 
 ## Requests kept out of the access log
@@ -220,7 +221,7 @@ playbook's `backup_age_recipient` secret) encrypts the archive.
 directory (`root:root 0700`), restrict older archives to `0600`, require the
 data directory and the config file, stop Vaultwarden, copy the database with
 `sqlite3 .backup`, `attachments/` and `sends/` (`rsync -a`), the RSA keys,
-the config, the systemd override and the Traefik route, start Vaultwarden
+the settings saved in the admin panel (`data/config.json`, if there are any), the config, the systemd override and the Traefik route, start Vaultwarden
 again only if this run stopped it (whatever the copy did), write
 `manifest.yml`, pack `<root>/<prefix>-<timestamp>.tar.gz` (`0600`), remove the
 directory, optionally encrypt to `.tar.gz.age` and remove the plain archive,
@@ -241,18 +242,25 @@ to the host on the restore script's stdin. The script:
    `PRAGMA integrity_check` to print `ok`;
 2. ensures the data, attachments, sends and log directories and the override
    and Traefik directories, refuses symlinked `attachments`, `sends`,
-   `db.sqlite3` or RSA keys, and refuses while a Traefik transaction holds its
+   `db.sqlite3`, RSA keys or `config.json`, and refuses while a Traefik transaction holds its
    lock when the archived route differs from the live one;
 3. stops Vaultwarden (if its unit is installed) and requires `systemctl
    is-active` to report `inactive` or `failed`, then takes the safety copy
    `<safety_root>/<UTC timestamp>` (data directory, config, override, route);
    a failure here aborts with the live data untouched;
 4. removes the database's `-wal`/`-shm`/`-journal`, puts back the database
-   (`0640`), attachments and sends (`rsync -a --checksum`), keys (`0600`), config
+   (`0640`), attachments and sends (`rsync -a --checksum`), keys and saved settings (`0600`), config
    (`root:vaultwarden 0640`), override and route (`0644`), reloads systemd,
    gives the data directory to `vaultwarden`, enables and restarts
    Vaultwarden. Any failure here stops Vaultwarden, puts the safety copy back
    once the unit is confirmed down, and leaves it stopped.
+
+Vaultwarden prefers `data/config.json` to the environment file. The live file
+is therefore replaced by the archive's or, when the archive has none (the case
+for all archives from before 2026-12-29), removed. The safety copy keeps it.
+After the restore the script's output is logged: the safety copy, a removed
+`config.json` and the reminder to check that the admin panel and registration
+are closed.
 
 The staging directory always goes (created fresh, never reused); the safety
 copy stays for the operator. `dry_run` selects the archive (no decryption, no

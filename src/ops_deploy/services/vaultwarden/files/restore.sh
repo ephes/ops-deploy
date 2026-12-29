@@ -16,7 +16,7 @@ OVERRIDE="$OVERRIDE_DIR/override.conf"
 # The safety copy keeps symlinks as links; a restore through a linked path
 # would overwrite the very files the safety copy points to.
 links=()
-for name in attachments sends db.sqlite3 rsa_key.pem rsa_key.pub.pem; do
+for name in attachments sends db.sqlite3 rsa_key.pem rsa_key.pub.pem config.json; do
     if [ -L "$DATA/$name" ]; then links+=("$name"); fi
 done
 check_links() {
@@ -132,7 +132,10 @@ overwrite() {
         # By content: a damaged live file can have the size and time of the restored one.
         if [ -e "$payload/data/$sub" ]; then rsync -a --checksum "$payload/data/$sub/" "$DATA/$sub/"; fi
     done
-    for key in rsa_key.pem rsa_key.pub.pem; do
+    # Vaultwarden prefers config.json to the environment file: the live one never
+    # stays in force, also when the archive has none. The safety copy keeps it.
+    rm -f -- "$DATA/config.json"
+    for key in rsa_key.pem rsa_key.pub.pem config.json; do
         if [ -e "$payload/data/$key" ]; then copy_file "$USER_NAME" "$GROUP_NAME" 0600 "$payload/data/$key" "$DATA/$key"; fi
     done
     if [ -e "$payload/config/$CONFIG_NAME" ]; then
@@ -194,4 +197,8 @@ if [ "$status" != 0 ]; then
         "Vaultwarden is left stopped; check the data, then run \`systemctl start $SERVICE\`." >&2
     exit 1
 fi
-echo "Vaultwarden restored from $ARCHIVE_NAME. Pre-restore safety copy: $SAFETY_DIR (remove it once the restored vault is verified)."
+if [ -e "$SAFETY_DIR/data/config.json" ] && [ ! -e "$payload/data/config.json" ]; then
+    echo "The archive has no data/config.json (settings saved in the admin panel). The live one was removed and is in the safety copy."
+fi
+echo "Vaultwarden restored from $ARCHIVE_NAME. Pre-restore safety copy: $SAFETY_DIR (remove it once the restored vault is verified)." \
+    "Before clients get access again, check that the admin panel and registration are closed."
