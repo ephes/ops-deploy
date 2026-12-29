@@ -4,6 +4,7 @@ Below ``/srv/cast-tenants/packages/<slug>``, which no backup has:
 
 - ``<number of the order>.zip`` for the owner. ``files/send_package.py`` sends it to whoever has a link with that
   number, and systemd-tmpfiles removes it (``templates/packages.tmpfiles.j2``);
+- ``<number of the order>.notes`` beside it, root's alone: what the customer should know, should the order come again;
 - ``by-hand.zip`` and ``import.zip`` only while an operator's command works with them.
 
 What is in a package is up to ``export_site`` and ``import_site`` of cast_hosting (its ``docs/site-package.md``).
@@ -98,15 +99,28 @@ def _discard(path: Path) -> None:
         path.unlink(missing_ok=True)
 
 
-def is_finished(tenant: Tenant, name: str) -> bool:
-    """Whether this very export is there: its result did not reach the management site."""
+def notes_path(tenant: Tenant, name: str) -> Path:
+    """Written last: without its notes an export is not finished."""
+
+    return package_path(tenant, name).with_suffix(".notes")
+
+
+def finished(tenant: Tenant, name: str) -> str | None:
+    """The notes of this very export if it is there: its result did not reach the management site."""
 
     path = package_path(tenant, name)
-    if not path.is_file():
-        return False
+    notes = notes_path(tenant, name)
+    try:
+        found = notes.lstat()
+    except FileNotFoundError:
+        return None  # stopped before its end, or by a tool that kept no notes
+    # An export that was killed leaves the directory to the site's account, which could put a link here.
+    if not stat.S_ISREG(found.st_mode) or found.st_uid != os.geteuid() or found.st_nlink != 1 or not path.is_file():
+        return None
     _hand_over(path)
-    os.utime(path)  # the seven days begin with the result
-    return True
+    for place in (path, notes):
+        os.utime(place)  # the seven days begin with the result
+    return notes.read_text()
 
 
 def _hand_over(path: Path) -> None:

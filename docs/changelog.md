@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [cast_tenants](services/cast_tenants.md#a-whole-site-as-one-file): when the result of an `export` got lost and the order came
+  again, the owner no longer read that files are missing in the package. The host keeps the notes beside it and repeats them.
 - [cast_tenants](services/cast_tenants.md#backup-and-restore): a file that an editor deletes while the backup copies the site no
   longer makes the copy incomplete. Before, the copied database could name a picture that the backup did not have, and the run
   reported success. The snapshot now compares both and copies such a site again. The status report has the new

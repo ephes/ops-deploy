@@ -427,11 +427,13 @@ def export_order(order: Order, store: Store, report: Reporter) -> str:
 
     with locked(wait, site_lock(order.slug)):
         tenant, name = _known(order, store), str(order.id)
-        if packages.is_finished(tenant, name):
-            return ""
+        if (notes := packages.finished(tenant, name)) is not None:
+            return notes
         settings = bring_up_to_date(tenant, store, wait)
         with locked(wait, IMPORT_LOCK):
-            return packages.write_package(tenant, settings, name, report)
+            notes = packages.write_package(tenant, settings, name, report)
+        store.write(packages.notes_path(tenant, name), notes)
+        return notes
 
 
 def export_by_hand(store: Store, slug: str, report: Reporter) -> tuple[IO[bytes], str]:

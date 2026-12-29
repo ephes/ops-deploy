@@ -367,7 +367,7 @@ def test_an_open_and_a_suspended_site_are_exported_and_stay_as_they_are(
         {"finish": {"success": True, "url": "", "message": "Missing files: 1. Two."}},
     ]
     assert (store.load(SLUG), host) == (before, [])
-    assert files(commands) == ["7.zip"]
+    assert files(commands) == ["7.notes", "7.zip"]
     # While it writes, the lock of the site and that of the imports, but not that of the host.
     assert commands.locks == [[cli.site_lock(SLUG), cli.IMPORT_LOCK]]
 
@@ -390,27 +390,58 @@ def test_only_the_newest_export_is_kept(store: cli.Store, commands: Commands) ->
     store.save(tenant(applied=settings().digest))
     folder = commands.root / SLUG
     folder.mkdir()
-    for name in ("5.zip", "6.zip.part", "by-hand.zip"):
+    for name in ("5.zip", "5.notes", "6.zip.part", "by-hand.zip"):
         (folder / name).touch()
     commands.during = lambda: seen.append(files(commands))
     seen: list[list[str]] = []
     export(store)
     # Gone before the new one needs the space.
-    assert (seen, files(commands)) == ([[]], ["7.zip"])
+    assert (seen, files(commands)) == ([[]], ["7.notes", "7.zip"])
 
 
-def test_a_result_that_did_not_arrive_is_reported_at_once(
-    store: cli.Store, commands: Commands, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("notes", [[], [{"en": "Missing files: 1.", "de": "Fehlende Dateien: 1."}]])
+def test_a_result_that_did_not_arrive_is_reported_again(
+    store: cli.Store, commands: Commands, capsys: pytest.CaptureFixture[str], notes: list[dict[str, str]]
 ) -> None:
-    store.save(tenant(applied="0" * 16))
-    path = commands.root / SLUG / "7.zip"
-    path.parent.mkdir()
-    path.write_bytes(CONTENT)
-    os.utime(path, (0, 0))
+    store.save(tenant(applied=settings().digest))
+    commands.results["export_site"] = {"state": "ok", "notes": notes}
     assert export(store) == 0
-    assert lines(capsys) == [{"finish": {"success": True, "url": "", "message": ""}}]
-    assert commands.ran == []
-    assert path.stat().st_mtime > time.time() - 60  # the customer reads seven days from now
+    first = lines(capsys)[-1]
+    assert first["finish"]["message"] == " ".join(note["en"] for note in notes)
+    folder = commands.root / SLUG
+    for path in folder.iterdir():
+        os.utime(path, (0, 0))
+
+    # The management site hands the order out again.
+    assert export(store) == 0
+    assert lines(capsys) == [first]
+    assert len(commands.ran) == 1
+    assert (folder / "7.zip").read_bytes() == CONTENT
+    # The customer reads seven days from now, and both files go together.
+    assert min(path.stat().st_mtime for path in folder.iterdir()) > time.time() - 60
+
+
+def test_a_file_without_its_notes_is_made_again(
+    store: cli.Store, commands: Commands, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The export was killed between the two, when the directory may still belong to the account of the site."""
+
+    store.save(tenant(applied=settings().digest))
+    commands.results["export_site"] = {"state": "ok", "notes": [{"en": "Missing files: 1.", "de": "x"}]}
+    folder = commands.root / SLUG
+    folder.mkdir()
+    (folder / "7.zip").write_bytes(b"without notes")
+    assert export(store) == 0
+    assert (folder / "7.zip").read_bytes() == CONTENT
+    assert (folder / "7.notes").stat().st_mode & 0o777 == 0o600
+
+    (tmp_path / "secret").write_text("root's")
+    (folder / "7.notes").unlink()
+    (folder / "7.notes").symlink_to(tmp_path / "secret")
+    assert export(store) == 0
+    assert len(commands.ran) == 2
+    assert "root's" not in capsys.readouterr().out
+    assert (tmp_path / "secret").read_text() == "root's"
 
 
 KILLED = CRASHED["message"]

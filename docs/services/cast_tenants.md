@@ -117,8 +117,9 @@ What is in it is described in cast_hosting's `docs/site-package.md`. Here is wha
 **The order `export`** comes from the management site when an owner asks for it. The command runs with the account, limits and
 sandbox of the site and may, besides the site's own directory, only write to `/srv/cast-tenants/packages/<slug>`. A suspended site stays closed.
 
-- Earlier exports of the site go first, so there is one file per site at most, `<id of the order>.zip`. If the file of this very
-  order is there already (its result did not arrive), the order succeeds at once.
+- Earlier exports of the site go first, so there is one package per site at most, `<id of the order>.zip`. Beside it `<id>.notes` keeps
+  what the owner should know, for example that files are missing. If both are there for this very order (its result did not
+  arrive), the order succeeds at once with the same notes. A file without them is made again.
 - When the command has ended, the file belongs to root and the group `cast-packages`. No account of a site can read it.
 - An interrupted export starts again from the beginning, and what it had written goes first.
 - A site whose last update failed is brought up to date before, because the command belongs to the installed release.
@@ -408,7 +409,7 @@ the processors are shared equally among the sites. What needs an order is the st
 | `/etc/cast-tenants/config.json` | `HostSettings`: domain, commits, limits |
 | `/etc/cast-tenants/tenants/<slug>.json` | record of the site, written first and removed last |
 | `/etc/cast-tenants/tenants/<slug>.env` | its environment, `0640`, readable by the site only |
-| `/srv/cast-tenants/packages/<slug>` | the package of a site for its owner, for seven days; in no backup |
+| `/srv/cast-tenants/packages/<slug>` | the package of a site for its owner and the notes about it, for seven days; in no backup |
 | `/etc/tmpfiles.d/cast-tenants.conf` | removes old packages |
 | `/srv/cast-tenants/export`, `incoming`, `replaced` | the last copy of each site, uploads for a restore, files of replaced sites |
 | `/var/lib/cast-tenants-agent/<management site>/<id>.json` | orders the agent works on, root's alone |
