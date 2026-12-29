@@ -191,6 +191,21 @@ names it when its last good copy is older than 36 hours. The host needs `rsync`,
 command guard has to allow the unit and the two directories `export` and `incoming`
 (owner `cast-restore`, which only owns `incoming`).
 
+**Unfinished files** must not be in the copy: the runner compares every file with its SHA-256, and
+one that grows meanwhile fails the backup of all sites. So the snapshot leaves out, directly below the site's
+directory (`DATA_DIR`):
+
+- **`tmp/`, the place for everything unfinished**, for example a package with a whole site that is being written, uploaded or
+  waits to be fetched. It is on the same file system as the media, so a finished file can be moved to its
+  place without being copied (the site cannot do that from its `/tmp`), and no address of the site leads
+  there. Whoever needs it creates it with the site's account and mode `0700`, and removes its files afterwards; nothing cleans up.
+- What cast_hosting's commands use themselves: `import.tmp`, `import-site/`, `export-site/` and their locks. A
+  new name there needs an entry in `SKIP` (`files/snapshot_site.py`), or better goes below `tmp/`.
+- `cache/` and `upload-locks/`.
+
+An upload in the CMS is written to its final place below `media/` or `private-media/`. Django locks the file
+until it is complete, and the snapshot leaves out new files with such a lock; the next backup has them.
+
 A retention that deletes old `<timestamp>` prefixes never touches `current/`: files that
 no backup names any more stay there. Delete `current/objects/<slug>/` by hand when a
 customer has left and the last backup with the site is gone.

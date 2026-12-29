@@ -7,6 +7,7 @@ accounts, systemd, ssh and mc are stand-ins.
 from __future__ import annotations
 
 import datetime
+import fcntl
 import json
 import os
 import shutil
@@ -169,6 +170,10 @@ def content(home: Path) -> dict[str, Any]:
         if path.is_file()
     }
     return {"rows": rows, **files}
+
+
+def exported(world: World, slug: str) -> list[str]:
+    return [file["path"] for file in json.loads((world.srv / "export" / slug / "site/files.json").read_text())]
 
 
 def test_a_site_comes_back_under_another_name(world: World) -> None:
@@ -358,6 +363,43 @@ def test_a_broken_site_does_not_stop_the_others_and_is_known(world: World) -> No
     assert list(manifest["sites"]) == ["site-two"]
     assert backup.read_state(world.store.root)["site-one"] == first["site-one"]
     assert world.runner.runs_with("backups", "site-one") == [RUN]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["import.tmp", "import-site/files/1", "export-site/files/1", "tmp/site.zip.part", "media/cast_audio/neu.mp3"],
+)
+def test_a_file_that_still_grows_does_not_stop_the_backup(name: str, world: World) -> None:
+    """An import, a package and an upload go on while the runner fetches the files."""
+
+    home = world.add("site-one", 20000)
+    world.add("site-two", 20001)
+    (home / name).parent.mkdir(parents=True, exist_ok=True)
+    run_cmd: Callable[[list[str]], str] = world.run_cmd
+    with open(home / name, "wb") as file:
+        if name.startswith("media/"):
+            fcntl.flock(file, fcntl.LOCK_EX)  # Django's storage does so while it writes
+        file.write(b"half")
+        file.flush()
+
+        def goes_on(args: list[str]) -> str:
+            output = run_cmd(args)
+            if args[0] == "ssh":
+                file.write(b"more")
+                file.flush()
+            return output
+
+        world.runner.run_cmd = goes_on
+        world.back_up()
+
+    manifest = json.loads((world.bucket / f"backups/cast-tenants/{RUN}/manifest.json").read_text())
+    assert list(manifest["sites"]) == ["site-one", "site-two"]
+    assert name not in exported(world, "site-one")
+
+    # Complete now. Only what belongs to the site is in the next backup.
+    world.runner.run_cmd = run_cmd
+    world.back_up("2026-12-25T05-30-00")
+    assert (name in exported(world, "site-one")) == name.startswith("media/")
 
 
 def test_removed_sites_leave_the_export(world: World) -> None:

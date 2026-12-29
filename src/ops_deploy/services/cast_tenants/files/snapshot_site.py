@@ -7,6 +7,7 @@ and time are known are not read again.
 """
 
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -14,8 +15,19 @@ import sqlite3
 import stat
 import sys
 
-# Below the site's directory: made again by the site, or meaningless in a copy.
-SKIP = {"cache", "upload-locks", "import.lock"}
+# Below the site's directory: made again by the site, or meaningless in a copy. Unfinished files
+# must be here: one that grows while the backup fetches it fails the backup of all sites.
+SKIP = {
+    "cache",
+    "upload-locks",
+    "tmp",  # the place for everything unfinished, see docs/services/cast_tenants.md
+    # cast_hosting's import of a feed, and its import and export of a whole site
+    "import.lock",
+    "import.tmp",
+    "import-site",
+    "export.lock",
+    "export-site",
+}
 
 
 def copy_database(source: str, target: str) -> None:
@@ -54,8 +66,14 @@ def state(path: str) -> tuple[int, int] | None:
     return (found.st_size, found.st_mtime_ns) if stat.S_ISREG(found.st_mode) else None
 
 
-def digest(path: str) -> str:
+def digest(path: str) -> str | None:
+    """The SHA-256, or nothing while Django's storage writes the file: it holds a lock until the file is complete."""
+
     with open(path, "rb") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return None
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
@@ -73,6 +91,8 @@ def main() -> None:
         old = known.get(name)
         with contextlib.suppress(FileNotFoundError):  # deleted meanwhile
             checksum = old[2] if old and tuple(old[:2]) == before else digest(path)
+            if checksum is None:
+                continue
             target = f"{out}/objects/{checksum}"
             with contextlib.suppress(FileExistsError):
                 os.link(path, target, follow_symlinks=False)
