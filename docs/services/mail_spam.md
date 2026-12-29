@@ -82,6 +82,10 @@ composites:
     description: "Envelope recipient missing from To/Cc, no DKIM"
 ```
 
+On a first install the package starts rspamd before its socket directory exists. With a configuration that is
+already there (restored), that start fails until systemd's start limit; the deploy clears it
+(`systemctl reset-failed`) before it starts rspamd itself.
+
 `bayes_autolearn` (default `true`) is the classifier's `autolearn` in
 `local.d/classifier-bayes.conf`. With it, Rspamd learns from its own results:
 mail scoring above its spam threshold as spam, mail with a negative score as

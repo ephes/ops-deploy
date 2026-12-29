@@ -52,12 +52,16 @@ from .trust import inspect_trust, verify_running_trust, write_managed_dropin
 from .uv import install_uv
 
 
-def _selection(cfg: HomeAssistantRuntimeConfig, kind: Literal["uv", "custom"]) -> dict[str, Any]:
+def _selection(cfg: HomeAssistantRuntimeConfig, kind: Literal["uv", "custom", "tokens"]) -> dict[str, Any]:
     source = resources("ops_deploy.services.homeassistant").joinpath("files/deployment_observe.py").read_bytes()
     launcher = (
         f"import base64;exec(compile(base64.b64decode({base64.b64encode(source).decode()!r}),'<ha-selection>','exec'))"
     )
-    path = cfg.uv_path if kind == "uv" else cfg.config_path + "/.storage/core.config_entries"
+    path = {
+        "uv": cfg.uv_path,
+        "custom": cfg.config_path + "/.storage/core.config_entries",
+        "tokens": cfg.config_path + "/.storage/auth",
+    }[kind]
     try:
         success, output = run_protected_command(
             host,
@@ -74,7 +78,7 @@ def _selection(cfg: HomeAssistantRuntimeConfig, kind: Literal["uv", "custom"]) -
         expected = bool if kind == "uv" else int
         if not success or not isinstance(value, dict) or set(value) != {"success", key} or value["success"] is not True:
             raise ValueError
-        if type(value[key]) is not expected or (kind == "custom" and value[key] < 0):
+        if type(value[key]) is not expected or (kind != "uv" and value[key] < 0):
             raise ValueError
     except (ValueError, TypeError):
         raise DeployError("Home Assistant prerequisite/selection inspection failed") from None
@@ -114,6 +118,26 @@ def application_check(
             label=label,
         )
     )
+
+
+NEW_INSTANCE = (
+    "Home Assistant is installed and running, but it is a new instance without any long-lived access token,"
+    " so the configured one cannot work yet. Restore its data now, then deploy again."
+    " Without a backup: create the owner and a token in the web interface and store that token first"
+)
+
+
+def _refuse_new_instance(state: State, host: Host, cfg: HomeAssistantRuntimeConfig) -> None:
+    if _selection(cfg, "tokens")["count"] == 0:
+        raise OperationError(NEW_INSTANCE)
+
+
+@operation()
+def _known_token(cfg: HomeAssistantRuntimeConfig) -> Generator[FunctionCommand, None, None]:
+    """Stop before the first API call: retries with an unknown token end in Home Assistant's IP ban."""
+    if not executing():
+        return  # Read-only check: listed without a change in a dry run.
+    yield FunctionCommand(_refuse_new_instance, (cfg,), {})
 
 
 @operation()
@@ -329,6 +353,11 @@ def deploy_homeassistant(*, cfg: HomeAssistantDeployConfig) -> None:
     ensure_service_states(runtime)
     for asset in install_pinned_assets(runtime, cfg.gps_timeline, cfg.timeline_card, cfg.apexcharts_card):
         pending.homeassistant.append(partial(changed, asset))
+    if cfg.uses_api():
+        if _selection(runtime, "tokens")["count"] == 0:
+            # The deploy stops below and the next one finds these files unchanged: run their handlers now.
+            pending.flush(runtime)
+        mark_read_only(_known_token(name="Check that Home Assistant knows an access token", cfg=runtime))
     if cfg.areas():
         manage_area_registry(runtime, cfg.api, readiness, cfg.areas(), AreaResult(), app_port=values.app_port)
     for selection in cfg.integrations():

@@ -7,6 +7,7 @@
 # Needs _sqlite_backup.py.j2.
 import os
 import shutil
+import stat
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -114,9 +115,14 @@ class LocalSwitch(RestoreSwitch):
                 shutil.copytree(source, self.staged, symlinks=True)
             else:
                 shutil.copy2(source, self.staged)
-                if os.path.isfile(self.live):
-                    owner = os.stat(self.live)
-                    os.chown(self.staged, owner.st_uid, owner.st_gid)
+                # Home Assistant's old database is aside already.
+                old = self.kept if "" in self.aside else self.live
+                before = os.stat(old) if os.path.isfile(old) else None
+                if self.database:
+                    # An archive's copy is 0644 (sqlite3 made it), whatever the live file was.
+                    os.chmod(self.staged, stat.S_IMODE(before.st_mode) if before else 0o600)
+                if before:
+                    os.chown(self.staged, before.st_uid, before.st_gid)
                 with open(self.staged, "rb") as handle:
                     os.fsync(handle.fileno())
             if self.database:

@@ -79,7 +79,7 @@ def selected(
     )
 
 
-def stub_composition(monkeypatch: pytest.MonkeyPatch, *, count: int = 0, uv: bool = True) -> list[str]:
+def stub_composition(monkeypatch: pytest.MonkeyPatch, *, count: int = 0, uv: bool = True, tokens: int = 1) -> list[str]:
     trace: list[str] = []
     meta = SimpleNamespace(did_change=lambda: True)
     changes = SimpleNamespace(
@@ -94,7 +94,8 @@ def stub_composition(monkeypatch: pytest.MonkeyPatch, *, count: int = 0, uv: boo
         return run
 
     monkeypatch.setattr(module, "require_linux", call("linux"))
-    monkeypatch.setattr(module, "_selection", lambda cfg, kind: {"exists": uv} if kind == "uv" else {"count": count})
+    selections = {"uv": {"exists": uv}, "custom": {"count": count}, "tokens": {"count": tokens}}
+    monkeypatch.setattr(module, "_selection", lambda cfg, kind: selections[kind])
     monkeypatch.setattr(module, "stale_restart", lambda cfg: None)
     monkeypatch.setattr(
         module,
@@ -122,6 +123,7 @@ def stub_composition(monkeypatch: pytest.MonkeyPatch, *, count: int = 0, uv: boo
     monkeypatch.setattr(module, "write_managed_dropin", call("dropin", meta))
     monkeypatch.setattr(module, "write_ingress", call("ingress", meta))
     monkeypatch.setattr(module, "ensure_service_states", call("service-states"))
+    monkeypatch.setattr(module, "_known_token", call("known-token"))
     monkeypatch.setattr(module, "manage_area_registry", call("areas"))
     monkeypatch.setattr(
         module, "integrate", lambda cfg, api, selection, ready: trace.append("flow-" + selection.domain)
@@ -165,6 +167,7 @@ def test_original_full_builtin_order_and_consumed_handlers(monkeypatch: pytest.M
         "dropin",
         "ingress",
         "service-states",
+        "known-token",
         "areas",
         "flow-matter",
         "flow-otbr",
@@ -282,6 +285,67 @@ def test_actual_named_selection_never_exports_ids_or_other_body(tmp_path: Path) 
     )
     assert result.returncode == 1
     assert json.loads(result.stdout) == {"success": False}
+
+
+def test_token_selection_counts_only_long_lived_tokens(tmp_path: Path) -> None:
+    program = files("ops_deploy.services.homeassistant").joinpath("files/deployment_observe.py")
+    target = tmp_path / "auth"
+    system, long_lived = (
+        {"token_type": kind, "token": "private-key"} for kind in ("system", "long_lived_access_token")
+    )
+    for expected, tokens in [(0, None), (0, []), (0, [system]), (1, [system, long_lived])]:
+        if tokens is not None:
+            target.write_text(json.dumps({"data": {"users": [], "refresh_tokens": tokens}}))
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", str(program)],
+            input=json.dumps({"kind": "tokens", "path": str(target)}),
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        assert json.loads(result.stdout) == {"success": True, "count": expected}
+
+
+@pytest.mark.parametrize("count", [0, 1])
+def test_a_new_instance_stops_the_deploy_with_the_next_step(count: int) -> None:
+    from pyinfra.operations import server
+
+    from ops_deploy.helpers.checks import mark_read_only
+    from ops_deploy.testing import run_deploy_fake
+    from tests import fakehost
+
+    def deploy() -> None:
+        mark_read_only(module._known_token(name="Known token", cfg=HomeAssistantRuntimeConfig()))
+        server.shell(name="First API call", commands=["printf api"])
+
+    report = json.dumps({"success": True, "count": count})
+    run = run_deploy_fake(deploy, responses={**fakehost.LINUX, "<ha-selection>": [report]})
+    # Decided when it runs, not while planning: an empty machine has no instance yet.
+    assert not any("<ha-selection>" in command for command in run.fact_commands)
+    assert run.planned_changes == ["First API call"]
+    assert run.succeeded is bool(count)
+    assert ("printf api" in run.executed_commands) is bool(count)
+
+
+def test_handlers_run_before_a_new_instance_stops_the_deploy(monkeypatch: pytest.MonkeyPatch) -> None:
+    trace = stub_composition(monkeypatch, tokens=0)
+    module.deploy_homeassistant.__wrapped__(cfg=selected(builtin=True))
+    # The next deploy finds the udev rule and the assets unchanged and would not queue them again.
+    start = trace.index("service-states")
+    assert trace[start : start + 6] == [
+        "service-states",
+        "service-flush",
+        "udev-flush",
+        "ingress-notice",
+        "known-token",
+        "areas",
+    ]
+
+
+def test_only_a_deploy_that_calls_the_api_asks_for_a_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    trace = stub_composition(monkeypatch)
+    module.deploy_homeassistant.__wrapped__(cfg=HomeAssistantDeployConfig())
+    assert "known-token" not in trace
 
 
 def test_real_sdk_multiple_flushes_consume_only_new_notifications(monkeypatch: pytest.MonkeyPatch) -> None:

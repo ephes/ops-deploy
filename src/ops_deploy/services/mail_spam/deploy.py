@@ -459,6 +459,13 @@ def deploy_mail_spam(cfg: MailSpamConfig, secrets: SecretValues) -> None:
     restart_when = [*rspamd_inputs, rspamd.operation]
     if controller is not None:
         restart_when.append(controller)
+    if "rspamd" not in installed:
+        # The package starts rspamd at once. With a restored configuration that fails, because the
+        # socket directory is missing, until systemd's start limit also refuses the start below.
+        server.shell(
+            name="Clear failed first starts of rspamd",
+            commands=["systemctl reset-failed rspamd.service 2>/dev/null || true"],
+        )
     service_rollout("rspamd", restart_when=restart_when, always_restart=rspamd.owed or "rspamd" not in installed)
     postfix_rollout = service_rollout(
         "postfix", restart_when=[*postfix_inputs, postfix.operation], always_restart=postfix.owed

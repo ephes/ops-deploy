@@ -39,7 +39,8 @@ update operations. Existing hashes, SQL timestamps and unowned rows remain
 unchanged when current. There is no catalog pruning. PostfixAdmin's `ALL`
 pseudo-domain and `domain_admins` mappings belong to the web application. Existing
 DKIM keys remain unchanged; only missing declared keys are generated. Sieve
-compiles only when missing or changed. Map-only changes retain reload semantics.
+compiles only when missing, changed or not newer than its script (as after a restore from an archive with whole
+seconds; Dovecot would try to compile it at each delivery and cannot write there). Map-only changes retain reload semantics.
 
 The six role-owned SQL SELECT definitions are compared through PostgreSQL's own
 parser using unique, connection-local temporary views in a bounded transaction.

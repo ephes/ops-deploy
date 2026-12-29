@@ -33,6 +33,8 @@ class MailWebConfig(BaseServiceConfig):
     php_memory_limit: Annotated[str, Field(pattern=r"^[0-9]+M$")] = "128M"
     php_max_execution_time: Annotated[int, Field(ge=1)] = 30
     nginx_client_max_body_size: Annotated[str, Field(pattern=r"^[0-9]+m$")] = "10m"
+    # nginx's own site wants port 80, which Traefik holds: with it nginx does not start.
+    disable_default_nginx_site: StrictBool = True
     web_user: Name = "www-data"
     web_group: Name = "www-data"
 

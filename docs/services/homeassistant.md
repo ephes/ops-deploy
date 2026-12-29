@@ -776,6 +776,17 @@ Inspect transport loss is reported through a failed SDK callback, so the failed
 host is accounted for and unrelated hosts can continue. Owned controls cover
 separate-host selections and successful service-user STT wait before updates.
 
+### First deploy on an empty machine
+
+A deploy that calls the API (areas, integrations, conversation, pipelines) needs a token the instance
+knows. Right after the services are started, it reads `.storage/auth`. Without any long-lived access
+token there, it stops with "it is a new instance without any long-lived access token" and calls
+nothing: each call with an unknown token counts as a failed login, and Home Assistant would ban the
+machine's own address (`ip_bans.yaml`). The application, its configuration and the pinned assets are in
+place by then, and the queued restarts and udev handlers have run. What needs the API is missing, and
+Custom Conversation's component if it is enabled. Restore the data (or create the owner and a token by
+hand) and deploy again; that deploy does the rest. A dry run lists the check without a change.
+
 ### Normal deployment composition (prepared)
 
 `HomeAssistantDeployConfig` and `deploy_homeassistant`, exported from

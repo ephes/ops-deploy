@@ -614,6 +614,37 @@ def converged_pfa(m: ModuleType, monkeypatch: pytest.MonkeyPatch, schemas: list[
     return calls
 
 
+@pytest.mark.parametrize("cfg", [pfa(), snappy()])
+def test_both_apps_remove_nginx_default_site(cfg: Any) -> None:
+    # It listens on port 80, which Traefik holds, so nginx would not start.
+    q = render(cfg, values())
+    q["release"] = release_records(cfg)[0]
+    m = module()
+    m.__dict__["snappy_ini"] = lambda path, text, php: (text.encode(), 0o640)
+    desired = m.desired_files(q, {"setup_hash": "hash", "snappy_hash": "hash"})
+    assert desired["/etc/nginx/sites-enabled/default"] is None
+
+
+def test_first_request_cannot_bring_back_a_removed_domain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # SnappyMail's setup.php writes domains/<hostname>.json at the first request; the final check
+    # of the same deploy then failed when remove_domains names the host.
+    m = module()
+    domains = tmp_path / "_data_/_default_/domains"
+    domains.mkdir(parents=True)
+    q = {"app": "snappymail", "php": "8.3", "data": str(tmp_path), "remove_domains": ["mailhost"], "apply": True}
+    monkeypatch.setattr(m, "release_needed", lambda _: False)
+    monkeypatch.setattr(m, "needs_seed", lambda _: False)
+    monkeypatch.setattr(m, "credential_state", lambda *_, **__: {})
+    monkeypatch.setattr(m, "desired_files", lambda *_: {str(domains / "mailhost.json"): None})
+    active = iter([True, False])
+    monkeypatch.setattr(m, "service_active", lambda _: next(active, True))
+    monkeypatch.setattr(m, "peer_health", lambda _: None)
+    monkeypatch.setattr(m, "stage_context", lambda *_: None)
+    monkeypatch.setattr(m, "activate", lambda *_: (domains / "mailhost.json").write_text("{}"))
+    m.main(q)
+    assert list(domains.iterdir()) == []
+
+
 def test_schema_at_target_is_a_noop(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     m = module()
     converged_pfa(m, monkeypatch, ["1852"])

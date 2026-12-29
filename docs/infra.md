@@ -104,7 +104,10 @@ a directory).
 with that password (non-empty ASCII). `ExtensionSpec(name, database)`:
 `CREATE EXTENSION IF NOT EXISTS` when `pg_extension` does not list it.
 
-Steps: PGDG key (downloaded once) and `.sources` file, `apt update` when the
+Steps: a `pgdg.sources` that `postgresql-common`'s `apt.postgresql.org.sh`
+left behind is removed (the same repository with another key file: with both,
+every `apt` call fails with "Conflicting values set for option Signed-By");
+PGDG key (downloaded once) and `.sources` file, `apt update` when the
 file changed, otherwise a cache older than an hour is refreshed (a failure is
 ignored, as in the role); the packages that are neither installed nor
 provided by an installed package (`postgresql-contrib-<version>` is a virtual

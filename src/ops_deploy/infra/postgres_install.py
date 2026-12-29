@@ -18,6 +18,7 @@ from typing import Annotated, Literal
 from pydantic import Field, SecretStr, field_validator
 from pyinfra import host
 from pyinfra.api import DeployError, StringCommand, deploy, operation
+from pyinfra.facts.files import File
 from pyinfra.facts.server import Command, Which
 from pyinfra.operations import apt, files, systemd
 from pyinfra.operations.util import any_changed
@@ -365,6 +366,10 @@ def deploy_postgres_install(
         suite = f"{cfg.repo_codename or codename()}-pgdg"
         if suite == "-pgdg":
             raise DeployError("postgres_install: cannot tell the host's release codename; set repo_codename")
+        if cfg.repo_name != "pgdg" and host.get_fact(File, path=sources_path("pgdg")) is not None:
+            # postgresql-common's apt.postgresql.org.sh names the same repository with another
+            # key file; apt refuses every call while both are there ("Conflicting values set for option Signed-By").
+            files.file(name="Replace the PGDG script's apt repository", path=sources_path("pgdg"), present=False)
         repo = apt_repository(
             name=cfg.repo_name,
             key_url=cfg.repo_key_url,

@@ -20,7 +20,9 @@ role's declared intent without its historical whole-file overwrite.
 Existing sessions, contacts,
 mailbox settings, logs, caches, data marker metadata and unrelated domains are
 preserved. Only named `remove_domains` are removed; an entry cannot appear in both
-managed and removed domain lists. There is no recursive ownership normalization
+managed and removed domain lists. The first request to an empty data root runs
+SnappyMail's own setup, which adds a domain file named after the host; the deploy
+removes it again if `remove_domains` names it. There is no recursive ownership normalization
 or cleanup. An empty data root is initialized from the pinned archive; unknown
 nonempty data without its marker is refused before seeding.
 

@@ -243,6 +243,18 @@ class HomeAssistantDeployConfig(RoleConfig):
             )
         return tuple(result)
 
+    def uses_api(self) -> bool:
+        """Whether the deploy calls Home Assistant's API with the token."""
+        return bool(
+            self.areas()
+            or self.integrations()
+            or self.builtin_enabled
+            or self.custom.enabled
+            or self.assist.definitions()
+            or self.assist.manage_stt
+            or self.assist.manage_tts
+        )
+
     @model_validator(mode="after")
     def original_selected_validation(self) -> Self:
         definitions = self.assist.definitions()

@@ -90,7 +90,7 @@ def render(cfg: Config, secrets: SecretValues) -> dict[str, Any]:
         "web_group": cfg.web_group,
         "remove_domains": list(cfg.remove_domains) if isinstance(cfg, SnappyMailConfig) else [],
         "domains": list(cfg.domains) if isinstance(cfg, SnappyMailConfig) else [],
-        "disable_default": cfg.disable_default_nginx_site if isinstance(cfg, SnappyMailConfig) else False,
+        "disable_default": cfg.disable_default_nginx_site,
         "healthcheck": cfg.healthcheck_enabled,
         "healthcheck_timeout": cfg.healthcheck_timeout,
         "healthcheck_retries": cfg.healthcheck_retries,

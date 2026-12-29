@@ -109,6 +109,19 @@ def test_fresh_host_installs_configures_and_creates() -> None:
     assert all(PASSWORD not in text for _, text in result.stdin)
 
 
+def test_the_pgdg_scripts_source_is_replaced_before_apt_runs() -> None:
+    # postgresql-common's script wrote it: the same repository with another key file.
+    script = "/etc/apt/sources.list.d/pgdg.sources"
+    responses = {**LINUX, "command -v apt-get": ["/usr/bin/apt-get"], ". /etc/os-release": ["noble"]}
+
+    result = run({**responses, **fakehost.file(script, "Types: deb\n")})
+
+    commands = result.executed_commands
+    removal = next(i for i, command in enumerate(commands) if command.startswith("rm -f") and script in command)
+    assert removal < next(i for i, command in enumerate(commands) if "apt-get update" in command)
+    assert result.upload("/etc/apt/sources.list.d/postgresql.sources").decode() == SOURCES
+
+
 def test_changed_pg_hba_is_rewritten_and_restarts_once() -> None:
     responses = converged()
     responses.update(owned_by_postgres(f"{CONF_DIR}/pg_hba.conf", "local all all trust\n", "-rw-r-----"))

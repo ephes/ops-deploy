@@ -276,6 +276,23 @@ def test_a_leftover_journal_is_kept_with_its_database(case: Case) -> None:
     assert _rows(kept[0]) == COMMITTED
 
 
+@pytest.mark.parametrize("mode", [0o600, 0o640])
+def test_the_restored_database_keeps_the_mode_of_the_old_one(case: Case, mode: int) -> None:
+    # The archive's copy is 0644; Nyxmon refuses to open a database others can read.
+    case.db.chmod(mode)
+    assert case.restore() == 0
+    assert _rows(case.db) == RESTORED
+    assert case.db.stat().st_mode & 0o777 == mode
+
+
+def test_a_database_without_a_predecessor_is_private(tmp_path: Path) -> None:
+    case = Case("echoport-backup", tmp_path)
+    for path in case.db.parent.iterdir():
+        path.unlink()
+    assert case.restore() == 0
+    assert case.db.stat().st_mode & 0o777 == 0o600
+
+
 def test_a_copy_that_breaks_off_leaves_the_old_database(case: Case, monkeypatch: pytest.MonkeyPatch) -> None:
     _fail_copy_onto_live(case, monkeypatch)
     assert case.restore() == 1

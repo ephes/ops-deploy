@@ -16,6 +16,7 @@ from pyinfra.facts.deb import DebPackages
 from pyinfra.facts.files import File, FindInFile
 from pyinfra.operations import apt, files, server, systemd
 
+from ops_deploy.base._common import output
 from ops_deploy.core.secrets import SecretContent, SecretValues
 from ops_deploy.helpers.checks import mark_read_only, wait_port
 from ops_deploy.helpers.probes import StdinLines, probe
@@ -92,6 +93,16 @@ def _spam_learning_ours(path: str) -> bool | None:
     return any(line == "# " + SPAM_LEARNING_MARKER for line in found)
 
 
+def sieve_outdated(base: str) -> bool:
+    """Whether ``<base>.svbin`` is missing or not newer than ``<base>.sieve``.
+
+    Dovecot then compiles the script again at every delivery, as the mail user, who cannot write
+    there. A restored pair is in that state: the archive keeps whole seconds, so both get the same time.
+    """
+
+    return not output(shlex.join(["find", base + ".svbin", "-newer", base + ".sieve"])).strip()
+
+
 def spam_learning(
     cfg: MailBackendConfig,
     secrets: SecretValues,
@@ -150,9 +161,8 @@ def spam_learning(
     for name, base in scripts.items():
         script = put(f"dovecot/learn/{name}.sieve.j2", base + ".sieve")
         dovecot_inputs.append(script)
-        compiled = host.get_fact(File, path=base + ".svbin")
         # sievec reads the Dovecot settings (the plugins), so a changed conf recompiles too.
-        if script.will_change or conf.will_change or compiled is None:
+        if script.will_change or conf.will_change or sieve_outdated(base):
             dovecot_inputs.append(
                 server.shell(
                     name="Compile spam learning Sieve",
@@ -401,8 +411,7 @@ def deploy_mail_backend(cfg: MailBackendConfig, secrets: SecretValues) -> None:
         )
         script = put("dovecot/sieve/10-spam-to-junk.sieve.j2", sieve)
         dovecot_inputs.append(script)
-        compiled = host.get_fact(File, path=cfg.sieve_before_dir + "/10-spam-to-junk.svbin")
-        if script.will_change or compiled is None:
+        if script.will_change or sieve_outdated(cfg.sieve_before_dir + "/10-spam-to-junk"):
             dovecot_inputs.append(
                 server.shell(name="Compile backend spam-to-Junk Sieve", commands=[shlex.join(["sievec", sieve])])
             )

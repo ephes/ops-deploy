@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Rebuilding a host, second drill. Nothing changes on a host that is set up:
+    - [echoport_runner](services/echoport_runner.md#putting-a-restored-database-in-place-_restore_switchpyj2): a
+      restored SQLite database keeps the mode of the one it replaces (`0600` where there was none). Before, it was
+      readable for every account, and deploys that write to Nyxmon's database refused it. Takes effect when the
+      runners are registered again.
+    - [postgres_install](infra.md#postgres_install): replaces the `pgdg.sources` of `postgresql-common`'s script. With
+      both files every `apt` call failed.
+    - [homeassistant](services/homeassistant.md#first-deploy-on-an-empty-machine): the first deploy on an empty machine
+      ends right after the installation and says what to do next. Before, it failed after three minutes with
+      "failed during readiness" and could get the machine's own address banned.
+    - [postfixadmin](services/postfixadmin.md): removes nginx's default site, as SnappyMail does
+      (`disable_default_nginx_site`). Before pinning an older commit, take the setting out of a PostfixAdmin config.
+    - [snappymail](services/snappymail.md): the first deploy no longer fails its final check when `remove_domains`
+      names the host, whose domain file SnappyMail creates at the first request.
+    - [mail_spam](services/mail_spam.md): the first deploy after a restored configuration no longer stops in
+      systemd's start limit for rspamd.
+    - [mail_backend](services/mail_backend.md): compiles a Sieve script again when the compiled one is not newer, as
+      after a restore. Dovecot logged an error for each delivered mail.
 - [encrypted_volume](infra.md#boot-without-the-volume): **changed defaults.** A host starts without the volume's disk:
   `mount_opts` and `crypttab_options` now have `nofail`, and `/etc/crypttab` names the disk by its LUKS UUID instead of
   `device`. Before, a missing disk sent the boot to systemd's maintenance prompt (no SSH), and only a side effect of

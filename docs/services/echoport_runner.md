@@ -352,7 +352,9 @@ the service stopped:
 
 1. Copy the archive's database next to the live one
    (`<db>.restore-<UTC stamp>`) and check the copy: not empty, read-only
-   immutable `integrity_check`. Until here the live files are untouched.
+   immutable `integrity_check`. It gets the mode and owner of the live one
+   (`0600` where there is none); the archive's copy itself is `0644`. Until
+   here the live files are untouched.
 2. Rename the live database together with its `-wal`, `-shm` and `-journal`
    to `<db>.pre-restore-<UTC stamp>[-wal|-shm|-journal]`. Nothing is deleted.
 3. Rename the copy into place.

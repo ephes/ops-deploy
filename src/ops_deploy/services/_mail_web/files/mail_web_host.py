@@ -66,6 +66,9 @@ def main(q):
                     check=credential_state(q)
                     if check.get('schema')!=schema_target(q):raise ValueError('mail web schema initialization or upgrade did not reach selected version')
             activate(q,changes,restart_fpm,active)
+            # The first request to an empty data root runs SnappyMail's setup, which
+            # adds a domain file named after the host, possibly one of remove_domains.
+            for domain in q['remove_domains'] if q['app']=='snappymail' else ():replace_file(q['data']+'/_data_/_default_/domains/'+domain+'.json',None)
             if q['app']=='postfixadmin' and database_changed:
                 credential_state(q,reconcile=True)
         except BaseException:

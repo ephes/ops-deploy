@@ -58,6 +58,10 @@ then recover the prior runtime state. Restoration may change inode timestamps
 and PIDs; it is not a crash/power-loss transaction. No on-host journal is created.
 A no-op bypasses staging, helper uploads, SQL mutations and service restarts.
 
+nginx's packaged default site is removed (`disable_default_nginx_site`, on by
+default, as for SnappyMail): it listens on port 80, and where Traefik holds that
+port nginx does not start with it.
+
 `traefik_sts_preload` defaults to false. Set it explicitly only when preserving or
 selecting that route policy. It does not alter the shared HSTS defaults.
 Backup/restore and old-mail schema conversion are separate workflows; the

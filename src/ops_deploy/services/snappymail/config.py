@@ -50,7 +50,6 @@ class SnappyMailConfig(MailWebConfig):
     remove_domains: tuple[Domain, ...] = ()
     logging_enabled: StrictBool = False
     logging_level: Annotated[int, Field(ge=0, le=7)] = 4
-    disable_default_nginx_site: StrictBool = True
     # Source networks Traefik admits (PostfixAdmin's ipAllowList): every other
     # client gets 403 before the login page or the admin panel.
     traefik_ip_whitelist_enabled: StrictBool = True

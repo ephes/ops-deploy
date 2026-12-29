@@ -8,11 +8,14 @@ def observe(payload):
     path = Path(payload['path'])
     if payload['kind'] == 'uv':
         return {'exists': path.exists()}
-    if payload['kind'] != 'custom':
+    if payload['kind'] not in ('custom', 'tokens'):
         raise ValueError('unknown observation')
     if not path.exists():
         return {'count': 0}
     value = json.loads(path.read_bytes())
+    if payload['kind'] == 'tokens':
+        tokens = (value.get('data') or {}).get('refresh_tokens') or []
+        return {'count': sum(token.get('token_type') == 'long_lived_access_token' for token in tokens)}
     entries = (value.get('data') or {}).get('entries') or []
     return {'count': sum(entry.get('domain') == 'custom_conversation' for entry in entries)}
 

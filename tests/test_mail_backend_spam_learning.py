@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shlex
 import subprocess
 from io import StringIO
@@ -20,6 +21,7 @@ from ops_deploy.services.mail_backend.deploy import (
     GLOBAL_SIEVEC,
     SPAM_LEARNING_CONF,
     SPAM_LEARNING_MARKER,
+    sieve_outdated,
     spam_learning,
 )
 from ops_deploy.services.mail_backend.render import render_role
@@ -188,6 +190,53 @@ def test_enabled_installs_compiles_and_feeds_the_dovecot_restart() -> None:
         shlex.join(["sh", "-c", GLOBAL_SIEVEC, "sievec", f"{LEARN}/learn-{kind}.sieve"]) for kind in ("spam", "ham")
     ]
     assert len(inputs) == 6  # pipe, conf, two scripts and their compiles: Dovecot restarts on any change
+
+
+@pytest.mark.parametrize(("offset", "outdated"), [(1, False), (0, True), (-1, True), (None, True)])
+def test_a_compiled_script_must_be_newer_than_its_source(tmp_path: Path, offset: int | None, outdated: bool) -> None:
+    # Within one second, too: a restored archive gives both files the same time.
+    base = str(tmp_path / "script")
+    Path(base + ".sieve").touch()
+    os.utime(base + ".sieve", ns=(10**18, 10**18))
+    if offset is not None:
+        Path(base + ".svbin").touch()
+        os.utime(base + ".svbin", ns=(10**18, 10**18 + offset * 1000))
+    answers: list[bool] = []
+
+    @deploy("sieve")
+    def step() -> None:
+        answers.append(sieve_outdated(base))
+
+    command = shlex.join(["find", base + ".svbin", "-newer", base + ".sieve"])
+    found = subprocess.run(shlex.split(command), capture_output=True, text=True, check=False).stdout.split()
+    run = run_deploy_fake(step, responses={**fakehost.LINUX, command: found})
+    assert run.succeeded, run.error
+    assert answers[0] is outdated
+
+
+@pytest.mark.parametrize("newer", [True, False])
+def test_installed_scripts_are_compiled_again_only_when_outdated(newer: bool) -> None:
+    config = cfg(spam_learning_enabled=True)
+    templates = {
+        SPAM_LEARNING_CONF: "dovecot/conf.d/95-spam-learning.conf.j2",
+        PIPE: "dovecot/learn/rspamd-learn.j2",
+        **{f"{LEARN}/learn-{kind}.sieve": f"dovecot/learn/learn-{kind}.sieve.j2" for kind in ("spam", "ham")},
+    }
+    responses: dict[str, Any] = {}
+    for path, template in templates.items():
+        responses |= {
+            **fakehost.file(path, render_role(template, config, SECRETS)),
+            **fakehost.stat(path, mode="-rwxr-xr-x" if path == PIPE else "-rw-r--r--"),
+            **fakehost.directory(str(Path(path).parent)),
+            f"grep -e {shlex.quote(SPAM_LEARNING_MARKER)} {path}": [OURS],
+        }
+    for kind in ("spam", "ham"):
+        base = f"{LEARN}/learn-{kind}"
+        responses[f"find {base}.svbin -newer"] = [base + ".svbin"] if newer else []
+    run, _ = _run(config, responses)
+    assert run.succeeded, run.error
+    assert not run.uploads
+    assert sum("sievec -c" in command for command in run.executed_commands) == (0 if newer else 2)
 
 
 def test_disabled_and_nothing_installed_changes_nothing() -> None:

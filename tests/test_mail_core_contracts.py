@@ -23,12 +23,14 @@ from ops_deploy.services.mail_spam.deploy import (
     LOCAL_FILES,
     NEURAL_MARKER,
     composites_conf_path,
+    deploy_mail_spam,
     dkim_signing_conf_path,
     neural_conf_is_foreign,
     neural_conf_path,
 )
 from ops_deploy.services.mail_spam.render import render_role
 from ops_deploy.testing import run_deploy_fake
+from tests import fakehost
 
 
 def probe(source: str) -> MonitoringProbe:
@@ -279,3 +281,32 @@ def test_backend_refuses_legacy_forwards_and_unrendered_sql_port() -> None:
         MailBackendConfig(domains=("example.test",), forward_aliases=(forward,))
     with pytest.raises(ConfigValidationError, match="MailBackendConfig"):
         MailBackendConfig(domains=("example.test",), postgres_port=5433)
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_a_first_install_clears_rspamds_start_limit_before_the_start(installed: bool) -> None:
+    # The package starts rspamd before its socket directory exists; with a restored
+    # configuration the unit then sits in systemd's start limit.
+    responses = {
+        **fakehost.LINUX,
+        "ls -pdL *-release": ["/etc/os-release", "ID=ubuntu", "VERSION_CODENAME=noble", "---"],
+        "postconf -h smtpd_milters": [""],
+        "cat /etc/passwd | cut": ["postfix:x:101:101::/var/spool/postfix:/usr/sbin/nologin|postfix|postfix||!"],
+        **(fakehost.deb_installed("rspamd") if installed else {}),
+    }
+    config = MailSpamConfig(
+        web_enabled=False, resolver_enabled=False, redis_enabled=False, rspamd_cleanup_legacy_key=False
+    )
+    run = run_deploy_fake(
+        deploy_mail_spam, config, SecretValues(SecretRef("mail-secrets.yml"), {}), responses=responses
+    )
+    assert run.succeeded, run.error
+    commands = run.executed_commands
+    reset = [i for i, command in enumerate(commands) if "reset-failed rspamd" in command]
+    if installed:
+        assert reset == []
+    else:
+        starts = [i for i, command in enumerate(commands) if "start rspamd" in command]
+        assert reset
+        assert starts
+        assert reset[0] < min(starts)
