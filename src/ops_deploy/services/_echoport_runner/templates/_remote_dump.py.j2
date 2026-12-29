@@ -1,0 +1,52 @@
+# ── Database dumps between the hosts (shared: templates/_remote_dump.py.j2) ──
+# A backup leaves no file on the source: pg_dump writes into the SSH connection.
+# A restore uploads one file to staging's /tmp, because pg_restore reads it
+# there. RESTORE_DUMP is a fixed name of this runner, whose jobs run one at a
+# time: what a lost connection leaves behind is removed by the next backup or
+# restore. Needs SSH_OPTS, DB_NAME, _validate_ssh_identifier(), ssh() and
+# scp_to_remote().
+
+
+def dump_database(host: str, user: str, local_path: Path) -> None:
+    """Write a custom-format dump of DB_NAME on `host` to local_path."""
+    _validate_ssh_identifier(host, "host")
+    _validate_ssh_identifier(user, "user")
+    cmd = f"sudo -u postgres pg_dump --format=custom --dbname={shlex.quote(DB_NAME)}"
+    print(f"[SSH] {cmd} > {local_path}", file=sys.stderr)
+    full_cmd = f"ssh {SSH_OPTS} {user}@{host} {shlex.quote(cmd)}"
+    with open(local_path, "wb") as dump:
+        result = subprocess.run(full_cmd, shell=True, stdout=dump, stderr=subprocess.PIPE, text=True)
+    if result.returncode != 0:
+        raise subprocess.CalledProcessError(result.returncode, full_cmd, stderr=result.stderr)
+
+
+def upload_dump(host: str, user: str, local_path: Path, guarded: bool = True) -> None:
+    """Copy the dump to RESTORE_DUMP, readable by postgres only.
+
+    Classic scp gives the remote file the local mode, and the pinned key's
+    guard writes it as postgres, who runs pg_restore. Without the guard the
+    file belongs to `user`, so everyone must be able to read it.
+    """
+    os.chmod(local_path, 0o600 if guarded else 0o644)
+    ssh(host, user, f"rm -f {RESTORE_DUMP}")  # scp would keep the mode of an older file
+    scp_to_remote(host, user, str(local_path), RESTORE_DUMP)
+
+
+def remove_uploaded_dump(host: str, user: str) -> list:
+    """Remove RESTORE_DUMP; return what is still there, for cleanup_message()."""
+    try:
+        result = ssh(host, user, f"rm -f {RESTORE_DUMP}", check=False)
+        if result.returncode == 0:
+            return []
+        error = result.stderr.strip() or f"exit {result.returncode}"
+    except Exception as e:
+        error = str(e)
+    print(f"[WARN] {host}:{RESTORE_DUMP} was not removed: {error}", file=sys.stderr)
+    return [f"{host}:{RESTORE_DUMP} (the next run tries again)"]
+
+
+def cleanup_message(left_behind: list) -> str:
+    # The step stays a success: Echoport would take a failed one for a failed backup.
+    if left_behind:
+        return "WARNING: could not remove " + ", ".join(left_behind)
+    return "Temporary files cleaned"

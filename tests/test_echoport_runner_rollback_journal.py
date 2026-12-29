@@ -121,6 +121,9 @@ def _runner(tmp_path: Path, host: FakeHost, spec: Any = SPEC) -> Any:
             return subprocess.CompletedProcess(argv, 0, "", "")
         return real_run(argv, *args, **kwargs)
 
+    if hasattr(module, "run_bounded"):  # the marina template; villakunterbunt calls subprocess.run
+        module.run_real = module.run_bounded
+        module.run_bounded = lambda command: run(command, capture_output=True, text=True)
     module.open_run_dir = open_run_dir
     module.ssh = ssh
     module.scp_from_remote = scp_from_remote

@@ -654,6 +654,85 @@ def test_homeassistant_snapshot_is_completed_after_the_stop(tmp_path: Path) -> N
     assert late.exists()
 
 
+def _thread_case(tmp_path: Path, name: str, *, existing: bool = True) -> tuple[Case, Path]:
+    """Thread or Matter state outside the site, as on a host; the archive holds another network."""
+    case = Case("homeassistant-backup", tmp_path)
+    live = tmp_path / "var" / "lib" / name
+    live.parent.mkdir(parents=True)
+    if name == "thread":
+        case.runner.THREAD_STATE_PATH = str(live)
+    else:
+        case.runner.THREAD_STATE_PATH, case.runner.MATTER_CHIP_FACTORY_PATH = "", str(live)
+    if existing:
+        live.mkdir(mode=0o700)
+        (live / "network.data").write_text("live")
+        (live / "only-live.data").write_text("live")
+    (case.stage / name).mkdir()
+    (case.stage / name / "network.data").write_text("archive")
+    case.runner.make_checksum_manifest(case.stage, case.stage / "manifest.sha256")
+    return case, live
+
+
+def _state(directory: Path) -> dict[str, str]:
+    return {path.name: path.read_text() for path in directory.iterdir()}
+
+
+OUTSIDE = ["thread", "matter-chip-factory"]
+PREVIOUS = {"network.data": "live", "only-live.data": "live"}
+
+
+@pytest.mark.parametrize("name", OUTSIDE)
+def test_homeassistant_rollback_returns_state_outside_the_site(tmp_path: Path, name: str) -> None:
+    case, live = _thread_case(tmp_path, name)
+    _unhealthy_once(case)
+
+    assert case.restore() == 1
+    assert "rollback executed" in case.result()["error"]
+    assert _state(live) == PREVIOUS
+    assert live.stat().st_mode & 0o777 == 0o700
+    assert [path.name for path in live.parent.iterdir()] == [name]
+
+
+@pytest.mark.parametrize("name", OUTSIDE)
+def test_homeassistant_rollback_removes_state_only_the_restore_created(tmp_path: Path, name: str) -> None:
+    case, live = _thread_case(tmp_path, name, existing=False)
+    _unhealthy_once(case)
+
+    assert case.restore() == 1
+    assert not list(live.parent.iterdir())
+
+
+@pytest.mark.parametrize("cleanup", [True, False])
+def test_homeassistant_replaces_the_thread_state(tmp_path: Path, cleanup: bool) -> None:
+    case, live = _thread_case(tmp_path, "thread")
+    case.runner.CLEANUP_SAFETY_SNAPSHOT = cleanup
+
+    assert case.restore() == 0
+    assert _state(live) == {"network.data": "archive"}
+    kept = list(live.parent.glob("thread.pre-restore-*"))
+    assert [_state(path) for path in kept] == ([] if cleanup else [PREVIOUS])
+
+
+def test_homeassistant_names_the_thread_state_when_the_rollback_fails(tmp_path: Path) -> None:
+    case, live = _thread_case(tmp_path, "thread")
+    _unhealthy_once(case)
+    stops: list[str] = []
+    real = case.runner.stop_service
+
+    def stop(name: str) -> None:
+        stops.append(name)
+        if len(stops) > 1:
+            raise RuntimeError("does not stop")
+        real(name)
+
+    case.runner.stop_service = stop
+
+    assert case.restore() == 1
+    (kept,) = live.parent.glob("thread.pre-restore-*")
+    assert _state(kept) == PREVIOUS
+    assert str(kept) in case.result()["error"]
+
+
 def test_gotosocial_moves_the_journal_aside(tmp_path: Path) -> None:
     r = _module("gotosocial-backup")
     root = tmp_path / "host"

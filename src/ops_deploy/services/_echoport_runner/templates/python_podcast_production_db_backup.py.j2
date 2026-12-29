@@ -7,7 +7,7 @@ This script runs ON MACMINI and uses SSH/SCP to access:
 - staging host for restores
 
 Architecture:
-- Backup: SSH pg_dump on production, SCP dump to macmini, verify with
+- Backup: SSH pg_dump on production straight to macmini, verify with
           pg_restore --list; optionally tar the private media directory
           (voice references) read-only on production and verify it; upload
           both in one archive to MinIO (no service stop needed)
@@ -54,7 +54,10 @@ WORK_OWNER_UID = os.geteuid()
 WORK_OWNER_LABEL = "the runner user"
 
 # SSH configuration
-SSH_OPTS = "-o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=30"
+SSH_OPTS = (
+    "-o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=30 "
+    "-o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+)
 # scp runs with -O (classic scp protocol) so the remote side sees
 # `scp -f <path>` / `scp -t <path>`. The deploy key is pinned to the
 # echoport_remote_command_guard allowlist on production/staging, and that
@@ -67,6 +70,8 @@ REMOTE_USER = "{{ pp_prod_db_backup_remote_user | default('root') }}"
 DB_NAME = "{{ pp_prod_db_backup_db_name | default('python-podcast') }}"
 DB_USER = "{{ pp_prod_db_backup_db_user | default('python-podcast') }}"
 SERVICE_NAME = "{{ pp_prod_db_backup_service_name | default('python-podcast') }}"
+# The one file a restore puts into staging's /tmp (_remote_dump.py.j2).
+RESTORE_DUMP = "/tmp/echoport_pp_restore_from-production.dump"
 
 # Oneshot unit on the restore host that scrubs the restored production data
 # (sessions, commenter e-mails and IPs; ops-deploy django_site restore_scrub).
@@ -297,6 +302,9 @@ def scp_to_remote(
         )
 
 
+{% include '_remote_dump.py.j2' %}
+
+
 def calculate_sha256(filepath: Path) -> str:
     """Calculate SHA256 checksum of a file."""
     sha256_hash = hashlib.sha256()
@@ -524,21 +532,18 @@ def make_remote_private_dir(remote_host: str, remote_user: str) -> str:
     return path
 
 
-def remove_remote_private_dirs(remote_host: str, remote_user: str, dirs: list) -> bool:
-    """Best-effort removal of directories made by make_remote_private_dir."""
-    ok = True
+def remove_remote_private_dirs(remote_host: str, remote_user: str, dirs: list) -> list:
+    """Remove directories made by make_remote_private_dir; return those still there."""
+    left_behind = []
     for path in dirs:
         if not _REMOTE_TEMP_DIR_RE.match(path):
             continue
         try:
-            result = ssh(remote_host, remote_user, f"rm -rf -- {shlex.quote(path)}", check=False)
-            if result.returncode != 0:
-                print(f"[WARN] Remote cleanup of {path} returned non-zero: {result.stderr}", file=sys.stderr)
-                ok = False
+            ssh(remote_host, remote_user, f"rm -rf -- {shlex.quote(path)}")
         except Exception as e:
-            print(f"[WARN] Remote cleanup of {path} failed: {e}", file=sys.stderr)
-            ok = False
-    return ok
+            print(f"[WARN] Remote cleanup of {path} failed: {getattr(e, 'stderr', None) or e}", file=sys.stderr)
+            left_behind.append(f"{remote_host}:{path} (remove it by hand)")
+    return left_behind
 
 
 def backup_private_media(work_dir: Path, remote_dirs: list) -> Optional[Dict]:
@@ -688,21 +693,19 @@ def backup(
 
     Steps:
     1. Validate config
-    2. SSH pg_dump on production
-    3. SCP dump to macmini
-    4. Verify dump with pg_restore --list
-    5. Optionally tar PRIVATE_MEDIA_PATH on production (size-guarded), copy
+    2. SSH pg_dump on production, written on macmini
+    3. Verify dump with pg_restore --list
+    4. Optionally tar PRIVATE_MEDIA_PATH on production (size-guarded), copy
        it back and verify its members
-    6. Create manifest and tarball, upload to MinIO
-    7. Verify upload
-    8. Cleanup production temp files
+    5. Create manifest and tarball, upload to MinIO
+    6. Verify upload
+    7. Cleanup temp files
 
     No service stop needed - pg_dump provides consistent snapshots.
 
     Returns 0 on success, 1 on failure.
     """
     dump_filename = f"python-podcast.dump"
-    remote_dump_path = f"/tmp/echoport_pp_dump_{timestamp}.dump"
     remote_private_dirs: list = []
 
     # Fail closed before any other work: the run dir must be on WORK_MOUNT.
@@ -723,29 +726,14 @@ def backup(
 
         # pg_dump on production (no service stop needed)
         emit_step("dump_database", "running", f"Running pg_dump on {BACKUP_HOST}")
+        local_dump_path = work_dir / dump_filename
         try:
-            ssh(
-                BACKUP_HOST,
-                REMOTE_USER,
-                f"sudo -u postgres pg_dump --format=custom --file={shlex.quote(remote_dump_path)} --dbname={shlex.quote(DB_NAME)}",
-            )
-            emit_step("dump_database", "success", "pg_dump completed")
+            dump_database(BACKUP_HOST, REMOTE_USER, local_dump_path)
+            emit_step("dump_database", "success", f"pg_dump completed ({local_dump_path.stat().st_size:,} bytes)")
         except subprocess.CalledProcessError as e:
             emit_step("dump_database", "failure", f"pg_dump failed: {e.stderr}")
             emit_result(success=False, error=f"pg_dump failed: {e.stderr}")
             finish_stdout("failure", "pg_dump failed")
-            return 1
-
-        # SCP dump from production to local temp dir
-        emit_step("copy_dump", "running", "Copying dump from production")
-        local_dump_path = work_dir / dump_filename
-        try:
-            scp_from_remote(BACKUP_HOST, REMOTE_USER, remote_dump_path, str(local_dump_path))
-            emit_step("copy_dump", "success", f"Dump copied ({local_dump_path.stat().st_size:,} bytes)")
-        except subprocess.CalledProcessError as e:
-            emit_step("copy_dump", "failure", f"Failed to copy dump: {e.stderr}")
-            emit_result(success=False, error=f"Failed to copy dump: {e.stderr}")
-            finish_stdout("failure", "Dump copy failed")
             return 1
 
         # Verify dump readability with pg_restore --list
@@ -853,27 +841,15 @@ def backup(
         finish_stdout("failure", f"Unexpected error: {e}")
         return 1
     finally:
-        # Always clean up remote dump and private media archive
+        # Remove the private media archive and what an earlier restore left on staging
         emit_step("cleanup", "running", "Cleaning up temporary files")
-        cleanup_ok = True
-        try:
-            result = ssh(BACKUP_HOST, REMOTE_USER, f"rm -f {shlex.quote(remote_dump_path)}", check=False)
-            if result.returncode != 0:
-                print(f"[WARN] Remote cleanup returned non-zero: {result.stderr}", file=sys.stderr)
-                cleanup_ok = False
-        except Exception as e:
-            print(f"[WARN] Remote cleanup failed: {e}", file=sys.stderr)
-            cleanup_ok = False
-        if not remove_remote_private_dirs(BACKUP_HOST, REMOTE_USER, remote_private_dirs):
-            cleanup_ok = False
+        left_behind = remove_uploaded_dump(RESTORE_HOST, REMOTE_USER)
+        left_behind += remove_remote_private_dirs(BACKUP_HOST, REMOTE_USER, remote_private_dirs)
 
         # Clean up local temp directory
         shutil.rmtree(work_dir, ignore_errors=True)
 
-        if cleanup_ok:
-            emit_step("cleanup", "success", "Temporary files cleaned")
-        else:
-            emit_step("cleanup", "success", "Temporary files cleaned (remote cleanup warning)")
+        emit_step("cleanup", "success", cleanup_message(left_behind))
 
         # Emit final result
         if backup_success:
@@ -912,7 +888,6 @@ def restore(
     """
     dump_filename = "python-podcast.dump"
     restore_stamp = datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')
-    remote_dump_path = f"/tmp/echoport_pp_restore_{restore_stamp}.dump"
     remote_private_dirs: list = []
     remote_private_media_path = ""
     private_media_restore = None
@@ -1027,14 +1002,11 @@ def restore(
                 f"Skipped: private media not restored (opt in with {INCLUDE_PRIVATE_MEDIA_FLAG})",
             )
 
-        # SCP dump to staging. Classic scp creates the remote file with the
-        # local mode, and pg_restore reads it there as postgres, so the dump
-        # must be world-readable even if the archive carries it 0600. Locally
-        # it stays private: the run dir is 0700.
-        os.chmod(dump_path, 0o644)
         emit_step("upload_dump", "running", "Uploading dump to staging")
         try:
-            scp_to_remote(RESTORE_HOST, REMOTE_USER, str(dump_path), remote_dump_path)
+            # The guard refuses the private media's install script: with that
+            # option the host has none.
+            upload_dump(RESTORE_HOST, REMOTE_USER, dump_path, guarded=not include_private_media)
             if private_media_restore is not None:
                 remote_dir = make_remote_private_dir(RESTORE_HOST, REMOTE_USER)
                 remote_private_dirs.append(remote_dir)
@@ -1065,7 +1037,7 @@ def restore(
                 ssh(RESTORE_HOST, REMOTE_USER, f"sh -c {shlex.quote(script)}")
 
         try:
-            replace_staging_database(RESTORE_HOST, REMOTE_USER, remote_dump_path, RESTORE_SCRUB_UNIT, install_files)
+            replace_staging_database(RESTORE_HOST, REMOTE_USER, RESTORE_DUMP, RESTORE_SCRUB_UNIT, install_files)
         except RuntimeError as e:
             emit_result(success=False, error=str(e))
             finish_stdout("failure", f"Restore failed: {e}")
@@ -1089,25 +1061,13 @@ def restore(
     finally:
         # Clean up remote dump and private media archive
         emit_step("cleanup", "running", "Cleaning up temporary files")
-        cleanup_ok = True
-        try:
-            result = ssh(RESTORE_HOST, REMOTE_USER, f"rm -f {shlex.quote(remote_dump_path)}", check=False)
-            if result.returncode != 0:
-                print(f"[WARN] Remote cleanup returned non-zero: {result.stderr}", file=sys.stderr)
-                cleanup_ok = False
-        except Exception as e:
-            print(f"[WARN] Remote cleanup failed: {e}", file=sys.stderr)
-            cleanup_ok = False
-        if not remove_remote_private_dirs(RESTORE_HOST, REMOTE_USER, remote_private_dirs):
-            cleanup_ok = False
+        left_behind = remove_uploaded_dump(RESTORE_HOST, REMOTE_USER)
+        left_behind += remove_remote_private_dirs(RESTORE_HOST, REMOTE_USER, remote_private_dirs)
 
         # Clean up local temp directory
         shutil.rmtree(work_dir, ignore_errors=True)
 
-        if cleanup_ok:
-            emit_step("cleanup", "success", "Temporary files cleaned")
-        else:
-            emit_step("cleanup", "success", "Temporary files cleaned (remote cleanup warning)")
+        emit_step("cleanup", "success", cleanup_message(left_behind))
 
         # Emit final result
         if restore_success:

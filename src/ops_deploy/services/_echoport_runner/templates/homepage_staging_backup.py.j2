@@ -7,7 +7,7 @@ staging server. Staging has no backup tools, no MinIO access - it's just
 a dumb target.
 
 Architecture:
-- Backup: SSH pg_dump on staging, SCP dump to macmini, verify with
+- Backup: SSH pg_dump on staging straight to macmini, verify with
           pg_restore --list, upload to MinIO (no service stop needed)
 - Restore: Download from MinIO, verify checksum, SCP dump to staging,
            pg_restore into a new database, stop service, switch the
@@ -49,7 +49,10 @@ WORK_OWNER_UID = os.geteuid()
 WORK_OWNER_LABEL = "the runner user"
 
 # SSH configuration
-SSH_OPTS = "-o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=30"
+SSH_OPTS = (
+    "-o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=30 "
+    "-o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+)
 # scp runs with -O (classic scp protocol) so the remote side sees
 # `scp -f <path>` / `scp -t <path>`. The deploy key is pinned to the
 # echoport_remote_command_guard allowlist on production/staging, and that
@@ -61,6 +64,8 @@ REMOTE_USER = "{{ homepage_staging_backup_remote_user | default('root') }}"
 DB_NAME = "{{ homepage_staging_backup_db_name | default('homepage') }}"
 DB_USER = "{{ homepage_staging_backup_db_user | default('homepage') }}"
 SERVICE_NAME = "{{ homepage_staging_backup_service_name | default('homepage') }}"
+# The one file a restore puts into staging's /tmp (_remote_dump.py.j2).
+RESTORE_DUMP = "/tmp/echoport_homepage_restore_from-staging.dump"
 
 # Auxiliary units stopped for the duration of a restore, alongside SERVICE_NAME.
 # The Django Tasks db_worker polls its task table every few seconds, so leaving
@@ -233,21 +238,6 @@ def resolve_restore_units(remote_host: str, remote_user: str) -> list:
     return units
 
 
-def scp_from_remote(
-    remote_host: str, remote_user: str, remote_path: str, local_path: str
-) -> None:
-    """Copy file from remote host to local path."""
-    _validate_ssh_identifier(remote_host, "remote_host")
-    _validate_ssh_identifier(remote_user, "remote_user")
-    full_cmd = f"scp -O {SSH_OPTS} {remote_user}@{remote_host}:{shlex.quote(remote_path)} {shlex.quote(local_path)}"
-    print(f"[SCP] {remote_path} -> {local_path}", file=sys.stderr)
-    result = subprocess.run(full_cmd, shell=True, capture_output=True, text=True)
-    if result.returncode != 0:
-        raise subprocess.CalledProcessError(
-            result.returncode, full_cmd, result.stdout, result.stderr
-        )
-
-
 def scp_to_remote(
     remote_host: str, remote_user: str, local_path: str, remote_path: str
 ) -> None:
@@ -261,6 +251,9 @@ def scp_to_remote(
         raise subprocess.CalledProcessError(
             result.returncode, full_cmd, result.stdout, result.stderr
         )
+
+
+{% include '_remote_dump.py.j2' %}
 
 
 def calculate_sha256(filepath: Path) -> str:
@@ -355,19 +348,17 @@ def backup(
 
     Steps:
     1. Validate config
-    2. SSH pg_dump on staging
-    3. SCP dump to macmini
-    4. Verify dump with pg_restore --list
-    5. Create manifest and tarball, upload to MinIO
-    6. Verify upload
-    7. Cleanup remote temp dump
+    2. SSH pg_dump on staging, written on macmini
+    3. Verify dump with pg_restore --list
+    4. Create manifest and tarball, upload to MinIO
+    5. Verify upload
+    6. Cleanup temp files
 
     No service stop needed - pg_dump provides consistent snapshots.
 
     Returns 0 on success, 1 on failure.
     """
     dump_filename = f"homepage.dump"
-    remote_dump_path = f"/tmp/echoport_homepage_dump_{timestamp}.dump"
 
     # Fail closed before any other work: the run dir must be on WORK_MOUNT.
     work_dir = open_run_dir("homepage-backup-", "Backup")
@@ -387,29 +378,14 @@ def backup(
 
         # pg_dump on staging (no service stop needed)
         emit_step("dump_database", "running", f"Running pg_dump on {REMOTE_HOST}")
+        local_dump_path = work_dir / dump_filename
         try:
-            ssh(
-                REMOTE_HOST,
-                REMOTE_USER,
-                f"sudo -u postgres pg_dump --format=custom --file={shlex.quote(remote_dump_path)} --dbname={shlex.quote(DB_NAME)}",
-            )
-            emit_step("dump_database", "success", "pg_dump completed")
+            dump_database(REMOTE_HOST, REMOTE_USER, local_dump_path)
+            emit_step("dump_database", "success", f"pg_dump completed ({local_dump_path.stat().st_size:,} bytes)")
         except subprocess.CalledProcessError as e:
             emit_step("dump_database", "failure", f"pg_dump failed: {e.stderr}")
             emit_result(success=False, error=f"pg_dump failed: {e.stderr}")
             finish_stdout("failure", "pg_dump failed")
-            return 1
-
-        # SCP dump from staging to local temp dir
-        emit_step("copy_dump", "running", "Copying dump from staging")
-        local_dump_path = work_dir / dump_filename
-        try:
-            scp_from_remote(REMOTE_HOST, REMOTE_USER, remote_dump_path, str(local_dump_path))
-            emit_step("copy_dump", "success", f"Dump copied ({local_dump_path.stat().st_size:,} bytes)")
-        except subprocess.CalledProcessError as e:
-            emit_step("copy_dump", "failure", f"Failed to copy dump: {e.stderr}")
-            emit_result(success=False, error=f"Failed to copy dump: {e.stderr}")
-            finish_stdout("failure", "Dump copy failed")
             return 1
 
         # Verify dump readability with pg_restore --list
@@ -502,25 +478,14 @@ def backup(
         finish_stdout("failure", f"Unexpected error: {e}")
         return 1
     finally:
-        # Always clean up remote dump
+        # Remove what an earlier restore could not remove on staging
         emit_step("cleanup", "running", "Cleaning up temporary files")
-        cleanup_ok = True
-        try:
-            result = ssh(REMOTE_HOST, REMOTE_USER, f"rm -f {shlex.quote(remote_dump_path)}", check=False)
-            if result.returncode != 0:
-                print(f"[WARN] Remote cleanup returned non-zero: {result.stderr}", file=sys.stderr)
-                cleanup_ok = False
-        except Exception as e:
-            print(f"[WARN] Remote cleanup failed: {e}", file=sys.stderr)
-            cleanup_ok = False
+        left_behind = remove_uploaded_dump(REMOTE_HOST, REMOTE_USER)
 
         # Clean up local temp directory
         shutil.rmtree(work_dir, ignore_errors=True)
 
-        if cleanup_ok:
-            emit_step("cleanup", "success", "Temporary files cleaned")
-        else:
-            emit_step("cleanup", "success", "Temporary files cleaned (remote cleanup warning)")
+        emit_step("cleanup", "success", cleanup_message(left_behind))
 
         # Emit final result
         if backup_success:
@@ -554,7 +519,6 @@ def restore(
     Returns 0 on success, 1 on failure.
     """
     dump_filename = "homepage.dump"
-    remote_dump_path = f"/tmp/echoport_homepage_restore_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}.dump"
 
     # Fail closed before any other work: the run dir must be on WORK_MOUNT.
     work_dir = open_run_dir("homepage-restore-", "Restore")
@@ -634,14 +598,9 @@ def restore(
 
         emit_step("extract", "success", "Backup extracted")
 
-        # SCP dump to staging. Classic scp creates the remote file with the
-        # local mode, and pg_restore reads it there as postgres, so the dump
-        # must be world-readable even if the archive carries it 0600. Locally
-        # it stays private: the run dir is 0700.
-        os.chmod(dump_path, 0o644)
         emit_step("upload_dump", "running", "Uploading dump to staging")
         try:
-            scp_to_remote(REMOTE_HOST, REMOTE_USER, str(dump_path), remote_dump_path)
+            upload_dump(REMOTE_HOST, REMOTE_USER, dump_path)
             emit_step("upload_dump", "success", "Dump uploaded to staging")
         except subprocess.CalledProcessError as e:
             emit_step("upload_dump", "failure", f"Failed to upload dump: {e.stderr}")
@@ -650,7 +609,7 @@ def restore(
             return 1
 
         try:
-            replace_staging_database(REMOTE_HOST, REMOTE_USER, remote_dump_path)
+            replace_staging_database(REMOTE_HOST, REMOTE_USER, RESTORE_DUMP)
         except RuntimeError as e:
             emit_result(success=False, error=str(e))
             finish_stdout("failure", f"Restore failed: {e}")
@@ -674,23 +633,12 @@ def restore(
     finally:
         # Clean up remote dump
         emit_step("cleanup", "running", "Cleaning up temporary files")
-        cleanup_ok = True
-        try:
-            result = ssh(REMOTE_HOST, REMOTE_USER, f"rm -f {shlex.quote(remote_dump_path)}", check=False)
-            if result.returncode != 0:
-                print(f"[WARN] Remote cleanup returned non-zero: {result.stderr}", file=sys.stderr)
-                cleanup_ok = False
-        except Exception as e:
-            print(f"[WARN] Remote cleanup failed: {e}", file=sys.stderr)
-            cleanup_ok = False
+        left_behind = remove_uploaded_dump(REMOTE_HOST, REMOTE_USER)
 
         # Clean up local temp directory
         shutil.rmtree(work_dir, ignore_errors=True)
 
-        if cleanup_ok:
-            emit_step("cleanup", "success", "Temporary files cleaned")
-        else:
-            emit_step("cleanup", "success", "Temporary files cleaned (remote cleanup warning)")
+        emit_step("cleanup", "success", cleanup_message(left_behind))
 
         # Emit final result
         if restore_success:

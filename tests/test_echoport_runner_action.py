@@ -92,6 +92,8 @@ def run_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.Capt
 def test_supported_actions_start_their_flow(name: str, run_job: Any) -> None:
     # Some entry points check the object before they start the restore.
     key = {"ECHOPORT_KEY": "gotosocial/x.tar.gz", "ECHOPORT_CHECKSUM": "0" * 64}
+    if name == "remote-files-backup":
+        key |= {"ECHOPORT_KEY": "club-media/2026-01-02T03-04-05", "ECHOPORT_RESTORE_ID": "1"}
 
     assert run_job(name, {})[:2] == (0, ["backup"])
     assert run_job(name, {"ECHOPORT_ACTION": "backup"})[:2] == (0, ["backup"])

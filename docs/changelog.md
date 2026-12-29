@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- [echoport_runner](services/echoport_runner.md#how-long-a-marina-backup-or-restore-stops-the-site): runners on
+  `marina_staging_backup.py.j2` start the site again right after the copy, not after the upload. A lost connection
+  or a store that hangs no longer leaves the site stopped: the restart is armed before the stop and tried again, and
+  every command has a time limit.
+- [echoport_runner](services/echoport_runner.md#putting-a-restored-database-in-place-_restore_switchpyj2): a failed
+  Home Assistant restore also puts the Thread network (and a separate Matter directory) back. It reported "Rollback
+  completed" before, with the archive's network in place.
+- [echoport_runner](services/echoport_runner.md#dumps-between-the-hosts-_remote_dumppyj2): the homepage and
+  python-podcast runners no longer write a dump to `/tmp` of the source host. The one a restore uploads to staging is
+  readable by postgres only. If it cannot be removed, the run says so and the next one removes it. The step
+  `copy_dump` is gone. All three changes take effect when the runners are registered again; no guard change.
 - [paperless](services/paperless.md#python-packages): the Python environment now holds exactly the versions of the
   release's `uv.lock`, plus gunicorn at a pinned version; packages outside the lock are removed. The next deploy
   installs the packages once, with Paperless offline during it and one rebuild of the search index. The environment

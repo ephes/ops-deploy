@@ -403,6 +403,8 @@ class Staging(Site):
         self.fail_after: Callable[[str], bool] = lambda remote: False
         self.host = base / "host"
         self.host.mkdir()
+        self.uploaded_modes: list[int] = []
+        self.tmp_during_dump = ["not dumped"]
         self.runner = r = load_runner(runner)
         guard: Any = _guard_module()
         policy = guard.Policy.from_dict(
@@ -419,6 +421,7 @@ class Staging(Site):
         self.archive = base / "dump"
         r.subprocess = types.SimpleNamespace(**{**vars(subprocess), "run": self.command})
         r.RESTORE_LOCK_DIR = str(base)
+        r.PRIVATE_MEDIA_PATH = ""
         r.open_run_dir = lambda prefix, label: self.directory()
         r.calculate_sha256 = lambda path: CHECKSUM
         r.safe_extract_tarball = self.extract
@@ -435,22 +438,37 @@ class Staging(Site):
 
     def command(self, cmd: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         done = subprocess.CompletedProcess(cmd, 0, "", "")
-        if isinstance(cmd, list):  # mc cp
-            Path(cmd[-1]).touch()
+        if isinstance(cmd, list):
+            if cmd[0] == "pg_restore":  # on macmini
+                return tool(cmd)
+            if cmd[1] == "cp" and not Path(cmd[-2]).is_file():  # mc, a download
+                Path(cmd[-1]).touch()
             return done
         words = shlex.split(cmd)
         if words[0] == "scp":
-            shutil.copy(words[-2], self.host / Path(words[-1]).name)
+            target = words[-1].split(":", 1)[1]
+            # As the guard's receiver does: postgres writes it, with the sender's mode.
+            assert self.guard(f"scp -t {target}").argv[:3] == ["runuser", "-u", "postgres"]
+            assert target not in self.tmp, "scp keeps the mode of a file that is there"
+            shutil.copy(words[-2], self.host / Path(target).name)
+            self.uploaded_modes.append((self.host / Path(target).name).stat().st_mode & 0o777)
             return done
         remote = words[-1]
-        if not remote.startswith("rm "):  # that rule reads the host's files
-            self.guard(remote)
+        self.guard(remote)
         if self.fail(remote):
             return subprocess.CompletedProcess(cmd, 1, "", "refused")
         args = shlex.split(remote)
         if args[:3] == ["sudo", "-u", "postgres"]:
             args = [str(self.host / Path(a).name) if a.startswith("/tmp/echoport_") else a for a in args[3:]]
-            done = tool(args)
+            if args[0] == "pg_dump":
+                assert PG_BIN is not None
+                assert "text" in kwargs
+                done = subprocess.run([str(PG_BIN / args[0]), *args[1:]], **{**kwargs, "shell": False})
+                self.tmp_during_dump = self.tmp
+            else:
+                done = tool(args)
+        elif args[:2] == ["rm", "-f"]:
+            (self.host / Path(args[2]).name).unlink(missing_ok=True)
         elif args[:2] == ["systemctl", "show"]:
             done.stdout = "not-found" if args[-1] in self.missing else "loaded"
         elif args[0] == "systemctl" and args[-1] in self.switches:
@@ -465,6 +483,14 @@ class Staging(Site):
             return subprocess.CompletedProcess(cmd, 255, "", "connection lost")
         return done
 
+    @property
+    def tmp(self) -> list[str]:
+        """What lies in the host's /tmp."""
+        return [f"/tmp/{path.name}" for path in sorted(self.host.iterdir())]
+
+    def message(self, step: str) -> str:
+        return str([e.get("message", "") for e in self.events if e.get("name") == step][-1])
+
     def restore(self, kind: str = "good") -> int:
         self.dump(self.archive, kind, "--format=custom")
         self.events.clear()
@@ -475,6 +501,94 @@ class Staging(Site):
 @pytest.fixture(params=["homepage-staging-backup", "python-podcast-production-db-backup"])
 def staging(request: pytest.FixtureRequest, server: Cluster, tmp_path: Path) -> Staging:
     return Staging(server, tmp_path, request.param)
+
+
+@pytest.mark.parametrize("staging", sorted(STAGING), indirect=True)
+def test_a_remote_backup_leaves_no_file_on_the_source(staging: Staging) -> None:
+    kept: list[bytes] = []
+    archive = staging.runner.tarfile.open
+
+    def keep(path: Path, mode: str) -> Any:
+        kept.append((path.parent / f"{staging.name}.dump").read_bytes())
+        return archive(path, mode)
+
+    staging.runner.tarfile = types.SimpleNamespace(**{**vars(staging.runner.tarfile), "open": keep})
+
+    assert staging.runner.backup("backups", "t/key", "x") == 0
+    assert staging.tmp_during_dump == staging.tmp == []
+    assert staging.message("cleanup") == "Temporary files cleaned"
+    # The streamed dump holds the data.
+    staging.archive.write_bytes(kept[0])
+    listing = tool(["pg_restore", "--data-only", "--table=t", "--file=-", str(staging.archive)])
+    assert "\noriginal\n" in listing.stdout
+
+
+@pytest.mark.parametrize("staging", sorted(STAGING), indirect=True)
+def test_a_dump_that_breaks_off_fails_the_backup(staging: Staging) -> None:
+    staging.fail_after = lambda remote: "pg_dump" in remote  # every byte came, but not its exit code
+
+    assert staging.runner.backup("backups", "t/key", "x") == 1
+    assert "pg_dump failed: connection lost" in staging.error
+
+
+@pytest.mark.parametrize("staging", sorted(STAGING), indirect=True)
+def test_the_uploaded_dump_is_private_and_removed(staging: Staging) -> None:
+    assert staging.restore() == 0
+    assert staging.uploaded_modes == [0o600]
+    assert staging.tmp == []
+
+
+@pytest.mark.parametrize("staging", sorted(STAGING), indirect=True)
+@pytest.mark.parametrize("later", ["backup", "restore"])
+def test_a_later_run_removes_the_dump_a_restore_left(staging: Staging, later: str) -> None:
+    def refuse_last_rm(remote: str) -> bool:
+        return remote.startswith("rm ") and bool(staging.tmp)
+
+    staging.fail = refuse_last_rm
+    assert staging.restore() == 0  # the restore itself worked
+    (left,) = staging.tmp
+    assert staging.message("cleanup").startswith("WARNING: could not remove ")
+    assert left in staging.message("cleanup")
+
+    staging.fail = lambda remote: False
+    if later == "backup":
+        shutil.rmtree(staging.base / "run", ignore_errors=True)
+        assert staging.runner.backup("backups", "t/key", "x") == 0
+    else:
+        assert staging.restore() == 0
+        assert staging.uploaded_modes == [0o600, 0o600]
+    assert staging.tmp == []
+
+
+def test_private_media_that_cannot_be_removed_is_named() -> None:
+    runner = load_runner("python-podcast-production-db-backup")
+    stays, gone = (f"/tmp/echoport-pp-private-media.{suffix}" for suffix in ("AAAAAAAA", "BBBBBBBB"))
+
+    def run(cmd: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, int(stays in cmd), "", "refused")
+
+    runner.subprocess = types.SimpleNamespace(**{**vars(subprocess), "run": run})
+    left = runner.remove_remote_private_dirs("host.example.invalid", "root", [stays, gone, "/tmp/other"])
+    assert left == [f"host.example.invalid:{stays} (remove it by hand)"]
+    assert runner.cleanup_message(left) == f"WARNING: could not remove {left[0]}"
+
+
+@pytest.mark.parametrize(("private_media", "mode"), [(False, 0o600), (True, 0o644)])
+def test_without_the_guard_postgres_can_read_the_dump(
+    server: Cluster, tmp_path: Path, private_media: bool, mode: int
+) -> None:
+    """Private media can only be restored on a host without the guard, where the dump belongs to root."""
+    staging = Staging(server, tmp_path, "python-podcast-production-db-backup")
+    staging.runner.prepare_private_media_restore = lambda directory: None  # none in this archive
+    staging.dump(staging.archive, "good", "--format=custom")
+
+    assert staging.runner.restore("backups", "t/key.tar.gz", CHECKSUM, private_media) == 0
+    assert staging.uploaded_modes == [mode]
+
+
+def test_the_restores_of_one_site_use_different_names() -> None:
+    names = [load_runner(runner).RESTORE_DUMP for runner in STAGING]
+    assert len(set(names)) == len(STAGING)
 
 
 @pytest.mark.parametrize("staging", sorted(STAGING), indirect=True)

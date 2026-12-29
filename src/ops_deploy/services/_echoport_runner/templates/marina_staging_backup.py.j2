@@ -8,8 +8,9 @@ a dumb target.
 
 Architecture:
 - Backup: Stop service via SSH, copy DB + WAL + SHM (and a hot rollback
-          journal) from staging via SCP, run sqlite3 .backup locally (which
-          rolls such a journal back), verify integrity, upload to MinIO
+          journal) and the files from staging, start the service, run
+          sqlite3 .backup locally (which rolls such a journal back),
+          verify integrity, upload to MinIO
 - Restore: Download from MinIO, verify checksum, copy to staging via SCP,
            atomic rename, fix ownership, restart service
 
@@ -21,9 +22,11 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Optional
@@ -52,7 +55,18 @@ WORK_OWNER_UID = os.geteuid()
 WORK_OWNER_LABEL = "the runner user"
 
 # SSH configuration
-SSH_OPTS = "-o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=30"
+# ServerAlive: a dead connection ends the command after a minute instead of
+# keeping the site stopped.
+SSH_OPTS = (
+    "-o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=30 "
+    "-o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+)
+# No single command (SSH, a copy, an upload) takes longer: the limit of the
+# whole run in Echoport.
+COMMAND_TIMEOUT_SECONDS = 600
+# A unit this runner stopped is started again even if the connection is gone for a moment.
+START_ATTEMPTS = 5
+START_RETRY_DELAY_SECONDS = 20
 # scp runs with -O (classic scp protocol) so the remote side sees
 # `scp -f <path>` / `scp -t <path>`. The deploy key is pinned to the
 # echoport_remote_command_guard allowlist on production/staging, and that
@@ -94,7 +108,20 @@ def read_config_file() -> Optional[Dict]:
 
 def _emit(obj: Dict) -> None:
     """Emit JSON object to stdout for FastDeploy to parse."""
-    print(json.dumps(obj, ensure_ascii=False), flush=True)
+    _print(json.dumps(obj, ensure_ascii=False), sys.stdout)
+
+
+def _print(text: str, stream) -> None:
+    """Print, also when nobody reads any more: at its runtime limit FastDeploy
+    closes the output while this process goes on and must still start the unit."""
+    try:
+        print(text, file=stream, flush=True)
+    except OSError:
+        pass
+
+
+def log(text: str) -> None:
+    _print(text, sys.stderr)
 
 
 def emit_step(name: str, state: str, message: str = "") -> None:
@@ -196,6 +223,31 @@ def _validate_ssh_identifier(value: str, name: str) -> None:
         )
 
 
+def run_bounded(command) -> subprocess.CompletedProcess:
+    """Run an argument list, or a string through the shell, for COMMAND_TIMEOUT_SECONDS at most.
+
+    scp and rsync start ssh, which would keep the output open: the whole process
+    group is killed. A timeout is an ordinary failure (exit 124).
+    """
+    process = subprocess.Popen(
+        command, shell=isinstance(command, str), stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=COMMAND_TIMEOUT_SECONDS)
+    except BaseException as e:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        stdout, stderr = process.communicate()
+        if not isinstance(e, subprocess.TimeoutExpired):
+            raise
+        stderr = f"{stderr}stopped after {COMMAND_TIMEOUT_SECONDS} s"
+        return subprocess.CompletedProcess(command, 124, stdout, stderr)
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
 def ssh(
     remote_host: str, remote_user: str, cmd: str, check: bool = True
 ) -> subprocess.CompletedProcess:
@@ -203,13 +255,33 @@ def ssh(
     _validate_ssh_identifier(remote_host, "remote_host")
     _validate_ssh_identifier(remote_user, "remote_user")
     full_cmd = ["ssh", *shlex.split(SSH_OPTS), f"{remote_user}@{remote_host}", cmd]
-    print(f"[SSH] {cmd}", file=sys.stderr)
-    result = subprocess.run(full_cmd, capture_output=True, text=True)
+    log(f"[SSH] {cmd}")
+    result = run_bounded(full_cmd)
     if check and result.returncode != 0:
         raise subprocess.CalledProcessError(
             result.returncode, full_cmd, result.stdout, result.stderr
         )
     return result
+
+
+def start_unit(remote_host: str, remote_user: str, service_name: str, last: bool = True) -> bool:
+    """Start the unit this runner stopped; try again, since a site that stays down is the worst outcome.
+
+    Only the last call may report a failed step: it would fail the whole run in Echoport.
+    """
+    emit_step("start_service", "running", f"Starting {service_name}")
+    for attempt in range(1, START_ATTEMPTS + 1):
+        try:
+            ssh(remote_host, remote_user, f"systemctl start {shlex.quote(service_name)}")
+            emit_step("start_service", "success", f"Started {service_name}")
+            return True
+        except Exception as e:
+            error = getattr(e, "stderr", None) or e
+            log(f"Start attempt {attempt}/{START_ATTEMPTS} failed: {error}")
+            if attempt < START_ATTEMPTS:
+                time.sleep(START_RETRY_DELAY_SECONDS)
+    emit_step("start_service", "failure" if last else "running", f"Failed to restart service: {error}")
+    return False
 
 
 def scp_from_remote(
@@ -219,8 +291,8 @@ def scp_from_remote(
     _validate_ssh_identifier(remote_host, "remote_host")
     _validate_ssh_identifier(remote_user, "remote_user")
     full_cmd = f"scp -O {SSH_OPTS} {remote_user}@{remote_host}:{shlex.quote(remote_path)} {shlex.quote(local_path)}"
-    print(f"[SCP] {remote_path} -> {local_path}", file=sys.stderr)
-    result = subprocess.run(full_cmd, shell=True, capture_output=True, text=True)
+    log(f"[SCP] {remote_path} -> {local_path}")
+    result = run_bounded(full_cmd)
     if result.returncode != 0:
         raise subprocess.CalledProcessError(
             result.returncode, full_cmd, result.stdout, result.stderr
@@ -234,8 +306,8 @@ def scp_to_remote(
     _validate_ssh_identifier(remote_host, "remote_host")
     _validate_ssh_identifier(remote_user, "remote_user")
     full_cmd = f"scp -O {SSH_OPTS} {shlex.quote(local_path)} {remote_user}@{remote_host}:{shlex.quote(remote_path)}"
-    print(f"[SCP] {local_path} -> {remote_path}", file=sys.stderr)
-    result = subprocess.run(full_cmd, shell=True, capture_output=True, text=True)
+    log(f"[SCP] {local_path} -> {remote_path}")
+    result = run_bounded(full_cmd)
     if result.returncode != 0:
         raise subprocess.CalledProcessError(
             result.returncode, full_cmd, result.stdout, result.stderr
@@ -253,8 +325,8 @@ def rsync_from_remote(
         f'rsync -a --safe-links -e "ssh {SSH_OPTS}" '
         f"{remote_user}@{remote_host}:{shlex.quote(remote_path)}/ {shlex.quote(local_path)}/"
     )
-    print(f"[RSYNC] {remote_path}/ -> {local_path}/", file=sys.stderr)
-    result = subprocess.run(full_cmd, shell=True, capture_output=True, text=True)
+    log(f"[RSYNC] {remote_path}/ -> {local_path}/")
+    result = run_bounded(full_cmd)
     if result.returncode != 0:
         raise subprocess.CalledProcessError(
             result.returncode, full_cmd, result.stdout, result.stderr
@@ -273,8 +345,8 @@ def rsync_to_remote(
         f'rsync -a --no-D -e "ssh {SSH_OPTS}" '
         f"{shlex.quote(local_path)}/ {remote_user}@{remote_host}:{shlex.quote(remote_path)}/"
     )
-    print(f"[RSYNC] {local_path}/ -> {remote_path}/", file=sys.stderr)
-    result = subprocess.run(full_cmd, shell=True, capture_output=True, text=True)
+    log(f"[RSYNC] {local_path}/ -> {remote_path}/")
+    result = run_bounded(full_cmd)
     if result.returncode != 0:
         raise subprocess.CalledProcessError(
             result.returncode, full_cmd, result.stdout, result.stderr
@@ -542,13 +614,13 @@ def backup(
     2. Validate paths (a missing one fails the backup)
     3. Stop service for consistency
     4. Copy database + WAL + SHM (and a hot -journal) to macmini
-    5. Run sqlite3 .backup locally
-    6. Run PRAGMA integrity_check
-    7. Copy backup_files via rsync
-    8. Create manifest and tarball
-    9. Calculate checksum
-    10. Upload to MinIO
-    11. Restart service
+    5. Copy backup_files via rsync
+    6. Start service
+    7. Run sqlite3 .backup locally
+    8. Run PRAGMA integrity_check
+    9. Create manifest and tarball
+    10. Calculate checksum
+    11. Upload to MinIO
 
     Returns 0 on success, 1 on failure.
     """
@@ -595,9 +667,10 @@ def backup(
 
         # Stop service for consistency
         emit_step("stop_service", "running", f"Stopping {service_name}")
+        # Before the call: it may stop the unit and still fail (a lost connection).
+        service_stopped = True
         try:
             ssh(remote_host, remote_user, f"systemctl stop {shlex.quote(service_name)}")
-            service_stopped = True
             emit_step("stop_service", "success", f"Stopped {service_name}")
         except subprocess.CalledProcessError as e:
             emit_step("stop_service", "failure", f"Failed to stop service: {e.stderr}")
@@ -629,6 +702,27 @@ def backup(
 
         emit_step("copy_database", "success", "Database files copied")
 
+        # Copy backup_files via rsync (directories only)
+        file_count = 1  # DB
+        for backup_path in valid_backup_files:
+            emit_step("copy_files", "running", f"Copying {backup_path}")
+            # Use basename as archive name (uniqueness validated above)
+            dest = work_dir / Path(backup_path).name
+            dest.mkdir(parents=True, exist_ok=True)
+            try:
+                rsync_from_remote(remote_host, remote_user, backup_path, str(dest))
+                emit_step("copy_files", "success", f"Copied {backup_path}")
+                file_count += 1
+            except subprocess.CalledProcessError as e:
+                emit_step("copy_files", "failure", f"Failed to copy {backup_path}: {e.stderr}")
+                emit_result(success=False, error=f"Failed to copy {backup_path}: {e.stderr}")
+                finish_stdout("failure", "File copy failed")
+                return 1
+
+        # Everything is here: the site need not wait for the archive and the
+        # store. A failed start is tried once more at the end.
+        service_stopped = not start_unit(remote_host, remote_user, service_name, last=False)
+
         # Create clean snapshot locally (keeps staging dumb)
         emit_step("create_snapshot", "running", "Creating consistent snapshot")
         raw_db = work_dir / "db.sqlite3"
@@ -653,23 +747,6 @@ def backup(
             return 1
 
         emit_step("integrity_check", "success", "Database integrity verified")
-
-        # Copy backup_files via rsync (directories only)
-        file_count = 1  # DB
-        for backup_path in valid_backup_files:
-            emit_step("copy_files", "running", f"Copying {backup_path}")
-            # Use basename as archive name (uniqueness validated above)
-            dest = work_dir / Path(backup_path).name
-            dest.mkdir(parents=True, exist_ok=True)
-            try:
-                rsync_from_remote(remote_host, remote_user, backup_path, str(dest))
-                emit_step("copy_files", "success", f"Copied {backup_path}")
-                file_count += 1
-            except subprocess.CalledProcessError as e:
-                emit_step("copy_files", "failure", f"Failed to copy {backup_path}: {e.stderr}")
-                emit_result(success=False, error=f"Failed to copy {backup_path}: {e.stderr}")
-                finish_stdout("failure", "File copy failed")
-                return 1
 
         # Create manifest
         manifest = {
@@ -700,11 +777,7 @@ def backup(
 
         # Upload to MinIO
         key = f"{key_prefix}.tar.gz"
-        result = subprocess.run(
-            [MC_PATH, "cp", str(tarball_path), f"{MINIO_ALIAS}/{bucket}/{key}"],
-            capture_output=True,
-            text=True,
-        )
+        result = run_bounded([MC_PATH, "cp", str(tarball_path), f"{MINIO_ALIAS}/{bucket}/{key}"])
         if result.returncode != 0:
             emit_step("upload", "failure", f"MinIO upload failed: {result.stderr}")
             emit_result(success=False, error=f"MinIO upload failed: {result.stderr}")
@@ -715,11 +788,7 @@ def backup(
 
         # Verify upload
         emit_step("verify", "running", "Verifying upload")
-        result = subprocess.run(
-            [MC_PATH, "stat", f"{MINIO_ALIAS}/{bucket}/{key}"],
-            capture_output=True,
-            text=True,
-        )
+        result = run_bounded([MC_PATH, "stat", f"{MINIO_ALIAS}/{bucket}/{key}"])
         if result.returncode != 0:
             emit_step("verify", "failure", "Upload verification failed")
             emit_result(success=False, error="Upload verification failed")
@@ -746,16 +815,11 @@ def backup(
         finish_stdout("failure", f"Unexpected error: {e}")
         return 1
     finally:
-        # Always restart service before emitting final result
+        # Always restart service before emitting final result (after a failure,
+        # or when the start above failed)
         restart_failed = False
         if service_stopped:
-            emit_step("start_service", "running", f"Starting {service_name}")
-            try:
-                ssh(remote_host, remote_user, f"systemctl start {shlex.quote(service_name)}")
-                emit_step("start_service", "success", f"Started {service_name}")
-            except subprocess.CalledProcessError as e:
-                emit_step("start_service", "failure", f"Failed to restart service: {e.stderr}")
-                restart_failed = True
+            restart_failed = not start_unit(remote_host, remote_user, service_name)
 
         # Clean up temp directory
         shutil.rmtree(work_dir, ignore_errors=True)
@@ -868,11 +932,7 @@ def restore(
         # Download backup from MinIO
         emit_step("download", "running", "Downloading backup from MinIO")
         tarball_path = work_dir / "backup.tar.gz"
-        result = subprocess.run(
-            [MC_PATH, "cp", f"{MINIO_ALIAS}/{bucket}/{key}", str(tarball_path)],
-            capture_output=True,
-            text=True,
-        )
+        result = run_bounded([MC_PATH, "cp", f"{MINIO_ALIAS}/{bucket}/{key}", str(tarball_path)])
         if result.returncode != 0:
             emit_step("download", "failure", f"Download failed: {result.stderr}")
             emit_result(success=False, error=f"Download failed: {result.stderr}")
@@ -954,15 +1014,18 @@ def restore(
 
         # Stop service
         emit_step("stop_service", "running", f"Stopping {service_name}")
+        # Before the call: it may stop the unit and still fail (a lost connection).
+        service_stopped = True
+        restart_safe = True  # nothing has changed yet
         try:
             ssh(remote_host, remote_user, f"systemctl stop {shlex.quote(service_name)}")
-            service_stopped = True
             emit_step("stop_service", "success", f"Stopped {service_name}")
         except subprocess.CalledProcessError as e:
             emit_step("stop_service", "failure", f"Failed to stop service: {e.stderr}")
             emit_result(success=False, error=f"Failed to stop service: {e.stderr}")
             finish_stdout("failure", "Failed to stop service")
             return 1
+        restart_safe = False
 
         # Keep the registered FastDeploy step name for compatibility.
         emit_step("clean_wal", "running", "Checking the old SQLite generation")
@@ -1058,13 +1121,7 @@ def restore(
     finally:
         restart_failed = False
         if service_stopped and restart_safe:
-            emit_step("start_service", "running", f"Starting {service_name}")
-            try:
-                ssh(remote_host, remote_user, f"systemctl start {shlex.quote(service_name)}")
-                emit_step("start_service", "success", f"Started {service_name}")
-            except subprocess.CalledProcessError as e:
-                emit_step("start_service", "failure", f"Failed to restart service: {e.stderr}")
-                restart_failed = True
+            restart_failed = not start_unit(remote_host, remote_user, service_name)
         elif service_stopped:
             emit_step("start_service", "failure", "Service left stopped: verify the SQLite generation before restarting")
 

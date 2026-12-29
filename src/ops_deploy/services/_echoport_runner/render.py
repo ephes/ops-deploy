@@ -45,6 +45,7 @@ INCLUDES = frozenset(
         "_restore_scratch_local.py.j2",
         "_report.py.j2",
         "_remote_copy.py.j2",
+        "_remote_dump.py.j2",
         "_bucket_list.py.j2",
     }
 )

@@ -826,6 +826,9 @@ def restore(cenv: Dict) -> int:
     for rel in CONFIG_SQLITE_DATABASES:  # at the same relative path, names may repeat
         path = str(Path(CONFIG_PATH) / rel)
         databases.setdefault(path, LocalSwitch(path, stamp, database=True, kept_dir=kept_databases / Path(rel).parent))
+    # The Thread network and a separate Matter directory lie outside the site and
+    # its safety snapshot: they move aside, too.
+    other_state: list[LocalSwitch] = []
 
     try:
         emit_step("init", "running", "Validating configuration")
@@ -929,14 +932,13 @@ def restore(cenv: Dict) -> int:
         if logs_backup.exists():
             rsync_dir(logs_backup, Path(LOGS_PATH), delete=True)
 
-        thread_backup = extract_dir / "thread"
-        if thread_backup.exists():
-            rsync_dir(thread_backup, Path(THREAD_STATE_PATH), delete=True)
-
-        chip_backup = extract_dir / "matter-chip-factory"
         managed_chip_factory_path = get_managed_matter_chip_factory_path()
-        if chip_backup.exists() and managed_chip_factory_path:
-            rsync_dir(chip_backup, managed_chip_factory_path, delete=True)
+        for name, path in (("thread", THREAD_STATE_PATH), ("matter-chip-factory", managed_chip_factory_path)):
+            if path and (extract_dir / name).exists():
+                state = LocalSwitch(path, stamp)
+                other_state.append(state)
+                state.set_aside()
+                rsync_dir(extract_dir / name, Path(state.live), delete=True)
 
         daemon_reload_needed = maybe_restore_system_files(extract_dir)
         if daemon_reload_needed:
@@ -980,6 +982,9 @@ def restore(cenv: Dict) -> int:
 
         if safety_snapshot_path and CLEANUP_SAFETY_SNAPSHOT:
             shutil.rmtree(safety_snapshot_path, ignore_errors=True)
+        if CLEANUP_SAFETY_SNAPSHOT:
+            for state in other_state:
+                shutil.rmtree(state.kept, ignore_errors=True)
 
         emit_result(
             success=True,
@@ -1001,6 +1006,8 @@ def restore(cenv: Dict) -> int:
                 stop_available_services(service_state)
                 for database in databases.values():
                     database.put_back()
+                for state in other_state:
+                    state.put_back()
                 rsync_dir(safety_snapshot_path, Path(SITE_ROOT), delete=True)
                 apply_ownership(Path(SITE_ROOT), RESTORE_OWNER)
                 previous_data_back = True
@@ -1036,6 +1043,8 @@ def restore(cenv: Dict) -> int:
                 suffix += f"; stopping the services failed: {stop_exc}"
             suffix += f", previous databases: {kept_databases} (or still in place)"
             suffix += f", safety snapshot: {safety_snapshot_path or 'none'}"
+            for state in other_state:
+                suffix += f", previous {state.live}: {state.kept} (or still in place)"
         else:
             suffix = ""
             # Nothing was replaced: best-effort restart of what was stopped.

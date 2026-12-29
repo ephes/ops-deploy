@@ -59,7 +59,7 @@ mutating operation.
 `_restore_scratch_local.py.j2`, `_restore_switch.py.j2`, `_hold_snapshot.py.j2`,
 `_postgres_switch.py.j2`, `_staging_postgres_restore.py.j2`, `_work_dir.py.j2`,
 `_sqlite_backup.py.j2`, `_sqlite_sidecar_copy.py.j2`, `_report.py.j2`,
-`_remote_copy.py.j2` and `_bucket_list.py.j2`; ops-deploy is their source
+`_remote_copy.py.j2`, `_remote_dump.py.j2` and `_bucket_list.py.j2`; ops-deploy is their source
 since ops-library was archived (2026-11-17), and later fixes (for example
 the FastDeploy restore recovery below) change them here only. The ones in
 `render.FORKED` had moved on before that: `unifi_backup.py.j2` and `minecraft_java_backup.py.j2`
@@ -145,6 +145,54 @@ over SSH fails, the backup fails before the unit is stopped. Until 2026-12-22
 the runner left the directory out and reported success with a database-only
 archive. A target that names no directory (marina-staging,
 durchreiche-production) stays database-only.
+
+### How long a marina backup or restore stops the site
+
+A runner on `marina_staging_backup.py.j2` stops the unit only while it copies
+the database files and the directories. It starts the unit before it checks the
+database, packs the archive and uploads it. Until 2026-12-29 the unit stayed
+stopped until the upload was verified, so a store that hung kept the site down.
+
+- The restart is armed before the stop, in a backup and in a restore: a stop
+  that works on the host but whose reply is lost no longer leaves the unit
+  stopped. In a restore nothing has changed at that point.
+- A failed start is tried five times, 20 seconds apart. If all fail in a backup,
+  the archive is still made and the start tried again after it; a unit that does
+  not start then fails the run ("Backup succeeded but service restart failed").
+- SSH notices a dead connection after a minute (`ServerAliveInterval=15`,
+  `ServerAliveCountMax=4`), and no single command (SSH, scp, rsync, `mc`) runs
+  longer than 600 seconds. A command that does is killed with its children and
+  counts as failed (exit 124).
+- At its runtime limit FastDeploy closes the runner's output, but the runner
+  goes on. It ignores the closed output and still starts the unit.
+
+A restore that cannot verify the old database still leaves the unit stopped
+(below). `villakunterbunt_staging_backup.py.j2` is not changed.
+`tests/test_echoport_runner_marina_downtime.py` covers these cases.
+
+### Dumps between the hosts (`_remote_dump.py.j2`)
+
+The four PostgreSQL runners of homepage and python-podcast (production
+database and staging) back up with `pg_dump` into the SSH connection, like the
+Django Chat runner, so no dump lies on the source host. Until 2026-12-29 they
+wrote `/tmp/echoport_<site>_dump_<time>.dump` there, readable by every account.
+If removing it failed, the run still reported "Temporary files cleaned", and no
+later run removed the file because its name held the time.
+
+A restore uploads one file to staging, because `pg_restore` reads it there:
+`/tmp/echoport_<site>_restore_from-<production|staging>.dump`, 0600 and owned
+by postgres (the pinned key's guard writes it as postgres; these restores need
+the guard on staging). Only a restore with python-podcast's private media,
+which works only without the guard, uploads it 0644. Each runner has one
+fixed name and FastDeploy runs one job per runner at a time. If the file cannot
+be removed, the `cleanup` step says `WARNING: could not remove <host>:<path>`,
+and the runner's next backup or restore removes it. The step's state stays
+`success`, since Echoport would take a failed step for a failed backup.
+The private media directories of python-podcast have random names (`mktemp -d`,
+0700); the warning names one that stays, to be removed by hand.
+
+The guard needs no new rule. `tests/test_echoport_runner_postgres_restore.py`
+runs all four runners through it.
 
 ### Member names in an archive
 
@@ -250,6 +298,13 @@ What differs per runner:
   config rsync, so the archive's copies are checked before the stop. Backups
   no longer copy `home-assistant_v2.db-journal` and `zigbee.db-journal` of the
   live files, and a restore ignores them in older archives.
+  The Thread state (`homeassistant_backup_thread_state_path`) and a separate
+  Matter directory lie outside the site: before the archive's copy goes in,
+  each moves to `<path>.pre-restore-<UTC stamp>`. A rollback puts it back, with
+  its modes, or removes what only the restore created. After a successful
+  restore it is deleted together with the safety snapshot. Until 2026-12-29 the
+  rollback reported "Rollback completed" and left the archive's Thread network
+  in place.
 - Delve and Graphyard take their safety snapshot with SQLite's backup, so
   they still refuse to restore over a damaged live database.
 - Villa Kunterbunt: the runner works over SSH with commands the pinned guard
