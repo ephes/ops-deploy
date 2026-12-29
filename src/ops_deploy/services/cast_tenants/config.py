@@ -217,6 +217,17 @@ class HostSettings(_Model):
         return check_agent_url(value)
 
     @property
+    def account_url(self) -> str:
+        """The customer's account on the management site, for the way back from the CMS of every site.
+
+        The overview, not the page of the one podcast: that is numbered, and no order says its number. The
+        management site itself leads on to the German page. Empty, so no link, for an address on the host itself,
+        where no customer gets.
+        """
+
+        return f"{self.agent_url}/dashboard/" if self.agent_url.startswith("https:") else ""
+
+    @property
     def busy_port(self) -> int:
         """Next to the ports of the sites: answers for those that do not."""
 

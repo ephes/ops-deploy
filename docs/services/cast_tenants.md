@@ -42,6 +42,10 @@ until its time of 15 minutes is over. Locks below `/run` keep them apart, also f
 - `cast-tenants.import.lock` during an import or an [export](#a-whole-site-as-one-file): the disk gets one at a time,
   whoever ordered it.
 
+Every site gets `ACCOUNT_URL`, from which the start page of its CMS links back to the customer's account:
+`<agent_url>/dashboard/`. It is the overview of the account, because an order does not say which page there belongs to its
+podcast. An existing site gets it with the update of the next deploy.
+
 A deploy that changes the tool, the settings or the token restarts the agent before it
 updates the sites. That stops the running orders, and the new agent goes on with them at
 once: each worker keeps its order in `/var/lib/cast-tenants-agent/<management site>/<id>.json`
@@ -156,6 +160,13 @@ language, time zone and theme from the package, then checks the whole package (`
   Its record says `test` until the import has succeeded. So the order `remove` with the same mail address takes it away, and
   the command can be repeated. The error says so. The received file is gone, except after `SIGKILL` or a power cut, and then `remove` takes it, too.
 - With `"test": true` it stays a test site, which can be removed later on.
+- **Pictures of the new site are loaded in full size at first**, because a package has no scaled ones. This makes them, with the
+  `port` from the site's record and the `release` from `/etc/cast-tenants/config.json`:
+
+  ```sh
+  cd /srv/cast-tenants/releases/<release> && runuser -u cast-<port> -- sh -c \
+    'set -a; . /etc/cast-tenants/tenants/<slug>.env; umask 077; exec .venv/bin/python manage.py sync_renditions'
+  ```
 - Customers cannot import a package themselves.
 
 A site has the time zone `Europe/Berlin` unless its package had another one.
@@ -422,7 +433,7 @@ sites only know the public one.
 |---|---|---|
 | `source`, `tool` | required | checkouts of cast_hosting and of ops-deploy with their commits; use `core.git_source.fetch_source`, because everything in the directory is published to the host under that commit |
 | `domain` | required | parent of all sites; a wildcard record has to point to the host |
-| `agent_url` | required | origin of the management site, `https` (or `http` on the host itself) |
+| `agent_url` | required | origin of the management site, `https` (or `http` on the host itself); with `https` the CMS of every site links to its `/dashboard/` |
 | `cert_resolver` | `letsencrypt` | name in Traefik's static configuration |
 | `port_base`, `max_tenants` | `20000`, `200` | loopback ports of the sites; the two ports below them are those of `cast-tenants-busy.socket` and, one lower, `cast-tenants-packages.socket`. After a change neither may be the port of an existing site: the socket would not start and the deploy fail |
 | `threads`, `memory_max` | `4`, `768M` | per site |
@@ -463,6 +474,11 @@ them keep the present tool and go back only with cast_hosting. Such a tool refus
 `cast-tenants-packages.socket` and the rule for old packages in place, both harmless, but its routes no longer lead there.
 A cast_hosting from before `export_site` gives a site that has only a blog an empty podcast at `/show/` with the next update, and
 its start page leads there.
+
+A cast_hosting from before 82f3a53 works with the databases that 82f3a53 has migrated, and imprint and privacy policy lose their
+text on the pages until the newer one is back. It keeps the pictures of galleries in another table, which is copied only once: **a
+gallery made or changed while the older one runs answers 404 for its pictures after the way forward**, until somebody publishes
+that page again.
 
 Before going back to a tool without shared mode, or to a cast_hosting without
 `hosting/shared.py`, move every site to a service of its own (`cast-tenants mode <slug> own`):

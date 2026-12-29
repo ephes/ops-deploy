@@ -534,7 +534,10 @@ def test_unit_and_environment() -> None:
     assert env["SITE_URL"] == "https://my-podcast.staging.example.org"
     assert env["DATA_DIR"] == "/srv/cast-tenants/sites/my-podcast"
     assert env["PDCST_LOGIN_PUBLIC_KEY"] == KEY
+    assert env["ACCOUNT_URL"] == "https://example.org/dashboard/"
     assert all(set(value).isdisjoint(" '\"$`\\") for value in env.values())
+    local = settings(agent_url="http://127.0.0.1:8000")
+    assert "ACCOUNT_URL=\n" in site.render_env(tenant(), local, "secret").reveal().decode()
 
 
 def test_route_is_noindex_and_keeps_login_links_out_of_the_log() -> None:

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- [cast_tenants](services/cast_tenants.md#two-parts): the start page of the CMS of every site links back to the customer's account
+  on the management site (`ACCOUNT_URL`, derived from `agent_url`). Existing sites get the link with the next deploy. Needs a
+  cast_hosting that knows `ACCOUNT_URL`; an older one ignores it. No new setting.
 - [cast_tenants](services/cast_tenants.md#a-whole-site-as-one-file): new order `export`. The agent writes a whole site, open or
   suspended, into one file; its owner downloads it from the site's own address for seven days, with a link that the
   management site signs. By hand: `cast-tenants export` and `cast-tenants import-package`, which sets up a new site from such a file. Needs a

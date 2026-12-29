@@ -98,6 +98,7 @@ def render_env(tenant: Tenant, settings: HostSettings, secret_key: str) -> Secre
             "DJANGO_TIME_ZONE": tenant.time_zone,
             "DJANGO_READ_DOT_ENV_FILE": "false",
             "PDCST_LOGIN_PUBLIC_KEY": settings.login_public_key,
+            "ACCOUNT_URL": settings.account_url,
             "PYTHONDONTWRITEBYTECODE": "1",
         }
     )
