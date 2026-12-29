@@ -13,7 +13,8 @@ that its database names and that are lost.
 
 ``restore`` sets a site up from such a copy that the runner has laid out below
 ``/srv/cast-tenants/incoming``. It never touches an existing site, unless it is told to
-replace that very site, and then it keeps the replaced files.
+replace that very site, and then it keeps the replaced files. Who was let in at the time of the copy
+is shut out again before the site answers (:mod:`~ops_deploy.services.cast_tenants.access`).
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -292,6 +294,10 @@ def prepare(private: Path, tenant: Tenant) -> Path:
         for name in (*names, *files):
             shutil.chown(os.path.join(directory, name), tenant.user, tenant.user)
     shutil.chown(ready, tenant.user, tenant.user)
+    # The account may look into the database before it is in its place, and at nothing else.
+    for name in ("site.json", "files.json"):
+        os.chmod(private / name, 0o600)
+    os.chmod(private, 0o711)
     # Else a power cut after the exchange could leave the names of the files without their content.
     os.sync()
     return ready
@@ -309,17 +315,22 @@ def kept_name(tenant: Tenant) -> str:
     return f"{tenant.slug}-{time.strftime('%Y%m%dT%H%M%S')}"
 
 
-def exchange(ready: Path, tenant: Tenant, home: Path) -> None:
-    """Stop a site, keep its files and put others in their place; its account and address stay.
-
-    The record has to say ``replacing`` before: whenever this stops, :func:`settle` finds a whole directory.
-    """
-
+def stop_site(tenant: Tenant) -> None:
     subprocess.run(["systemctl", "stop", f"{tenant.import_unit}.service"], check=False, stderr=subprocess.DEVNULL)
     shared.stop(tenant)
+
+
+def exchange(ready: Path, tenant: Tenant, home: Path, mark: Callable[[], None]) -> None:
+    """Keep the files of a site that was stopped and put others in their place; its account and address stay.
+
+    The record has to say ``replacing`` before: whenever this stops, :func:`settle` finds a whole directory. ``mark`` is
+    called while there is none: it writes down that the next one is that of the copy.
+    """
+
     REPLACED.mkdir(mode=0o700, exist_ok=True)
     with contextlib.suppress(FileNotFoundError):  # lost, and therefore restored
         os.rename(home, REPLACED / tenant.replacing)
+    mark()
     os.rename(ready, home)
     os.sync()
 

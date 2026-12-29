@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- [cast_tenants](services/cast_tenants.md#who-was-let-in-at-the-time-of-the-backup): a restore lets nobody back in who was shut out after the backup. Before, a site that
+  was made private since came back public, and removed guests and revoked accesses of programs worked again. The site now stays closed until
+  cast_hosting's `close_restored_site` has run, also after a restore that broke off, a restart of the host or an update. **Changed:** after every restore everybody signs in
+  to the CMS again and every program needs a new access. When the present state of a site is lost, a copy with the tables for private sites comes back private; its owner opens
+  it in the CMS. A cast_hosting without the command goes on restoring what is from before private sites.
+- [cast_tenants](services/cast_tenants.md#status-for-the-monitoring): the monitoring no longer reports a private site as down and expects no public feed of it. For public
+  sites it is as strict as before.
+- [cast_tenants](services/cast_tenants.md#going-back): a deploy of a cast_hosting that does not know private sites stops before its first change as long as there is one, and names them.
 - [cast_tenants](services/cast_tenants.md#transcripts): transcripts by Voxhelm at the click of a button. New: `voxhelm` (`VoxhelmConfig`) with address,
   model, priority and limits, and the optional secret `voxhelm_token`; without it nothing changes for the sites. `cast-tenants-transcripts.timer` looks for orders
   every minute and gives each site a run of its own, which updates and orders wait for. Suspended sites, copies to look at and sites during an import

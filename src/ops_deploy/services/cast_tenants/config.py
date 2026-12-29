@@ -302,6 +302,8 @@ def check_agent_url(value: str) -> str:
 
 
 INTERRUPTED = "interrupted"
+# Whether a site was private before a restore; empty: no restore is under way.
+Restored = Literal["", "public", "private", "unknown"]
 
 
 class Tenant(_Model):
@@ -332,6 +334,9 @@ class Tenant(_Model):
     # While a restore exchanges the files of the site: the directory below ``replaced`` for the former ones. Whatever
     # sets the site up looks first which files are there (``backup.settle``).
     replacing: Annotated[StrictStr, Field(pattern=r"^([a-z0-9-]+-[0-9]{8}T[0-9]{6})?$")] = ""
+    # The files are those of a backup, and who was let in then has not been shut out yet (``access.py``). Until that is
+    # done nothing starts or opens the site. The value says whether the site was private at last.
+    restored: Restored = ""
     # HostSettings.digest of the last complete setup; empty: never finished; INTERRUPTED: a later run, or the
     # suspension of a site in any state, has not come to its end, and the next update finishes it.
     applied: str = ""
@@ -339,10 +344,11 @@ class Tenant(_Model):
     @model_serializer(mode="wrap")
     def _as_before(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # A tool from before these fields refuses them. For a suspended site and an unfinished import that is right:
-        # it would open them. A copy to look at would publish, and an unfinished exchange become an empty site.
+        # it would open them. A copy to look at would publish, an unfinished exchange become an empty site, and
+        # an unfinished restore let in again who was shut out.
         data: dict[str, Any] = handler(self)
         usual: dict[str, Any] = {"shared": False, "suspended": False, "importing": False, "check_copy": False}
-        usual |= {"replacing": "", "time_zone": DEFAULT_TIME_ZONE}
+        usual |= {"replacing": "", "restored": "", "time_zone": DEFAULT_TIME_ZONE}
         return {key: value for key, value in data.items() if key not in usual or value != usual[key]}
 
     @property

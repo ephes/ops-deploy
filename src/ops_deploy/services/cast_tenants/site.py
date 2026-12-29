@@ -250,6 +250,25 @@ def set_up_account(tenant: Tenant, env: SecretContent) -> None:
     _site_account(tenant=tenant, env=env)
 
 
+@deploy("access")
+def _close_to_former_guests(tenant: Tenant, settings: HostSettings, options: tuple[str, ...]) -> None:
+    command = manage_command(tenant, settings, "close_restored_site", *options)
+    server.shell(name="Forget who was let in", commands=[command])
+
+
+@deploy("Close after a restore")
+def close_restored(tenant: Tenant, settings: HostSettings, env: SecretContent, options: tuple[str, ...] | None) -> None:
+    """The database of a copy for the installed release, without the guests of that time. Starts nothing.
+
+    ``options`` of ``close_restored_site``; None for a release without private sites.
+    """
+
+    _site_account(tenant=tenant, env=env)
+    _site_database(tenant=tenant, settings=settings)
+    if options is not None:
+        _close_to_former_guests(tenant=tenant, settings=settings, options=options)
+
+
 @deploy("Withdraw")
 def withdraw_route(tenant: Tenant) -> None:
     route_absent(name="Remove the route", path=str(route_path(tenant)))

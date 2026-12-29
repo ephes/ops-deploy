@@ -107,7 +107,7 @@ class World:
 
     def converge(self, change: Any, report: Any, failures: Any, **arguments: Any) -> None:
         if change is site.set_up_account:
-            site.home(arguments["tenant"]).mkdir()  # type: ignore[attr-defined]
+            site.home(arguments["tenant"]).mkdir(exist_ok=True)  # type: ignore[attr-defined]
             path = self.store.tenants / f"{arguments['tenant'].slug}.env"
             path.write_bytes(arguments["env"].reveal())
 
@@ -315,7 +315,6 @@ def test_a_lost_site_comes_back_as_it_was(world: World) -> None:
     record = world.store.load("site-one")
     assert record is not None
     assert not record.test
-    assert "key-of-site-one" in (world.store.tenants / "site-one.env").read_text()
 
 
 def test_a_lost_host_gets_all_its_sites_back_in_one_week(world: World) -> None:
@@ -358,7 +357,9 @@ def test_an_existing_site_is_only_replaced_on_demand_and_kept(
     assert "media/neu.txt" not in content(home)
     (kept,) = (world.srv / "replaced").iterdir()
     assert content(kept) == now
-    assert world.stopped == ["cast-import-site-one.service", "cast-tenant-site-one.service"]
+    # Stopped, and not enabled for the next boot either.
+    unit = "cast-tenant-site-one.service"
+    assert world.stopped == ["cast-import-site-one.service", unit, unit]
 
 
 @pytest.fixture
@@ -372,7 +373,8 @@ def damaged(world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tu
     found: list[Any] = []
 
     def converge(change: Any, report: Any, failures: Any, **arguments: Any) -> None:
-        found.append(content(home) if (home / "db.sqlite3").exists() else "nothing")
+        if change is not site.close_restored:
+            found.append(content(home) if (home / "db.sqlite3").exists() else "nothing")
 
     monkeypatch.setattr(cli, "converge", converge)
     return home, content(home), found

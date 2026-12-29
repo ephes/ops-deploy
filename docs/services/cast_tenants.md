@@ -366,7 +366,7 @@ reads `{"source": NAME, "slug": SLUG, "replace": false}`. The upload is gone aft
 restore never begins because the connection broke, the daily run of systemd-tmpfiles removes the upload once it is a day old.
 
 - **A free name:** a new site with the content of the copy. With the name of the original
-  it gets its record and secret key back and does not count against `new_names_per_week`, so a
+  it gets its record back and does not count against `new_names_per_week`, so a
   lost host gets all its sites back at once (below the same `domain`: another one needs new certificates); with another name it is a
   [copy to look at](#a-copy-to-look-at).
 - **An existing name** is refused. With `"replace": true` a site goes back to its own
@@ -376,12 +376,47 @@ restore never begins because the connection broke, the daily run of systemd-tmpf
   starts again. After a hard stop the record still says `replacing`: the next update or order looks which files
   are in place, the former or the new ones, always all of them, and goes on with those. A site without any files is never set up as an empty one.
 
-Should the set-up fail after the data is in place, send a `create` order for the site; it
-goes on from there and keeps the data. For a suspended site send `suspend` instead, or leave it to the next deploy. Move a copy only to a release that is at least as new.
+Should the set-up fail after the data is in place, `cast-tenants update` or the next deploy goes on from there and keeps the data. So does a
+`create` order for the site, or `suspend` for a suspended one. Move a copy only to a release that is at least as new.
+
+### Who was let in at the time of the backup
+
+A copy knows nothing of what changed after it: a site that is private now may be public in it, and it has the guests, devices, personal links
+and accesses for programs that were removed since (cast_hosting, `docs/deployment.md`, "A private site"). So every restore shuts them out before the
+site answers, whether it replaces a site, brings back a lost one or sets up a copy to look at, and also when the site is suspended:
+
+1. **What was the site at last?** Read from the site itself, after it has stopped and before its files are exchanged; for a copy to look at, from
+   the original beside it. The answer is in the record as `restored`: `private`, `public` or `unknown`.
+2. The copy takes its place and is migrated. Then `manage.py close_restored_site` of cast_hosting runs, with `--private` for `private` and `unknown`.
+3. The site gets a new Django key. Then `restored` goes, and the site starts.
+
+| The site was at last | In the copy | After the restore |
+|---|---|---|
+| private | anything | private |
+| public | never private | public, nothing is closed |
+| public | private, or once private | private |
+| unknown: the host or its database is lost | from before private sites | public |
+| unknown | with the tables for private sites | private, also a podcast for the public |
+
+**What people notice.** After every restore, everybody signs in to the CMS again, and every program needs a new access: Wagtail binds the tokens
+and Django the sessions to the key. The list in the CMS still shows the old accesses as if they worked; revoke them there. When the
+site is private, nobody is let in, and the link for the family is a new one; the names of the guests are still there. The command says on standard error
+that and why a site is closed. **To open it again**, sign in to its CMS and use Settings > Private site. When a whole host was lost, that has to be
+done for every podcast for the public that comes back, because only its owner knows that it is one.
+
+**When it breaks off** the record still has `restored`. Until the steps above are done nothing starts or opens the site: no update, order, `resume`, timer or
+restart of the host (its unit is disabled), and nothing exports it. The next update or order does them first. `$.sites.down` reports the site meanwhile.
+If a lost site has no files yet ("The files of this podcast are not there."), do the same restore again, now with `"replace": true`: the name exists.
+
+**A cast_hosting without `close_restored_site`** restores what is from before private sites as ever, with a new key. A copy that has the tables for private sites
+is refused for `"replace": true`, and the present site goes on; with a free name it stays closed until a deploy brings a cast_hosting with the command.
+
+**What a restore does bring back** are accounts of the CMS that were deleted since, with the passwords they had. Look at Settings > Users.
 
 ### A copy to look at
 
-A site that comes back under another name is a second site with the content of the backup, beside the original. It counts as
+A site that comes back under another name is a second site with the content of the backup, beside the original. Nobody from the backup
+[gets in](#who-was-let-in-at-the-time-of-the-backup), and when the original is private, it is, too. It counts as
 a test site and has a key of its own, and its record says `check_copy`. Its dates are as old as the backup, and what
 was called off in the original since then would go online. So:
 
@@ -395,7 +430,7 @@ was called off in the original since then would go online. So:
 - **Only `cast-tenants activate <slug>`** makes it an ordinary test site; it restarts with the environment of one. Everything that is
   overdue is published within a minute, and an open order for a transcript goes on. If it fails, the site is no copy any more, and `cast-tenants update` or the next deploy finishes it.
 
-What the original had online at the time of the backup is online in the copy as well, at another address that search engines do not index.
+What the original had online at the time of the backup is online in the copy of a public site as well, at another address that search engines do not index.
 
 ## Status for the monitoring
 
@@ -405,7 +440,7 @@ otherwise names up to ten sites, so fifty dead sites are one entry:
 
 | Path | Not empty when |
 |---|---|
-| `$.sites.down` | the start page does not answer over the public address (not for suspended sites) |
+| `$.sites.down` | the start page does not answer over the public address, or `/health/` of a private site, whose start page refuses strangers (not for suspended sites) |
 | `$.feeds.broken` | the site answers, but the feed of one of its podcasts is no feed or its newest audio does not arrive |
 | `$.orders.stuck` | orders are open and nothing happened for 30 minutes, the oldest is older than 6 hours, or the management site does not answer |
 | `$.backup.old` | the last good copy of a site is older than three hours |
@@ -413,8 +448,9 @@ otherwise names up to ten sites, so fifty dead sites are one entry:
 | `$.schedule.late` | an episode with a date did not go online on time, or nobody looked at the dates for 15 minutes |
 | `$.transcripts.late` | an ordered transcript has waited 30 minutes for a run, or nobody looked for orders for 15 minutes, see [Transcripts](#transcripts) |
 
-Which podcasts a site has, `cast-tenants publish` asks its database every minute (public podcasts only) and
-writes to `/run/cast-tenants-publish.json`. So a podcast may have any address, and a site with only a blog has no feed to check.
+Which podcasts a site has and whether it is private, `cast-tenants publish` asks its database every minute (public podcasts only) and
+writes to `/run/cast-tenants-publish.json`. So a podcast may have any address, and a site with only a blog or a private one has no feed to check.
+A site that was closed within the last minute may be in one report as down.
 The feeds of a new or resumed site are checked from the next minute on. When the question fails, the podcast is expected at `/show/`.
 
 `$.backup.old` is about the copy on the host. Whether it reached the bucket only Echoport
@@ -495,7 +531,7 @@ the processors are shared equally among the sites. What needs an order is the st
 | `/etc/tmpfiles.d/cast-tenants.conf` | removes old packages and forgotten uploads for a restore |
 | `/srv/cast-tenants/export`, `incoming`, `replaced` | the last copy of each site, uploads for a restore, files of replaced sites |
 | `/var/lib/cast-tenants-agent/<management site>/<id>.json` | orders the agent works on, root's alone |
-| `/run/cast-tenants-publish.json` | time of the last `cast-tenants publish`, the sites that failed and the podcasts of each site |
+| `/run/cast-tenants-publish.json` | time of the last `cast-tenants publish`, the sites that failed, the podcasts of each site and the private sites |
 | `/run/cast-tenants-transcripts.json` | time of the last `cast-tenants transcripts` and the sites whose orders do not go on |
 | `/etc/cast-tenants/backups.json` | time of each site's last good copy |
 | `/etc/cast-tenants/missing-files.json` | for each site the files that its database names and that are lost, with the time when that was noticed (0: from its first copy on) |
@@ -504,7 +540,7 @@ the processors are shared equally among the sites. What needs an order is the st
 Old releases and tools stay in place; delete them by hand when no unit names them.
 
 The Django secret key of a site is made on the host. The backup of the site has a copy, so
-whoever can read the bucket can also read keys, databases and private media. The agent's
+whoever can read the bucket can also read keys, databases and private media. A restore makes a new one. The agent's
 token is root's. The private half of the login key is not on this host's side at all:
 sites only know the public one.
 
@@ -563,6 +599,15 @@ goes on with them. The deploy finds their directories complete and
 updates the sites to them. Migrations are not undone. A tool from before the agent had
 two workers does not know the locks of a site and of the imports: before going back to
 one, let an import that was started by hand come to its end.
+
+**A cast_hosting without private sites** (no `hosting/private_site.py`) would show every private site to everybody. As long as there is one, a deploy
+of such a version stops before its first change and names the sites; so does a dry run. While a restore has not come to its end, `restored`
+counts: `private` always, `unknown` if the site has a database. A database that does not answer counts, too. Suspended ones count, because `resume` would open them. Keep the newer cast_hosting, or let the owners open their sites. Should somebody make a site
+private during the deploy, `cast-tenants update` leaves that site on its release and fails for it. A tool from before this check does not
+look: go back with cast_hosting first, then with the tool.
+
+A tool from before `restored` cannot read the record of a site whose restore did not come to its end, and then works for no site any more. That is on
+purpose: it would let in everybody of the backup. `grep -l restored /etc/cast-tenants/tenants/*.json` finds them; run `cast-tenants update` first.
 
 A tool from before `cast-tenants publish` leaves `cast-tenants-publish.timer` running, whose command it does not
 know: the service fails every minute without harm. Stop and disable the timer until the newer tool is back; episodes with a

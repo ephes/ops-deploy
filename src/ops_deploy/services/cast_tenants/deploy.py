@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import shlex
 from io import StringIO
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from pyinfra import host
-from pyinfra.api import deploy
+from pyinfra.api import DeployError, deploy
 from pyinfra.api.operation import OperationMeta
 from pyinfra.facts.server import Command
 from pyinfra.operations import apt, files, server, systemd
@@ -22,6 +22,7 @@ from ops_deploy.ops import secret_file, sync_tree
 from ops_deploy.services import _metrics_httpd as metrics_httpd
 from ops_deploy.services._traefik_routes import route_put
 from ops_deploy.services.cast_tenants import shared
+from ops_deploy.services.cast_tenants.access import PRIVATE_SITES, SITE_ACCESS
 from ops_deploy.services.cast_tenants.backup import EXPORT, INCOMING
 from ops_deploy.services.cast_tenants.config import CastTenantsConfig, HostSettings, SourceDir, StatusEndpointConfig
 from ops_deploy.services.cast_tenants.packages import SENDER
@@ -54,6 +55,7 @@ UPLOADER = "cast-restore"
 TAILNET = ("localhost", "100.64.0.0/10")
 HOST_LOCK = "/run/cast-tenants.lock"
 MIGRATE_REQUESTS = "net.ipv4.tcp_migrate_req"
+LIST_PRIVATE_SITES = Path(__file__).parent / "files" / "private_sites.py"
 # sync_tree neither transfers nor deletes ``.ops-deploy-*``.
 READY = ".ops-deploy-ready"
 
@@ -281,11 +283,26 @@ def _parents(settings: HostSettings) -> None:
     )
 
 
+def _keep_private_sites(source: SourceDir) -> None:
+    """Refuse a cast_hosting that does not know private sites as long as there is one: everybody could read it."""
+
+    if (source.path / PRIVATE_SITES).exists():
+        return
+    script = shlex.join(["/usr/bin/python3", "-I", "-c", LIST_PRIVATE_SITES.read_text(), SITE_ACCESS.read_text()])
+    found = host.get_fact(Command, command=f"if test -d {ETC / 'tenants'}; then {script}; fi")
+    if names := ", ".join((found or "").split()):
+        raise DeployError(
+            f"cast_hosting {source.commit[:12]} does not know private sites and would open these to everybody: "
+            f"{names}. Nothing was changed. Deploy one with hosting/private_site.py."
+        )
+
+
 @deploy("Deploy cast_tenants")
 def deploy_cast_tenants(
     cfg: CastTenantsConfig, secrets: SecretValues, rsync: RsyncRunner = subprocess_rsync_runner
 ) -> None:
     secrets.require(cfg.required_secret_keys)
+    _keep_private_sites(cfg.source)
     password = common.password(secrets) if cfg.status is not None else ""
     voxhelm_token = secrets.get("voxhelm_token", "").strip()
     settings = cfg.settings(secrets["login_public_key"], voxhelm_token)

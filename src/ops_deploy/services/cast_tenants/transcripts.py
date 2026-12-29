@@ -59,7 +59,8 @@ def available(settings: HostSettings) -> bool:
 def may_work(tenant: Tenant, settings: HostSettings) -> bool:
     """Not on a suspended or unfinished site, a copy to look at or one that waits for its update."""
 
-    kept_still = tenant.suspended or tenant.importing or tenant.check_copy or bool(tenant.replacing)
+    unfinished = bool(tenant.importing or tenant.replacing or tenant.restored)
+    kept_still = tenant.suspended or tenant.check_copy or unfinished
     return available(settings) and not kept_still and tenant.applied == settings.digest
 
 

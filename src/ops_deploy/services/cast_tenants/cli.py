@@ -53,7 +53,7 @@ from pyinfra.api.operations import run_ops
 from pyinfra.api.state import BaseStateCallback
 
 from ops_deploy.core.secrets import SecretContent
-from ops_deploy.services.cast_tenants import backup, packages, publish, shared, site, status, transcripts
+from ops_deploy.services.cast_tenants import access, backup, packages, publish, shared, site, status, transcripts
 from ops_deploy.services.cast_tenants.agent import (
     COMMAND,
     WORKERS,
@@ -70,6 +70,7 @@ from ops_deploy.services.cast_tenants.config import (
     Email,
     HostSettings,
     Order,
+    Restored,
     Slug,
     Tenant,
     check_agent_url,
@@ -107,10 +108,15 @@ REMOVE_FAILURE = "The site could not be removed completely. Please try again."
 SUSPEND_FAILURE = "The podcast could not be suspended completely. Please try again."
 NO_FILES = "The files of this podcast are not there."
 UNFINISHED_IMPORT = "The import of this podcast has not come to its end."
+UNFINISHED_RESTORE = "The restore of this podcast has not come to its end."
 
 
 class OrderError(Exception):
     """Refused or failed; the text is for the customer."""
+
+
+def new_secret_key() -> str:
+    return secrets.token_urlsafe(50)
 
 
 @dataclass(frozen=True)
@@ -152,7 +158,7 @@ class Store:
         path = self.tenants / f"{tenant.slug}.env"
         if path.exists() and (found := re.search(r"^DJANGO_SECRET_KEY=(\S+)$", path.read_text(), re.MULTILINE)):
             return found[1]
-        return secrets.token_urlsafe(50)
+        return new_secret_key()
 
     def environment(self, tenant: Tenant, settings: HostSettings, secret_key: str) -> SecretContent:
         """The site's environment file, with the key for Voxhelm if the host has one.
@@ -238,6 +244,7 @@ def reserve(
     suspended: bool = False,
     importing: bool = False,
     check_copy: bool = False,
+    restored: Restored = "",
     time_zone: str = DEFAULT_TIME_ZONE,
 ) -> Tenant:
     """The site's record: the existing one unchanged, else a new one with a port of its own."""
@@ -253,8 +260,8 @@ def reserve(
     if port is None:
         raise OrderError("There is no room for another podcast at the moment.")
     fields = order.model_dump(include={"slug", "title", "language", "theme", "email", "test"})
-    state = {"suspended": suspended, "importing": importing, "check_copy": check_copy, "time_zone": time_zone}
-    tenant = Tenant(port=port, **state, **fields)
+    state = {"suspended": suspended, "importing": importing, "check_copy": check_copy, "restored": restored}
+    tenant = Tenant(port=port, time_zone=time_zone, **state, **fields)
     today, limit = datetime.date.today(), settings.new_names_per_week
     store.add_name(tenant.host(settings), today, limit, had_certificate=had_certificate)
     store.save(tenant)
@@ -335,6 +342,55 @@ def settle_exchange(tenant: Tenant, store: Store) -> Tenant:
     return tenant
 
 
+def keep_private(tenant: Tenant, settings: HostSettings) -> None:
+    """A release that does not know private sites would open this one. It goes on with the release it has."""
+
+    if access.knows_private_sites(settings):
+        return
+    found = access.ask_access(tenant, settings, Path(site.home(tenant)) / "db.sqlite3")
+    if found is not None and found.private:
+        say(f"cast-tenants: {tenant.slug} is private and was left as it is: the installed cast_hosting would open it")
+        raise OrderError("This site is private, and the installed version would open it.")
+
+
+def finish_restore(tenant: Tenant, settings: HostSettings, store: Store) -> Tenant:
+    """Shut out who was let in at the time of the backup. Before that a restored site must not answer."""
+
+    database = Path(site.home(tenant)) / "db.sqlite3"
+    if not database.exists():
+        raise OrderError(NO_FILES)
+    closes = access.can_close(settings)
+    if not closes:
+        found = access.ask_access(tenant, settings, database)
+        if tenant.restored != "public" or found is None or found.knows_guests:
+            say(
+                f"cast-tenants: {tenant.slug} stays closed: it may have guests, and the installed cast_hosting has no "
+                "close_restored_site to shut them out. Deploy one that has it; that also finishes the restore."
+            )
+            raise OrderError(UNFINISHED_RESTORE)
+    # With another key no access of a program is valid any more, and nobody is signed in.
+    env = store.environment(tenant, settings, new_secret_key())
+    options = None if not closes else () if tenant.restored == "public" else ("--private",)
+    converge(
+        site.close_restored, lambda step: None, FAILURES, tenant=tenant, settings=settings, env=env, options=options
+    )
+    after = access.ask_access(tenant, settings, database)
+    done = tenant.model_copy(update={"restored": ""})
+    store.save(done)
+    say(f"cast-tenants: everybody has to sign in to {tenant.slug} again, and every program needs a new access")
+    if after is None or after.private:
+        reason = {
+            "public": "it was private once",
+            "private": "it was private at last",
+            "unknown": "nobody can tell here whether it was private at last",
+        }[tenant.restored]
+        say(
+            f"cast-tenants: {tenant.slug} is closed to strangers, because {reason}, and nobody is let in yet. Its CMS "
+            "has the new link for the family under Settings > Private site. A podcast for the public is opened there."
+        )
+    return done
+
+
 def set_up(tenant: Tenant, settings: HostSettings, store: Store, report: Reporter) -> None:
     """Bring a site to what its record, the release and the settings say; a suspended one stays closed."""
 
@@ -342,6 +398,9 @@ def set_up(tenant: Tenant, settings: HostSettings, store: Store, report: Reporte
         raise OrderError(UNFINISHED_IMPORT)
     if tenant.replacing:
         tenant = settle_exchange(tenant, store)
+    if tenant.restored:
+        tenant = finish_restore(tenant, settings, store)
+    keep_private(tenant, settings)
     if tenant.applied:
         # Should this run stop half-way, the site counts as stale for every release, the old one included.
         store.save(tenant.model_copy(update={"applied": INTERRUPTED}))
@@ -438,7 +497,8 @@ def import_feed(command: Sequence[str], feed_url: str, unit: str, report: Report
 def bring_up_to_date(tenant: Tenant, store: Store, wait: Callable[[], None]) -> HostSettings:
     """Between a deploy and the update of this site its database may be too old for the commands of the release.
 
-    A suspended site stays closed. If this fails, the command that follows says whether it can work all the same.
+    A suspended site stays closed. If this fails, the command that follows says whether it can work all the same. On a
+    site whose restore has not come to its end it does not begin.
     Returns the settings for that command: a deploy may bring others while it waits, and an update waits for it.
     """
 
@@ -447,6 +507,10 @@ def bring_up_to_date(tenant: Tenant, store: Store, wait: Callable[[], None]) -> 
         with contextlib.suppress(OrderError), locked(wait):
             settings = store.settings()
             set_up(tenant, settings, store, lambda step: None)
+    current = store.load(tenant.slug)
+    if current is not None and current.restored:
+        # The package would have the switch of the backup, and with it a private site might be public elsewhere.
+        raise OrderError(UNFINISHED_RESTORE)
     return settings
 
 
@@ -611,7 +675,8 @@ def start_sites(store: Store) -> None:
     """
 
     settings = store.settings()
-    own = [tenant for tenant in store.all() if tenant.applied and not tenant.shared and not tenant.suspended]
+    finished = [tenant for tenant in store.all() if tenant.applied and not tenant.restored]
+    own = [tenant for tenant in finished if not tenant.shared and not tenant.suspended]
     with ThreadPoolExecutor(os.cpu_count() or 1) as pool:
         for _ in pool.map(lambda tenant: start_site(tenant, settings), own):
             pass
@@ -680,29 +745,47 @@ def say(message: str) -> None:
         print(message, file=sys.stderr, flush=True)
 
 
-def replace_files(existing: Tenant, private: Path, settings: HostSettings, store: Store, report: Reporter) -> Tenant:
+def replace_files(
+    existing: Tenant, private: Path, copied: Tenant, settings: HostSettings, store: Store, report: Reporter
+) -> Tenant:
     """Give a site the files of a copy. If that breaks off, it goes on with those it had."""
 
     home = Path(site.home(existing))
     if existing.replacing:
         with contextlib.suppress(OrderError):
             existing = settle_exchange(existing, store)
+    if not (home / "db.sqlite3").exists():
+        # Also what is left of a restore that broke off before the account was there.
+        env = store.environment(existing, settings, store.secret_key(existing))
+        converge(site.set_up_account, report, FAILURES, tenant=existing, env=env)
     ready = backup.prepare(private, existing)
     # From here on every update finishes what stops half-way.
     tenant = existing.model_copy(update={"applied": INTERRUPTED, "replacing": backup.kept_name(existing)})
     store.save(tenant)
     kept = backup.REPLACED / tenant.replacing
     try:
-        backup.exchange(ready, tenant, home)
+        backup.stop_site(tenant)
+        # Not earlier: until now somebody could make the site private.
+        copy = access.ask_access(existing, settings, ready / "db.sqlite3")
+        restored = access.last_known(existing, copied, copy, settings)
+        if not access.can_close(settings) and (restored != "public" or copy is None or copy.knows_guests):
+            raise backup.RestoreError(
+                "The site or its copy may have guests, and the installed cast_hosting has no close_restored_site to "
+                "shut them out. The files stay as they were. Deploy one that has it."
+            )
+        marked = tenant.model_copy(update={"restored": restored})
+        backup.exchange(ready, tenant, home, lambda: store.save(marked))
     except BaseException:
         with contextlib.suppress(OrderError, OSError):
-            set_up(tenant, settings, store, report)
+            if not (home / "db.sqlite3").exists():
+                store.save(tenant)  # its files come back, and nobody has to be shut out of those
+            set_up(store.load(tenant.slug) or tenant, settings, store, report)
         now = "those of the copy" if kept.exists() else "those from before"
         say(f"cast-tenants: the exchange broke off; the files of {tenant.slug} are {now}")
         raise
     if kept.exists():
         say(f"The files until now are in {kept}")
-    return settle_exchange(tenant, store)
+    return settle_exchange(marked, store)
 
 
 def restore_site(store: Store, text: str, *, report: Reporter = lambda step: None) -> str:
@@ -725,7 +808,7 @@ def restore_site(store: Store, text: str, *, report: Reporter = lambda step: Non
                 # The name of a removed site may belong to somebody else by now.
                 raise backup.RestoreError("The copy belongs to another customer.")
             if existing is not None:
-                tenant = replace_files(existing, private, settings, store, report)
+                tenant = replace_files(existing, private, copy.tenant, settings, store, report)
             else:
                 # After the loss of a host all its sites come back at once. Let's Encrypt does not count names
                 # that had a certificate before.
@@ -739,15 +822,21 @@ def restore_site(store: Store, text: str, *, report: Reporter = lambda step: Non
                     had_certificate=back,
                     suspended=suspended,
                     check_copy=copy.tenant.check_copy or not back,
+                    restored="unknown",
                     time_zone=copy.tenant.time_zone,
                 )
-                # The same site gets its key back, a copy of it one of its own.
-                key = copy.secret_key if back else store.secret_key(tenant)
-                env = store.environment(tenant, settings, key)
+                env = store.environment(tenant, settings, store.secret_key(tenant))
                 converge(site.set_up_account, report, FAILURES, tenant=tenant, env=env)
-                backup.put_in_place(backup.prepare(private, tenant), Path(site.home(tenant)))
-            if tenant.suspended:
-                # Should the rest fail, the next update finishes it: a "create" would open it.
+                ready = backup.prepare(private, tenant)
+                original = None if back else store.load(copy.tenant.slug)
+                if original is not None and original.email.lower() != copy.tenant.email.lower():
+                    original = None  # the name of a removed site belongs to somebody else by now
+                found = access.ask_access(tenant, settings, ready / "db.sqlite3")
+                restored = access.last_known(original, copy.tenant, found, settings)
+                tenant = tenant.model_copy(update={"restored": restored})
+                store.save(tenant)
+                backup.put_in_place(ready, Path(site.home(tenant)))
+                # Should the rest fail, the next update finishes it.
                 tenant = tenant.model_copy(update={"applied": INTERRUPTED})
                 store.save(tenant)
             set_up(tenant, settings, store, report)

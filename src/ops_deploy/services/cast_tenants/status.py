@@ -3,10 +3,11 @@
 Each part is a text that is empty while everything is fine, and otherwise names what is
 wrong, so fifty broken sites are one entry. New sites are in it by their record:
 
-- ``sites.down``: the start page does not answer over the public address. Suspended sites are never
-  in it; ``sites.suspended`` counts them;
+- ``sites.down``: the start page does not answer over the public address. That of a private site refuses strangers, so
+  there it is ``/health/``. Suspended sites are never in it; ``sites.suspended`` counts them;
 - ``feeds.broken``: the site answers, but the feed of one of its podcasts or the newest audio in it does not. Which
-  podcasts a site has, ``cast-tenants publish`` finds out every minute; one with only a blog has none;
+  podcasts a site has, ``cast-tenants publish`` finds out every minute; one with only a blog and a private site have
+  none;
 - ``orders.stuck``: the management site has orders, and nothing happens with them;
 - ``backup.old``: sites whose last good copy is too old;
 - ``backup.incomplete``: sites that have lost a file since yesterday, although a page still needs it;
@@ -24,7 +25,7 @@ import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ElementTree
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPException
 from pathlib import Path
@@ -100,10 +101,10 @@ def feed_works(origin: str, podcast: str, get: Fetch) -> bool:
     return not url.startswith(f"{origin}/") or _answers(url, get, {"Range": "bytes=0-0"}) not in {None, b"", REDIRECT}
 
 
-def check_site(origin: str, podcasts: Iterable[str] | None, get: Fetch) -> str:
+def check_site(origin: str, podcasts: Iterable[str] | None, get: Fetch, *, private: bool = False) -> str:
     """``down``, ``feed`` or nothing."""
 
-    if not _answers(f"{origin}/", get):
+    if not _answers(f"{origin}/health/" if private else f"{origin}/", get):
         return "down"
     expected = PODCASTS if podcasts is None else podcasts
     return "" if all(feed_works(origin, podcast, get) for podcast in expected) else "feed"
@@ -113,10 +114,15 @@ def check_sites(
     tenants: list[Tenant],
     settings: HostSettings,
     podcasts: dict[str, list[str] | None],
+    private: Collection[str],
     get: Fetch,
     sleep: Callable[[float], None],
 ) -> dict[str, str]:
     """What is wrong with which site, after a second look at those that did not answer."""
+
+    def check(tenant: Tenant) -> str:
+        closed = tenant.slug in private
+        return check_site(tenant.url(settings), podcasts.get(tenant.slug, ()), get, private=closed)
 
     found: dict[str, str] = {}
     with ThreadPoolExecutor(8) as pool:
@@ -124,10 +130,7 @@ def check_sites(
             again = [tenant for tenant in tenants if attempt == 0 or found.get(tenant.slug)]
             if attempt and again:
                 sleep(AGAIN_SECONDS)  # a deploy restarts sites one after the other
-            results = pool.map(
-                lambda tenant: check_site(tenant.url(settings), podcasts.get(tenant.slug, ()), get), again
-            )
-            found.update(zip([tenant.slug for tenant in again], results, strict=True))
+            found.update(zip([tenant.slug for tenant in again], pool.map(check, again), strict=True))
     return found
 
 
@@ -180,6 +183,15 @@ def podcasts_of(report: Path) -> dict[str, list[str] | None]:
         return {}
 
 
+def private_sites(report: Path) -> list[str]:
+    """As of the last minute. One that was closed since is reported at most once, which the monitoring forgives."""
+
+    try:
+        return list(json.loads(report.read_text()).get("private", []))
+    except (OSError, ValueError):
+        return []
+
+
 def late(report: Path, now: float, what: str = "the dates") -> str:
     """Sites that did not get what was due, or that the command with this report does not run every minute."""
 
@@ -205,7 +217,7 @@ def collect(
     settings: HostSettings = store.settings()
     tenants = [tenant for tenant in store.all() if tenant.applied]
     is_open = [tenant for tenant in tenants if not tenant.suspended]
-    found = check_sites(is_open, settings, podcasts_of(published), get, sleep)
+    found = check_sites(is_open, settings, podcasts_of(published), private_sites(published), get, sleep)
     # Not those that were removed or suspended meanwhile.
     present = {slug: store.load(slug) for slug, problem in found.items() if problem}
     found = {slug: found[slug] for slug, tenant in present.items() if tenant is not None and not tenant.suspended}

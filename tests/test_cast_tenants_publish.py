@@ -16,6 +16,7 @@ import pytest
 
 from ops_deploy.services.cast_tenants import cli, publish, site, status
 from tests.test_cast_tenants import settings, tenant
+from tests.test_cast_tenants_status import Queue
 
 TABLES = """
 CREATE TABLE wagtailcore_revision (approved_go_live_at datetime);
@@ -194,3 +195,54 @@ def test_podcasts_that_cannot_be_read_are_unknown(host: Host) -> None:
     assert status.podcasts_of(host.report) == {"other-tables": None, "other-podcasts": None}
     host.report.unlink()
     assert status.podcasts_of(host.report) == {}
+
+
+PRIVATE_SITES = "CREATE TABLE hosting_siteaccess (id integer PRIMARY KEY, private bool)"
+
+
+def test_a_private_site_has_no_feeds_for_the_public(host: Host) -> None:
+    host.add("before-the-switch")
+    host.add("untouched", PRIVATE_SITES)
+    host.add("opened", PRIVATE_SITES, "INSERT INTO hosting_siteaccess VALUES (1, 0)")
+    host.add("closed", PRIVATE_SITES, "INSERT INTO hosting_siteaccess VALUES (1, 1)", GO_LIVE)
+    assert host.run() == 0
+    open_ones = ("before-the-switch", "untouched", "opened")
+    assert status.podcasts_of(host.report) == {"closed": [], **{slug: ["show"] for slug in open_ones}}
+    assert host.published == ["closed"]  # dates count there as well
+
+
+def test_the_monitoring_follows_the_switch_both_ways(host: Host) -> None:
+    """The start page of a private site refuses strangers, so do its feeds; ``/health/`` answers everybody."""
+
+    host.add("site", PRIVATE_SITES)
+    asked: list[str] = []
+    broken: set[str] = set()
+
+    def look(*, private: bool) -> dict[str, str]:
+        def get(url: str, headers: dict[str, str]) -> bytes:
+            path = url.removeprefix("https://site.staging.example.org")
+            asked.append(path)
+            if path in broken or (private and path != "/health/"):
+                raise OSError("403")
+            return b"<rss><channel><title>Podcast</title></channel></rss>"
+
+        with closing(sqlite3.connect(host.base / "site/db.sqlite3")) as database:
+            database.executescript(f"INSERT OR REPLACE INTO hosting_siteaccess VALUES (1, {int(private)})")
+        assert host.run() == 0
+        asked.clear()
+        queue = Queue({"open": 0, "oldest_seconds": 0, "silent_seconds": 0})
+        options: Any = {"disk": host.base, "published": host.report}
+        report = status.collect(host.store, queue, get=get, sleep=lambda _: None, **options)
+        return {"down": report["sites"]["down"], "broken": report["feeds"]["broken"]}
+
+    fine = {"down": "", "broken": ""}
+    feed = "/show/feed/podcast/mp3/rss.xml"
+    assert (look(private=False), asked) == (fine, ["/", feed])
+    assert (look(private=True), asked) == (fine, ["/health/"])
+    broken.add("/health/")
+    assert look(private=True) == {"down": "1: site", "broken": ""}
+    # As strict as before for the public: a site whose pages or feeds are away is not saved by /health/.
+    broken.symmetric_difference_update({"/health/", feed})
+    assert look(private=False) == {"down": "", "broken": "1: site"}
+    broken.add("/")
+    assert look(private=False) == {"down": "1: site", "broken": ""}

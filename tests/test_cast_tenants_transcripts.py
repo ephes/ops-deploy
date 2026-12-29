@@ -351,6 +351,7 @@ def test_a_copy_that_becomes_a_site_gets_the_access(host: Host, monkeypatch: pyt
     monkeypatch.setattr(cli, "locked", _no_lock)
     monkeypatch.setattr(cli, "converge", converge)
     monkeypatch.setattr(cli, "ask_for_certificate", lambda tenant, settings: None)
+    monkeypatch.setattr(cli, "keep_private", lambda tenant, settings: None)  # asks the database under the lock
     (host.base / "voxhelm-token").write_text(f"{TOKEN}\n")
     host.add("copy", check_copy=True)
 

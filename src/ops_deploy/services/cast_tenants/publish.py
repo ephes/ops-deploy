@@ -20,12 +20,14 @@ from ops_deploy.services.cast_tenants import site
 from ops_deploy.services.cast_tenants.config import HostSettings, Tenant
 
 DUE = Path(__file__).parent / "files" / "schedule_due.py"
-# For the monitoring: when the last run ended, the sites whose dates it could not keep, and the podcasts of all sites.
+# For the monitoring: when the last run ended, the sites whose dates it could not keep, the podcasts of all sites
+# and the private sites.
 REPORT = Path("/run/cast-tenants-publish.json")
 
 
-def look(tenant: Tenant, settings: HostSettings) -> tuple[bool, list[str] | None]:
-    """Whether something is due, and the names of the site's podcasts if they are known. Asked as the site's account.
+def look(tenant: Tenant, settings: HostSettings) -> tuple[bool, list[str] | None, bool]:
+    """Whether something is due, the names of the site's public podcasts if they are known, and whether the site is
+    private. Asked as the site's account.
 
     In doubt something is due: loading Django for nothing only costs time.
     """
@@ -33,13 +35,14 @@ def look(tenant: Tenant, settings: HostSettings) -> tuple[bool, list[str] | None
     command = ["timeout", "60", "runuser", "-u", tenant.user, "--", "env", "-i", "LANG=C.UTF-8"]
     command += [f"{site.release_dir(settings)}/.venv/bin/python", "-I", "-c", DUE.read_text()]
     result = subprocess.run([*command, f"{site.home(tenant)}/db.sqlite3"], stdout=subprocess.PIPE, text=True, cwd="/")
-    due, _, podcasts = result.stdout.partition("\n")
+    due, _, answer = result.stdout.partition("\n")
     try:
-        names = json.loads(podcasts)
-    except ValueError:
-        names = None
+        found = json.loads(answer)
+        names, private = found["podcasts"], found["private"] is True
+    except (ValueError, TypeError, KeyError):
+        return due != "nothing", None, False
     known = isinstance(names, list) and all(isinstance(name, str) for name in names)
-    return due != "nothing", names if known else None
+    return due != "nothing", names if known else None, private
 
 
 def publish_site(tenant: Tenant, settings: HostSettings) -> None:
@@ -53,16 +56,19 @@ def publish(store: Any, host_lock: Callable[[], AbstractContextManager[None]], *
 
     late = []
     podcasts = {}
+    private = []
     for slug in [tenant.slug for tenant in store.all()]:
         # Nobody updates, restores or removes a site meanwhile: a removal fails while its account has a process.
         # An import may go on.
         with host_lock():
             tenant, settings = store.load(slug), store.settings()
             # A suspended site publishes nothing. What becomes due meanwhile is in the first run after it is resumed.
-            if tenant is None or tenant.suspended or not tenant.applied:
+            # The same goes for one whose restore has not come to its end.
+            if tenant is None or tenant.suspended or tenant.restored or not tenant.applied:
                 continue
-            due, names = look(tenant, settings)
+            due, names, closed = look(tenant, settings)
             podcasts[slug] = names
+            private += [slug] if closed else []
             # The dates of a copy to look at are those of its backup.
             if not due or tenant.check_copy:
                 continue
@@ -75,5 +81,6 @@ def publish(store: Any, host_lock: Callable[[], AbstractContextManager[None]], *
                 late.append(slug)
             else:
                 print(f"cast-tenants: {slug} published what was due", file=sys.stderr)
-    store.write(report, json.dumps({"finished": int(time.time()), "late": late, "podcasts": podcasts}) + "\n")
+    result = {"finished": int(time.time()), "late": late, "podcasts": podcasts, "private": private}
+    store.write(report, json.dumps(result) + "\n")
     return 1 if late else 0

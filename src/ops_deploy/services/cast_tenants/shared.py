@@ -63,13 +63,18 @@ def leave(tenant: Tenant, *, but: str = "") -> str:
 
 
 def stop(tenant: Tenant) -> None:
-    """End the site for as long as nothing sets it up again, whatever a change of its mode has left running."""
+    """End the site for as long as nothing sets it up again, whatever a change of its mode has left running.
+
+    A restart of the host does not start it either.
+    """
 
     subprocess.run(leave(tenant), shell=True, check=True)
     unit = f"{tenant.unit}.service"
     done = subprocess.run(["systemctl", "stop", unit], check=False)
     if done.returncode not in (0, 5):  # 5: there is no such unit
         raise RuntimeError(f"{unit} did not stop")
+    if done.returncode == 0:
+        subprocess.run(["systemctl", "disable", "--quiet", unit], check=True)
 
 
 def available(release_dir: PurePosixPath) -> bool:
