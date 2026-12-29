@@ -62,22 +62,8 @@ MANIFEST_MAX_BYTES = 65536
 CLOCK_DIFFERENCE = 300
 
 
-def _emit(obj: Dict) -> None:
-    print(json.dumps(obj, ensure_ascii=False), flush=True)
+{% include '_report.py.j2' %}
 
-
-def emit_step(name: str, state: str, message: str = "") -> None:
-    _emit({"name": name, "state": state, **({"message": message} if message else {})})
-
-
-def emit_result(success: bool, **values) -> None:
-    result = {"success": success, "bucket": "", "key": "", "size_bytes": 0, "checksum_sha256": "", "file_count": 0}
-    result.update(values)
-    emit_step("result", "success" if success else "failure", f"ECHOPORT_RESULT:{json.dumps(result)}")
-
-
-def finish_stdout(status: str, message: str = "") -> None:
-    _emit({"event": "finish", "status": status, **({"message": message} if message else {})})
 
 
 {% include '_work_dir.py.j2' %}
@@ -86,30 +72,8 @@ def finish_stdout(status: str, message: str = "") -> None:
 {% include '_action.py.j2' %}
 
 
-def run_cmd(args: list) -> str:
-    result = subprocess.run(args, capture_output=True, text=True, errors="surrogateescape")
-    if result.returncode != 0:
-        tail = result.stderr.strip()[-500:]
-        raise RuntimeError(f"{Path(args[0]).name} failed ({result.returncode}): {tail}")
-    return result.stdout
+{% include '_remote_copy.py.j2' %}
 
-
-def ssh(command: str) -> str:
-    return run_cmd([*SSH, REMOTE, command])
-
-
-def rsync(options: list, source: str, target: str) -> None:
-    # The guard on the host accepts exactly the server options of these calls; rules
-    # (--include, --exclude) travel in the protocol, not on the command line.
-    run_cmd(["rsync", "-a", *options, "-e", shlex.join(SSH), source, target])
-
-
-def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def read_site_files(folder: Path) -> list:
@@ -129,17 +93,8 @@ def read_site_files(folder: Path) -> list:
     return files
 
 
-def store(path: str) -> str:
-    return f"{MINIO_ALIAS}/{path}"
+{% include '_bucket_list.py.j2' %}
 
-
-def listing(prefix: str) -> list:
-    """What is directly or deeper below a prefix: mc's JSON lines."""
-    lines = run_cmd([MC_PATH, "ls", "--recursive", "--json", store(prefix)]).splitlines()
-    entries = [json.loads(line) for line in lines if line.startswith("{")]
-    if any(entry.get("status") != "success" for entry in entries):
-        raise RuntimeError("The bucket cannot be listed")
-    return entries
 
 
 def stored_objects(bucket: str) -> dict:

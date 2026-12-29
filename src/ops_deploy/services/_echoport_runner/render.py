@@ -43,6 +43,9 @@ INCLUDES = frozenset(
         "_staging_postgres_restore.py.j2",
         "_restore_scratch.py.j2",
         "_restore_scratch_local.py.j2",
+        "_report.py.j2",
+        "_remote_copy.py.j2",
+        "_bucket_list.py.j2",
     }
 )
 # Runner templates changed here after the registration moved to pyinfra

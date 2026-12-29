@@ -3,14 +3,14 @@
 Delve backend backup/restore runner for Echoport.
 
 Service-owned same-host script for the Delve backend (a single Go binary with one
-SQLite database):
-- Backup: online SQLite snapshot + env/systemd/traefik config, manifest +
-  checksum manifest, tarball upload to MinIO.
+SQLite database and the images attached to feedback):
+- Backup: online SQLite snapshot + feedback attachments + env/systemd/traefik
+  config, manifest + checksum manifest, tarball upload to MinIO.
 - Restore: download + checksum verify, safe extract, stop service, restore files,
   ownership + health verification, restart service, rollback on failure.
 
-Slimmed from the vaultwarden runner: Delve has no attachments/sends/key material,
-only the SQLite DB plus rendered config files.
+Slimmed from the vaultwarden runner: Delve has no key material, only the SQLite DB,
+the feedback attachments next to it and rendered config files.
 """
 
 import hashlib
@@ -56,6 +56,8 @@ ROLLBACK_ON_FAILURE_RAW = "{{ delve_echoport_backup_rollback_on_failure | defaul
 
 DATA_DIR = "{{ delve_echoport_backup_data_dir }}"
 DB_PATH = "{{ delve_echoport_backup_db_path }}"
+# delved keeps the images of feedback in this directory next to its database.
+ATTACHMENTS = "feedback-attachments"
 CONFIG_FILE = "{{ delve_echoport_backup_config_file }}"
 SYSTEMD_UNIT = "{{ delve_echoport_backup_systemd_unit }}"
 TRAEFIK_CONFIG = "{{ delve_echoport_backup_traefik_config }}"
@@ -523,8 +525,11 @@ def create_safety_snapshot(snapshot_dir: Path) -> None:
     (snapshot_dir / "absent-config.json").write_text(json.dumps(absent))
 
 
-def restore_from_safety_snapshot(snapshot_dir: Path, absent: set[str], created: dict, database: LocalSwitch) -> None:
+def restore_from_safety_snapshot(
+    snapshot_dir: Path, absent: set[str], created: dict, database: LocalSwitch, attachments: LocalSwitch
+) -> None:
     # The snapshot's own copy of the database is for a manual recovery.
+    attachments.put_back()
     database.put_back()
     sqlite_integrity_check(DB_PATH)
 
@@ -582,7 +587,11 @@ def backup_flow(cenv: Dict) -> int:
 
         emit_step("backup_db", "running", "Creating SQLite backup")
         sqlite_backup(DB_PATH, data_out / Path(DB_PATH).name)
-        emit_step("backup_db", "success", "SQLite backup created")
+        # After the database: every image it names is on the disk by now.
+        attachments = Path(DB_PATH).parent / ATTACHMENTS
+        if attachments.is_dir():
+            shutil.copytree(attachments, data_out / ATTACHMENTS, symlinks=True)
+        emit_step("backup_db", "success", "SQLite backup and feedback attachments created")
 
         emit_step("copy_config", "running", "Copying config and system files")
         copy_file_optional(Path(CONFIG_FILE), config_out / Path(CONFIG_FILE).name)
@@ -660,7 +669,9 @@ def restore_flow(cenv: Dict) -> int:
     absent_config = set()
     created_config = {}
     safety_snapshot_dir = None
-    database = LocalSwitch(DB_PATH, restore_stamp(), database=True)
+    stamp = restore_stamp()
+    database = LocalSwitch(DB_PATH, stamp, database=True)
+    attachments = LocalSwitch(Path(DB_PATH).parent / ATTACHMENTS, stamp)
     # The discovery collector writes to the same database; its timer may be
     # disabled or absent on a host.
     collector = SERVICE_NAME.removesuffix(".service") + "-discovery-collect"
@@ -768,6 +779,10 @@ def restore_flow(cenv: Dict) -> int:
             raise
 
         database.install(restored_db)
+        # An archive from before 2026-12-29 has no attachments: the present ones stay.
+        restored_attachments = extract_dir / "data" / ATTACHMENTS
+        if restored_attachments.is_dir():
+            attachments.install(restored_attachments)
         emit_step("restore_db", "success", f"SQLite database restored; previous one kept as {database.kept}")
 
         emit_step("restore_config", "running", "Restoring config and system files")
@@ -833,7 +848,9 @@ def restore_flow(cenv: Dict) -> int:
                 service_may_be_running = False
                 if ROLLBACK_ON_FAILURE and safety_snapshot_dir is not None:
                     emit_step("rollback", "running", "Restoring from safety snapshot")
-                    restore_from_safety_snapshot(safety_snapshot_dir, absent_config, created_config, database)
+                    restore_from_safety_snapshot(
+                        safety_snapshot_dir, absent_config, created_config, database, attachments
+                    )
                     if service_was_active:
                         service_may_be_running = True
                         start_service()
@@ -856,6 +873,8 @@ def restore_flow(cenv: Dict) -> int:
                 else:
                     message += " (no safety snapshot)"
                 message += f"; previous database: {database.kept} (or still in place)"
+                if attachments.aside:
+                    message += f"; previous feedback attachments: {attachments.kept}"
                 emit_step("rollback", "failure", message)
 
         emit_step("error", "failure", message)

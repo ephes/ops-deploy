@@ -162,6 +162,13 @@ keeps them so. The deploy never touches the database.
 
 ## Echoport restore
 
+The archive holds the database, the images attached to feedback
+(`feedback-attachments` next to the database, since 2026-12-29), the
+environment file, the unit and the route. A restore replaces the present images with
+those of the archive and keeps them, like the database, as
+`feedback-attachments.pre-restore-<time>`; delete both when the restored state is
+confirmed. An older archive without images leaves the present ones in place.
+
 The runner downloads, extracts and verifies the archive, including a SQLite
 integrity check of its database, while Delve is still available. It then stops
 the discovery timer, its oneshot collector (when installed) and Delve, confirms
@@ -202,6 +209,8 @@ database and configuration, or a verified backup if the run had no snapshot.
 Remove one that exists now only if its timestamps and the deploy history show
 that the failed restore wrote it; a later deploy can have written the same
 content, so keep the file when its origin is unclear.
+The previous images are not in the snapshot but in `feedback-attachments.pre-restore-<time>` next to the
+database, if the restore had already replaced them.
 Check SQLite integrity and ownership. Always run `systemctl daemon-reload`, also
 when the unit file already looks right (a failed rollback skips the reload),
 then start Delve and verify its HTTP health endpoint and the recovered data.

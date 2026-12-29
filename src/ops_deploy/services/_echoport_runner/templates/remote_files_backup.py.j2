@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""
+Backup runner for directories with uploaded files on another host.
+
+Runs on the Echoport host as the deploy user and copies the directories over SSH with
+the key that is pinned to the remote command guard. The service there keeps running.
+
+In the bucket, below the target's name:
+- ``current/objects/<sha256>``: the files, stored once and shared by all backups that
+  name them;
+- ``<timestamp>/files.json``: the names of a backup's files;
+- ``<timestamp>/manifest.json``: written last.
+
+A restore never writes to the other host. It puts a checked copy into the new directory
+``<work dir>/restored-<restore id>`` on the Echoport host, one folder per directory; an
+operator copies from there what is needed and deletes it.
+
+Deployed by ops-deploy (pyinfra) from ops-control.
+"""
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Dict
+
+os.environ["PYTHONUNBUFFERED"] = "1"
+
+MC_PATH = "{{ echoport_backup_mc_install_path }}"
+MINIO_ALIAS = "{{ echoport_backup_minio_alias }}"
+DEFAULT_BUCKET = "{{ echoport_backup_default_bucket }}"
+TARGET = "{{ remote_files_backup_target }}"
+WORK_DIR = "{{ remote_files_backup_work_dir }}"
+WORK_MOUNT = "{{ remote_files_backup_work_mount }}"
+WORK_RETENTION_HOURS = 24
+RUN_DIR_PREFIXES = ("remote-files-",)
+WORK_OWNER_UID = os.geteuid()
+WORK_OWNER_LABEL = "the runner user"
+REMOTE = "{{ remote_files_backup_remote_user }}@{{ remote_files_backup_host }}"
+# Folder in the backup -> directory on the host
+DIRECTORIES = {{ remote_files_backup_directories | to_json }}
+
+SSH = ["ssh", "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=30",
+       "-o", "ServerAliveInterval=30"]
+SHA256 = re.compile(r"[0-9a-f]{64}")
+RUN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}")
+OBJECTS_PREFIX = f"{TARGET}/current"
+
+
+{% include '_report.py.j2' %}
+
+
+
+{% include '_work_dir.py.j2' %}
+
+
+
+{% include '_action.py.j2' %}
+
+
+
+{% include '_remote_copy.py.j2' %}
+
+
+
+{% include '_bucket_list.py.j2' %}
+
+
+
+def stored_objects(bucket: str) -> dict:
+    """Sizes of all stored files, by sha256."""
+    return {entry["key"]: entry["size"] for entry in listing(f"{bucket}/{OBJECTS_PREFIX}/objects/")}
+
+
+def copy_directories(copy: Path) -> list:
+    """Copy the directories from the host; the list of their files."""
+    files = []
+    for name, directory in DIRECTORIES.items():
+        folder = copy / name
+        folder.mkdir(parents=True)
+        # rsync leaves out a link that leads outside, or a device, and says nothing. The counts
+        # of --stats (a client option, the guard does not see it) name all entries of the host.
+        counts = rsync(["--safe-links", "--stats"], f"{REMOTE}:{directory}/", f"{folder}/")
+        if re.search(r"^Number of files: .*\b(link|dev|special): ", counts, re.MULTILINE):
+            raise RuntimeError(f"{name} holds a link or another entry that is no file; it cannot be backed up")
+        found = []
+        for path in sorted(folder.rglob("*")):
+            if path.is_dir():
+                continue
+            info = path.stat()
+            found.append({"path": path.relative_to(copy).as_posix(), "size": info.st_size,
+                          "mtime_ns": info.st_mtime_ns, "sha256": sha256(path)})
+        # An empty directory is a wrong path or a missing mount, not a backup.
+        if not found:
+            raise RuntimeError(f"{name} has no files on the host")
+        files += found
+    return files
+
+
+def backup(bucket: str, key_prefix: str, timestamp: str) -> None:
+    work = create_run_dir("remote-files-")
+    try:
+        emit_step("copy", "running", "Copying the files from the host")
+        files = copy_directories(work / "copy")
+        emit_step("copy", "success", f"{len(files)} files")
+
+        emit_step("files", "running", "Storing new files")
+        stored = stored_objects(bucket)
+        new = work / "objects"
+        new.mkdir()
+        for file in files:
+            if stored.get(file["sha256"]) != file["size"] and not (new / file["sha256"]).exists():
+                os.rename(work / "copy" / file["path"], new / file["sha256"])
+        added = len(list(new.iterdir()))
+        if added:
+            run_cmd([MC_PATH, "cp", "--quiet", "--recursive", f"{new}/", store(f"{bucket}/{OBJECTS_PREFIX}/objects/")])
+            stored = stored_objects(bucket)
+        lost = [file for file in files if stored.get(file["sha256"]) != file["size"]]
+        if lost:
+            raise RuntimeError(f"{len(lost)} files did not arrive in the bucket")
+        emit_step("files", "success", f"{added} new files")
+
+        emit_step("upload", "running", "Storing the list of files")
+        names = work / "files.json"
+        names.write_text(json.dumps(files))
+        run_cmd([MC_PATH, "cp", "--quiet", str(names), store(f"{bucket}/{key_prefix}/files.json")])
+        # Echoport's checks compare count and bytes with everything below objects_prefix.
+        count, size = len(stored), sum(stored.values())
+        manifest = json.dumps(
+            {
+                "target": TARGET,
+                "timestamp": timestamp,
+                "storage_bucket": bucket,
+                "storage_prefix": key_prefix,
+                "objects_prefix": OBJECTS_PREFIX,
+                "bytes": size,
+                "count": count,
+                "files": len(files),
+                "files_sha256": sha256(names),
+            }
+        ).encode()
+        path = work / "manifest.json"
+        path.write_bytes(manifest)
+        run_cmd([MC_PATH, "cp", "--quiet", str(path), store(f"{bucket}/{key_prefix}/manifest.json")])
+        emit_step("upload", "success", f"Stored the list of {len(files)} files")
+        emit_result(True, bucket=bucket, key=key_prefix, size_bytes=size, file_count=count,
+                    checksum_sha256=hashlib.sha256(manifest).hexdigest())
+        finish_stdout("success", f"Backup of {len(files)} files, {added} new")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def read_files(path: Path) -> list:
+    """The checked list of a backup's files."""
+    files = json.loads(path.read_text())
+    for file in files:
+        parts = file["path"].split("/")
+        if (
+            len(parts) < 2
+            or any(part in ("", ".", "..") for part in parts)
+            or "\0" in file["path"]
+            or not SHA256.fullmatch(file["sha256"])
+            or type(file["size"]) is not int
+            or type(file["mtime_ns"]) is not int
+        ):
+            raise ValueError("The list of files is not valid")
+    return files
+
+
+def restore(bucket: str, key_prefix: str, checksum: str, restore_id: str) -> None:
+    """A checked copy of one backup in a new directory on this host."""
+    target = Path(WORK_DIR) / f"restored-{restore_id}"
+    if os.path.lexists(target):
+        raise RuntimeError(f"{target} exists already")
+    work = create_run_dir("remote-files-")
+    try:
+        emit_step("download", "running", "Loading the list of files")
+        path = work / "manifest.json"
+        run_cmd([MC_PATH, "cp", "--quiet", store(f"{bucket}/{key_prefix}/manifest.json"), str(path)])
+        if sha256(path) != checksum:
+            raise RuntimeError("The manifest differs from the one of the backup run")
+        manifest = json.loads(path.read_text())
+        names = work / "files.json"
+        run_cmd([MC_PATH, "cp", "--quiet", store(f"{bucket}/{key_prefix}/files.json"), str(names)])
+        if sha256(names) != manifest["files_sha256"]:
+            raise RuntimeError("The list of files differs from the manifest")
+        files = read_files(names)
+        objects = work / "objects"
+        objects.mkdir()
+        wanted = sorted({file["sha256"] for file in files})
+        for start in range(0, len(wanted), 100):
+            sources = [store(f"{bucket}/{OBJECTS_PREFIX}/objects/{item}") for item in wanted[start:start + 100]]
+            run_cmd([MC_PATH, "cp", "--quiet", *sources, f"{objects}/"])
+        for item in wanted:
+            if sha256(objects / item) != item:
+                raise RuntimeError("A stored file is damaged")
+        emit_step("download", "success", f"{len(wanted)} files loaded and checked")
+
+        emit_step("restore_files", "running", "Setting up the copy")
+        # What a web server reads: 0755 and 0644. The work dir above is 0700.
+        os.umask(0o022)
+        copy = work / "copy"
+        for file in files:
+            path = copy / file["path"]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(objects / file["sha256"], path)
+            os.utime(path, ns=(file["mtime_ns"], file["mtime_ns"]))
+        os.rename(copy, target)
+        emit_step("restore_files", "success", f"{len(files)} files in {target}")
+        emit_result(True, bucket=bucket, key=key_prefix, checksum_sha256=checksum,
+                    size_bytes=sum(file["size"] for file in files), file_count=len(files))
+        finish_stdout("success", f"Restored {len(files)} files into {target}; delete it when it is no longer needed")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def read_config_file() -> Dict:
+    config_file = os.environ.get("DEPLOY_CONFIG_FILE")
+    if "--config" in sys.argv:
+        config_file = sys.argv[sys.argv.index("--config") + 1]
+    if not config_file:
+        raise RuntimeError("No configuration from FastDeploy")
+    return json.loads(Path(config_file).read_text())
+
+
+def main() -> int:
+    os.umask(0o077)
+    try:
+        env = read_config_file().get("context", {}).get("env", {})
+        restoring = requested_action(env) == "restore"
+        if env.get("ECHOPORT_BUCKET", DEFAULT_BUCKET) != DEFAULT_BUCKET:
+            raise ValueError("Unexpected bucket")
+        if restoring:
+            key, restore_id = env.get("ECHOPORT_KEY", ""), str(env.get("ECHOPORT_RESTORE_ID", ""))
+            timestamp = key.removeprefix(f"{TARGET}/")
+            if key != f"{TARGET}/{timestamp}" or not re.fullmatch(r"[0-9]{1,18}", restore_id):
+                raise ValueError("Unexpected backup or restore ID")
+        else:
+            timestamp = env.get("ECHOPORT_TIMESTAMP") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%S")
+            if env.get("ECHOPORT_KEY_PREFIX", f"{TARGET}/{timestamp}") != f"{TARGET}/{timestamp}":
+                raise ValueError("Unexpected place of the backup")
+        if not RUN.fullmatch(timestamp):
+            raise ValueError("Unexpected time of the backup")
+        if restoring:
+            restore(DEFAULT_BUCKET, f"{TARGET}/{timestamp}", env.get("ECHOPORT_CHECKSUM", ""), restore_id)
+        else:
+            backup(DEFAULT_BUCKET, f"{TARGET}/{timestamp}", timestamp)
+    except Exception as exc:
+        message = f"{type(exc).__name__}: {exc}"[:1500]
+        emit_step("error", "failure", message)
+        emit_result(False, error=message)
+        finish_stdout("failure", message)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

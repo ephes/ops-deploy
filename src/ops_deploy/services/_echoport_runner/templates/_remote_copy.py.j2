@@ -1,0 +1,24 @@
+def run_cmd(args: list) -> str:
+    result = subprocess.run(args, capture_output=True, text=True, errors="surrogateescape")
+    if result.returncode != 0:
+        tail = result.stderr.strip()[-500:]
+        raise RuntimeError(f"{Path(args[0]).name} failed ({result.returncode}): {tail}")
+    return result.stdout
+
+
+def ssh(command: str) -> str:
+    return run_cmd([*SSH, REMOTE, command])
+
+
+def rsync(options: list, source: str, target: str) -> str:
+    # The guard on the host accepts exactly the server options of these calls; rules
+    # (--include, --exclude) travel in the protocol, not on the command line.
+    return run_cmd(["rsync", "-a", *options, "-e", shlex.join(SSH), source, target])
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()

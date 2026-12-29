@@ -911,6 +911,23 @@
         "echoport_backup_minio_alias": "backup-cast-tenants"
       },
       "template": "cast_tenants_backup.py.j2"
+    },
+    "remote-files-backup": {
+      "inputs": {
+        "echoport_backup_default_bucket": "backups",
+        "echoport_backup_mc_install_path": "/usr/local/bin/mc",
+        "echoport_backup_minio_alias": "rustfs-backup-club-media",
+        "remote_files_backup_directories": {
+          "media": "/home/club/site/media",
+          "private": "/home/club/site/private"
+        },
+        "remote_files_backup_host": "staging.example.invalid",
+        "remote_files_backup_remote_user": "root",
+        "remote_files_backup_target": "club-media",
+        "remote_files_backup_work_dir": "/mnt/cryptdata/backups/tmp/club-media-backup",
+        "remote_files_backup_work_mount": "/mnt/cryptdata"
+      },
+      "template": "remote_files_backup.py.j2"
     }
   },
   "service_cases": {

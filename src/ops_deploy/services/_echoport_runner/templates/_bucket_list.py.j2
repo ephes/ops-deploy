@@ -1,0 +1,11 @@
+def store(path: str) -> str:
+    return f"{MINIO_ALIAS}/{path}"
+
+
+def listing(prefix: str) -> list:
+    """What is directly or deeper below a prefix: mc's JSON lines."""
+    lines = run_cmd([MC_PATH, "ls", "--recursive", "--json", store(prefix)]).splitlines()
+    entries = [json.loads(line) for line in lines if line.startswith("{")]
+    if any(entry.get("status") != "success" for entry in entries):
+        raise RuntimeError("The bucket cannot be listed")
+    return entries

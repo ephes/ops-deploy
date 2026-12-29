@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- [echoport_runner](services/echoport_runner.md#uploaded-files-of-another-host-remote_files_backuppyj2): new runner
+  template `remote_files_backup.py.j2` for uploaded files on another host. It stores each file once, and a restore
+  puts a checked copy into a new directory on the Echoport host.
+- [delve](services/delve.md#echoport-restore): backup and restore include the images attached to feedback. Takes effect
+  when the runner is registered again.
 - Databases and documents are no longer readable for every account on the host. The next deploy changes modes only
   and restarts nothing because of them:
     - [homelab](services/homelab.md): the database is 0600 and the home 0750, after a restore too.

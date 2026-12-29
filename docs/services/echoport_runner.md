@@ -58,7 +58,8 @@ mutating operation.
 `_action.py.j2`, `_backup_key.py.j2`, `_restore_scratch.py.j2`,
 `_restore_scratch_local.py.j2`, `_restore_switch.py.j2`, `_hold_snapshot.py.j2`,
 `_postgres_switch.py.j2`, `_staging_postgres_restore.py.j2`, `_work_dir.py.j2`,
-`_sqlite_backup.py.j2` and `_sqlite_sidecar_copy.py.j2`; ops-deploy is their source
+`_sqlite_backup.py.j2`, `_sqlite_sidecar_copy.py.j2`, `_report.py.j2`,
+`_remote_copy.py.j2` and `_bucket_list.py.j2`; ops-deploy is their source
 since ops-library was archived (2026-11-17), and later fixes (for example
 the FastDeploy restore recovery below) change them here only. The ones in
 `render.FORKED` had moved on before that: `unifi_backup.py.j2` and `minecraft_java_backup.py.j2`
@@ -410,6 +411,40 @@ app). `tests/test_echoport_runner_generic_restore_scratch.py` drives the
 rendered runner with a real archive (live database unchanged, refusals before
 any write, a differing copy, an extra entry and a symlinked database fail and
 are removed, an existing scratch name is never removed).
+
+### Uploaded files of another host (`remote_files_backup.py.j2`)
+
+For uploads that have no backup because their service only gets a database
+dump. The runner copies one or more directories with rsync, as the deploy user
+over SSH; the service there keeps running. It needs no program on the other
+host except rsync.
+
+| Variable (`remote_files_backup_...`) | Meaning |
+| --- | --- |
+| `target` | the Echoport target, also the prefix in the bucket |
+| `remote_user`, `host` | where the files are |
+| `directories` | folder in the backup -> directory on the host, e.g. `{"media": "/home/club/site/media"}` |
+| `work_dir`, `work_mount` | as for every runner |
+
+- **Backup:** each run copies all files to the work dir, so it needs room for them there, and
+  stores what the bucket does not have yet as
+  `<target>/current/objects/<sha256>`. `<timestamp>/files.json` names the
+  files, `<timestamp>/manifest.json` comes last (a manifest target for the
+  [manifest gate](../backups.md#manifest-artifacts)). A directory without files fails the run, so does a link or
+  another entry that is no regular file.
+- **Restore:** an Echoport restore never writes to the other host. It checks
+  the manifest, the list and every file against their SHA-256 and puts them
+  into the new directory `<work_dir>/restored-<restore id>` (files 0644,
+  directories 0755, below the private work dir). Copy from there what you
+  need, then delete it; nothing else does.
+- **Guard:** the other host's `echoport_remote_command_guard` policy needs each
+  directory as a `path_roots` entry with the files' owner. That entry also lets the key write
+  there as that owner, which is the way back:
+  `rsync -a --no-D <restored>/media/ root@<host>:<directory>/`. It also gives
+  the files and directories there the modes of the copy, 0644 and 0755: where
+  the service uses others, note them before and set them again afterwards.
+- **Retention** deletes old `<timestamp>` prefixes. Files that no backup names
+  any more stay below `current/`.
 
 ### Live SQLite restore in the marina template
 

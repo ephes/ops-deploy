@@ -1,0 +1,16 @@
+def _emit(obj: Dict) -> None:
+    print(json.dumps(obj, ensure_ascii=False), flush=True)
+
+
+def emit_step(name: str, state: str, message: str = "") -> None:
+    _emit({"name": name, "state": state, **({"message": message} if message else {})})
+
+
+def emit_result(success: bool, **values) -> None:
+    result = {"success": success, "bucket": "", "key": "", "size_bytes": 0, "checksum_sha256": "", "file_count": 0}
+    result.update(values)
+    emit_step("result", "success" if success else "failure", f"ECHOPORT_RESULT:{json.dumps(result)}")
+
+
+def finish_stdout(status: str, message: str = "") -> None:
+    _emit({"event": "finish", "status": status, **({"message": message} if message else {})})

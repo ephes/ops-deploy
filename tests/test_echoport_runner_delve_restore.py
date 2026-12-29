@@ -11,7 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from pathlib import Path
 from typing import BinaryIO
@@ -19,7 +19,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from tests.test_echoport_runner_fresh_install import Restore, prunable
+from tests.test_echoport_runner_fresh_install import Restore, load_runner, prunable
 
 
 def write_db(path: Path, value: str) -> None:
@@ -354,3 +354,85 @@ def test_failed_publish_keeps_an_existing_recovery_directory(delve: Restore, tmp
     assert (earlier / "data/delve.sqlite").read_text() == "earlier run"
     assert read_db(Path(r.DB_PATH)) == "original"
     assert sorted(work.iterdir()) == [earlier]
+
+
+# -- feedback attachments ----------------------------------------------------------------------------
+
+
+def attach(live: Path, key: str, content: bytes) -> None:
+    path = live / "feedback-attachments" / key
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+
+
+def attachments(live: Path) -> dict[str, bytes]:
+    top = live / "feedback-attachments"
+    return {str(path.relative_to(top)): path.read_bytes() for path in top.rglob("*") if path.is_file()}
+
+
+@pytest.fixture
+def round_trip(delve: Restore, tmp_path: Path) -> Restore:
+    """The runner with its own archive code: a backup's upload is what the restore downloads."""
+    real = load_runner("delve-backup")
+    r = delve.runner
+    for name in ("safe_extract_tarball", "calculate_sha256", "verify_checksum_manifest"):
+        setattr(r, name, getattr(real, name))
+    r.upload_to_minio = lambda archive, bucket, key: shutil.copyfile(archive, tmp_path / "bucket.tar.gz")
+    r.download_from_minio = lambda bucket, key, dest: shutil.copyfile(tmp_path / "bucket.tar.gz", dest)
+    return delve
+
+
+def back_up_and_restore(case: Restore, change: Callable[[], None]) -> int:
+    assert case.runner.backup_flow({}) == 0
+    change()
+    (result,) = [json.loads(m.removeprefix("ECHOPORT_RESULT:")) for _, m in case.steps("result")]
+    env = {"ECHOPORT_KEY": result["key"], "ECHOPORT_CHECKSUM": result["checksum_sha256"]}
+    return int(case.runner.restore_flow(env))
+
+
+@pytest.mark.parametrize("healthy", [True, False])
+def test_feedback_attachments_come_back_with_the_database(round_trip: Restore, healthy: bool) -> None:
+    r = round_trip.runner
+    live = Path(r.DATA_DIR)
+    attach(live, "ab/one.png", b"first picture")
+
+    def change() -> None:
+        shutil.rmtree(live / "feedback-attachments")
+        attach(live, "cd/two.png", b"after the backup")
+        if not healthy:
+            r.run_health_check = Mock(side_effect=[RuntimeError("unhealthy"), None])
+
+    assert back_up_and_restore(round_trip, change) == int(not healthy)
+    assert attachments(live) == ({"ab/one.png": b"first picture"} if healthy else {"cd/two.png": b"after the backup"})
+    kept = list(live.glob("feedback-attachments.pre-restore-*"))
+    assert len(kept) == int(healthy)  # like the database, the replaced files stay until somebody deletes them
+
+
+def test_attachments_of_an_archive_go_again_when_there_were_none(round_trip: Restore) -> None:
+    r = round_trip.runner
+    live = Path(r.DATA_DIR)
+    attach(live, "ab/one.png", b"first picture")
+
+    def change() -> None:
+        shutil.rmtree(live / "feedback-attachments")
+        r.run_health_check = Mock(side_effect=[RuntimeError("unhealthy"), None])
+
+    assert back_up_and_restore(round_trip, change) == 1
+    assert list(live.glob("feedback-attachments*")) == []
+
+
+def test_an_archive_without_attachments_leaves_the_present_ones(round_trip: Restore) -> None:
+    live = Path(round_trip.runner.DATA_DIR)
+    assert back_up_and_restore(round_trip, lambda: attach(live, "ab/one.png", b"newer")) == 0
+    assert attachments(live) == {"ab/one.png": b"newer"}
+
+
+def test_a_failed_rollback_names_the_previous_attachments(round_trip: Restore) -> None:
+    r = round_trip.runner
+    live = Path(r.DATA_DIR)
+    attach(live, "ab/one.png", b"first picture")
+    r.run_health_check = Mock(side_effect=RuntimeError("unhealthy"))
+    r.ROLLBACK_ON_FAILURE = False
+    assert back_up_and_restore(round_trip, lambda: None) == 1
+    (kept,) = live.glob("feedback-attachments.pre-restore-*")
+    assert str(kept) in round_trip.error()
