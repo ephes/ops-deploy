@@ -4,8 +4,8 @@ Port of the role's ``tasks_from: register_echoport`` as ops-control's
 ``playbooks/register-daybook-operations-backup.yml`` runs it, after the
 playbook's ``common/backup_minio_account.yml`` (:func:`.access.minio_access`).
 Unlike the ``fastdeploy_runner`` runners this one is a fixed-source bridge
-(``files/daybook_operations/echoport_runner.py``, the role's
-``files/echoport_runner.py`` byte for byte) installed directly as
+(``files/daybook_operations/echoport_runner.py``, from the role's
+``files/echoport_runner.py``) installed directly as
 ``/usr/local/libexec/daybook-operations-backup``, with its own policy file, a
 sudoers rule that allows only ``--config *``, and a FastDeploy service row
 written directly (the role does not run ``syncservices``, so no other service

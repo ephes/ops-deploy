@@ -69,3 +69,14 @@ def test_expired_run_is_pruned_only_after_owner_exits(tmp_path: Path, crash: boo
         if writer.is_alive():
             writer.kill()
         writer.join(10)
+
+
+def test_the_notes_on_old_directories_leave_no_step_open(tmp_path: Path) -> None:
+    runner = _runner(tmp_path)
+    steps: list[tuple[str, str, str]] = []
+    runner.emit_step = lambda *step: steps.append(step)
+    runner.prune_stale_run_dirs = lambda device: (["locked-old"], ["locked-stuck: busy"])
+    runner.create_run_dir("graphyard-backup-")
+    assert [(name, state) for name, state, _ in steps] == [("init", "success")] * 2
+    assert "Removed 1 stale" in steps[0][2]
+    assert steps[1][2] == "WARNING: could not remove stale work dir(s): locked-stuck: busy"

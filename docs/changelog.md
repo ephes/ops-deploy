@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [echoport_runner](services/echoport_runner.md): every step that a runner starts gets a result. The Daybook operations bridge
+  never reported `backup` and `upload` as done, and the note on removed old work directories left `init` open in runners
+  that do not report on it again (podcast sites, uploaded files). Such a note about directories that could not be removed
+  is now a `WARNING`. Register the runners again.
 - [echoport_runner](services/echoport_runner.md#uploaded-files-of-another-host-remote_files_backuppyj2): the backup of uploaded
   files notices a damaged stored file. Before, it recognized one by name and size only and reported success, while no backup
   that names the file could be restored. Each run now reads a seventh of the stored files and replaces a damaged one from

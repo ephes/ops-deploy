@@ -161,10 +161,11 @@ def create_run_dir(prefix: str) -> Path:
     """Check the mount, prune stale runs and lock a fresh 0700 run directory."""
     device = prepare_work_dir()
     removed, failed = prune_stale_run_dirs(device)
+    # Notes on something that is over, so no "running": some runners never report on init again.
     if removed:
-        emit_step("init", "running", f"Removed {len(removed)} stale work dir(s) older than {WORK_RETENTION_HOURS}h")
+        emit_step("init", "success", f"Removed {len(removed)} stale work dir(s) older than {WORK_RETENTION_HOURS}h")
     if failed:
-        emit_step("init", "running", "Could not remove stale work dir(s): " + "; ".join(failed))
+        emit_step("init", "success", "WARNING: could not remove stale work dir(s): " + "; ".join(failed))
     run_dir, fd = _new_locked_work_dir(prefix)
     atexit.register(os.close, fd)  # One backup or restore per runner process.
     info = os.fstat(fd)

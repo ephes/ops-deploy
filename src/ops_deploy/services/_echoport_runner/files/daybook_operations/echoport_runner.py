@@ -153,6 +153,7 @@ def backup(policy):
                 raise ValueError("archive_capacity")
             with archive.open("rb") as stream:
                 checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+            emit("backup", "success")
             key = f"{policy['target']}/{datetime.datetime.now(datetime.UTC):%Y-%m-%dT%H-%M-%S}-{uuid.uuid4().hex}.tar"
             destination = f"{policy['alias']}/{policy['bucket']}/{key}"
             emit("upload", "running")
@@ -162,6 +163,7 @@ def backup(policy):
                 deadline,
                 "upload",
             )
+            emit("upload", "success")
             downloaded = Path(stage) / "verify.tar"
             transfer(
                 [policy["mc"], "cp", "--quiet", destination, str(downloaded)],

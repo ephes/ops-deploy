@@ -3,8 +3,7 @@
 The files are compared with what ops-library's ``daybook_operations_api_backup``
 role wrote on macmini (read 2026-11-10: the policy,
 ``config.json``, the sudoers rule and FastDeploy's stored service data; the
-bridge's SHA-256 is the one with the transfer timeout and retries of
-2026-11-12); the
+bridge's SHA-256 is the one that reports a result for each step, 2026-12-29); the
 kept target script runs through the check-mode wrapper against the stand-in
 Echoport model of ``test_echoport_runner_classb``. ops-control's tests compare
 the kept script with the role's text.
@@ -14,7 +13,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import pwd
 import re
+import shutil
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -46,9 +49,9 @@ STORED = "select data::text from service where name"
 SCHEDULE_PROBE = "t = BackupTarget.objects.filter(name="
 
 # What the role wrote on macmini (no final newline: ``copy: content:`` of ``to_nice_json``).
-# The bridge with its own transfer limit and retries (2026-11-12; before:
-# cdf20bff2e4dc62be0536f0fd6b03b78f255cb84c0e262954b1c3f915dfbc224).
-LIVE_BRIDGE_SHA256 = "9080717d0cb6e6e8a8ba4bfe859722ef1b0326e453fb7d5da657adff88628d29"
+# The bridge that reports a result for `backup` and `upload` (2026-12-29; before, with its own transfer
+# limit and retries: 9080717d0cb6e6e8a8ba4bfe859722ef1b0326e453fb7d5da657adff88628d29).
+LIVE_BRIDGE_SHA256 = "c7ae6696e06b7c5903d9e57bce64820cc0975c9a7cf743d79aa05ec40311d259"
 LIVE_POLICY = """{
     "alias": "backup-daybook_operations_api",
     "backup_root": "/opt/backups/daybook_operations",
@@ -308,3 +311,45 @@ def test_registered_schedule_follows_the_role() -> None:
     assert plan(config(schedule="", update_schedule=True), ["boom"]) == [""]
     fake = run_deploy_fake(lambda: registered_schedule(config()), responses={SCHEDULE_PROBE: ["missing"]})
     assert isinstance(fake.error, DeployError)
+
+
+def test_the_bridge_reports_a_result_for_every_step_it_starts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bridge: dict[str, Any] = {"__name__": "bridge"}
+    exec(compile(BRIDGE, "echoport_runner.py", "exec"), bridge)
+    stored = tmp_path / "stored.tar"
+
+    def command(args: list[str], *, account: Any = None, output: Any = None, timeout: int = 0) -> bytes:
+        if "--archive" in args and "backup" in args:
+            Path(args[-1]).write_bytes(b"made up")
+        elif output is not None:
+            output.write(Path(args[-1]).read_bytes())
+        elif args[0] == "mc":
+            up = args[-1].startswith("store/")
+            shutil.copyfile(args[-2] if up else stored, stored if up else args[-1])
+        return b""
+
+    bridge["command"] = command
+    me = pwd.getpwuid(os.getuid()).pw_name
+    policy = {
+        "user": me,
+        "backup_root": str(tmp_path),
+        "staging_root": str(tmp_path),
+        "python": "python",
+        "lifecycle": "lifecycle",
+        "config": "config",
+        "target": "t",
+        "alias": "store",
+        "bucket": "b",
+        "mc": "mc",
+    }
+    assert bridge["backup"](policy)["size_bytes"] == 7
+    steps = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [(step["name"], step["state"]) for step in steps] == [
+        ("backup", "running"),
+        ("backup", "success"),
+        ("upload", "running"),
+        ("upload", "success"),
+        ("verify", "success"),
+    ]
