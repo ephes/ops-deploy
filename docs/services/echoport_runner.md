@@ -1219,10 +1219,11 @@ into staging every night. With `<prefix>_restore_scrub_unit` set
 restore runs `systemctl start <unit>` after the
 [switch](#putting-a-restored-postgresql-database-in-place-_postgres_switchpyj2)
 (and the opted-in private media) and before it starts the site again: step
-`scrub_restored_data`. A failed scrub fails the restore: the old database
+`scrub_restored_data`. The unit also migrates the copy to the site's code, so
+this step covers a failed migration, too. A failure fails the restore: the old database
 goes back and the site starts on it (step `rollback`). The site's units also
 require the scrub unit, so every start (this one, a reboot, a deploy, a
-manual retry) scrubs first and stays down while the scrub fails. The
+manual retry) scrubs and migrates first and stays down while that fails. The
 destination's command guard must list the unit in its policy `units`. Empty
 (the default): no explicit scrub step; the `Requires=` on the site's units
 still applies when the site has `restore_scrub`. Coverage:

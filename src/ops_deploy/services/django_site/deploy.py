@@ -140,6 +140,12 @@ def restore_scrub_script(cfg: DjangoSiteConfig) -> str:
     return _root_script(cfg, "dbshell", "--", *psql_args)
 
 
+def restore_migrate_script(cfg: DjangoSiteConfig) -> str:
+    """``/etc/ops-deploy/<unit>-restore-migrate.sh``: the deploy's migrate step, for the restored schema."""
+
+    return _root_script(cfg, "migrate", "--noinput", *cfg.steps.migrate_args)
+
+
 def timer_marker(service_name: str) -> str:
     """The line that says which site a ``.timer`` file belongs to (see :func:`_retired_timers`)."""
 
@@ -316,6 +322,7 @@ def _restore_units(cfg: DjangoSiteConfig, unit_texts: Mapping[str, str]) -> None
     for path, text in (
         (cfg.restore_scrub_sql_path, restore_scrub_sql(cfg)),
         (cfg.restore_scrub_script_path, restore_scrub_script(cfg)),
+        (cfg.restore_migrate_script_path, restore_migrate_script(cfg)),
         (cfg.restore_switch_sql_path(cfg.restore_switch_unit), restore_switch_sql(cfg)),
         (cfg.restore_switch_sql_path(cfg.restore_switch_back_unit), restore_switch_back_sql(cfg)),
     ):

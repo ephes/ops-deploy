@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- [django_site](services/django_site.md#restore-scrub): **Changed:** `<unit>-restore-scrub.service` runs `manage.py migrate` after the
+  scrub. When the host has newer code than the environment its database is copied from, tables and columns were missing after
+  the restore and pages answered with 500. A failed migration counts like a failed scrub: the restore returns to the old database,
+  and the site does not start on a half-migrated one. The unit may now write where the hardened web unit may, and each of its two commands has 5 minutes; before,
+  it had no limit. `<unit>-restore-switch-back.service` first stops a migration that still runs. Only for sites with `restore_scrub`;
+  deploy them once, the runners stay as they are. No new setting.
 - [cast_tenants](services/cast_tenants.md#who-was-let-in-at-the-time-of-the-backup): a restore lets nobody back in who was shut out after the backup. Before, a site that
   was made private since came back public, and removed guests and revoked accesses of programs worked again. The site now stays closed until
   cast_hosting's `close_restored_site` has run, also after a restore that broke off, a restart of the host or an update. **Changed:** after every restore everybody signs in

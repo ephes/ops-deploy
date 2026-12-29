@@ -10,11 +10,12 @@ import yaml
 from ops_deploy.core import ConfigValidationError
 from ops_deploy.helpers.traefik import existing_hash
 from ops_deploy.services.django_site import DbWorker, RestoreScrub, Route, RouteAuth
-from ops_deploy.services.django_site.config import Checks, DjangoSiteConfig, PostgresDb, UrlCheck
+from ops_deploy.services.django_site.config import Checks, DjangoSiteConfig, PostgresDb, Steps, UrlCheck
 from ops_deploy.services.django_site.deploy import (
     PLACEHOLDER_HASH,
     render_site_route,
     restore_databases,
+    restore_migrate_script,
     restore_scrub_script,
     restore_scrub_sql,
     restore_switch_back_sql,
@@ -176,6 +177,45 @@ def test_restore_scrub_unit_runs_fixed_sql_as_postgres(tmp_path: Path) -> None:
     commands = "\n".join(run.executed_commands)
     assert "systemctl start marina-restore-scrub" not in commands
     assert "systemctl enable marina-restore-scrub" not in commands
+
+
+def test_a_restored_copy_is_migrated_after_the_scrub(tmp_path: Path) -> None:
+    cfg = config(tmp_path, restore_scrub=RestoreScrub(sql=SCRUB_SQL), steps=Steps(migrate_args=("--skip-checks",)))
+    lines = render("restore-scrub.service.j2", cfg).splitlines()
+    # In this order: systemd runs the second command only after the first succeeded, and
+    # a failure of either fails the unit the site and the restore job wait for.
+    assert [line for line in lines if line.startswith("Exec")] == [
+        "ExecStart=/bin/sh /etc/ops-deploy/marina-restore-scrub.sh",
+        "ExecStart=/bin/sh /etc/ops-deploy/marina-restore-migrate.sh",
+    ]
+    # A migration that hangs fails the unit instead of keeping the restore waiting for ever.
+    assert "TimeoutStartSec=300" in lines
+    # It may write what the web process may write, and nothing else.
+    hardened = render("unit.service.j2", cfg.model_copy(update={"hardening": True})).splitlines()
+    writable = next(line for line in hardened if line.startswith("ReadWritePaths="))
+    assert writable in lines
+    assert str(cfg.cache_dir) in writable
+
+    script = restore_migrate_script(cfg)
+    # The deploy's migrate step: the same directory, .env, settings and interpreter.
+    assert f"cd {cfg.app_path} || exit 1\n" in script
+    assert f"set -a; . {cfg.env_path}; set +a" in script
+    assert f"export DJANGO_SETTINGS_MODULE={cfg.app.settings_module}" in script
+    assert f"exec {cfg.venv_bin}/python manage.py migrate --noinput --skip-checks" in script
+
+    run = deploy(cfg, values(cfg, postgres_password="fixture-password"), facts())
+    names = [op.name for op in run.ops]
+    migrate_script = names.index("Deploy marina | Write /etc/ops-deploy/marina-restore-migrate.sh")
+    assert migrate_script < names.index("Deploy marina | Install systemd unit marina-restore-scrub.service")
+
+
+def test_the_way_back_stops_a_migration_that_still_runs(tmp_path: Path) -> None:
+    units = restore_units(config(tmp_path, restore_scrub=RestoreScrub(sql=SCRUB_SQL)))
+    back = units["marina-restore-switch-back"]
+    # "-": it must not keep the old database away.
+    stop = "ExecStartPre=-+/usr/bin/systemctl stop marina-restore-scrub.service"
+    assert back.index(stop) < back.index("ExecStart=/usr/bin/psql")
+    assert "marina-restore-scrub.service" not in units["marina-restore-switch"]
 
 
 def test_restore_switch_units_rename_fixed_databases_as_postgres(tmp_path: Path) -> None:

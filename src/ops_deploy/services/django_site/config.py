@@ -434,6 +434,11 @@ class RestoreScrub(Part):
     written to ``/etc/ops-deploy/<unit>-restore-scrub.sql``, the command to
     ``/etc/ops-deploy/<unit>-restore-scrub.sh``.
 
+    After the scrub the same unit runs ``manage.py migrate --noinput`` with
+    ``steps.migrate_args`` (``/etc/ops-deploy/<unit>-restore-migrate.sh``): the
+    other environment may run older code, and its schema must fit the code here
+    before the site starts. A failed migration counts like a failed scrub.
+
     The site also gets the two oneshots the Echoport runners switch the
     restored database with, ``<unit>-restore-switch.service`` and
     ``<unit>-restore-switch-back.service``.
@@ -951,6 +956,10 @@ class DjangoSiteConfig(BaseServiceConfig):
     @property
     def restore_scrub_script_path(self) -> PurePosixPath:
         return PurePosixPath("/etc/ops-deploy") / f"{self.unit_name}-restore-scrub.sh"
+
+    @property
+    def restore_migrate_script_path(self) -> PurePosixPath:
+        return PurePosixPath("/etc/ops-deploy") / f"{self.unit_name}-restore-migrate.sh"
 
     @property
     def outside_dirs(self) -> tuple[PurePosixPath, ...]:

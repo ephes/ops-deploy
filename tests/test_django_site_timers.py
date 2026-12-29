@@ -87,7 +87,8 @@ def test_a_restored_copy_is_scrubbed_before_the_command(tmp_path: Path) -> None:
     # A service that is not installed is no reason to refuse the restore.
     assert f"show -p LoadState {UNIT}.service | grep -qx LoadState=not-found" in switch
     # The way back needs nothing that could fail.
-    assert "ExecStartPre=" not in units["marina-restore-switch-back"]
+    back = units["marina-restore-switch-back"]
+    assert all(line.startswith("ExecStartPre=-") for line in back.splitlines() if "ExecStartPre=" in line)
 
 
 def test_a_frequent_command_runs_only_beside_the_running_site_and_does_not_scrub(tmp_path: Path) -> None:

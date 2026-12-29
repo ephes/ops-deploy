@@ -1,11 +1,13 @@
 # {{ managed }}
-# Runs the restore scrub SQL through the site's `manage.py dbshell`: the site's
-# own database role (never a superuser), the password in libpq's environment,
-# not on a command line. The web and worker units require it: every start of
-# the site scrubs first, and a failed scrub keeps them down. The restore job
-# also starts it right after loading another environment's dump.
+# Runs the restore scrub SQL through the site's `manage.py dbshell`, then
+# `manage.py migrate`: both with the site's own database role (never a
+# superuser), the password from `.env`, never on a command line. The
+# web and worker units require it: every start of the site scrubs and migrates
+# first, and a failure keeps them down. The restore job also starts it right
+# after loading another environment's dump, whose schema may be older than the
+# site's code.
 [Unit]
-Description=Scrub restored data in {{ cfg.database.name }} ({{ cfg.title }})
+Description=Scrub and migrate restored data in {{ cfg.database.name }} ({{ cfg.title }})
 After=network.target postgresql.service {{ cfg.restore_switch_unit }}.service {{ cfg.restore_switch_back_unit }}.service
 
 [Service]
@@ -13,8 +15,15 @@ Type=oneshot
 User={{ cfg.user }}
 Group={{ cfg.group_name }}
 WorkingDirectory={{ cfg.app_path }}
+# The migration runs only after a successful scrub, so it sees no production sessions or addresses.
 ExecStart=/bin/sh {{ cfg.restore_scrub_script_path }}
+ExecStart=/bin/sh {{ cfg.restore_migrate_script_path }}
+# For each of the two commands; without it a oneshot may hang for ever. A restore that takes a
+# minute then still reports a hanging migration itself, before Echoport stops waiting (600 s).
+TimeoutStartSec=300
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
+# As for the web unit: a data migration may write the cache or local media.
+ReadWritePaths={{ writable | join(' ') }}

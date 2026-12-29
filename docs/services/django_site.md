@@ -282,7 +282,7 @@ reach the host only through `secret_file` (`.env`, the stamp) or stdin.
 | `frontend` | `None` | `NextStandalone`, below |
 | `route` | required | `Route`: `fqdn`, `name` (the route file; default the unit), `host_rule`, `tls_host_rule` (default `host_rule`), `cert_resolver` (`letsencrypt`), `cert_domains` (empty; see "Retrying a certificate order"), `backend` (`localhost`), `canonical_redirect_regex` and `canonical_redirect_replacement` (both or neither: a permanent `redirect-canonical-host` middleware on the HTTPS router, heis's), exactly one of `public_reason` (a public website) and `auth` (`RouteAuth`, Wagtail routes only: Basic Auth outside `internal_ip_ranges`), `unlogged_path_prefixes` (empty: only Django's own secret links; see "Paths kept out of the access log") |
 | `checks` | `Checks()` | `port_retries` (30), `path` (`/`), `statuses` (200, 301, 302), `public` (`UrlCheck`s), `csrf_path` |
-| `restore_scrub` | `None` | `RestoreScrub(sql)`, PostgreSQL only: the oneshot `<unit>-restore-scrub.service` a restore job starts, and its [switch units](#restore-switch) (below) |
+| `restore_scrub` | `None` | `RestoreScrub(sql)`, PostgreSQL only: the oneshot `<unit>-restore-scrub.service` a restore job starts (scrub, then `migrate`), and its [switch units](#restore-switch) (below) |
 | `hardening` | `false` | `true` or `"strict"`: the systemd sandbox above |
 
 `.env` holds `DJANGO_SETTINGS_MODULE`, `DJANGO_SECRET_KEY`, `DJANGO_ADMIN_URL`
@@ -620,8 +620,9 @@ exclude each other. Coverage: `tests/test_django_site_route_auth.py`.
 `restore_scrub = RestoreScrub(sql=...)` (PostgreSQL sites) is for a host that
 receives another environment's database (the homepage and python-podcast
 production-DB runners restore production into staging). The deploy writes
-`/etc/ops-deploy/<unit>-restore-scrub.sql` and
-`/etc/ops-deploy/<unit>-restore-scrub.sh` (`root:root 0644`) and the unit
+`/etc/ops-deploy/<unit>-restore-scrub.sql`,
+`/etc/ops-deploy/<unit>-restore-scrub.sh` and
+`/etc/ops-deploy/<unit>-restore-migrate.sh` (`root:root 0644`) and the unit
 `<unit>-restore-scrub.service`, before the migrate step and the site's units:
 
 - `Type=oneshot`, `User`/`Group` the site's user, and
@@ -638,9 +639,27 @@ production-DB runners restore production into staging). The deploy writes
   shadow it) and any NULL refuses. Whatever the site's settings resolve to,
   restored database code (triggers) never runs elsewhere or with superuser
   rights.
+- After a successful scrub a second `ExecStart=` runs
+  `/etc/ops-deploy/<unit>-restore-migrate.sh`: `manage.py migrate --noinput`
+  with `steps.migrate_args`, with the `.env`, settings, interpreter and
+  database role of the deploy's migrate step. The other environment may run
+  older code; without this step tables and columns that the code here needs
+  would be missing after the restore. The scrub therefore meets the older
+  schema, on later starts the newer one: its SQL must cope with both. It runs
+  first so that a migration never sees the data it removes.
+- Each of the two commands may take 5 minutes (`TimeoutStartSec=300`); one that
+  hangs then fails like any other. A restore that otherwise takes a minute or two
+  thus reports it itself, before Echoport stops waiting (600 seconds by
+  default); the way back does not depend on that. A migration
+  that needs longer can still run in a deploy, but every restore of an older
+  schema then fails and returns to the old database.
+- `ProtectSystem=strict` and `ProtectHome=read-only`, with the
+  `ReadWritePaths=` of the hardened web unit (the site, its cache, media kept outside
+  it): a data migration can write there and nowhere else.
 - The web and worker units carry `Requires=` and `After=` on it: every start
   of the site (the restore job's, a reboot, a deploy's restart, a manual
-  retry) runs the scrub first, and a failed scrub keeps the site down. The
+  retry) runs scrub and migration first, and a failure of either keeps the site down. With nothing to
+  migrate that costs a few seconds and changes no schema. The
   SQL must therefore be idempotent; it must leave transaction control to
   psql (no `BEGIN`/`COMMIT`), so a failing statement rolls the whole scrub
   back.
@@ -649,8 +668,9 @@ production-DB runners restore production into staging). The deploy writes
 
 The restore runners also start it explicitly after `pg_restore`
 ([Echoport runners](echoport_runner.md#staging-restore-scrub)) to fail the
-restore with a clear step. Removing `restore_scrub` drops the `Requires=`
-lines and leaves the unit and SQL file in place (an inert oneshot).
+restore with a clear step; a failed migration fails the same step, and its
+traceback is in `journalctl -u <unit>-restore-scrub.service`. Removing `restore_scrub` drops the `Requires=`
+lines and leaves the unit, the SQL file and the scripts in place (an inert oneshot).
 Coverage: `tests/test_django_site_route_auth.py`.
 
 ### Restore switch
@@ -667,7 +687,11 @@ because only a superuser or the owner with `CREATEDB` may rename a database:
   `<db>_pre_restore` it does nothing.
 
 Before its SQL the switch stops the site's running [scheduled
-commands](#scheduled-management-commands); the switch back has no such step.
+commands](#scheduled-management-commands). The switch back stops the scrub unit
+instead: when a restore is ended from outside, a migration may still run there,
+and the site's next start would wait for it and fail with it. Stopping the unit
+also stops the site's units, which require it; start them again afterwards, as the runner does.
+A scheduled command that is under way or waiting ends with it, too, and runs again at its next time.
 The database names are fixed in the SQL, nothing is dropped, and no unit of
 the site requires them: only the restore job starts them. The database name
 may have at most 51 characters.
@@ -821,8 +845,8 @@ never runs the command itself. The command runs as the site's user with
   zone unless it names one (`*-*-* 08:00:00 Europe/Berlin`). A tuple gives the
   timer several schedules that add up, for example other hours at the weekend.
 - On a site with `restore_scrub` the service requires the scrub (unless it is
-  `frequent`, below), like the web and worker units: each run scrubs the
-  database first, and a failed scrub stops the run. The
+  `frequent`, below), like the web and worker units: each run scrubs and migrates the
+  database first, and a failure there stops the run. The
   [restore switch](#restore-switch) stops a run that is under way; one that
   comes due during the switch waits for it and then scrubs, or, while the
   switch is still stopping the previous run, is left out.

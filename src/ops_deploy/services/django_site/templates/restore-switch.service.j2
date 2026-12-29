@@ -19,7 +19,11 @@ After=postgresql.service
 Type=oneshot
 User=postgres
 Group=postgres
-{% if not back %}
+{% if back %}
+# As root: a migration of the copy that still runs (the restore was ended from
+# outside) would fail the site's next start. "-": the way back goes on regardless.
+ExecStartPre=-+/usr/bin/systemctl stop {{ cfg.restore_scrub_unit }}.service
+{% else %}
 {% for timer in cfg.timers %}
 # As root: a scheduled command must not go on in the database that arrives here
 # unscrubbed. One not installed yet (or any more) needs no stop.
