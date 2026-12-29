@@ -74,7 +74,7 @@ Batch URL inputs (`VOXHELM_BATCH_MAX_DOWNLOAD_BYTES`, `VOXHELM_BATCH_URL_FETCH_T
 | `voxhelm_wyoming_stt_plist_path` | `"/Library/LaunchDaemons/{{ voxhelm_wyoming_stt_label }}.plist"` |
 | `voxhelm_wyoming_stt_stdout_log` | `"{{ voxhelm_log_dir }}/voxhelm-wyoming-stt.log"` |
 | `voxhelm_wyoming_stt_stderr_log` | `"{{ voxhelm_log_dir }}/voxhelm-wyoming-stt.err.log"` |
-| `voxhelm_prune_enabled` | `false` |
+| `voxhelm_prune_enabled` | `false` (a run ends after 30 minutes through `/usr/bin/timeout`, which macOS ships; a hanging one would keep launchd from starting the next) |
 | `voxhelm_prune_dry_run` | `true` |
 | `voxhelm_prune_interval_seconds` | `3600` |
 | `voxhelm_prune_daily_time` | `""` |

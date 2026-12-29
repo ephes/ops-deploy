@@ -62,6 +62,13 @@ name without overwriting an existing file. Run the publisher with `--send-only`,
 check the acknowledgement, then resume scheduling. Keep unconfirmed data in
 quarantine for reconciliation.
 
+## Failed deliveries
+
+A report the receiver refuses (a status other than 200, 429 and 5xx, or an answer that
+is no acknowledgement) stays in the outbox as `blocked` until `--retry-blocked`. No
+connection, 429, 5xx and a certificate that does not verify (a captive portal, an
+expired certificate) are tried again after an hour; nothing was sent in the last case.
+
 ## Linux (`platform="linux"`)
 
 A root connection, in the role's order: the role's path checks (no symlinks,

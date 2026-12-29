@@ -26,6 +26,8 @@ from ops_deploy.services.echoport.deploy import (
     render_policy,
     render_role,
     render_route,
+    render_token_check_service,
+    render_token_check_timer,
     traefik_config,
 )
 from ops_deploy.testing import FakeRun, RecordingRsyncRunner, run_deploy_fake
@@ -40,6 +42,7 @@ SITE = f"{HOME}/site"
 UNIT = "/etc/systemd/system/echoport.service"
 ROUTE = "/etc/traefik/dynamic/echoport.yml"
 REFRESH = f"{SITE}/staging-db-refresh.sh"
+TOKEN_CHECK = "/etc/systemd/system/echoport-token-check"
 LOGROTATE = "/etc/logrotate.d/echoport"
 DOMAIN = "echoport.example.invalid"
 SECRET_VALUES = {
@@ -146,6 +149,8 @@ def converged(cfg: EchoportConfig, secrets: SecretValues, **drift: str) -> dict[
         f"{SITE}/pyproject.toml": (cfg.source_path / "pyproject.toml").read_text(),
         f"{SITE}/uv.lock": (cfg.source_path / "uv.lock").read_text(),
         LOGROTATE: render_logrotate(cfg),
+        f"{TOKEN_CHECK}.service": render_token_check_service(cfg),
+        f"{TOKEN_CHECK}.timer": render_token_check_timer(),
     }
     if cfg.minio_account is not None:
         content[POLICY_FILE] = render_policy(cfg.minio_account)
@@ -168,7 +173,7 @@ def converged(cfg: EchoportConfig, secrets: SecretValues, **drift: str) -> dict[
         responses.update(fakehost.file(f"{HOME}/logs/{log}.log", "", user="echoport", mode="-rw-r-----"))
     responses.update(fakehost.symlink(f"{SITE}/venv", f"{SITE}/.venv", user="echoport"))
     responses.update(fakehost.venv(f"{SITE}/.venv"))
-    for unit in ("echoport.service", "traefik.service"):
+    for unit in ("echoport.service", "echoport-token-check.timer", "traefik.service"):
         responses.update(fakehost.service(unit))
     responses[VENV_PROBE] = ["Python 3.15.3"]
     responses[MIGRATE_PROBE] = ["current"]
@@ -478,6 +483,21 @@ def test_disabled_jobs_are_removed_not_added(tmp_path: Path) -> None:
     }
     assert not any(path.endswith(".log") or path == REFRESH for path in run.uploaded_paths)
     assert not any("alias import" in c or "python3 -I -B -c " in c for c in run.executed_commands)
+
+
+def test_a_daily_timer_reports_tokens_that_expire_soon(tmp_path: Path) -> None:
+    run = deploy(make_cfg(tmp_path, token_warn_days=14), values(make_cfg(tmp_path)))
+
+    service = run.upload(f"{TOKEN_CHECK}.service").decode().splitlines()
+    assert f"ExecStart={SITE}/.venv/bin/python manage.py check_service_tokens --warn-days 14" in service
+    # The settings read .env from the site; no token is in the unit.
+    for line in (f"WorkingDirectory={SITE}", "User=echoport", "Type=oneshot", "TimeoutStartSec=5min"):
+        assert line in service
+    assert "OnCalendar=*-*-* 07:20\n" in run.upload(f"{TOKEN_CHECK}.timer").decode()
+    assert "systemctl enable echoport-token-check.timer" in run.executed_commands
+    assert "systemctl start echoport-token-check.timer" in run.executed_commands
+    # A finding is the timer's failure, not the deploy's.
+    assert not any("start echoport-token-check.service" in command for command in run.executed_commands)
 
 
 def test_missing_log_files_and_staging_script_are_created(cfg: EchoportConfig) -> None:

@@ -14,10 +14,12 @@ import plistlib
 import re
 import shlex
 import socket
+import ssl
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -63,7 +65,7 @@ def linux(**overrides: Any) -> SoftwareEstatePublisherConfig:
 def test_release_is_the_publisher_programs_content_hash() -> None:
     joined = "".join(program(name).rstrip() for name in PROGRAMS)
     assert release_id() == hashlib.sha256(joined.encode()).hexdigest()
-    assert release_id() == "9e27d6cb0f6f77f1db042b10f13ca1f5d49f5f1a95d13530745701cc8c452ac8"
+    assert release_id() == "69f830e949057b31df3584d268ebd9a8cc96262838dc33fdf18a2e8cee63f333"
 
 
 def load_programs(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
@@ -158,6 +160,44 @@ def test_delivery_after_interrupted_publication(tmp_path: Path, monkeypatch: pyt
         assert pending.read_bytes() == (body[:10] if layout == "before-link" else body)
         if layout != "before-link":
             assert target.read_bytes() == body
+
+
+def test_a_certificate_error_is_tried_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A foreign portal answers for an hour: the report waits and then goes out by itself."""
+
+    load_programs(monkeypatch, "outbox", "send")
+    sender = sys.modules["send"]
+    spool = tmp_path.resolve() / "outbox"
+    spool.mkdir(mode=0o700)
+    credential = tmp_path.resolve() / "writer"
+    credential.write_text(WRITER)
+    credential.chmod(0o600)
+    identifier = str(uuid4())
+    report = spool / f"{identifier}.ndjson"
+    report.write_text(json.dumps({"snapshot_id": identifier}))
+    report.chmod(0o600)
+
+    class Portal:
+        def __init__(self, *args: object, **kwargs: object) -> None: ...
+
+        def request(self, *args: object, **kwargs: object) -> None:
+            raise ssl.SSLCertVerificationError("synthetic")
+
+        def close(self) -> None: ...
+
+    now = time.time()
+    monkeypatch.setattr(sender.http.client, "HTTPSConnection", Portal)
+    monkeypatch.setattr(sender.time, "time", lambda: now)
+
+    def status() -> list[str]:
+        return [item["status"] for item in sender.send_reports(spool, ENDPOINT, credential)]
+
+    assert status() == ["retry"]
+    assert status() == ["waiting"]
+    monkeypatch.setattr(sender, "post", lambda *args: ("stored", "created", 0))
+    now += sender.RETRY_SECONDS + 1
+    assert status() == ["stored"]
+    assert not report.exists()
 
 
 def test_linux_rendering_is_the_roles() -> None:

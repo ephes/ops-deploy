@@ -175,6 +175,7 @@ def test_the_kept_rotation_texts() -> None:
     assert rotation_names() == ("heis_production_backup",)
     texts = rotation_texts("heis_production_backup")
     assert f"ExecStart={HELPER}\n" in texts["service"]
+    assert "TimeoutStartSec=10min\n" in texts["service"]
     assert "OnCalendar=monthly\n" in texts["timer"]
     with pytest.raises(ValueError, match="not a kept token rotation"):
         rotation_texts("../targets")

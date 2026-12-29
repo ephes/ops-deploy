@@ -267,6 +267,10 @@ class EchoportConfig(BaseServiceConfig):
     staging_db_refresh_minute: Annotated[str, Field(pattern=r"^[0-9*/,-]+$")] = "20"
     staging_db_refresh_targets: tuple[TargetName, ...] = ()
     staging_db_refresh_triggered_by: Plain = "staging-refresh-scheduler"
+    # A daily timer runs Echoport's ``check_service_tokens``: its run fails when
+    # a FastDeploy service token (the global one or a target's) expires within
+    # this many days or is unusable.
+    token_warn_days: int = Field(default=21, ge=1, le=366)
     # logrotate for the cron jobs' logs under ``logs_dir`` (they only append):
     # weekly or from ``logrotate_max_size``, ``logrotate_keep`` compressed copies.
     # The file is always LOGROTATE_PATH, so a deploy only ever writes or
@@ -346,6 +350,10 @@ class EchoportConfig(BaseServiceConfig):
     @property
     def env_path(self) -> PurePosixPath:
         return self.site_path / ".env"
+
+    @property
+    def token_check_unit(self) -> str:
+        return f"{self.service_name}-token-check"
 
     @property
     def staging_refresh_active(self) -> bool:
@@ -1002,6 +1010,58 @@ def _scheduler(cfg: EchoportConfig, secrets: SecretValues) -> None:
     _logrotate(cfg)
 
 
+# -- service tokens ----------------------------------------------------------------
+
+
+def render_token_check_service(cfg: EchoportConfig) -> str:
+    """Prints name, source, expiry and status of each token, never a token; exit 1 if one needs attention."""
+
+    return "\n".join(
+        [
+            "[Unit]",
+            "Description=Check the expiry of the FastDeploy service tokens Echoport uses",
+            "",
+            "[Service]",
+            "Type=oneshot",
+            f"User={cfg.user}",
+            f"Group={cfg.group}",
+            f"WorkingDirectory={cfg.site_path}",
+            f"Environment=DJANGO_SETTINGS_MODULE={cfg.django_settings_module}",
+            f"ExecStart={cfg.venv_bin}/python manage.py check_service_tokens --warn-days {cfg.token_warn_days}",
+            "TimeoutStartSec=5min",
+            "NoNewPrivileges=yes",
+            "PrivateTmp=yes",
+            "",
+        ]
+    )
+
+
+def render_token_check_timer() -> str:
+    return "\n".join(
+        [
+            "[Unit]",
+            "Description=Check the expiry of Echoport's service tokens daily",
+            "",
+            "[Timer]",
+            "OnCalendar=*-*-* 07:20",
+            "Persistent=true",
+            "",
+            "[Install]",
+            "WantedBy=timers.target",
+            "",
+        ]
+    )
+
+
+def _token_check(cfg: EchoportConfig) -> None:
+    timer = f"{cfg.token_check_unit}.timer"
+    units = [
+        systemd_unit(f"{cfg.token_check_unit}.service", render_token_check_service(cfg)),
+        systemd_unit(timer, render_token_check_timer()),
+    ]
+    service_rollout(timer, units=units)
+
+
 # -- the playbook's post tasks ---------------------------------------------------
 
 
@@ -1196,6 +1256,7 @@ def deploy_echoport(cfg: EchoportConfig, secrets: SecretValues, rsync: RsyncRunn
     if route is not None:
         traefik_route(route, renderer=lambda r, auth_hash: render_route(cfg, secrets, r, auth_hash))
     _scheduler(cfg, secrets)
+    _token_check(cfg)
 
     _listener_check(cfg)
     if cfg.nyxmon is not None:

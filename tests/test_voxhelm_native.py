@@ -199,6 +199,8 @@ def test_control_preserves_periodic_pruning_without_starting_it(tmp_path: Path) 
     assert plist["KeepAlive"] is False
     assert plist["StartInterval"] == 3600
     assert not plist.get("StartCalendarInterval")
+    script = data["contents"][cfg.voxhelm_prune_script_path]["content"]
+    assert "exec /usr/bin/timeout -k 1m 30m .venv/bin/python manage.py prune_job_artifacts\n" in script
 
 
 def test_control_wyoming_runs_interactive_and_warms_up_by_default(tmp_path: Path) -> None:

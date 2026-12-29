@@ -70,6 +70,7 @@ Defaults follow the role's `defaults/main.yml`.
 | `minio_account` | `None` | `MinioAccount(name, bucket, allow_put, allow_delete, policy_dir, provisioner, rustfs_env_file)`, defaults `echoport-retention`, `backups`, `false`, `true`, `/etc/minio/policies`, `rustfs_admin` (the only value), `/etc/default/rustfs`: the alias's own account (see below); needs `cleanup_enabled` |
 | `store_aliases` | `()` | `StoreAlias(alias, url, verify_bucket, account)`: one more alias of the cleanup user per other object store, each with its own account there (see "One alias per store"); needs `minio_account` |
 | `staging_db_refresh_*` | off | `enabled`, `hour` (`2`), `minute` (`20`), `targets`, `triggered_by` |
+| `token_warn_days` | `21` | the daily token check fails when a service token expires within this many days (step 15) |
 | `logrotate_enabled`, `logrotate_keep`, `logrotate_max_size` | `true`, `12`, `50M` | logrotate for the enabled cron jobs' logs in `/etc/logrotate.d/echoport` (fixed path; see step 11); needs a `home` of letters, digits, `/`, `.`, `_`, `-` |
 | `nyxmon` | `None` | `NyxmonCheck(...)`: the playbook's Nyxmon check (see below) |
 
@@ -192,6 +193,17 @@ for another single-file release.
     conditions and the backup-window suppression). The check reaches the
     script as JSON on stdin in both passes, never on the command line.
     Without the database it warns and skips, like the playbook.
+
+15. `echoport-token-check.timer` runs Echoport's `manage.py check_service_tokens
+    --warn-days <token_warn_days>` every day at 07:20 as the service user. The
+    run fails when the global FastDeploy service token or the token of a target
+    that is not disabled expires within that time, has expired or cannot be
+    used; its journal lists name, expiry and status, never a token. It renews
+    nothing and alarms nobody by itself: [timer_watch](timer_watch.md) reports
+    the failed run. After renewing a token,
+    `systemctl start echoport-token-check.service` clears it at once. Before
+    pinning a commit without this timer, stop and disable it and remove
+    both units: an older deploy leaves them in place.
 
 ## Rendered files
 

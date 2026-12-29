@@ -135,7 +135,8 @@ def post(url, credential, body, identifier, timeout):
             return "blocked", "invalid_ack", 0
         return "stored", "duplicate" if ack["duplicate"] else "created", 0
     except ssl.SSLCertVerificationError:
-        return "blocked", "tls_verification_failed", 0
+        # A foreign portal in between or an expired certificate passes; nothing was sent.
+        return "retry", "tls_verification_failed", RETRY_SECONDS
     except (OSError, http.client.HTTPException):
         return "retry", "network_error", RETRY_SECONDS
     finally:

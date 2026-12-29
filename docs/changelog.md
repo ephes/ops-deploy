@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- [echoport](services/echoport.md#what-the-deploy-does): new daily `echoport-token-check.timer`. Its run fails when
+  a FastDeploy service token that Echoport uses expires within `token_warn_days` (21) or is
+  unusable, so that [timer_watch](services/timer_watch.md) reports it before backups fail. It renews nothing.
+  Before pinning an older commit, stop and disable the timer, remove its two units and take it out of your
+  `timer_watch` list.
+- [software_estate_publisher](services/software_estate_publisher.md#failed-deliveries): a certificate that does not
+  verify (a captive portal) no longer blocks a report until somebody retries it by hand; it is sent again after an
+  hour. The programs changed, so the next deploy installs a new release directory. A report that an older release
+  already blocked needs one run with `--send-only --retry-blocked`.
+- [voxhelm](services/voxhelm.md): a run of the artifact pruning ends after 30 minutes, the monthly token rotation of
+  the `heis_production_backup` runner after 10. A hanging run blocked every later one.
 - [static_site](services/static_site.md): new `traefik_noindex` (off by default) adds
   `X-Robots-Tag: noindex, nofollow, noarchive` to the site's HTTPS answers. Without it every route stays
   byte for byte as it was. Before pinning an older commit, take `traefik_noindex` out of the config; the next

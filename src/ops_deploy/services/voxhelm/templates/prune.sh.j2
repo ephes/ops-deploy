@@ -10,4 +10,5 @@ set +a
 cd {{ voxhelm_app_dir | quote }}
 
 echo "voxhelm prune_job_artifacts start $(date -u +%Y-%m-%dT%H:%M:%SZ){{ ' (dry run)' if voxhelm_prune_dry_run | bool else '' }}"
-exec .venv/bin/python manage.py prune_job_artifacts{{ ' --dry-run' if voxhelm_prune_dry_run | bool else '' }}
+# A hanging run would keep launchd from starting any later one.
+exec /usr/bin/timeout -k 1m 30m .venv/bin/python manage.py prune_job_artifacts{{ ' --dry-run' if voxhelm_prune_dry_run | bool else '' }}
