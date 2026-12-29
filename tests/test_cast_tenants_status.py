@@ -89,7 +89,8 @@ def test_everything_fine_is_empty(store: cli.Store) -> None:
     sleeps: list[float] = []
     report = collect(store, Web(), sleeps=sleeps)
     assert report["sites"] == {"total": 2, "suspended": 0, "down": ""}
-    assert report["feeds"]["broken"] == report["orders"]["stuck"] == report["backup"]["old"] == ""
+    assert report["feeds"]["broken"] == report["orders"]["stuck"] == ""
+    assert report["backup"] == {"old": "", "incomplete": ""}
     assert 0 < report["disk"]["used_percent"] <= 100
     assert sleeps == []
 

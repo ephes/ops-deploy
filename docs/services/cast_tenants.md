@@ -264,11 +264,25 @@ on the Echoport host and has no list of customers: a new site is in the next bac
 3. It stores `<timestamp>/<slug>.tar.gz` per site (database, record, Django secret key,
    list of files) and `manifest.json` last.
 
-A site whose copy fails is left out, the others are backed up, and the status report
+A site whose copy fails, takes longer than 25 minutes or needs more than 1 GB of memory is left out, the others are backed up, and the status report
 names it when its last good copy is older than three hours. So the backup has to run every hour; with a longer
 interval `$.backup.old` reports all sites between two runs. The host needs `rsync`, and its
 command guard has to allow the unit and the two directories `export` and `incoming`
 (owner `cast-restore`, which only owns `incoming`).
+
+**Deleted meanwhile.** An editor may delete a picture after the database was copied and before its file has a link. The copy
+would name a file that it does not have. So the snapshot looks up in the copied database which files the site needs. What
+these are, it asks the installed release once in each run (all file fields of its models). When one is not there:
+
+- It copies this site again, a second later. The database no longer names a file that was deleted, and the copy is whole.
+- When files go on disappearing, it stops after five times and the site has no copy in this run. The backups before stay,
+  and `$.backup.old` reports the site after three hours.
+- A file that the database still names is lost: something else than the site has deleted it. The copy is made all the
+  same. The journal of `cast-tenants-snapshot.service` names the first lost file, and `$.backup.incomplete` the site, for 24 hours. An earlier backup may
+  have the file; bring it back, or delete its entry in the CMS. Later runs know the lost files
+  (`/etc/cast-tenants/missing-files.json`) and do not copy the site a second time because of them.
+- What the first copy of a site lacks is only in the journal and in that file: it was never in a backup, for example because a
+  package came without it.
 
 **Unfinished files** must not be in the copy: the runner compares every file with its SHA-256, and
 one that grows meanwhile fails the backup of all sites. So the snapshot leaves out, directly below the site's
@@ -315,6 +329,7 @@ otherwise names up to ten sites, so fifty dead sites are one entry:
 | `$.feeds.broken` | the site answers, but the feed of one of its podcasts is no feed or its newest audio does not arrive |
 | `$.orders.stuck` | orders are open and nothing happened for 30 minutes, the oldest is older than 6 hours, or the management site does not answer |
 | `$.backup.old` | the last good copy of a site is older than three hours |
+| `$.backup.incomplete` | a site has lost a file in the last 24 hours that its database still names, see [Backup](#backup-and-restore) |
 | `$.schedule.late` | an episode with a date did not go online on time, or nobody looked at the dates for 15 minutes |
 
 Which podcasts a site has, `cast-tenants publish` asks its database every minute (public podcasts only) and
@@ -399,6 +414,7 @@ the processors are shared equally among the sites. What needs an order is the st
 | `/var/lib/cast-tenants-agent/<management site>/<id>.json` | orders the agent works on, root's alone |
 | `/run/cast-tenants-publish.json` | time of the last `cast-tenants publish`, the sites that failed and the podcasts of each site |
 | `/etc/cast-tenants/backups.json` | time of each site's last good copy |
+| `/etc/cast-tenants/missing-files.json` | for each site the files that its database names and that are lost, with the time when that was noticed (0: from its first copy on) |
 | `/etc/cast-tenants/names.json` | names with their first certificate order; a name that came back on a new host has a date a week before its return |
 
 Old releases and tools stay in place; delete them by hand when no unit names them.

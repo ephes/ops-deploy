@@ -9,6 +9,7 @@ wrong, so fifty broken sites are one entry. New sites are in it by their record:
   podcasts a site has, ``cast-tenants publish`` finds out every minute; one with only a blog has none;
 - ``orders.stuck``: the management site has orders, and nothing happens with them;
 - ``backup.old``: sites whose last good copy is too old;
+- ``backup.incomplete``: sites that have lost a file since yesterday, although a page still needs it;
 - ``schedule.late``: sites whose episodes with a date did not go online, or nobody looks at the dates any more;
 - ``disk.used_percent`` of the file system with all sites.
 """
@@ -44,6 +45,9 @@ NAMES = 10
 REDIRECT = b"redirect"
 # A new copy every hour. After two failures in a row the next one has to arrive on time.
 BACKUP_MAX_AGE = 3 * 3600
+# Long enough for a message and a look. An earlier backup has the file; what nobody brings back must not hide the
+# next trouble for ever.
+LOST_FILES_AGE = 24 * 3600
 # The agent repeats its last step every five minutes, also while an import is at one long file.
 SILENT_MAX = 30 * 60
 ORDER_MAX_AGE = 6 * 3600
@@ -159,6 +163,10 @@ def old_copies(tenants: list[Tenant], state: dict[str, int], now: float) -> list
     return [slug for slug, when in state.items() if slug in slugs and now - when > BACKUP_MAX_AGE]
 
 
+def incomplete_copies(tenants: list[Tenant], missing: dict[str, dict[str, int]], now: float) -> list[str]:
+    return [t.slug for t in tenants if any(now - since < LOST_FILES_AGE for since in missing.get(t.slug, {}).values())]
+
+
 def podcasts_of(report: Path) -> dict[str, list[str] | None]:
     """The names of the podcasts of each site; ``None`` if ``cast-tenants publish`` could not find them out.
 
@@ -199,7 +207,7 @@ def collect(
     # Not those that were removed or suspended meanwhile.
     present = {slug: store.load(slug) for slug, problem in found.items() if problem}
     found = {slug: found[slug] for slug, tenant in present.items() if tenant is not None and not tenant.suspended}
-    usage = shutil.disk_usage(disk)
+    usage, now = shutil.disk_usage(disk), time.time()
     return {
         "sites": {
             "total": len(tenants),
@@ -208,8 +216,11 @@ def collect(
         },
         "feeds": {"broken": names(slug for slug, problem in found.items() if problem == "feed")},
         "orders": {"stuck": orders(api, sleep)},
-        "backup": {"old": names(old_copies(tenants, backup.read_state(store.root), time.time()))},
-        "schedule": {"late": late(published, time.time())},
+        "backup": {
+            "old": names(old_copies(tenants, backup.read_state(store.root), now)),
+            "incomplete": names(incomplete_copies(tenants, backup.read_missing(store.root), now)),
+        },
+        "schedule": {"late": late(published, now)},
         "disk": {"used_percent": round(100 * usage.used / (usage.used + usage.free)), "free_gb": usage.free // 10**9},
     }
 

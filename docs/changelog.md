@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- [cast_tenants](services/cast_tenants.md#backup-and-restore): a file that an editor deletes while the backup copies the site no
+  longer makes the copy incomplete. Before, the copied database could name a picture that the backup did not have, and the run
+  reported success. The snapshot now compares both and copies such a site again. The status report has the new
+  `$.backup.incomplete`: a site has lost a file that its database still names. Add it to the monitoring after the deploy,
+  because older reports do not have it. The backup runner stays as it is. No new setting.
 - [cast_tenants](services/cast_tenants.md#a-whole-site-as-one-file): `import-package` opens the new site only when the package is
   in. Before, service and address came first, and while the import ran, and after a hard stop for good, everybody who knew the
   address of a file could load audio and pictures of drafts. An import that did not come to its end stays closed through restarts,

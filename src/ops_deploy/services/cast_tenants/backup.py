@@ -8,7 +8,8 @@ where the backup runner fetches it (``_echoport_runner/templates/cast_tenants_ba
 
 The account of the site makes its own copy (``files/snapshot_site.py``); then the
 directory becomes root's. A site that fails is left out and does not stop the others;
-``backups.json`` has the time of each site's last good copy for the monitoring.
+``backups.json`` has the time of each site's last good copy for the monitoring, ``missing-files.json`` the files
+that its database names and that are lost.
 
 ``restore`` sets a site up from such a copy that the runner has laid out below
 ``/srv/cast-tenants/incoming``. It never touches an existing site, unless it is told to
@@ -33,12 +34,16 @@ from ops_deploy.services.cast_tenants import shared, site
 from ops_deploy.services.cast_tenants.config import HostSettings, Order, Slug, Tenant
 
 SNAPSHOT = Path(__file__).parent / "files" / "snapshot_site.py"
+FILE_COLUMNS = Path(__file__).parent / "files" / "file_columns.py"
 EXPORT = Path(site.SRV / "export")
 INCOMING = Path(site.SRV / "incoming")
 REPLACED = Path(site.SRV / "replaced")
 STATE = "backups.json"
+MISSING = "missing-files.json"
 # The unit takes this as a success; a crash is none.
 SOME_FAILED = 3
+# For the copy of one site, whose database and files are not ours: whatever is in them, the others get theirs.
+SITE_LIMITS = ("timeout", "1500", "prlimit", f"--as={2**30}")
 Sha256 = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
@@ -57,6 +62,15 @@ class SiteFile(BaseModel):
         if any(part in ("", ".", "..") for part in parts) or "\0" in value or parts[0].startswith("db.sqlite3"):
             raise ValueError("not a file of the site")
         return value
+
+
+class Answer(BaseModel):
+    """What ``snapshot_site.py`` prints."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    files: list[SiteFile]
+    missing: Annotated[list[Annotated[StrictStr, Field(max_length=1000)]], Field(max_length=10_000)]
 
 
 class SiteCopy(BaseModel):
@@ -94,6 +108,24 @@ def read_state(root: Path) -> dict[str, int]:
     return dict(json.loads(path.read_text())) if path.exists() else {}
 
 
+def read_missing(root: Path) -> dict[str, dict[str, int]]:
+    """For each site the lost files and when that was noticed; 0 for those that its first copy lacked already."""
+
+    path = root / MISSING
+    return dict(json.loads(path.read_text())) if path.exists() else {}
+
+
+def file_columns(settings: HostSettings) -> list[list[str]]:
+    """Where the databases of the release name files. No account of a site has a part in the answer."""
+
+    release = site.release_dir(settings)
+    command = ["runuser", "-u", "nobody", "--", "env", "-i", "LANG=C.UTF-8", f"{release}/.venv/bin/python", "-I", "-c"]
+    result = subprocess.run(
+        [*command, FILE_COLUMNS.read_text()], stdout=subprocess.PIPE, text=True, check=True, cwd=release
+    )
+    return list(json.loads(result.stdout))
+
+
 def _known(export: Path) -> dict[str, list[int | str]]:
     """The files of the last copy, which need not be read again."""
 
@@ -104,18 +136,28 @@ def _known(export: Path) -> dict[str, list[int | str]]:
     return {file.path: [file.size, file.mtime_ns, file.sha256] for file in files}
 
 
-def snapshot_site(tenant: Tenant, settings: HostSettings, key: str, now: int, *, export: Path = EXPORT) -> None:
-    """Replace the site's export by a new one, or leave none."""
+def snapshot_site(
+    tenant: Tenant,
+    settings: HostSettings,
+    key: str,
+    now: int,
+    *,
+    columns: list[list[str]],
+    lost: list[str],
+    export: Path = EXPORT,
+) -> list[str]:
+    """Replace the site's export by a new one, or leave none. Returns the files that its database names in vain."""
 
     final, work = export / tenant.slug, export / f".new-{tenant.slug}"
-    job = {"home": str(site.home(tenant)), "out": str(work), "known": _known(final)}
+    job = {"home": str(site.home(tenant)), "out": str(work), "known": _known(final), "columns": columns, "lost": lost}
     for old in (work, final):
         shutil.rmtree(old, ignore_errors=True)
     work.mkdir(mode=0o700)
     shutil.chown(work, tenant.user, tenant.user)
     python = f"{site.release_dir(settings)}/.venv/bin/python"
+    command = [*SITE_LIMITS, "runuser", "-u", tenant.user, "--", "env", "-i", "LANG=C.UTF-8", python, "-I", "-c"]
     result = subprocess.run(
-        ["runuser", "-u", tenant.user, "--", "env", "-i", "LANG=C.UTF-8", python, "-I", "-c", SNAPSHOT.read_text()],
+        [*command, SNAPSHOT.read_text()],
         input=json.dumps(job),
         stdout=subprocess.PIPE,
         text=True,
@@ -124,18 +166,19 @@ def snapshot_site(tenant: Tenant, settings: HostSettings, key: str, now: int, *,
     )
     # From here on the site's account cannot change what the backup reads.
     os.chown(work, 0, 0)
-    files = [SiteFile.model_validate(item) for item in json.loads(result.stdout)]
+    answer = Answer.model_validate_json(result.stdout)
     folder = work / "site"
     folder.mkdir(mode=0o700)
     (work / "db.sqlite3").rename(folder / "db.sqlite3")
     copy = SiteCopy(tenant=tenant, secret_key=key, release=settings.release, taken_at=now)
     for name, text in (
-        ("files.json", json.dumps([file.model_dump() for file in files])),
+        ("files.json", json.dumps([file.model_dump() for file in answer.files])),
         ("site.json", copy.model_dump_json(indent=2)),
     ):
         with open(os.open(folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as target:
             target.write(text)
     work.rename(final)
+    return answer.missing
 
 
 def snapshot(store: Any, *, export: Path = EXPORT) -> int:
@@ -143,15 +186,19 @@ def snapshot(store: Any, *, export: Path = EXPORT) -> int:
 
     settings: HostSettings = store.settings()
     tenants = [tenant for tenant in store.all() if tenant.applied]
-    state = {slug: when for slug, when in read_state(store.root).items() if slug in {t.slug for t in tenants}}
+    slugs = {tenant.slug for tenant in tenants}
+    state = {slug: when for slug, when in read_state(store.root).items() if slug in slugs}
+    missing = {slug: files for slug, files in read_missing(store.root).items() if slug in slugs}
+    columns = file_columns(settings) if tenants else []
     for path in export.iterdir():
         if path.name not in state:  # of a site that is gone, or left by a run that was stopped
             shutil.rmtree(path, ignore_errors=True)
     failed = []
     for tenant in tenants:
-        now = int(time.time())
+        now, before = int(time.time()), missing.get(tenant.slug)
         try:
-            snapshot_site(tenant, settings, store.secret_key(tenant), now, export=export)
+            key, lost = store.secret_key(tenant), list(before or {})
+            found = snapshot_site(tenant, settings, key, now, columns=columns, lost=lost, export=export)
             current = store.load(tenant.slug)
             if current is None or (current.port, current.email) != (tenant.port, tenant.email):
                 raise LookupError("the site was removed meanwhile, and the name may be somebody else's")
@@ -161,6 +208,7 @@ def snapshot(store: Any, *, export: Path = EXPORT) -> int:
             shutil.rmtree(export / f".new-{tenant.slug}", ignore_errors=True)
             if store.load(tenant.slug) is None:
                 state.pop(tenant.slug, None)
+                missing.pop(tenant.slug, None)
                 continue  # removed meanwhile
             print(f"cast-tenants: no copy of {tenant.slug}: {type(error).__name__}: {error}", file=sys.stderr)
             failed.append(tenant.slug)
@@ -168,7 +216,13 @@ def snapshot(store: Any, *, export: Path = EXPORT) -> int:
             state.setdefault(tenant.slug, now)
         else:
             state[tenant.slug] = now
+            # What the first copy lacks was never in a backup, for example because a package came without it.
+            since = 0 if before is None else now
+            missing[tenant.slug] = {path: (before or {}).get(path, since) for path in found}
+            if new := [path for path in found if path not in lost]:
+                print(f"cast-tenants: {tenant.slug} has lost {len(new)} files, first {new[0]!r}", file=sys.stderr)
     store.write(store.root / STATE, json.dumps(state, indent=2) + "\n")
+    store.write(store.root / MISSING, json.dumps(missing, indent=2) + "\n")
     print(f"cast-tenants: {len(tenants) - len(failed)} of {len(tenants)} sites copied", file=sys.stderr)
     return SOME_FAILED if failed else 0
 

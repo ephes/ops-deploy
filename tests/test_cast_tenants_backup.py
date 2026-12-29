@@ -22,12 +22,28 @@ from typing import Any
 
 import pytest
 
-from ops_deploy.services.cast_tenants import backup, cli, shared, site
+from ops_deploy.services.cast_tenants import backup, cli, shared, site, status
 from tests.test_cast_tenants import _no_lock, settings, tenant
 from tests.test_echoport_runner_fresh_install import load_runner
 
 RUN = "2026-12-24T05-30-00"
 AUDIO = b"ID3" + bytes(range(256)) * 40
+# Where the sites name their files, as ``file_columns`` finds it out; the last table comes with their next update.
+COLUMNS = [["audio", "mp3", "media"], ["transcript", "vtt", "private-media"], ["later", "file", "media"]]
+
+
+START = '\n\nif __name__ == "__main__":'
+MEANWHILE = """
+
+import pathlib, time
+copy_only, takes = copy_database, []
+time.sleep = lambda seconds: None
+
+def copy_database(source, target):
+    copy_only(source, target)
+    takes.append(1)
+    take, home = len(takes), pathlib.Path(source).parent
+    """
 
 
 class World:
@@ -47,11 +63,16 @@ class World:
         monkeypatch.setattr(os, "chown", lambda *_: None)
         monkeypatch.setattr(shutil, "chown", lambda *_: None)
         self.stopped: list[str] = []
+        # What happens on the site right after its database was copied: Python that has ``home`` and ``take`` (1, 2, …).
+        self.meanwhile = "pass"
         real = subprocess.run
 
         def run(command: list[str], **options: Any) -> Any:
-            if command[0] == "runuser":  # the site's account; the script itself is the real one
-                return real([sys.executable, *command[command.index("-I") :]], **options)
+            if "runuser" in command[:5]:  # the site's account; the script itself is the real one
+                *words, script = command[command.index("-I") :]
+                return real(
+                    [sys.executable, *words, script.replace(START, MEANWHILE + self.meanwhile + START)], **options
+                )
             if command[0] == "systemctl":
                 self.stopped.append(command[-1])
                 return subprocess.CompletedProcess(command, 0)
@@ -59,6 +80,7 @@ class World:
 
         monkeypatch.setattr(subprocess, "run", run)
         # pyinfra's part of a restore: accounts, units and routes.
+        monkeypatch.setattr(backup, "file_columns", lambda settings: COLUMNS, raising=False)
         monkeypatch.setattr(cli, "locked", _no_lock)
         monkeypatch.setattr(cli, "port_free", lambda port: True)
         monkeypatch.setattr(cli, "converge", self.converge)
@@ -95,7 +117,12 @@ class World:
         (home / "cache").mkdir()
         (home / "cache/page").write_text("not in the backup")
         with closing(sqlite3.connect(home / "db.sqlite3")) as database:
-            database.executescript(f"PRAGMA journal_mode=WAL; CREATE TABLE t (v); INSERT INTO t VALUES ('{slug}');")
+            database.executescript(
+                f"""PRAGMA journal_mode=WAL; CREATE TABLE t (v); INSERT INTO t VALUES ('{slug}');
+                CREATE TABLE audio (title, mp3); CREATE TABLE transcript (vtt);
+                INSERT INTO audio VALUES ('one', 'cast_audio/folge eins ü.mp3'), ('without a file', '');
+                INSERT INTO transcript VALUES ('transkript.vtt');"""
+            )
         record = tenant(slug=slug, port=port, applied=settings().digest, email=f"{slug}@example.org", **changes)
         self.store.save(record)
         (self.store.tenants / f"{slug}.env").write_text(f"DJANGO_SECRET_KEY=key-of-{slug}-{'x' * 30}\n")
@@ -319,10 +346,11 @@ def test_a_name_that_changes_hands_during_the_copy_is_left_out(world: World, mon
     world.add("site-two", 20001)
     copy = backup.snapshot_site
 
-    def slow(site: Any, *arguments: Any, **options: Any) -> None:
-        copy(site, *arguments, **options)
+    def slow(site: Any, *arguments: Any, **options: Any) -> Any:
+        found = copy(site, *arguments, **options)
         if site.slug == "site-one":
             world.store.save(site.model_copy(update={"email": "somebody-else@example.org"}))
+        return found
 
     monkeypatch.setattr(backup, "snapshot_site", slow)
     world.back_up()
@@ -412,6 +440,159 @@ def test_a_file_that_still_grows_does_not_stop_the_backup(name: str, world: Worl
     world.runner.run_cmd = run_cmd
     world.back_up("2026-12-25T05-30-00")
     assert (name in exported(world, "site-one")) == name.startswith("media/")
+
+
+# As Wagtail does: the file goes after the transaction.
+DELETE = (
+    "live = sqlite3.connect(source); live.execute('DELETE FROM audio WHERE mp3 = ?', (name,)); live.commit(); "
+    "live.close(); (home / 'media' / name).unlink()"
+)
+
+
+def named(database: Path) -> set[str]:
+    with closing(sqlite3.connect(database)) as copy:
+        return {f"media/{name}" for (name,) in copy.execute("SELECT mp3 FROM audio WHERE mp3 <> ''")}
+
+
+def test_a_file_deleted_during_the_copy_is_in_neither_part_of_it(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = world.add("site-one", 20000)
+    world.meanwhile = f"if take == 1: name = 'cast_audio/folge eins ü.mp3'; {DELETE}"
+    world.back_up()
+
+    assert named(world.srv / "export/site-one/site/db.sqlite3") == set()
+    assert exported(world, "site-one") == ["media/leer.txt", "private-media/transkript.vtt"]
+    objects = {path.name for path in (world.srv / "export/site-one/objects").iterdir()}
+    listed = json.loads((world.srv / "export/site-one/site/files.json").read_text())
+    assert objects == {file["sha256"] for file in listed}
+    assert backup.read_missing(world.store.root) == {"site-one": {}}
+    assert "lost" not in capsys.readouterr().err
+    world.restore("site-one", "site-copy")
+    assert content(world.srv / "sites/site-copy") == content(home)
+
+
+def test_a_site_whose_files_go_on_disappearing_waits_for_the_next_backup(world: World) -> None:
+    home = world.add("site-one", 20000)
+    world.add("site-two", 20001)
+    world.back_up()
+    first = backup.read_state(world.store.root)
+    with closing(sqlite3.connect(home / "db.sqlite3")) as database:
+        for number in range(1, 10):
+            (home / f"media/{number}.mp3").write_bytes(b"ID3")
+            database.execute("INSERT INTO audio VALUES ('', ?)", (f"{number}.mp3",))
+        database.commit()
+    world.meanwhile = f"if home.name == 'site-one': name = f'{{take}}.mp3'; {DELETE}"
+
+    world.back_up("2026-12-25T05-30-00")
+
+    # No half copy, and the last whole one stays. The status reports it when this goes on for three hours.
+    assert world.runner.runs_with("backups", "site-one") == [RUN]
+    assert world.runner.runs_with("backups", "site-two") == ["2026-12-25T05-30-00", RUN]
+    assert backup.read_state(world.store.root)["site-one"] == first["site-one"]
+
+
+def test_a_lost_file_stops_no_backup_and_is_reported_once(
+    world: World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home, lost = world.add("site-one", 20000), "media/cast_audio/folge eins ü.mp3"
+    world.back_up()
+    assert backup.read_missing(world.store.root) == {"site-one": {}}
+    (home / lost).unlink()  # not by the site: its database still names it
+    world.meanwhile = f"open({str(tmp_path / 'takes')!r}, 'a').write('x')"
+
+    for run, takes in (("2026-12-25T05-30-00", "xx"), ("2026-12-25T06-30-00", "xxx")):
+        world.back_up(run)
+        # A second look the first time only.
+        assert (tmp_path / "takes").read_text() == takes
+        assert world.result["success"]
+        assert lost not in exported(world, "site-one")
+        since = backup.read_missing(world.store.root)["site-one"]
+        assert list(since) == [lost]
+        assert time.time() - since[lost] < 60
+    assert capsys.readouterr().err.count("site-one has lost 1 files, first 'media/cast_audio/folge eins ü.mp3'") == 1
+
+    # For a day in the monitoring. The copy before has the file.
+    sites, missing = world.store.all(), backup.read_missing(world.store.root)
+    assert status.incomplete_copies(sites, missing, time.time()) == ["site-one"]
+    assert status.incomplete_copies(sites, missing, time.time() + 86400) == []
+    world.restore("site-one", "site-copy", run=RUN)
+    shutil.copy(world.srv / "sites/site-copy" / lost, home / lost)
+    world.back_up("2026-12-25T07-30-00")
+    assert backup.read_missing(world.store.root)["site-one"] == {}
+
+
+@pytest.mark.parametrize(
+    "trick",
+    [
+        # What the site's account may do to its database, or to the process that copies it.
+        "live = sqlite3.connect(source); live.executescript('DROP TABLE audio; CREATE VIEW audio AS WITH RECURSIVE "
+        "e(mp3) AS (SELECT 1 UNION ALL SELECT mp3 + 1 FROM e) SELECT mp3 FROM e'); live.close(); "
+        "copy_only(source, target)",
+        "print('null'); sys.exit()",
+        """print('{"files": [], "missing": 5}'); sys.exit()""",
+    ],
+    ids=["endless", "nothing", "wrong"],
+)
+def test_no_site_can_stop_the_backup_of_the_others(world: World, trick: str) -> None:
+    world.add("site-one", 20000)
+    world.add("site-two", 20001)
+    world.meanwhile = f"if home.name == 'site-one': {trick}"
+    world.back_up()
+    assert world.runner.runs_with("backups", "site-two") == [RUN]
+    assert set(backup.read_state(world.store.root)) == {"site-one", "site-two"}
+
+
+def test_what_the_first_copy_lacks_is_no_news(world: World) -> None:
+    """A site from before this check, or from a package that came without some files."""
+
+    (world.add("site-one", 20000) / "private-media/transkript.vtt").unlink()
+    world.back_up()
+    assert world.runner.runs_with("backups", "site-one") == [RUN]
+    missing = backup.read_missing(world.store.root)
+    assert missing == {"site-one": {"private-media/transkript.vtt": 0}}
+    assert status.incomplete_copies(world.store.all(), missing, time.time()) == []
+
+
+def test_the_release_says_where_its_files_are(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With a stand-in for Django, which is not here."""
+
+    (tmp_path / "django/db").mkdir(parents=True)
+    for name, text in {
+        "__init__": "def setup(): pass",
+        "conf": "class settings: DATA_DIR = '/nonexistent'",
+        "db/__init__": "",
+        "db/models": "class FileField: pass",
+        "apps": """
+from types import SimpleNamespace as Some
+from django.db.models import FileField
+
+def path(name): return "/nonexistent/private-media/" + name
+def bucket(name): raise NotImplementedError
+
+def file(column, path):
+    field = FileField()
+    field.column, field.storage = column, Some(path=path)
+    return field
+
+fields = [file("mp3", path), Some(column="title"), file("far", bucket)]
+class apps:
+    def get_models(include_auto_created): return [Some(_meta=Some(db_table="audio", local_concrete_fields=fields))]
+""",
+    }.items():
+        (tmp_path / f"django/{name}.py").write_text(text)
+    monkeypatch.setattr(site, "release_dir", lambda settings: tmp_path)
+    ran: list[list[str]] = []
+    real = subprocess.run
+
+    def run(command: list[str], **options: Any) -> Any:
+        ran.append(command)
+        return real([sys.executable, *command[command.index("-I") :]], **options)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert backup.file_columns(settings()) == [["audio", "mp3", "private-media"]]
+    assert ran[0][:6] == ["runuser", "-u", "nobody", "--", "env", "-i"]
+    assert f"{tmp_path}/.venv/bin/python" in ran[0]
 
 
 def test_removed_sites_leave_the_export(world: World) -> None:
