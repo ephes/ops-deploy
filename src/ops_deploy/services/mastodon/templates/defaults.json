@@ -94,6 +94,7 @@
   "mastodon_nginx_access_log": "{{ mastodon_nginx_log_dir }}/access.log",
   "mastodon_nginx_error_log": "{{ mastodon_nginx_log_dir }}/error.log",
   "mastodon_nginx_access_log_timing": false,
+  "mastodon_nginx_robots_disallowed_agents": [],
   "mastodon_nginx_client_max_body_size": "100M",
   "mastodon_nginx_worker_connections": 4096,
   "mastodon_nginx_limit_nofile": 65536,

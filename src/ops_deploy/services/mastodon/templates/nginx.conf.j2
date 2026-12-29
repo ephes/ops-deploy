@@ -82,7 +82,7 @@ http {
 {% endif %}
 {% if mastodon_nginx_access_log_timing | bool %}
 
-    log_format mastodon_timing '$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent" rt=$request_time urt=$upstream_response_time cache=$upstream_cache_status';
+    log_format mastodon_timing '$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent" rt=$request_time urt=$upstream_response_time cache=$upstream_cache_status client="$http_x_forwarded_for"';
 {% endif %}
 
     server {
@@ -166,6 +166,27 @@ http {
         }
 
 {% endfor %}
+{% endif %}
+{% if mastodon_nginx_robots_disallowed_agents %}
+        # Mastodon's own robots.txt with one more group in front of "User-agent: *".
+        location = /robots.txt {
+            sub_filter_types text/plain;
+            sub_filter "User-agent: *" "{% for agent in mastodon_nginx_robots_disallowed_agents %}User-agent: {{ agent }}\n{% endfor %}Disallow: /\n\nUser-agent: *";
+            # A proxy_set_header here replaces all inherited ones, so repeat them.
+            proxy_set_header Host $mastodon_forwarded_host;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $mastodon_forwarded_proto;
+            proxy_set_header X-Forwarded-Host $mastodon_forwarded_host;
+            proxy_set_header X-Forwarded-Server $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            # sub_filter cannot read a compressed answer.
+            proxy_set_header Accept-Encoding "";
+            # Rails' ETag does not know the added group: a 304 would keep an old copy alive.
+            proxy_set_header If-None-Match "";
+            proxy_set_header If-Modified-Since "";
+            proxy_pass http://mastodon-web;
+        }
+
 {% endif %}
         location / {
             try_files $uri @proxy;

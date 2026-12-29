@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- [gotosocial](services/gotosocial.md): release 0.22.3 -> 0.22.6 (0.22.4 was never published, 0.22.5 withdrawn). It
+  closes a hole through which a remote account could change another remote account's posts, and no longer advertises
+  OAuth code challenges, which it never supported. No migration, no new setting. The next deploy restarts the
+  service once.
+- [mastodon](services/mastodon.md#build-migration-and-rollout): new `nginx_robots_disallowed_agents` adds crawlers to
+  Mastodon's `/robots.txt`, and with `nginx_access_log_timing` each line ends in the client's address
+  (`client="..."`). Where either is set, the next deploy restarts mastodon-nginx once. Before pinning an older commit,
+  take the new setting out of the config.
+- [traefik](traefik.md#deploy_traefik): new `access_log_user_agent` (off by default) writes the `User-Agent` to the
+  access log. Traefik restarts once when it is switched. Before pinning an older commit, take it out of the config.
+- [private_paths](base.md#private_paths): new `owner_only_paths` closes a directory and every file in it to the group
+  as well (0700, 0600).
 - [echoport_runner](services/echoport_runner.md#uploaded-files-of-another-host-remote_files_backuppyj2): new runner
   template `remote_files_backup.py.j2` for uploaded files on another host. It stores each file once, and a restore
   puts a checked copy into a new directory on the Echoport host.

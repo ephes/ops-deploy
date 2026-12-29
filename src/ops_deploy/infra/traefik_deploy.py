@@ -95,6 +95,9 @@ class TraefikDeployConfig(RoleConfig):
 
     log_level: Literal["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL", "PANIC"] = "INFO"
     log_format: Literal["json", "common"] = "json"
+    # Write each request's User-Agent to the access log. Traefik drops every
+    # header there by default, and a "-" does not mean the client sent none.
+    access_log_user_agent: bool = False
     dashboard_enabled: bool = True
     dashboard_port: Port = 8090
     dashboard_firewall_open: bool = False
@@ -183,7 +186,8 @@ def _alias(cfg: TraefikDeployConfig, entrypoint: Entrypoint) -> str:
 
 
 def render_static(cfg: TraefikDeployConfig) -> str:
-    """``traefik.toml.j2`` from the role, byte for byte unless ``https_read_timeout_seconds`` is set."""
+    """``traefik.toml.j2`` from the role, byte for byte unless ``https_read_timeout_seconds`` or
+    ``access_log_user_agent`` is set."""
 
     api = "[api]\n  dashboard = true\n  debug = false\n" if cfg.dashboard_enabled else ""
     redirect = (
@@ -198,6 +202,7 @@ def render_static(cfg: TraefikDeployConfig) -> str:
         if cfg.https_read_timeout_seconds is not None
         else ""
     )
+    user_agent = '  [accessLog.fields.headers.names]\n    User-Agent = "keep"\n' if cfg.access_log_user_agent else ""
     if cfg.dashboard_enabled:
         traefik_entry = (
             "  # Dashboard/API entrypoint (moved from default 8080 to avoid UniFi conflict)\n"
@@ -228,7 +233,7 @@ def render_static(cfg: TraefikDeployConfig) -> str:
         f'[log]\n  level = "{cfg.log_level}"\n  filePath = "{cfg.log_dir}/traefik.log"\n'
         f'  format = "{cfg.log_format}"\n\n'
         f'[accessLog]\n  filePath = "{cfg.log_dir}/access.log"\n  format = "{cfg.log_format}"\n'
-        "  bufferingSize = 100\n\n"
+        f"  bufferingSize = 100\n{user_agent}\n"
         f'[providers.file]\n  directory = "{cfg.dynamic_path}"\n  watch = true\n\n'
         f"[entryPoints]\n  [entryPoints.web]\n{_alias(cfg, 'web')}"
         f'    address = ":{cfg.http_port}"\n{redirect}\n'

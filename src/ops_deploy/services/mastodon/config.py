@@ -14,6 +14,8 @@ from ops_deploy.core.git_source import CommitSha
 
 Path_ = Annotated[str, Field(pattern=r"^/[A-Za-z0-9._/-]+$")]
 Domain = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9.-]*[a-z0-9]$")]
+# A crawler's name in robots.txt; goes unescaped into a quoted nginx string.
+RobotsAgent = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")]
 Version = Annotated[str, Field(pattern=r"^[0-9]+\.[0-9]+\.[0-9]+$")]
 
 
@@ -48,6 +50,8 @@ class MastodonConfig(RoleConfig):
     db_pool: Annotated[int, Field(strict=True, gt=0)] = 25
     nginx_federation_cache_enabled: bool = False
     nginx_access_log_timing: bool = False
+    # Crawlers shut out in /robots.txt, in addition to Mastodon's own list.
+    nginx_robots_disallowed_agents: tuple[RobotsAgent, ...] = ()
     traefik_local_domain_wellknown: bool = False
     traefik_local_domain_cert_resolver: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]*$")] = ""
     smtp_server: Domain

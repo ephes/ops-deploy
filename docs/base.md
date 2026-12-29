@@ -1309,6 +1309,11 @@ does not exist is only a warning. A path that is or contains a symbolic link is 
 change, and once more by the command itself. Check first that no other account needs the path, for example a web server or a
 log shipper. An entry that is dropped stays closed; `chmod o=rx <path>` opens it again.
 
+`owner_only_paths` (same rules, at least one entry in either list) are closed to the group as well, and so is
+everything below them: as soon as the group or others have any access to one entry, the deploy runs `chmod -R go=`
+with the IDs of the listed path, which leaves directories 0700 and files 0600. If something below belongs to another
+account, the deploy stops before any change.
+
 ## tlshd
 
 No ops-library role. `tlshd` (package `ktls-utils`) performs the TLS

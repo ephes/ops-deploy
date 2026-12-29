@@ -511,6 +511,14 @@ def test_https_read_timeout_is_set_on_the_https_entrypoint_alone() -> None:
         TraefikDeployConfig(checksum=CHECKSUM, letsencrypt_email="a@example.org", https_read_timeout_seconds=0)
 
 
+def test_the_access_log_keeps_the_user_agent_only_when_asked() -> None:
+    plain = tomllib.loads(render_static(CFG))
+    static = tomllib.loads(render_static(CFG.model_copy(update={"access_log_user_agent": True})))
+
+    assert static["accessLog"].pop("fields") == {"headers": {"names": {"User-Agent": "keep"}}}
+    assert static == plain
+
+
 def test_default_release_upgrades_old_binary_with_verified_checksum() -> None:
     checksum = "sha256:363fd1d499dd6a17b9acab8650a254f9d3581f115c0d46c8f6ad21fc98743cd1"
     cfg = TraefikDeployConfig(checksum=checksum, letsencrypt_email="ops@example.org", arch="amd64")

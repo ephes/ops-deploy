@@ -939,6 +939,7 @@ recovery is covered under [The rollback set](#the-rollback-set).
 | `dynamic_dir`, `acme_dir`, `static_config`, `acme_storage` | `None` | `None`: below `config_dir` as in the role |
 | `file_certificates` | `()` | `FileCertificate(cert_file, key_file)`; `certificates.yml` is written only when set |
 | `log_level`, `log_format` | `INFO`, `json` | |
+| `access_log_user_agent` | `False` | keep each request's `User-Agent` in the access log. Traefik drops all headers there, so without it every line says `-`, whatever the client sent. The others stay out, also `Referer`, which can carry a [secret path](services/django_site.md) |
 | `dashboard_enabled`, `dashboard_port`, `dashboard_firewall_open` | `True`, `8090`, `False` | |
 | `http_port`, `https_port`, `http_redirect_to_https` | `80`, `443`, `True` | |
 | `https_read_timeout_seconds` | `None` | `readTimeout` of the HTTPS entrypoint: how long a request may take to arrive, body included, so the limit for one upload. `None`: Traefik's default, 60 s |

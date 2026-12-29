@@ -241,6 +241,31 @@ def test_added_fields_keep_role_defaults() -> None:
         "traefik_local_domain_cert_resolver",
     ]:
         assert getattr(cfg, field) == defaults["mastodon_" + field]
+    assert list(cfg.nginx_robots_disallowed_agents) == defaults["mastodon_nginx_robots_disallowed_agents"]
+
+
+def test_extra_crawlers_are_added_to_mastodons_own_robots_txt() -> None:
+    assert "robots" not in render(config(), "nginx.conf.j2")
+
+    nginx = render(config(nginx_robots_disallowed_agents=("BotOne", "Bot-2.0")), "nginx.conf.j2")
+    robots = nginx[nginx.index("location = /robots.txt {") :]
+    robots = robots[: robots.index("}")]
+    group = r"User-agent: BotOne\nUser-agent: Bot-2.0\nDisallow: /\n\n"
+    assert f'sub_filter "User-agent: *" "{group}User-agent: *";' in robots
+    assert "sub_filter_types text/plain;" in robots
+    # Uncompressed, and never a 304 for the text without the group.
+    for header in ("Accept-Encoding", "If-None-Match", "If-Modified-Since"):
+        assert f'proxy_set_header {header} "";' in robots
+    for agent in ("", "a b", 'a"', "$host", "a;", "*"):
+        with pytest.raises(ValidationError):
+            config(nginx_robots_disallowed_agents=(agent,))
+
+
+def test_the_timing_log_names_the_client_behind_traefik() -> None:
+    # $remote_addr is always Traefik on loopback.
+    nginx = render(config(nginx_access_log_timing=True), "nginx.conf.j2")
+    [log_format] = [line for line in nginx.splitlines() if "log_format" in line]
+    assert log_format.endswith(""" cache=$upstream_cache_status client="$http_x_forwarded_for"';""")
 
 
 def test_missing_local_media_is_answered_by_nginx_not_rails() -> None:

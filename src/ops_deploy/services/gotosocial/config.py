@@ -53,10 +53,10 @@ Text = Annotated[str, Field(pattern=r"^[^\x00-\x1f\x7f]*$", max_length=256)]
 Checksum = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
 Package = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9+.-]*$")]
 Arch = Literal["amd64", "arm64"]
-# The role's pinned 0.22.3 checksums (the release's checksums.txt on Codeberg).
+# The pinned release's checksums (its checksums.txt on Codeberg).
 RELEASE_CHECKSUMS: dict[Arch, str] = {
-    "amd64": "sha256:10ae814b5389aaaf6d1e2520fd2c61767a26b1a2c000a5c02f693d2f79ca448a",
-    "arm64": "sha256:535b297e4b763d66616e6ee32e2895d86013ce99208f7f7353078bdeeb10ec17",
+    "amd64": "sha256:a5a587fe04a6b24fa41409c5630a8580103a2b01f4056167fa6465a8f329c88b",
+    "arm64": "sha256:949e6b4fca26530308774c3cf27f359ef6a0c7889d340886e702cb5fb36534ca",
 }
 # JSON-like data for extra_config (what YAML host_vars can hold).
 ExtraValue = str | int | float | bool | None | list[Any] | dict[str, Any]
@@ -72,7 +72,7 @@ class GotosocialConfig(RoleConfig):
     """The ``gotosocial_*`` variables the deploy reads (role defaults)."""
 
     # Pinned upstream release; bump version and both checksums together.
-    version: Annotated[str, Field(pattern=r"^[0-9]+\.[0-9]+\.[0-9]+$")] = "0.22.3"
+    version: Annotated[str, Field(pattern=r"^[0-9]+\.[0-9]+\.[0-9]+$")] = "0.22.6"
     release_checksums: dict[Arch, Checksum] = Field(default_factory=lambda: dict(RELEASE_CHECKSUMS), min_length=1)
     download_base_url: str = "https://codeberg.org/superseriousbusiness/gotosocial/releases/download"
 

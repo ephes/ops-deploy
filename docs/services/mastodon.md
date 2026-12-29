@@ -55,6 +55,10 @@ flags, migrations/assets/cache-clear toggles, process sizing, delegated domains,
 nginx federation cache/timing and discovery settings. Source, locks, runtime,
 configuration and actual output checks determine whether work is necessary.
 A completion marker alone does not prove installed dependencies or assets exist.
+`nginx_robots_disallowed_agents` (default none) names crawlers that `/robots.txt` shuts out: nginx puts a group with
+`Disallow: /` before the `User-agent: *` of Mastodon's own answer, so Mastodon's list stays and follows its updates.
+A list set under Administration in Mastodon must keep a `User-agent: *` line for that. With `nginx_access_log_timing`
+the lines end in `client="<X-Forwarded-For>"`: the address before that is always the reverse proxy's.
 The selected pipeline determines asset verification: Propshaft and Vite builds
 require their real manifests and referenced files; retained webpack/Sprockets
 manifests cannot qualify a current Propshaft/Vite release.

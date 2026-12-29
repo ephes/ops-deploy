@@ -584,7 +584,8 @@ logged.
 
 What the routers cannot cover, and the host must keep that way: headers
 (referer, user agent) stay out of the access log only while the Traefik
-service keeps its default `accessLog.fields.headers` (dropped); a
+service keeps its default `accessLog.fields.headers` (dropped;
+`access_log_user_agent` lets the user agent through, never the referer); a
 redirection on the `web` entry point itself (`traefik_deploy`'s
 `http_redirect_to_https`, default on; an internal router that wins over every
 file router) answers plain-HTTP requests before these routers, and with
