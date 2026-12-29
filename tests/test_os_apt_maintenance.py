@@ -639,7 +639,7 @@ def test_weekly_run_records_noisy_step(tmp_path: Path, exit_code: int) -> None:
     )
     apt.chmod(0o755)
     # Long enough for the whole output: what the step's record keeps of it is the point here.
-    timeout = limit_for([apt, "--measure"])
+    timeout = limit_for([apt, "--measure"]) if exit_code == 124 else 60
     state_file = tmp_path / "state.json"
     cfg = config(
         apt_get_path=str(apt), lock_file=str(tmp_path / "lock"), state_file=str(state_file), command_timeout=timeout

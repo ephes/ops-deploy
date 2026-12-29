@@ -9,6 +9,7 @@ exclusive lock to stand in for a committing writer.
 
 from __future__ import annotations
 
+import math
 import os
 import shlex
 import shutil
@@ -90,12 +91,14 @@ def stubs(
     failing_backups: int = 0,
     failing_from: int | None = None,
     partial: Path | None = None,
+    report_start: bool = False,
 ) -> dict[str, str]:
     """PATH with the stubs first.
 
     The first ``failing_backups`` ``.backup`` calls, and every call from the
     ``failing_from``-th on, fail as locked; such a call leaves an empty
-    ``partial`` file behind, as a real sqlite3 can.
+    ``partial`` file behind, as a real sqlite3 can. With ``report_start`` a
+    ``.backup`` call creates ``backup-started`` and goes on to the real sqlite3.
     """
 
     bin_dir = tmp_path / "bin"
@@ -124,6 +127,8 @@ def stubs(
             f'exec {SQLITE3} "$@"',
         ]
         stub["sqlite3"] = "\n".join(lines) + "\n"
+    elif report_start:
+        stub["sqlite3"] = 'case "$*" in *.backup*) : > "${0%/*}/../backup-started" ;; esac\n' + f'exec {SQLITE3} "$@"\n'
     for name, body in stub.items():
         stub_files.install(bin_dir / name, f"#!/bin/sh\n{body}")
     return {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
@@ -138,6 +143,9 @@ class LockHolder:
     """Another process in an exclusive transaction that commits when told to."""
 
     def __init__(self, db: Path) -> None:
+        self.over = threading.Event()
+        self.waiting: threading.Thread | None = None
+        self.met = math.inf  # when the backup met the lock
         self.process = subprocess.Popen(
             [sys.executable, "-c", HOLD_LOCK, str(db)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
         )
@@ -148,15 +156,28 @@ class LockHolder:
         assert self.process.stdin is not None
         self.process.stdin.close()
 
-    def commit_in(self, seconds: float) -> None:
-        """The backup starts now: whatever the machine is busy with, it meets the lock for this long."""
+    def commit_after(self, started: Path, seconds: float) -> None:
+        """Commit ``seconds`` after the script's ``.backup`` has started, however long the script took to get there."""
 
-        threading.Timer(seconds, self.commit).start()
+        def wait() -> None:
+            while not started.exists():
+                if self.over.wait(0.01):
+                    return
+            self.met = time.monotonic()
+            self.over.wait(seconds)
+            self.commit()
+
+        self.waiting = threading.Thread(target=wait)
+        self.waiting.start()
 
     def __enter__(self) -> LockHolder:
         return self
 
     def __exit__(self, *exc: object) -> None:
+        self.over.set()
+        if self.waiting is not None:
+            self.waiting.join()
+        self.commit()
         if exc[0] is not None:
             self.process.kill()
         assert self.process.wait(timeout=60) == 0 or exc[0] is not None
@@ -191,14 +212,13 @@ def mode(tmp_path: Path) -> str | None:
 
 def test_work_app_waits_for_a_writer_instead_of_stopping_the_service(tmp_path: Path) -> None:
     db = make_db(tmp_path / "db.sqlite3")
-    env = stubs(tmp_path)
+    env = stubs(tmp_path, report_start=True)
 
     with LockHolder(db) as holder:
         assert_really_locked(db, tmp_path)
-        started = time.monotonic()
-        holder.commit_in(LOCK_SECONDS)
+        holder.commit_after(tmp_path / "backup-started", LOCK_SECONDS)
         result = work_app(tmp_path, env)
-        waited = time.monotonic() - started
+        waited = time.monotonic() - holder.met
 
     assert result.returncode == 0, result.stderr
     assert waited >= LOCK_SECONDS  # the busy handler waited for the commit
@@ -371,14 +391,13 @@ def test_nyxmon_settings_follow_the_library() -> None:
 
 def test_nyxmon_waits_for_a_writer(tmp_path: Path) -> None:
     db = make_db(tmp_path / "db.sqlite3")
-    env = stubs(tmp_path)
+    env = stubs(tmp_path, report_start=True)
 
     with LockHolder(db) as holder:
         assert_really_locked(db, tmp_path)
-        started = time.monotonic()
-        holder.commit_in(LOCK_SECONDS)
+        holder.commit_after(tmp_path / "backup-started", LOCK_SECONDS)
         result = nyxmon(tmp_path, env)
-        waited = time.monotonic() - started
+        waited = time.monotonic() - holder.met
 
     assert result.returncode == 0, result.stderr
     assert waited >= LOCK_SECONDS

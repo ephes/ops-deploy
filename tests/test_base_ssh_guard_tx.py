@@ -27,7 +27,7 @@ from typing import Any
 import pytest
 
 from tests import stubs
-from tests.processes import wait_ended, wait_until
+from tests.processes import limit_for, wait_ended, wait_until
 
 PROGRAM = Path(__file__).parents[1] / "src" / "ops_deploy" / "base" / "files" / "ssh_guard_tx.py"
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
@@ -727,6 +727,8 @@ def test_a_timed_out_step_and_its_children_are_killed_before_the_revert(world: W
     Path(world.dropin).write_text("PerSourceMaxStartups 9\n")
     world.unit("ssh")
     pid_file = world.tmp / "child.pid"
+    # The step must get as far as writing the pid before its time is up.
+    limit = limit_for(["sh", "-c", f"true & echo $! > {shlex.quote(str(world.tmp / 'measured'))}"])
     bundle = world.standard()
     bundle["steps"].insert(
         6,
@@ -739,7 +741,7 @@ def test_a_timed_out_step_and_its_children_are_killed_before_the_revert(world: W
             f"echo $! > {shlex.quote(str(pid_file))}; sleep 60",
             "when": [],
             "always": True,
-            "timeout": 1,
+            "timeout": limit,
         },
     )
 

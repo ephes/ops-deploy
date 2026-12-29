@@ -115,7 +115,8 @@ def test_stalled_http_body_respects_total_timeout(monkeypatch: pytest.MonkeyPatc
     thread.start()
     try:
         count_timeouts_from(monkeypatch, started.is_set)
-        assert not module.wait_ready(0.2, f"http://127.0.0.1:{server.server_port}/status")
+        # curl counts this limit itself, from its start.
+        assert not module.wait_ready(1, f"http://127.0.0.1:{server.server_port}/status")
         # It gave up while the body was still outstanding.
         assert started.is_set()
         assert not finished.is_set()

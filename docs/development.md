@@ -36,9 +36,7 @@ suites on one machine at the same time (the shared machines allow at most 4
 workers per suite); `PYTEST_JOBS` overrides the count (a number, or
 `auto` for one per CPU). `--dist worksteal` hands out tests, not files, and
 lets an idle worker take tests a busy one has not started yet, so no single
-file bounds the wall time (with `--dist loadfile`, `tests/test_drive_fan_control.py`
-and its about 190 real subprocesses per calibration test kept one worker busy
-for 90 s or more). Tests of one file may therefore run on several workers and
+file bounds the wall time (as it would with `--dist loadfile`). Tests of one file may therefore run on several workers and
 module-scoped fixtures once per worker. Most of the time goes into waiting
 on subprocesses, so the speedup is large (on an 18-core M5 Max: about 12
 minutes serial, about a minute and a half with 9 workers, `PYTEST_JOBS=9`).
@@ -79,9 +77,8 @@ More things keep the suite fast:
   content instead; the helper fails loudly if a cached copy changed). Keep
   per-test paths out of a stub's text where that is equivalent (derive them
   from `$0` or `sys.argv[0]`): a stub with a test's path in it is new for
-  every test. A test with a short timeout around a fresh stub runs it once
-  beforehand (`test_backups_mount_snapshot`).
-
+  every test. A short timeout around a fresh stub must not count that first
+  start (see `tests/processes.py` below).
 - **Fake tools of the fan controller** (`tests/drive_fan_control_fixtures.py`).
   One calibration runs up to 190 commands. The same fake script answers them
   inside the test process; one full calibration, the timeout test and a
@@ -113,7 +110,7 @@ takes its time from a module it imports.
 Waits that only stand in for a
 production timeout are shortened in the test, not slept out: the
 `ssh_guard_tx` revert test runs a copy of the program with `QUIESCE_WAIT`
-rewritten to 2 s, and the Traefik proof tests patch `proof.POLL` (the API
+rewritten to 1 s, and the Traefik proof tests patch `proof.POLL` (the API
 poll interval, passed to the proof in its spec) along with `SETTLE` and
 `PATIENCE`. Tests running in parallel must not share state:
 
