@@ -5,6 +5,19 @@
 - [backup](infra.md#declared-zfs-storage-and-scheduled-backup-configuration): the mail pull copies nothing and fails when the source holds less
   than 80 % of the mail files or of the database dump that the copy has. Before, a rebuilt mail host without its data
   would have emptied the copy. No new setting. The next deploy replaces the script.
+- [echoport_runner](services/echoport_runner.md#directory-trees-in-an-archive-_file_treespyj2): FastDeploy, Weeknotes,
+  Paperless, SnappyMail and Vaultwarden. A link out of a backed-up directory no longer makes the whole archive
+  unusable: backup and restore name it in a warning, the restore leaves it out. Older archives are restorable, too. A
+  file that the running service deletes during the copy no longer fails the backup; the copy is repeated until it is
+  complete. Takes effect when the runners are registered again, as do the next two entries.
+- [echoport_runner](services/echoport_runner.md#putting-a-restored-postgresql-database-in-place-_postgres_switchpyj2):
+  the same runners and PostfixAdmin. A rollback removes files that only the restore created. After a failure or Ctrl-C
+  before the first change the services start again, and the result names one that does not. A restored FastDeploy or
+  Weeknotes unit file is loaded.
+- [echoport_runner](services/echoport_runner.md#putting-a-restored-postgresql-database-in-place-_postgres_switchpyj2):
+  Paperless keeps unread documents in `consume`, and its safety snapshot holds every directory the archive replaces.
+  PostfixAdmin restores `active` of domain assignments and names admins the archive lacks. A SnappyMail backup fails
+  without its PHP pool file.
 - [echoport_runner](services/echoport_runner.md#how-long-a-marina-backup-or-restore-stops-the-site): runners on
   `marina_staging_backup.py.j2` start the site again right after the copy, not after the upload. A lost connection
   or a store that hangs no longer leaves the site stopped: the restart is armed before the stop and tried again, and

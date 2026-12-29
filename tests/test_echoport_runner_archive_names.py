@@ -9,6 +9,7 @@ restore time, the database included, while every backup reports success.
 from __future__ import annotations
 
 import io
+import re
 import tarfile
 from importlib.resources import files
 from pathlib import Path
@@ -21,7 +22,10 @@ from tests.test_echoport_runner_fresh_install import load_runner
 
 
 def _source(template: str) -> str:
-    return files(PACKAGE).joinpath("templates", template).read_text()
+    """The template with its includes."""
+    folder = files(PACKAGE).joinpath("templates")
+    text = folder.joinpath(template).read_text()
+    return re.sub(r"\{% include '([^']+)' %\}", lambda match: folder.joinpath(match[1]).read_text(), text)
 
 
 # One runner per template that extracts with the shared shape of safe_extract_tarball.

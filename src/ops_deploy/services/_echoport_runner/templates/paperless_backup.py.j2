@@ -9,6 +9,7 @@ Service-owned same-host script for Paperless:
   safety snapshot, service stop/start, restore, health check, rollback.
 """
 
+import filecmp
 import hashlib
 import json
 import math
@@ -138,6 +139,7 @@ HEALTH_DELAY = max(1, parse_int(HEALTH_DELAY_RAW, 5))
 
 STOP_SERVICES = [item.strip() for item in STOP_SERVICES_RAW.split(",") if item.strip()]
 START_SERVICES = [item.strip() for item in START_SERVICES_RAW.split(",") if item.strip()]
+CONSUMER = Path(SYSTEMD_UNIT_CONSUMER).stem
 ALLOWED_ROOTS = [item.strip() for item in ALLOWED_ROOTS_RAW.split(",") if item.strip()]
 
 
@@ -305,15 +307,7 @@ def ensure_binaries() -> None:
                 raise FileNotFoundError(f"Required binary not found in PATH: {binary}")
 
 
-def rsync_dir(src_dir: Path, dst_dir: Path, delete: bool = True) -> None:
-    if not src_dir.exists():
-        return
-    dst_dir.mkdir(parents=True, exist_ok=True)
-    args = ["rsync", "-a"]
-    if delete:
-        args.append("--delete")
-    args.extend([f"{src_dir}/", f"{dst_dir}/"])
-    run_cmd(args)
+{% include '_file_trees.py.j2' %}
 
 
 def copy_file_optional(src: Path, dst: Path, mode: str | None = None) -> bool:
@@ -324,6 +318,9 @@ def copy_file_optional(src: Path, dst: Path, mode: str | None = None) -> bool:
     if mode:
         run_cmd(["chmod", mode, str(dst)])
     return True
+
+
+{% include '_restore_switch.py.j2' %}
 
 
 def run_pg_dump(out_path: Path) -> None:
@@ -468,90 +465,6 @@ def detect_paperless_version() -> str:
     return ""
 
 
-def make_checksum_manifest(root_dir: Path, manifest_path: Path) -> None:
-    entries: list[Path] = []
-    for path in root_dir.rglob("*"):
-        if not path.is_file():
-            continue
-        if path.resolve() == manifest_path.resolve():
-            continue
-        entries.append(path)
-
-    entries.sort(key=lambda p: p.relative_to(root_dir).as_posix())
-    lines: list[str] = []
-    for item in entries:
-        rel = item.relative_to(root_dir).as_posix()
-        lines.append(f"{calculate_sha256(item)}  ./{rel}")
-
-    manifest_path.write_text("\n".join(lines) + ("\n" if lines else ""))
-
-
-def verify_checksum_manifest(root_dir: Path, manifest_path: Path) -> None:
-    if not manifest_path.exists():
-        raise FileNotFoundError("manifest.sha256 missing from backup archive")
-
-    lines = [line.strip() for line in manifest_path.read_text().splitlines() if line.strip()]
-    for line in lines:
-        parts = line.split("  ", 1)
-        if len(parts) != 2:
-            raise ValueError(f"Invalid checksum manifest line: {line}")
-        expected, rel_path = parts
-        clean_rel = rel_path[2:] if rel_path.startswith("./") else rel_path
-        target = root_dir / clean_rel
-        if not target.exists() or not target.is_file():
-            raise FileNotFoundError(f"Checksum target missing: {clean_rel}")
-        actual = calculate_sha256(target)
-        if actual != expected:
-            raise ValueError(f"Checksum mismatch for {clean_rel}: expected {expected}, got {actual}")
-
-
-def _is_safe_tar_member(member: tarfile.TarInfo, extract_dir: Path) -> tuple[bool, str]:
-    if member.isdev() or member.ischr() or member.isblk():
-        return False, f"Tarball contains device node: {member.name}"
-    if member.isfifo():
-        return False, f"Tarball contains FIFO: {member.name}"
-    if member.name.startswith("/"):
-        return False, f"Tarball contains absolute path: {member.name}"
-    if ".." in Path(member.name).parts:
-        return False, f"Tarball contains path traversal: {member.name}"
-
-    target_path = (extract_dir / member.name).resolve()
-    try:
-        target_path.relative_to(extract_dir.resolve())
-    except ValueError:
-        return False, f"Tarball member escapes extraction root: {member.name}"
-
-    if member.issym():
-        link_target = Path(member.linkname)
-        if link_target.is_absolute():
-            return False, f"Tarball contains symlink with absolute target: {member.name} -> {member.linkname}"
-        link_resolved = (target_path.parent / link_target).resolve()
-        try:
-            link_resolved.relative_to(extract_dir.resolve())
-        except ValueError:
-            return False, f"Tarball symlink escapes extraction root: {member.name} -> {member.linkname}"
-
-    if member.islnk():
-        link_target = (extract_dir / member.linkname).resolve()
-        try:
-            link_target.relative_to(extract_dir.resolve())
-        except ValueError:
-            return False, f"Tarball hardlink escapes extraction root: {member.name} -> {member.linkname}"
-
-    return True, ""
-
-
-def safe_extract_tarball(tarball_path: Path, extract_dir: Path) -> None:
-    with tarfile.open(tarball_path, "r:gz") as tar:
-        safe_members = []
-        for member in tar.getmembers():
-            is_safe, err = _is_safe_tar_member(member, extract_dir)
-            if not is_safe:
-                raise ValueError(err)
-            safe_members.append(member)
-        tar.extractall(extract_dir, members=safe_members)
-
-
 def create_tarball(source_dir: Path, tarball_path: Path) -> None:
     with tarfile.open(tarball_path, "w:gz") as tar:
         for item in sorted(source_dir.iterdir(), key=lambda p: p.name):
@@ -598,7 +511,17 @@ def estimate_current_db_size() -> int:
         return 0
 
 
-def disk_space_precheck(tarball_path: Path) -> None:
+def replaced_dirs(components: Dict[str, bool]) -> Dict[str, str]:
+    """The optional directories a restore of this archive writes to.
+
+    The archive decides, not today's INCLUDE_* settings: the safety snapshot
+    must hold whatever the restore replaces.
+    """
+    paths = {"consume": CONSUME_PATH, "export": EXPORT_PATH, "logs": LOGS_PATH}
+    return {name: path for name, path in paths.items() if path and components.get(name)}
+
+
+def disk_space_precheck(tarball_path: Path, components: Dict[str, bool]) -> None:
     if not CHECK_DISK_SPACE:
         return
 
@@ -608,9 +531,7 @@ def disk_space_precheck(tarball_path: Path) -> None:
     safety_snapshot_bytes = (
         get_tree_size(Path(MEDIA_PATH))
         + get_tree_size(Path(DATA_PATH))
-        + (get_tree_size(Path(CONSUME_PATH)) if INCLUDE_CONSUME else 0)
-        + (get_tree_size(Path(EXPORT_PATH)) if INCLUDE_EXPORT else 0)
-        + (get_tree_size(Path(LOGS_PATH)) if INCLUDE_LOGS else 0)
+        + sum(get_tree_size(Path(path)) for path in replaced_dirs(components).values())
         + get_tree_size(Path(ENV_FILE))
         + get_tree_size(Path(GUNICORN_CONFIG_PATH))
         + get_tree_size(Path(SYSTEMD_UNIT_PAPERLESS))
@@ -652,13 +573,20 @@ def stop_every_writer() -> str:
     return f"not stopped: {', '.join(failed)}" if failed else "all services stopped"
 
 
-def start_writers() -> None:
-    for service in START_SERVICES:
-        run_cmd(["systemctl", "start", service])
+def start_writers(services: list[str] | None = None) -> None:
+    """Start every service (or these), also when an earlier one fails."""
+    errors = []
+    for service in START_SERVICES if services is None else services:
+        try:
+            run_cmd(["systemctl", "start", service])
+        except Exception as exc:
+            errors.append(f"{service}: {exc}")
+    if errors:
+        raise RuntimeError(", ".join(errors))
 
 
-def assert_services_active() -> None:
-    for service in START_SERVICES:
+def assert_services_active(services: list[str] | None = None) -> None:
+    for service in START_SERVICES if services is None else services:
         result = run_cmd(["systemctl", "is-active", service], check=False)
         if result.returncode != 0 or result.stdout.strip() != "active":
             msg = (result.stdout or result.stderr or "").strip()
@@ -705,35 +633,21 @@ def run_health_check() -> None:
     )
 
 
-def apply_permissions() -> None:
+def apply_permissions(components: Dict[str, bool]) -> None:
     if not RESTORE_OWNER:
         return
 
-    for path in [SITE_ROOT, MEDIA_PATH, DATA_PATH]:
+    for path in [SITE_ROOT, MEDIA_PATH, DATA_PATH, *replaced_dirs(components).values()]:
         if Path(path).exists():
             run_cmd(["chown", "-R", RESTORE_OWNER, path])
 
-    if INCLUDE_CONSUME and Path(CONSUME_PATH).exists():
-        run_cmd(["chown", "-R", RESTORE_OWNER, CONSUME_PATH])
-    if INCLUDE_EXPORT and Path(EXPORT_PATH).exists():
-        run_cmd(["chown", "-R", RESTORE_OWNER, EXPORT_PATH])
-    if INCLUDE_LOGS and Path(LOGS_PATH).exists():
-        run_cmd(["chown", "-R", RESTORE_OWNER, LOGS_PATH])
 
-
-def create_safety_snapshot(snapshot_dir: Path) -> Path:
+def create_safety_snapshot(snapshot_dir: Path, components: Dict[str, bool], live: list[str] | None = None) -> Path:
     snapshot_dir.mkdir(parents=True, exist_ok=True)
 
     storage_dir = snapshot_dir / "storage"
-    rsync_dir(Path(MEDIA_PATH), storage_dir / "media", delete=True)
-    rsync_dir(Path(DATA_PATH), storage_dir / "data", delete=True)
-
-    if INCLUDE_CONSUME and Path(CONSUME_PATH).exists():
-        rsync_dir(Path(CONSUME_PATH), storage_dir / "consume", delete=True)
-    if INCLUDE_EXPORT and Path(EXPORT_PATH).exists():
-        rsync_dir(Path(EXPORT_PATH), storage_dir / "export", delete=True)
-    if INCLUDE_LOGS and Path(LOGS_PATH).exists():
-        rsync_dir(Path(LOGS_PATH), storage_dir / "logs", delete=True)
+    for name, path in {"media": MEDIA_PATH, "data": DATA_PATH, **replaced_dirs(components)}.items():
+        rsync_dir(Path(path), storage_dir / name, live=live)
 
     copy_file_optional(Path(ENV_FILE), snapshot_dir / "config" / "paperless.env")
     copy_file_optional(Path(GUNICORN_CONFIG_PATH), snapshot_dir / "config" / "gunicorn.conf.py")
@@ -749,22 +663,43 @@ def create_safety_snapshot(snapshot_dir: Path) -> Path:
     return snapshot_dir
 
 
-def restore_optional_dir(stage_dir: Path, component: str, dst_path: str, should_restore: bool) -> None:
-    if not should_restore:
-        return
-    src = stage_dir / "storage" / component
-    if not src.exists():
-        return
-    rsync_dir(src, Path(dst_path), delete=True)
+def archived_documents(stage_dir: Path, components: Dict[str, bool]) -> list[tuple[Path, Path]]:
+    """Every archived file of consume with its live path."""
+    if "consume" not in replaced_dirs(components):
+        return []
+    root = stage_dir / "storage" / "consume"
+    return [(path, Path(CONSUME_PATH) / path.relative_to(root)) for path in root.rglob("*") if path.is_file()]
+
+
+def kept_documents(stage_dir: Path, components: Dict[str, bool]) -> list[str]:
+    """A warning for the archived documents another one of the same name keeps out of consume."""
+    names = [
+        live.name
+        for archived, live in archived_documents(stage_dir, components)
+        if live.is_file() and not filecmp.cmp(archived, live, shallow=False)
+    ]
+    return [f"in consume another document has the name, the archived one was left out: {_names(names)}"] if names else []
+
+
+def absent_before_restore(stage_dir: Path, components: Dict[str, bool]) -> list[str]:
+    """What a restore may create, for remove_created()."""
+    dirs = [path for name, path in replaced_dirs(components).items() if name != "consume"]
+    # Single files of consume, not the directory: the scanner may add documents meanwhile.
+    documents = [live for _archived, live in archived_documents(stage_dir, components)]
+    return missing_paths([
+        *dirs, *documents, ENV_FILE, GUNICORN_CONFIG_PATH, SYSTEMD_UNIT_PAPERLESS,
+        SYSTEMD_UNIT_WORKER, SYSTEMD_UNIT_SCHEDULER, SYSTEMD_UNIT_CONSUMER, TRAEFIK_CONFIG_PATH, SSH_CONFIG_PATH,
+    ])
 
 
 def restore_files_from_stage(stage_dir: Path, components: Dict[str, bool]) -> None:
-    rsync_dir(stage_dir / "storage" / "media", Path(MEDIA_PATH), delete=True)
-    rsync_dir(stage_dir / "storage" / "data", Path(DATA_PATH), delete=True)
+    rsync_dir(stage_dir / "storage" / "media", Path(MEDIA_PATH))
+    rsync_dir(stage_dir / "storage" / "data", Path(DATA_PATH))
 
-    restore_optional_dir(stage_dir, "consume", CONSUME_PATH, bool(components.get("consume", False)))
-    restore_optional_dir(stage_dir, "export", EXPORT_PATH, bool(components.get("export", False)))
-    restore_optional_dir(stage_dir, "logs", LOGS_PATH, bool(components.get("logs", False)))
+    for name, path in replaced_dirs(components).items():
+        # What is in consume is not in Paperless yet, and the scanner may add to
+        # it at any time: neither restore nor rollback replace or delete anything.
+        rsync_dir(stage_dir / "storage" / name, Path(path), add_only=name == "consume")
 
     env_src = stage_dir / "config" / "paperless.env"
     if env_src.exists():
@@ -806,23 +741,16 @@ def restore_files_from_stage(stage_dir: Path, components: Dict[str, bool]) -> No
     run_cmd(["systemctl", "daemon-reload"])
 
 
-{% include '_hold_snapshot.py.j2' %}
-
-
-def run_rollback(snapshot_dir: Path, database: PostgresSwitch) -> str | None:
+def run_rollback(
+    snapshot_dir: Path, absent: list[str], components: Dict[str, bool], database: PostgresSwitch
+) -> str | None:
     """Files, then the database; the services start only on both."""
     try:
         stop_writers()
-        restore_files_from_stage(
-            snapshot_dir,
-            {
-                "consume": INCLUDE_CONSUME,
-                "export": INCLUDE_EXPORT,
-                "logs": INCLUDE_LOGS,
-            },
-        )
+        remove_created(absent)
+        restore_files_from_stage(snapshot_dir, components)
         database.put_back()
-        apply_permissions()
+        apply_permissions(components)
         start_writers()
         assert_services_active()
         run_db_health_check()
@@ -840,6 +768,7 @@ def backup(cenv: Dict) -> int:
     work_dir = create_run_dir("paperless-backup-")
     stage_dir = work_dir / "backup"
     stage_dir.mkdir(parents=True, exist_ok=True)
+    warnings: list[str] = []
 
     try:
         emit_step("init", "running", "Validating configuration")
@@ -856,22 +785,22 @@ def backup(cenv: Dict) -> int:
 
         emit_step("copy_storage", "running", "Copying storage paths")
         storage_dir = stage_dir / "storage"
-        rsync_dir(Path(MEDIA_PATH), storage_dir / "media", delete=True)
-        rsync_dir(Path(DATA_PATH), storage_dir / "data", delete=True)
+        rsync_dir(Path(MEDIA_PATH), storage_dir / "media", live=warnings)
+        rsync_dir(Path(DATA_PATH), storage_dir / "data", live=warnings)
 
         consume_present = False
         if INCLUDE_CONSUME and Path(CONSUME_PATH).exists():
-            rsync_dir(Path(CONSUME_PATH), storage_dir / "consume", delete=True)
+            rsync_dir(Path(CONSUME_PATH), storage_dir / "consume", live=warnings)
             consume_present = True
 
         export_present = False
         if INCLUDE_EXPORT and Path(EXPORT_PATH).exists():
-            rsync_dir(Path(EXPORT_PATH), storage_dir / "export", delete=True)
+            rsync_dir(Path(EXPORT_PATH), storage_dir / "export", live=warnings)
             export_present = True
 
         logs_present = False
         if INCLUDE_LOGS and Path(LOGS_PATH).exists():
-            rsync_dir(Path(LOGS_PATH), storage_dir / "logs", delete=True)
+            rsync_dir(Path(LOGS_PATH), storage_dir / "logs", live=warnings)
             logs_present = True
 
         emit_step("copy_storage", "success", "Storage paths copied")
@@ -933,6 +862,7 @@ def backup(cenv: Dict) -> int:
         }
         (stage_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
         make_checksum_manifest(stage_dir, stage_dir / "manifest.sha256")
+        warnings += not_restorable(stage_dir)
 
         emit_step("upload", "running", "Creating archive and uploading to MinIO")
         tarball_path = work_dir / f"{timestamp}.tar.gz"
@@ -946,7 +876,7 @@ def backup(cenv: Dict) -> int:
             raise RuntimeError(f"Invalid backup key generated from prefix '{key_prefix}'")
 
         run_cmd([MC_PATH, "cp", str(tarball_path), f"{MINIO_ALIAS}/{bucket}/{key}"])
-        emit_step("upload", "success", f"Uploaded {size_bytes:,} bytes")
+        emit_step("upload", "success", f"Uploaded {size_bytes:,} bytes{warning_note(warnings)}")
 
         emit_step("verify", "running", "Verifying uploaded object")
         run_cmd([MC_PATH, "stat", f"{MINIO_ALIAS}/{bucket}/{key}"])
@@ -961,7 +891,7 @@ def backup(cenv: Dict) -> int:
             checksum_sha256=checksum,
             file_count=file_count,
         )
-        finish_stdout("success", f"Backup completed: {bucket}/{key}")
+        finish_stdout("success", f"Backup completed: {bucket}/{key}{warning_note(warnings)}")
         return 0
 
     except Exception as exc:
@@ -1005,8 +935,11 @@ def restore(cenv: Dict) -> int:
     safety_snapshot_dir = work_dir / "safety"
     keep_snapshot = False
     database = None
+    absent: list[str] = []
     stop_started = False
     destructive_phase_started = False
+    # Set right before each regular return; anything else (Ctrl-C) is handled in finally.
+    finished = False
 
     try:
         emit_step("init", "running", "Validating restore configuration")
@@ -1025,8 +958,8 @@ def restore(cenv: Dict) -> int:
         emit_step("verify_checksum", "success", "Checksum verified")
 
         emit_step("extract", "running", "Extracting backup archive")
-        safe_extract_tarball(tarball_path, extract_dir)
-        emit_step("extract", "success", "Archive extracted")
+        left_out = safe_extract_tarball(tarball_path, extract_dir)
+        emit_step("extract", "success", f"Archive extracted{left_out_note(left_out)}")
 
         emit_step("validate", "running", "Validating backup contents")
         manifest_path = extract_dir / "manifest.json"
@@ -1053,7 +986,7 @@ def restore(cenv: Dict) -> int:
         if components.get("logs") and not (extract_dir / "storage" / "logs").exists():
             raise FileNotFoundError("Manifest indicates logs=true but storage/logs missing")
 
-        verify_checksum_manifest(extract_dir, extract_dir / "manifest.sha256")
+        verify_checksum_manifest(extract_dir, extract_dir / "manifest.sha256", left_out)
 
         if ENFORCE_HOST_MATCH:
             backup_host = manifest.get("host", "")
@@ -1067,7 +1000,7 @@ def restore(cenv: Dict) -> int:
         emit_step("validate", "success", "Backup archive validated")
 
         emit_step("disk_precheck", "running", "Checking available disk space")
-        disk_space_precheck(tarball_path)
+        disk_space_precheck(tarball_path, components)
         emit_step("disk_precheck", "success", "Disk space check passed")
 
         emit_step("restore_database", "running", "Loading the dump into a new database and checking it")
@@ -1075,7 +1008,8 @@ def restore(cenv: Dict) -> int:
 
         emit_step("safety_snapshot", "running", "Creating pre-restore safety snapshot")
         if CREATE_SAFETY_SNAPSHOT:
-            create_safety_snapshot(safety_snapshot_dir)
+            # The services still run; the copy after the stop decides.
+            create_safety_snapshot(safety_snapshot_dir, components, live=[])
             emit_step("safety_snapshot", "success", "Safety snapshot created")
         else:
             emit_step("safety_snapshot", "success", "Safety snapshot skipped")
@@ -1089,16 +1023,18 @@ def restore(cenv: Dict) -> int:
             # What the services wrote since the first copy: the old database
             # is kept as it is now, so its files must be, too.
             emit_step("safety_snapshot", "running", "Bringing the safety snapshot up to date")
-            create_safety_snapshot(safety_snapshot_dir)
+            create_safety_snapshot(safety_snapshot_dir, components)
             safety_snapshot_dir = hold_safety_snapshot(safety_snapshot_dir, "paperless")
             emit_step("safety_snapshot", "success", f"Safety snapshot complete at {safety_snapshot_dir}")
 
+        absent = absent_before_restore(extract_dir, components)
+        kept = warning_note(kept_documents(extract_dir, components))
         emit_step("restore_files", "running", "Restoring filesystem data")
         destructive_phase_started = True
         # Kept until a restore or rollback is confirmed (also on KeyboardInterrupt).
         keep_snapshot = True
         restore_files_from_stage(extract_dir, components)
-        emit_step("restore_files", "success", "Filesystem data restored")
+        emit_step("restore_files", "success", f"Filesystem data restored{kept}")
 
         emit_step("restore_database", "running", "Switching to the new database")
         database.switch()
@@ -1106,18 +1042,23 @@ def restore(cenv: Dict) -> int:
         emit_step("restore_database", "success", f"Database switched, {old}")
 
         emit_step("set_permissions", "running", "Applying ownership and permissions")
-        apply_permissions()
+        apply_permissions(components)
         emit_step("set_permissions", "success", "Ownership and permissions updated")
 
         emit_step("start_services", "running", "Starting paperless services")
-        start_writers()
+        # The consumer comes last: what it reads leaves consume, and a rollback
+        # would take the document away together with the restored data.
+        start_writers([service for service in START_SERVICES if service != CONSUMER])
         emit_step("start_services", "success", "Paperless services started")
 
         emit_step("health_check", "running", "Running post-restore verification")
-        assert_services_active()
+        assert_services_active([service for service in START_SERVICES if service != CONSUMER])
         run_db_health_check()
         if VERIFY_HTTP:
             run_health_check()
+        if CONSUMER in START_SERVICES:
+            start_writers([CONSUMER])
+            assert_services_active([CONSUMER])
         emit_step("health_check", "success", "Post-restore verification passed")
 
         emit_step("rollback", "success", "Rollback not required")
@@ -1131,8 +1072,9 @@ def restore(cenv: Dict) -> int:
             checksum_sha256=actual_checksum,
             file_count=files_restored,
         )
-        finish_stdout("success", "Restore completed successfully")
+        finish_stdout("success", f"Restore completed successfully{left_out_note(left_out)}{kept}")
         keep_snapshot = not CLEANUP_SAFETY_SNAPSHOT
+        finished = True
         return 0
 
     except Exception as exc:
@@ -1144,7 +1086,7 @@ def restore(cenv: Dict) -> int:
         rollback_error = None
         if destructive_phase_started and ROLLBACK_ON_FAILURE and CREATE_SAFETY_SNAPSHOT and safety_snapshot_dir.exists():
             emit_step("rollback", "running", "Attempting rollback from safety snapshot")
-            rollback_error = run_rollback(safety_snapshot_dir, database)
+            rollback_error = run_rollback(safety_snapshot_dir, absent, components, database)
             if rollback_error:
                 emit_step("rollback", "failure", f"Rollback failed: {rollback_error}")
             else:
@@ -1158,6 +1100,7 @@ def restore(cenv: Dict) -> int:
             if stop_started:
                 try:
                     start_writers()  # nothing has changed yet
+                    assert_services_active()
                 except Exception as start_exc:
                     message = f"{message}; service start failed: {start_exc}"
 
@@ -1171,9 +1114,20 @@ def restore(cenv: Dict) -> int:
 
         emit_result(success=False, error=message)
         finish_stdout("failure", f"Restore failed: {message}")
+        finished = True
         return 1
 
     finally:
+        if not finished and destructive_phase_started:
+            # Interrupted between the old and the new state, or before the new
+            # one was checked: nothing runs on it, and the snapshot stays.
+            keep_snapshot = True
+            print(f"Interrupted: {stop_every_writer()}; the old files are in {safety_snapshot_dir}", file=sys.stderr)
+        elif not finished and stop_started:
+            try:
+                start_writers()  # nothing has changed yet
+            except Exception as start_exc:
+                print(f"Service start after interrupt failed: {start_exc}", file=sys.stderr)
         emit_step("cleanup", "running", "Cleaning temporary files")
         if database is not None:
             database.discard_new()

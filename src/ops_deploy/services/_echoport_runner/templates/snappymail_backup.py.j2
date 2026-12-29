@@ -228,18 +228,7 @@ def service_is_active(service_name: str) -> bool:
     return result.stdout.strip() == "active"
 
 
-def rsync_dir(src: Path, dst: Path, delete: bool = True, excludes: list[str] | None = None) -> None:
-    if not src.exists() or not src.is_dir():
-        return
-    dst.mkdir(parents=True, exist_ok=True)
-    args = ["rsync", "-a"]
-    if delete:
-        args.append("--delete")
-    if excludes:
-        for pattern in excludes:
-            args.extend(["--exclude", pattern])
-    args.extend([f"{src}/", f"{dst}/"])
-    run_cmd(args)
+{% include '_file_trees.py.j2' %}
 
 
 def copy_file_optional(src: Path, dst: Path) -> bool:
@@ -291,86 +280,6 @@ def disk_space_precheck(tarball_path: Path, temp_root: Path) -> None:
         raise RuntimeError(f"Insufficient temp disk space: required={required_temp} free={free_temp}")
     if free_data < required_data:
         raise RuntimeError(f"Insufficient data disk space: required={required_data} free={free_data}")
-
-
-def _is_safe_tar_member(member: tarfile.TarInfo, extract_dir: Path) -> tuple[bool, str]:
-    if member.isdev() or member.ischr() or member.isblk():
-        return False, f"Tarball contains device node: {member.name}"
-    if member.isfifo():
-        return False, f"Tarball contains FIFO: {member.name}"
-    if member.name.startswith("/"):
-        return False, f"Tarball contains absolute path: {member.name}"
-    if ".." in Path(member.name).parts:
-        return False, f"Tarball contains path traversal: {member.name}"
-    target_path = (extract_dir / member.name).resolve()
-    try:
-        target_path.relative_to(extract_dir.resolve())
-    except ValueError:
-        return False, f"Tarball member escapes extraction root: {member.name}"
-
-    if member.issym():
-        link_target = Path(member.linkname)
-        if link_target.is_absolute():
-            return False, f"Tarball symlink with absolute target: {member.name} -> {member.linkname}"
-        link_resolved = (target_path.parent / link_target).resolve()
-        try:
-            link_resolved.relative_to(extract_dir.resolve())
-        except ValueError:
-            return False, f"Tarball symlink escapes extraction root: {member.name} -> {member.linkname}"
-
-    if member.islnk():
-        link_target = (extract_dir / member.linkname).resolve()
-        try:
-            link_target.relative_to(extract_dir.resolve())
-        except ValueError:
-            return False, f"Tarball hardlink escapes extraction root: {member.name} -> {member.linkname}"
-
-    return True, ""
-
-
-def safe_extract_tarball(tarball_path: Path, extract_dir: Path) -> None:
-    with tarfile.open(tarball_path, "r:gz") as tar:
-        safe_members = []
-        for member in tar.getmembers():
-            is_safe, err = _is_safe_tar_member(member, extract_dir)
-            if not is_safe:
-                raise ValueError(err)
-            safe_members.append(member)
-        tar.extractall(extract_dir, members=safe_members)
-
-
-def make_checksum_manifest(root_dir: Path, manifest_path: Path) -> None:
-    entries: list[Path] = []
-    for path in root_dir.rglob("*"):
-        if not path.is_file():
-            continue
-        if path.resolve() == manifest_path.resolve():
-            continue
-        entries.append(path)
-    entries.sort(key=lambda p: p.relative_to(root_dir).as_posix())
-    lines: list[str] = []
-    for item in entries:
-        rel = item.relative_to(root_dir).as_posix()
-        lines.append(f"{calculate_sha256(item)}  ./{rel}")
-    manifest_path.write_text("\n".join(lines) + ("\n" if lines else ""))
-
-
-def verify_checksum_manifest(root_dir: Path, manifest_path: Path) -> None:
-    if not manifest_path.exists():
-        raise FileNotFoundError("manifest.sha256 missing from backup archive")
-    lines = [line.strip() for line in manifest_path.read_text().splitlines() if line.strip()]
-    for line in lines:
-        parts = line.split("  ", 1)
-        if len(parts) != 2:
-            raise ValueError(f"Invalid checksum manifest line: {line}")
-        expected, rel_path = parts
-        clean_rel = rel_path[2:] if rel_path.startswith("./") else rel_path
-        target = root_dir / clean_rel
-        if not target.exists() or not target.is_file():
-            raise FileNotFoundError(f"Checksum target missing: {clean_rel}")
-        actual = calculate_sha256(target)
-        if actual != expected:
-            raise ValueError(f"Checksum mismatch for {clean_rel}: expected {expected}, got {actual}")
 
 
 def upload_to_minio(tarball_path: Path, bucket: str, key: str) -> None:
@@ -447,26 +356,27 @@ def create_safety_snapshot(snapshot_dir: Path, php_service: str) -> None:
     data_out.mkdir(parents=True, exist_ok=True)
     config_out.mkdir(parents=True, exist_ok=True)
 
-    rsync_dir(Path(DATA_DIR), data_out / "snappymail-data", delete=True)
-    rsync_dir(Path(APP_DIR), data_out / "snappymail-app", delete=True, excludes=["data"])
+    rsync_dir(Path(DATA_DIR), data_out / "snappymail-data")
+    rsync_dir(Path(APP_DIR), data_out / "snappymail-app", excludes=["data"])
     copy_file_optional(Path(NGINX_SITE), config_out / "nginx-snappymail.conf")
     copy_file_optional(Path(TRAEFIK_CONFIG), config_out / "traefik-snappymail.yml")
     copy_file_optional(get_php_pool_file(php_service), config_out / "php-snappymail.conf")
 
 
-{% include '_hold_snapshot.py.j2' %}
+{% include '_restore_switch.py.j2' %}
 
 
 
-def restore_from_safety_snapshot(snapshot_dir: Path, php_service: str) -> None:
+def restore_from_safety_snapshot(snapshot_dir: Path, absent: list[str], php_service: str) -> None:
     snapshot_data = snapshot_dir / "data"
     if not (snapshot_data / "snappymail-data").exists():
         raise RuntimeError("Safety snapshot missing data/snappymail-data")
     if not (snapshot_data / "snappymail-app").exists():
         raise RuntimeError("Safety snapshot missing data/snappymail-app")
 
-    rsync_dir(snapshot_data / "snappymail-data", Path(DATA_DIR), delete=True)
-    rsync_dir(snapshot_data / "snappymail-app", Path(APP_DIR), delete=True, excludes=["data"])
+    remove_created(absent)
+    rsync_dir(snapshot_data / "snappymail-data", Path(DATA_DIR))
+    rsync_dir(snapshot_data / "snappymail-app", Path(APP_DIR), excludes=["data"])
     run_cmd(["chown", "-R", f"{APP_OWNER}:{APP_GROUP}", APP_DIR])
     ensure_app_data_symlink()
     run_cmd(["chown", "-R", f"{DATA_OWNER}:{DATA_GROUP}", DATA_DIR])
@@ -504,17 +414,20 @@ def backup_flow(cenv: Dict) -> int:
         config_out = payload / "config"
         data_out.mkdir(parents=True, exist_ok=True)
         config_out.mkdir(parents=True, exist_ok=True)
+        warnings: list[str] = []
 
         emit_step("copy_data", "running", "Copying app/data directories")
-        rsync_dir(Path(DATA_DIR), data_out / "snappymail-data", delete=True)
-        rsync_dir(Path(APP_DIR), data_out / "snappymail-app", delete=True, excludes=["data"])
+        rsync_dir(Path(DATA_DIR), data_out / "snappymail-data", live=warnings)
+        rsync_dir(Path(APP_DIR), data_out / "snappymail-app", excludes=["data"], live=warnings)
         emit_step("copy_data", "success", "App/data directories copied")
 
         emit_step("copy_config", "running", "Copying config files")
         copy_file_optional(Path(NGINX_SITE), config_out / "nginx-snappymail.conf")
-        copy_file_optional(Path(TRAEFIK_CONFIG), config_out / "traefik-snappymail.yml")
+        if not copy_file_optional(Path(TRAEFIK_CONFIG), config_out / "traefik-snappymail.yml"):
+            warnings.append(f"not in the archive: {TRAEFIK_CONFIG} is missing")
         pool_file = get_php_pool_file(php_service)
-        copy_file_optional(pool_file, config_out / "php-snappymail.conf")
+        if not copy_file_optional(pool_file, config_out / "php-snappymail.conf"):
+            raise FileNotFoundError(f"Required config file missing: {pool_file}")
         emit_step("copy_config", "success", "Config files copied")
 
         manifest = {
@@ -531,6 +444,7 @@ def backup_flow(cenv: Dict) -> int:
         }
         (payload / "manifest.json").write_text(json.dumps(manifest, indent=2))
         make_checksum_manifest(payload, payload / "manifest.sha256")
+        warnings += not_restorable(payload)
 
         emit_step("upload", "running", "Creating archive and uploading")
         tarball_path = work_dir / "backup.tar.gz"
@@ -538,7 +452,7 @@ def backup_flow(cenv: Dict) -> int:
         checksum = calculate_sha256(tarball_path)
         storage_key = f"{key_prefix}.tar.gz"
         upload_to_minio(tarball_path, bucket, storage_key)
-        emit_step("upload", "success", f"Uploaded {storage_key}")
+        emit_step("upload", "success", f"Uploaded {storage_key}{warning_note(warnings)}")
 
         emit_step("verify", "running", "Verifying object in MinIO")
         run_cmd([MC_PATH, "stat", f"{MINIO_ALIAS}/{bucket}/{storage_key}"])
@@ -553,7 +467,7 @@ def backup_flow(cenv: Dict) -> int:
             checksum_sha256=checksum,
             file_count=file_count,
         )
-        finish_stdout("success", f"Backup completed: {storage_key}")
+        finish_stdout("success", f"Backup completed: {storage_key}{warning_note(warnings)}")
         return 0
     except Exception as exc:
         msg = safe_error(exc)
@@ -563,6 +477,9 @@ def backup_flow(cenv: Dict) -> int:
         return 1
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
+
+
+{% include '_mail_services.py.j2' %}
 
 
 def restore_flow(cenv: Dict) -> int:
@@ -584,8 +501,11 @@ def restore_flow(cenv: Dict) -> int:
     emit_step("init", "success", f"Configuration loaded for {target_name} restore {restore_id}")
 
     work_dir = create_run_dir("snappymail_restore_")
-    services_stopped = {"nginx": False, "php": False}
+    restart: list[str] = []  # what ran before, in the order to start it
+    # Set after the result is reported; anything else (Ctrl-C) is handled in finally.
+    finished = False
     destructive_started = False
+    absent: list[str] = []
     rollback_executed = False
     # The services start only on complete data: the old or the restored one.
     # Until then the held safety snapshot stays (also on KeyboardInterrupt).
@@ -612,22 +532,20 @@ def restore_flow(cenv: Dict) -> int:
         emit_step("precheck", "success", "Disk space precheck passed")
 
         emit_step("extract", "running", "Extracting archive")
-        safe_extract_tarball(tarball_path, extract_dir)
-        verify_checksum_manifest(extract_dir, extract_dir / "manifest.sha256")
+        left_out = safe_extract_tarball(tarball_path, extract_dir)
+        verify_checksum_manifest(extract_dir, extract_dir / "manifest.sha256", left_out)
         archived = extract_dir / "data"
         if not (archived / "snappymail-data/_data_").is_dir():
             raise RuntimeError("Backup archive incomplete, missing: data/snappymail-data/_data_")
         if not (archived / "snappymail-app/index.php").is_file():
             raise RuntimeError("Backup archive incomplete, missing: data/snappymail-app/index.php")
-        emit_step("extract", "success", "Archive extracted and validated")
+        emit_step("extract", "success", f"Archive extracted and validated{left_out_note(left_out)}")
 
         emit_step("stop_service", "running", "Stopping nginx/php-fpm")
-        if service_is_active("nginx"):
-            run_cmd(["systemctl", "stop", "nginx"])
-            services_stopped["nginx"] = True
-        if service_is_active(php_service):
-            run_cmd(["systemctl", "stop", php_service])
-            services_stopped["php"] = True
+        # Noted before the first stop: a failed stop can still take effect.
+        restart = [unit for unit in (php_service, "nginx") if service_is_active(unit)]
+        for unit in reversed(restart):
+            run_cmd(["systemctl", "stop", unit])
         emit_step("stop_service", "success", "Service stop phase completed")
 
         emit_step("safety_snapshot", "running", "Creating pre-restore safety snapshot")
@@ -635,11 +553,12 @@ def restore_flow(cenv: Dict) -> int:
         safety_snapshot_dir = hold_safety_snapshot(safety_snapshot_dir, "snappymail")
         emit_step("safety_snapshot", "success", f"Safety snapshot created at {safety_snapshot_dir}")
 
+        absent = missing_paths([NGINX_SITE, TRAEFIK_CONFIG, get_php_pool_file(php_service)])
         emit_step("restore_data", "running", "Restoring app/data directories")
         destructive_started = True
         old_state_in_place = False
-        rsync_dir(extract_dir / "data" / "snappymail-data", Path(DATA_DIR), delete=True)
-        rsync_dir(extract_dir / "data" / "snappymail-app", Path(APP_DIR), delete=True, excludes=["data"])
+        rsync_dir(extract_dir / "data" / "snappymail-data", Path(DATA_DIR))
+        rsync_dir(extract_dir / "data" / "snappymail-app", Path(APP_DIR), excludes=["data"])
         run_cmd(["chown", "-R", f"{APP_OWNER}:{APP_GROUP}", APP_DIR])
         ensure_app_data_symlink()
         run_cmd(["chown", "-R", f"{DATA_OWNER}:{DATA_GROUP}", DATA_DIR])
@@ -653,15 +572,15 @@ def restore_flow(cenv: Dict) -> int:
         pool_file = get_php_pool_file(php_service)
         if copy_file_optional(extract_dir / "config" / "php-snappymail.conf", pool_file):
             run_cmd(["chmod", "0644", str(pool_file)])
-        emit_step("restore_config", "success", "Config files restored")
+        names = ("nginx-snappymail.conf", "traefik-snappymail.yml", "php-snappymail.conf")
+        missing = [f"{name} is not in the archive" for name in names if not (extract_dir / "config" / name).is_file()]
+        emit_step("restore_config", "success", f"Config files restored{warning_note(missing)}")
 
         emit_step("start_service", "running", "Starting php-fpm + nginx")
         run_cmd(["systemctl", "start", php_service])
         wait_service_active(php_service, START_TIMEOUT)
-        services_stopped["php"] = False
         run_cmd(["systemctl", "start", "nginx"])
         wait_service_active("nginx", START_TIMEOUT)
-        services_stopped["nginx"] = False
         emit_step("start_service", "success", "Services started")
 
         emit_step("health_check", "running", "Running HTTP health check")
@@ -678,7 +597,8 @@ def restore_flow(cenv: Dict) -> int:
             checksum_sha256=actual_checksum,
             file_count=file_count,
         )
-        finish_stdout("success", "Restore completed")
+        finish_stdout("success", f"Restore completed{left_out_note(left_out)}")
+        finished = True
         shutil.rmtree(safety_snapshot_dir, ignore_errors=True)
         return 0
     except Exception as exc:
@@ -687,17 +607,13 @@ def restore_flow(cenv: Dict) -> int:
         if destructive_started:
             emit_step("rollback", "running", "Restore failed; attempting rollback from safety snapshot")
             try:
-                services_stopped["nginx"] = True
-                services_stopped["php"] = True
                 run_cmd(["systemctl", "stop", "nginx"])
                 run_cmd(["systemctl", "stop", php_service])
-                restore_from_safety_snapshot(safety_snapshot_dir, php_service)
+                restore_from_safety_snapshot(safety_snapshot_dir, absent, php_service)
                 run_cmd(["systemctl", "start", php_service])
                 wait_service_active(php_service, START_TIMEOUT)
-                services_stopped["php"] = False
                 run_cmd(["systemctl", "start", "nginx"])
                 wait_service_active("nginx", START_TIMEOUT)
-                services_stopped["nginx"] = False
                 run_health_check()
                 old_state_in_place = rollback_executed = True
                 emit_step("rollback", "success", "Rollback completed")
@@ -708,20 +624,9 @@ def restore_flow(cenv: Dict) -> int:
             emit_step("rollback", "success", "Rollback not required")
 
         if not old_state_in_place:
-            units = ("nginx", php_service)
-            stuck = [unit for unit in units if run_cmd(["systemctl", "stop", unit], check=False).returncode != 0]
-            rollback_error += (
-                f"; could not stop {' and '.join(stuck)}" if stuck else f"; nginx and {php_service} stay stopped"
-            )
-            rollback_error += f"; the old data is in {safety_snapshot_dir}"
+            rollback_error += f"{stop_both(php_service)}; the old data is in {safety_snapshot_dir}"
         elif not rollback_executed:
-            for svc, stopped in services_stopped.items():
-                if not stopped:
-                    continue
-                try:
-                    run_cmd(["systemctl", "start", "nginx" if svc == "nginx" else php_service], check=False)
-                except Exception:
-                    pass
+            msg += start_again(restart)
 
         if rollback_executed:
             msg = f"{msg} (rollback executed)"
@@ -732,8 +637,17 @@ def restore_flow(cenv: Dict) -> int:
         emit_step("error", "failure", msg)
         emit_result(False, error=msg)
         finish_stdout("failure", f"Restore failed: {msg}")
+        finished = True
         return 1
     finally:
+        if not finished and old_state_in_place:
+            print(f"Interrupted; the old state is in place{start_again(restart)}", file=sys.stderr)
+            shutil.rmtree(safety_snapshot_dir, ignore_errors=True)
+        elif not finished:
+            print(
+                f"Interrupted{stop_both(php_service)}; the old state is in {safety_snapshot_dir} if that exists",
+                file=sys.stderr,
+            )
         shutil.rmtree(work_dir, ignore_errors=True)
 
 

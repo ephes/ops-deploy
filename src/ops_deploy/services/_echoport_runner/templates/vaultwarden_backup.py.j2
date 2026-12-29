@@ -250,15 +250,7 @@ def sqlite_backup(source_db: str, backup_path: Path) -> None:
 {% include '_restore_switch.py.j2' %}
 
 
-def rsync_dir(src: Path, dst: Path, delete: bool = True) -> None:
-    if not src.exists() or not src.is_dir():
-        return
-    dst.mkdir(parents=True, exist_ok=True)
-    args = ["rsync", "-a"]
-    if delete:
-        args.append("--delete")
-    args.extend([f"{src}/", f"{dst}/"])
-    run_cmd(args)
+{% include '_file_trees.py.j2' %}
 
 
 def copy_file_optional(src: Path, dst: Path) -> bool:
@@ -336,90 +328,6 @@ def disk_space_precheck(tarball_path: Path, temp_root: Path) -> None:
         )
 
 
-def _is_safe_tar_member(member: tarfile.TarInfo, extract_dir: Path) -> tuple[bool, str]:
-    if member.isdev() or member.ischr() or member.isblk():
-        return False, f"Tarball contains device node: {member.name}"
-    if member.isfifo():
-        return False, f"Tarball contains FIFO: {member.name}"
-    if member.name.startswith("/"):
-        return False, f"Tarball contains absolute path: {member.name}"
-    if ".." in Path(member.name).parts:
-        return False, f"Tarball contains path traversal: {member.name}"
-
-    target_path = (extract_dir / member.name).resolve()
-    try:
-        target_path.relative_to(extract_dir.resolve())
-    except ValueError:
-        return False, f"Tarball member escapes extraction root: {member.name}"
-
-    if member.issym():
-        link_target = Path(member.linkname)
-        if link_target.is_absolute():
-            return False, f"Tarball symlink with absolute target: {member.name} -> {member.linkname}"
-        link_resolved = (target_path.parent / link_target).resolve()
-        try:
-            link_resolved.relative_to(extract_dir.resolve())
-        except ValueError:
-            return False, f"Tarball symlink escapes extraction root: {member.name} -> {member.linkname}"
-
-    if member.islnk():
-        link_target = (extract_dir / member.linkname).resolve()
-        try:
-            link_target.relative_to(extract_dir.resolve())
-        except ValueError:
-            return False, f"Tarball hardlink escapes extraction root: {member.name} -> {member.linkname}"
-
-    return True, ""
-
-
-def safe_extract_tarball(tarball_path: Path, extract_dir: Path) -> None:
-    with tarfile.open(tarball_path, "r:gz") as tar:
-        safe_members = []
-        for member in tar.getmembers():
-            is_safe, err = _is_safe_tar_member(member, extract_dir)
-            if not is_safe:
-                raise ValueError(err)
-            safe_members.append(member)
-        tar.extractall(extract_dir, members=safe_members)
-
-
-def make_checksum_manifest(root_dir: Path, manifest_path: Path) -> None:
-    entries: list[Path] = []
-    for path in root_dir.rglob("*"):
-        if not path.is_file():
-            continue
-        if path.resolve() == manifest_path.resolve():
-            continue
-        entries.append(path)
-
-    entries.sort(key=lambda p: p.relative_to(root_dir).as_posix())
-    lines: list[str] = []
-    for item in entries:
-        rel = item.relative_to(root_dir).as_posix()
-        lines.append(f"{calculate_sha256(item)}  ./{rel}")
-
-    manifest_path.write_text("\n".join(lines) + ("\n" if lines else ""))
-
-
-def verify_checksum_manifest(root_dir: Path, manifest_path: Path) -> None:
-    if not manifest_path.exists():
-        raise FileNotFoundError("manifest.sha256 missing from backup archive")
-
-    lines = [line.strip() for line in manifest_path.read_text().splitlines() if line.strip()]
-    for line in lines:
-        parts = line.split("  ", 1)
-        if len(parts) != 2:
-            raise ValueError(f"Invalid checksum manifest line: {line}")
-        expected, rel_path = parts
-        clean_rel = rel_path[2:] if rel_path.startswith("./") else rel_path
-        target = root_dir / clean_rel
-        if not target.exists() or not target.is_file():
-            raise FileNotFoundError(f"Checksum target missing: {clean_rel}")
-        actual = calculate_sha256(target)
-        if actual != expected:
-            raise ValueError(f"Checksum mismatch for {clean_rel}: expected {expected}, got {actual}")
-
-
 def upload_to_minio(tarball_path: Path, bucket: str, key: str) -> None:
     run_cmd([MC_PATH, "cp", str(tarball_path), f"{MINIO_ALIAS}/{bucket}/{key}"])
 
@@ -479,8 +387,8 @@ def create_safety_snapshot(snapshot_dir: Path) -> None:
 
     # Not the database: the restore keeps its files as they are (LocalSwitch),
     # also when they are damaged and no SQLite backup of them would succeed.
-    rsync_dir(Path(ATTACHMENTS_DIR), data_out / "attachments", delete=True)
-    rsync_dir(Path(SENDS_DIR), data_out / "sends", delete=True)
+    rsync_dir(Path(ATTACHMENTS_DIR), data_out / "attachments")
+    rsync_dir(Path(SENDS_DIR), data_out / "sends")
     copy_file_optional(Path(RSA_KEY_PATH), data_out / "rsa_key.pem")
     copy_file_optional(Path(RSA_PUB_PATH), data_out / "rsa_key.pub.pem")
     copy_file_optional(Path(CONFIG_FILE), config_out / Path(CONFIG_FILE).name)
@@ -490,8 +398,8 @@ def create_safety_snapshot(snapshot_dir: Path) -> None:
 
 def restore_from_safety_snapshot(snapshot_dir: Path, absent: list) -> None:
     remove_created(absent)
-    rsync_dir(snapshot_dir / "data" / "attachments", Path(ATTACHMENTS_DIR), delete=True)
-    rsync_dir(snapshot_dir / "data" / "sends", Path(SENDS_DIR), delete=True)
+    rsync_dir(snapshot_dir / "data" / "attachments", Path(ATTACHMENTS_DIR))
+    rsync_dir(snapshot_dir / "data" / "sends", Path(SENDS_DIR))
     copy_file_optional(snapshot_dir / "data" / "rsa_key.pem", Path(RSA_KEY_PATH))
     copy_file_optional(snapshot_dir / "data" / "rsa_key.pub.pem", Path(RSA_PUB_PATH))
 
@@ -532,14 +440,15 @@ def backup_flow(cenv: Dict) -> int:
         data_out.mkdir(parents=True, exist_ok=True)
         config_out.mkdir(parents=True, exist_ok=True)
         system_out.mkdir(parents=True, exist_ok=True)
+        warnings: list[str] = []
 
         emit_step("backup_db", "running", "Creating SQLite backup")
         sqlite_backup(DB_PATH, data_out / "db.sqlite3")
         emit_step("backup_db", "success", "SQLite backup created")
 
         emit_step("copy_data", "running", "Copying Vaultwarden data directories")
-        rsync_dir(Path(ATTACHMENTS_DIR), data_out / "attachments")
-        rsync_dir(Path(SENDS_DIR), data_out / "sends")
+        rsync_dir(Path(ATTACHMENTS_DIR), data_out / "attachments", live=warnings)
+        rsync_dir(Path(SENDS_DIR), data_out / "sends", live=warnings)
         copy_file_optional(Path(RSA_KEY_PATH), data_out / "rsa_key.pem")
         copy_file_optional(Path(RSA_PUB_PATH), data_out / "rsa_key.pub.pem")
         emit_step("copy_data", "success", "Data directories copied")
@@ -565,6 +474,7 @@ def backup_flow(cenv: Dict) -> int:
         }
         (payload / "manifest.json").write_text(json.dumps(manifest, indent=2))
         make_checksum_manifest(payload, payload / "manifest.sha256")
+        warnings += not_restorable(payload)
 
         emit_step("upload", "running", "Creating archive and uploading")
         tarball_path = work_dir / "backup.tar.gz"
@@ -572,7 +482,7 @@ def backup_flow(cenv: Dict) -> int:
         checksum = calculate_sha256(tarball_path)
         storage_key = f"{key_prefix}.tar.gz"
         upload_to_minio(tarball_path, bucket, storage_key)
-        emit_step("upload", "success", f"Uploaded {storage_key}")
+        emit_step("upload", "success", f"Uploaded {storage_key}{warning_note(warnings)}")
 
         emit_step("verify", "running", "Verifying object in MinIO")
         run_cmd([MC_PATH, "stat", f"{MINIO_ALIAS}/{bucket}/{storage_key}"])
@@ -587,7 +497,7 @@ def backup_flow(cenv: Dict) -> int:
             checksum_sha256=checksum,
             file_count=file_count,
         )
-        finish_stdout("success", f"Backup completed: {storage_key}")
+        finish_stdout("success", f"Backup completed: {storage_key}{warning_note(warnings)}")
         return 0
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
@@ -620,6 +530,8 @@ def restore_flow(cenv: Dict) -> int:
     safety_snapshot_dir = work_dir / "safety"
     snapshot_needed = False
     absent: list = []
+    # Set right before each regular return; anything else (Ctrl-C) is handled in finally.
+    finished = False
     database = LocalSwitch(DB_PATH, restore_stamp(), database=True)
 
     try:
@@ -646,9 +558,9 @@ def restore_flow(cenv: Dict) -> int:
         emit_step("precheck", "success", "Disk space precheck passed")
 
         emit_step("extract", "running", "Extracting archive")
-        safe_extract_tarball(tarball_path, extract_dir)
-        verify_checksum_manifest(extract_dir, extract_dir / "manifest.sha256")
-        emit_step("extract", "success", "Archive extracted and validated")
+        left_out = safe_extract_tarball(tarball_path, extract_dir)
+        verify_checksum_manifest(extract_dir, extract_dir / "manifest.sha256", left_out)
+        emit_step("extract", "success", f"Archive extracted and validated{left_out_note(left_out)}")
 
         restored_db = extract_dir / "data" / "db.sqlite3"
         if not restored_db.exists():
@@ -676,8 +588,8 @@ def restore_flow(cenv: Dict) -> int:
         emit_step("restore_db", "success", f"SQLite database restored; previous one kept as {database.kept}")
 
         emit_step("restore_data", "running", "Restoring attachments/sends and key files")
-        rsync_dir(extract_dir / "data" / "attachments", Path(ATTACHMENTS_DIR), delete=True)
-        rsync_dir(extract_dir / "data" / "sends", Path(SENDS_DIR), delete=True)
+        rsync_dir(extract_dir / "data" / "attachments", Path(ATTACHMENTS_DIR))
+        rsync_dir(extract_dir / "data" / "sends", Path(SENDS_DIR))
         copy_file_optional(extract_dir / "data" / "rsa_key.pem", Path(RSA_KEY_PATH))
         copy_file_optional(extract_dir / "data" / "rsa_key.pub.pem", Path(RSA_PUB_PATH))
         set_owner_and_mode(Path(RSA_KEY_PATH), DATA_OWNER, "0600")
@@ -716,8 +628,9 @@ def restore_flow(cenv: Dict) -> int:
             checksum_sha256=actual_checksum,
             file_count=file_count,
         )
-        finish_stdout("success", "Restore completed")
+        finish_stdout("success", f"Restore completed{left_out_note(left_out)}")
         snapshot_needed = False
+        finished = True
         return 0
     except Exception as exc:
         rollback_error = None
@@ -773,8 +686,24 @@ def restore_flow(cenv: Dict) -> int:
         emit_step("error", "failure", message)
         emit_result(False, error=message)
         finish_stdout("failure", f"Restore failed: {message}")
+        finished = True
         return 1
     finally:
+        if not finished and destructive_started:
+            # Interrupted between the old and the new state, or before the new
+            # one was checked: Vaultwarden does not run on it.
+            snapshot_needed = True
+            stopped = run_cmd(["systemctl", "stop", SERVICE_NAME], check=False).returncode == 0
+            print(
+                f"Interrupted: {SERVICE_NAME} {'left stopped' if stopped else 'could not be stopped'}, "
+                f"previous database: {database.kept} (or still in place), other files: {safety_snapshot_dir}",
+                file=sys.stderr,
+            )
+        elif not finished and service_stopped and database.in_place():
+            try:
+                start_service()  # nothing has changed yet
+            except Exception as start_exc:
+                print(f"Starting {SERVICE_NAME} after the interrupt failed: {start_exc}", file=sys.stderr)
         if not snapshot_needed:
             shutil.rmtree(safety_snapshot_dir, ignore_errors=True)
         shutil.rmtree(work_dir, ignore_errors=True)

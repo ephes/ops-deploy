@@ -1,0 +1,18 @@
+# ── nginx and PHP-FPM around a restore (shared: templates/_mail_services.py.j2) ──
+# Needs run_cmd(), safe_error(), wait_service_active() and START_TIMEOUT.
+def start_again(units: list[str]) -> str:
+    """Start every unit, whatever starting another one did; "" or what does not run."""
+    failed = []
+    for unit in units:
+        try:
+            run_cmd(["systemctl", "start", unit])
+            wait_service_active(unit, START_TIMEOUT)
+        except Exception as exc:
+            failed.append(f"{unit}: {safe_error(exc)}")
+    return f"; not running again: {', '.join(failed)}" if failed else ""
+
+
+def stop_both(php_service: str) -> str:
+    units = ("nginx", php_service)
+    stuck = [unit for unit in units if run_cmd(["systemctl", "stop", unit], check=False).returncode != 0]
+    return f"; could not stop {' and '.join(stuck)}" if stuck else f"; nginx and {php_service} stay stopped"

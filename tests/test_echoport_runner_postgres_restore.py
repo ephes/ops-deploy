@@ -176,7 +176,7 @@ class Local(Site):
         r.disk_space_precheck = lambda *args: None
         r.calculate_sha256 = lambda path: CHECKSUM
         r.verify_checksum_manifest = lambda *args: None
-        r.safe_extract_tarball = lambda archive, target: shutil.copytree(self.stage, target, dirs_exist_ok=True)
+        r.safe_extract_tarball = self.extract
         r.rsync_dir = self.rsync
         r.build_postgres_command = lambda args: [str(PG_BIN / args[0]), *args[1:]]
         r.build_db_owner_command = lambda args: [str(PG_BIN / args[0]), "-U", self.owner, *args[1:]]
@@ -187,6 +187,10 @@ class Local(Site):
         self.units = list(getattr(r, "WRITER_SERVICES", None) or r.START_SERVICES)
         self.state = dict.fromkeys(self.units, "active")
         self.fail: Callable[[list[str]], bool] = lambda args: False
+
+    def extract(self, archive: Path, target: Path) -> list[str]:
+        shutil.copytree(self.stage, target, dirs_exist_ok=True)
+        return []
 
     def directory(self, name: str) -> Path:
         path = self.work / name
@@ -315,9 +319,9 @@ def test_local_service_stops_when_the_rollback_cannot_start_it(local: Local) -> 
     starts: list[str] = []
 
     def second_start(args: list[str]) -> bool:
-        if args[:2] == ["systemctl", "start"] and args[-1] == local.units[-1]:
+        if args[:2] == ["systemctl", "start"] and args[-1] == local.units[0]:
             starts.append(args[-1])
-        return len(starts) > 1 and args[:2] == ["systemctl", "start"] and args[-1] == local.units[-1]
+        return len(starts) > 1 and args[:2] == ["systemctl", "start"] and args[-1] == local.units[0]
 
     local.fail = second_start
     assert local.restore() == 1
@@ -733,7 +737,7 @@ class Mail:
         r.wait_service_active = lambda *args: None
         r.run_health_check = lambda: None
         r.create_run_dir = self.run_dir
-        r.safe_extract_tarball = lambda archive, target: shutil.copytree(self.stage, target, dirs_exist_ok=True)
+        r.safe_extract_tarball = self.extract
         r.run_cmd = self.command
         r.NGINX_SITE, r.TRAEFIK_CONFIG = str(live / "nginx.conf"), str(live / "traefik.yml")
         pool = live / "pool.conf"
@@ -757,6 +761,10 @@ class Mail:
             (self.stage / "data" / "snappymail-app" / "index.php").touch()
             (live / "app" / "data").symlink_to(live / "data")
             r.rsync_dir = self.rsync
+
+    def extract(self, archive: Path, target: Path) -> list[str]:
+        shutil.copytree(self.stage, target, dirs_exist_ok=True)
+        return []
 
     def archive(self, admins: list[dict[str, Any]], domain_admins: list[dict[str, Any]]) -> None:
         for name in ("config.local.php", "nginx-postfixadmin.conf", "php-postfixadmin.conf"):
@@ -947,3 +955,245 @@ def test_postfixadmin_errors_do_not_quote_password_hashes(postfixadmin: Mail) ->
     postfixadmin.archive([{"username": "a@example.org", "password": "secret-hash", "active": None}], [])
     postfixadmin.restore()
     assert "secret-hash" not in json.dumps(postfixadmin.events)
+
+
+# -- early failures, interrupts and what a rollback removes, all four runners -------
+
+
+def test_paperless_starts_every_service_when_the_first_does_not(server: Cluster, tmp_path: Path) -> None:
+    site = Local(server, tmp_path, "paperless-backup")
+    first, *others = site.units
+    create = site.runner.create_safety_snapshot
+
+    def snapshot(path: Path, components: dict[str, bool], live: list[str] | None = None) -> None:
+        create(path, components, live)
+        if live is None:  # the one after the stop
+            raise RuntimeError("snapshot failed")
+
+    site.runner.create_safety_snapshot = snapshot
+    site.fail = lambda args: args == ["systemctl", "start", first]
+    assert site.restore() == 1
+    assert site.state == {first: "inactive", **dict.fromkeys(others, "active")}
+    assert "snapshot failed; service start failed" in site.error
+    assert first in site.error
+
+
+@pytest.mark.parametrize("broken", ["nginx", "php-fpm"])
+def test_mail_reports_a_service_that_does_not_start_again(mail: Mail, broken: str) -> None:
+    mail.runner.create_safety_snapshot = lambda *args: mail.runner.run_cmd(["snapshot"])
+    mail.fail = lambda args: args in (["snapshot"], ["systemctl", "start", broken])
+    assert f"not running again: {broken}" in mail.restore()
+    assert mail.running == {"nginx": broken != "nginx", "php-fpm": broken != "php-fpm"}
+
+
+@pytest.mark.parametrize("unit", ["nginx", "php-fpm"])
+def test_mail_starts_a_service_again_whose_stop_failed_but_took_effect(mail: Mail, unit: str) -> None:
+    def fail(args: list[str]) -> bool:
+        if args == ["systemctl", "stop", unit]:
+            mail.running[unit] = False
+            return True
+        return False
+
+    mail.fail = fail
+    assert mail.restore() == "refused"
+    assert all(mail.running.values())
+    assert mail.state() == ORIGINAL[mail.name]
+
+
+def test_mail_leaves_a_service_stopped_that_did_not_run(mail: Mail) -> None:
+    mail.running["nginx"] = False
+    mail.runner.create_safety_snapshot = lambda *args: mail.runner.run_cmd(["snapshot"])
+    mail.fail = lambda args: args == ["snapshot"]
+    assert mail.restore() == "refused"
+    assert mail.running == {"nginx": False, "php-fpm": True}
+
+
+def interrupted(*args: Any, **kwargs: Any) -> None:
+    raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize("moment", ["before", "after"])
+def test_mail_interrupt(mail: Mail, moment: str) -> None:
+    """Before the first change both services run again, after it both stay stopped and the snapshot stays."""
+    setattr(mail.runner, "create_safety_snapshot" if moment == "before" else "run_health_check", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        mail.restore()
+    assert set(mail.running.values()) == {moment == "before"}
+    assert len(list(mail.work.iterdir())) == (moment == "after")
+
+
+@pytest.mark.parametrize("moment", ["before", "after"])
+def test_paperless_interrupt(server: Cluster, tmp_path: Path, moment: str) -> None:
+    site = Local(server, tmp_path, "paperless-backup")
+    setattr(site.runner, "hold_safety_snapshot" if moment == "before" else "run_health_check", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        site.restore()
+    assert site.running() == (moment == "before")
+    assert set(site.state.values()) == {"active" if moment == "before" else "inactive"}
+    assert len(list(site.work.iterdir())) == (moment == "after")
+
+
+@pytest.mark.parametrize("name", ["fastdeploy-backup", "paperless-backup", "postfixadmin-backup", "snappymail-backup"])
+def test_a_rollback_removes_a_route_that_only_the_restore_created(server: Cluster, tmp_path: Path, name: str) -> None:
+    site: Local | Mail
+    if name in ORIGINAL:
+        site = Mail(server, tmp_path, name)
+        route = Path(site.runner.TRAEFIK_CONFIG)
+        route.unlink()
+        archived = site.stage / "config" / f"traefik-{name.split('-')[0]}.yml"
+    else:
+        site = Local(server, tmp_path, name)
+        route = Path(site.runner.TRAEFIK_CONFIG_PATH)
+        archived = site.stage / "traefik" / f"{name.split('-')[0]}.yml"
+    archived.parent.mkdir(parents=True, exist_ok=True)
+    archived.write_text("restored")
+    seen: list[bool] = []
+
+    def check() -> None:
+        seen.append(route.exists())
+        if len(seen) == 1:
+            raise RuntimeError("health check failed")
+
+    site.runner.run_health_check = check
+    site.restore()
+    assert seen[0] is True
+    assert [e["state"] for e in site.events if e.get("name") == "rollback"][-1] == "success"
+    assert not route.exists()
+
+
+class Consume(Local):
+    """Paperless with a consume directory in the archive, none in today's settings, and real rsync."""
+
+    def __init__(self, server: Cluster, base: Path) -> None:
+        rsync = load_runner("paperless-backup").rsync_dir
+        super().__init__(server, base, "paperless-backup")
+        assert self.runner.INCLUDE_CONSUME is False
+        self.runner.rsync_dir = rsync
+        self.consume = base / "live" / "consume"
+        self.runner.CONSUME_PATH = str(self.consume)
+        self.consume.mkdir()
+        (self.consume / "new scan.pdf").write_text("not in Paperless yet")
+        archived = self.stage / "storage" / "consume"
+        archived.mkdir(parents=True)
+        (archived / "old scan.pdf").write_text("archived")
+
+    def extract(self, archive: Path, target: Path) -> list[str]:
+        super().extract(archive, target)
+        (target / "manifest.json").write_text(json.dumps({"components": {"consume": True}}))
+        return []
+
+    def scans(self) -> list[str]:
+        return sorted(path.name for path in self.consume.iterdir())
+
+
+def test_paperless_restore_keeps_a_scan_that_is_not_in_paperless_yet(server: Cluster, tmp_path: Path) -> None:
+    site = Consume(server, tmp_path)
+    assert site.restore() == 0, site.error
+    assert site.scans() == ["new scan.pdf", "old scan.pdf"]
+    assert "WARNING" not in json.dumps(site.events)
+
+
+def test_paperless_restore_does_not_replace_a_scan_of_the_same_name(server: Cluster, tmp_path: Path) -> None:
+    """Scanners start their numbering again."""
+    site = Consume(server, tmp_path)
+    (site.consume / "old scan.pdf").write_text("another document")
+    assert site.restore() == 0, site.error
+    assert (site.consume / "old scan.pdf").read_text() == "another document"
+    (finish,) = [e["message"] for e in site.events if e.get("event") == "finish"]
+    assert finish.endswith("the archived one was left out: old scan.pdf")
+
+
+def test_paperless_rollback_keeps_a_scan_that_came_in_meanwhile(server: Cluster, tmp_path: Path) -> None:
+    site = Consume(server, tmp_path)
+
+    def check() -> None:
+        # Paperless on the restored data read one document, the scanner brought another.
+        (site.consume / "new scan.pdf").unlink()
+        (site.consume / "late scan.pdf").write_text("uploaded during the restore")
+        raise RuntimeError("health check failed")
+
+    site.runner.run_health_check = check
+    assert site.restore() == 1
+    assert "rollback failed" not in site.error
+    assert site.scans() == ["late scan.pdf", "new scan.pdf"]
+
+
+@pytest.mark.parametrize("healthy", [True, False])
+def test_paperless_reads_consume_only_on_checked_data(server: Cluster, tmp_path: Path, healthy: bool) -> None:
+    """A document the consumer read during the check would go with the rollback."""
+    site = Local(server, tmp_path, "paperless-backup")
+    consumer = site.runner.CONSUMER
+    assert consumer in site.units
+    states: list[dict[str, str]] = []
+
+    def check() -> None:
+        states.append(dict(site.state))
+        if not healthy:
+            raise RuntimeError("health check failed")
+
+    site.runner.run_health_check = check
+    assert site.restore() == (0 if healthy else 1)
+    assert states == [{unit: "inactive" if unit == consumer else "active" for unit in site.units}]
+    assert site.running()
+    assert site.value() == ("restored" if healthy else "original")
+
+
+@pytest.mark.parametrize("existed", [True, False])
+def test_paperless_rollback_returns_a_directory_the_settings_leave_out(
+    server: Cluster, tmp_path: Path, existed: bool
+) -> None:
+    site = Consume(server, tmp_path)
+    if not existed:
+        shutil.rmtree(site.consume)
+    site.unhealthy()
+    assert site.restore() == 1
+    assert "rollback failed" not in site.error
+    assert site.scans() == (["new scan.pdf"] if existed else [])
+
+
+def finish_message(mail: Mail) -> str:
+    (event,) = [e for e in mail.events if e.get("event") == "finish"]
+    return str(event["message"])
+
+
+def domain_admins(mail: Mail) -> list[str]:
+    return mail.server.sql(
+        "SELECT username || '@' || domain || '=' || active FROM domain_admins ORDER BY 1;", db="mail"
+    ).split()
+
+
+def test_postfixadmin_restores_active_and_names_what_the_archive_lacks(postfixadmin: Mail) -> None:
+    postfixadmin.server.sql(
+        "INSERT INTO admin (username, password) VALUES ('new@example.org', 'x');"
+        "INSERT INTO domain_admins (username, domain, active) VALUES"
+        " ('a@example.org', 'example.org', false), ('new@example.org', 'example.net', true);",
+        db="mail",
+    )
+    postfixadmin.archive(
+        [{"username": "a@example.org", "password": "restored"}],
+        [{"username": "a@example.org", "domain": "example.org", "active": True}],
+    )
+    assert postfixadmin.restore() == ""
+    # Postfix and Dovecot share the database: nothing is deleted, the operator decides.
+    assert domain_admins(postfixadmin) == ["a@example.org@example.org=true", "new@example.org@example.net=true"]
+    warning = "WARNING: not in the archive, left in place: admin new@example.org, new@example.org for example.net"
+    assert finish_message(postfixadmin).endswith(warning)
+
+
+def test_postfixadmin_without_extra_rows_has_no_warning(postfixadmin: Mail) -> None:
+    assert postfixadmin.restore() == ""
+    assert finish_message(postfixadmin) == "Restore completed"
+
+
+def test_postfixadmin_rollback_returns_active(postfixadmin: Mail) -> None:
+    postfixadmin.server.sql(
+        "INSERT INTO domain_admins (username, domain, active) VALUES ('a@example.org', 'example.org', false);",
+        db="mail",
+    )
+    postfixadmin.archive(
+        [{"username": "a@example.org", "password": "restored"}],
+        [{"username": "a@example.org", "domain": "example.org", "active": True}],
+    )
+    postfixadmin.unhealthy()
+    assert "rollback executed" in postfixadmin.restore()
+    assert domain_admins(postfixadmin) == ["a@example.org@example.org=false"]

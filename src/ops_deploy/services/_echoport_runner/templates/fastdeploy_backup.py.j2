@@ -51,6 +51,7 @@ WORKSPACE_PATH = "{{ fastdeploy_echoport_backup_workspace_path }}"
 SYSTEMD_UNIT_PATH = "{{ fastdeploy_echoport_backup_systemd_unit_path }}"
 TRAEFIK_CONFIG_PATH = "{{ fastdeploy_echoport_backup_traefik_config_path }}"
 SUDOERS_GLOB = "{{ fastdeploy_echoport_backup_sudoers_glob }}"
+SUDOERS_DIR = "/etc/sudoers.d"
 # Retired by the FastDeploy privilege reduction (stage 1) and with the
 # fastdeploy_register_service deployment runners (fastdeploy, nyxmon,
 # test_dummy). A restore of an older archive must not bring them back: skipped
@@ -286,7 +287,7 @@ def validate_config_paths() -> None:
         WORKSPACE_PATH,
         SYSTEMD_UNIT_PATH,
         TRAEFIK_CONFIG_PATH,
-        "/etc/sudoers.d",
+        SUDOERS_DIR,
     ]
     for cfg_path in configured_paths:
         if cfg_path and not path_in_allowed_roots(cfg_path):
@@ -310,16 +311,7 @@ def ensure_binaries() -> None:
                 raise FileNotFoundError(f"Required binary not found in PATH: {binary}")
 
 
-def rsync_dir(src_dir: Path, dst_dir: Path, delete: bool = True, exclude: list[str] | None = None) -> None:
-    if not src_dir.exists():
-        return
-    dst_dir.mkdir(parents=True, exist_ok=True)
-    args = ["rsync", "-a"]
-    if delete:
-        args.append("--delete")
-    args.extend(f"--exclude=/{name}" for name in exclude or [])
-    args.extend([f"{src_dir}/", f"{dst_dir}/"])
-    run_cmd(args)
+{% include '_file_trees.py.j2' %}
 
 
 def copy_file_optional(src: Path, dst: Path, mode: str | None = None) -> bool:
@@ -366,9 +358,21 @@ def restore_sudoers_from_stage(src_dir: Path) -> None:
         if not sudoers_restorable(src.read_text(errors="replace")):
             print(f"[WARN] Not restoring {dst_name}: not a narrow per-script rule; rerun its register playbook", file=sys.stderr)
             continue
-        dst = Path("/etc/sudoers.d") / dst_name
+        dst = Path(SUDOERS_DIR) / dst_name
         shutil.copy2(src, dst)
         run_cmd(["chmod", "0440", str(dst)])
+
+
+{% include '_restore_switch.py.j2' %}
+
+
+def absent_before_restore(stage_dir: Path) -> list[str]:
+    """What a restore of this stage may create, for remove_created()."""
+    paths = [SYSTEMD_UNIT_PATH, TRAEFIK_CONFIG_PATH]
+    if INCLUDE_WORKSPACE:
+        paths.append(WORKSPACE_PATH)
+    paths += [f"{SUDOERS_DIR}/{decode_sudoers_name(src.name)}" for src in (stage_dir / "sudoers").glob("*.rule")]
+    return missing_paths(paths)
 
 
 def run_pg_dump(out_path: Path) -> None:
@@ -429,90 +433,6 @@ def read_fastdeploy_version() -> str:
         if line.strip().startswith("version") and "=" in line:
             return line.split("=", 1)[1].strip().strip('"')
     return ""
-
-
-def make_checksum_manifest(root_dir: Path, manifest_path: Path) -> None:
-    entries: list[Path] = []
-    for path in root_dir.rglob("*"):
-        if not path.is_file():
-            continue
-        if path.resolve() == manifest_path.resolve():
-            continue
-        entries.append(path)
-
-    entries.sort(key=lambda p: p.relative_to(root_dir).as_posix())
-    lines: list[str] = []
-    for item in entries:
-        rel = item.relative_to(root_dir).as_posix()
-        lines.append(f"{calculate_sha256(item)}  ./{rel}")
-
-    manifest_path.write_text("\n".join(lines) + ("\n" if lines else ""))
-
-
-def verify_checksum_manifest(root_dir: Path, manifest_path: Path) -> None:
-    if not manifest_path.exists():
-        raise FileNotFoundError("manifest.sha256 missing from backup archive")
-
-    lines = [line.strip() for line in manifest_path.read_text().splitlines() if line.strip()]
-    for line in lines:
-        parts = line.split("  ", 1)
-        if len(parts) != 2:
-            raise ValueError(f"Invalid checksum manifest line: {line}")
-        expected, rel_path = parts
-        clean_rel = rel_path[2:] if rel_path.startswith("./") else rel_path
-        target = root_dir / clean_rel
-        if not target.exists() or not target.is_file():
-            raise FileNotFoundError(f"Checksum target missing: {clean_rel}")
-        actual = calculate_sha256(target)
-        if actual != expected:
-            raise ValueError(f"Checksum mismatch for {clean_rel}: expected {expected}, got {actual}")
-
-
-def _is_safe_tar_member(member: tarfile.TarInfo, extract_dir: Path) -> tuple[bool, str]:
-    if member.isdev() or member.ischr() or member.isblk():
-        return False, f"Tarball contains device node: {member.name}"
-    if member.isfifo():
-        return False, f"Tarball contains FIFO: {member.name}"
-    if member.name.startswith("/"):
-        return False, f"Tarball contains absolute path: {member.name}"
-    if ".." in Path(member.name).parts:
-        return False, f"Tarball contains path traversal: {member.name}"
-
-    target_path = (extract_dir / member.name).resolve()
-    try:
-        target_path.relative_to(extract_dir.resolve())
-    except ValueError:
-        return False, f"Tarball member escapes extraction root: {member.name}"
-
-    if member.issym():
-        link_target = Path(member.linkname)
-        if link_target.is_absolute():
-            return False, f"Tarball contains symlink with absolute target: {member.name} -> {member.linkname}"
-        link_resolved = (target_path.parent / link_target).resolve()
-        try:
-            link_resolved.relative_to(extract_dir.resolve())
-        except ValueError:
-            return False, f"Tarball symlink escapes extraction root: {member.name} -> {member.linkname}"
-
-    if member.islnk():
-        link_target = (extract_dir / member.linkname).resolve()
-        try:
-            link_target.relative_to(extract_dir.resolve())
-        except ValueError:
-            return False, f"Tarball hardlink escapes extraction root: {member.name} -> {member.linkname}"
-
-    return True, ""
-
-
-def safe_extract_tarball(tarball_path: Path, extract_dir: Path) -> None:
-    with tarfile.open(tarball_path, "r:gz") as tar:
-        safe_members = []
-        for member in tar.getmembers():
-            is_safe, err = _is_safe_tar_member(member, extract_dir)
-            if not is_safe:
-                raise ValueError(err)
-            safe_members.append(member)
-        tar.extractall(extract_dir, members=safe_members)
 
 
 def create_tarball(source_dir: Path, tarball_path: Path) -> None:
@@ -692,10 +612,10 @@ def apply_permissions() -> None:
 def create_safety_snapshot(snapshot_dir: Path) -> Path:
     snapshot_dir.mkdir(parents=True, exist_ok=True)
 
-    rsync_dir(Path(SERVICES_PATH), snapshot_dir / "services", delete=True)
-    rsync_dir(Path(RUNNER_ROOT), snapshot_dir / "deploy_runners", delete=True)
+    rsync_dir(Path(SERVICES_PATH), snapshot_dir / "services")
+    rsync_dir(Path(RUNNER_ROOT), snapshot_dir / "deploy_runners")
     if INCLUDE_WORKSPACE and Path(WORKSPACE_PATH).exists():
-        rsync_dir(Path(WORKSPACE_PATH), snapshot_dir / "deploy_workspace", delete=True)
+        rsync_dir(Path(WORKSPACE_PATH), snapshot_dir / "deploy_workspace")
 
     copy_file_optional(Path(ENV_FILE), snapshot_dir / "config" / "fastdeploy.env")
     copy_file_optional(Path(SYSTEMD_UNIT_PATH), snapshot_dir / "systemd" / "fastdeploy.service")
@@ -706,11 +626,12 @@ def create_safety_snapshot(snapshot_dir: Path) -> Path:
 
 
 def restore_files_from_stage(stage_dir: Path) -> None:
-    rsync_dir(stage_dir / "services", Path(SERVICES_PATH), delete=True, exclude=RETIRED_ENTRIES)
-    rsync_dir(stage_dir / "deploy_runners", Path(RUNNER_ROOT), delete=True, exclude=RETIRED_ENTRIES)
+    retired = [f"/{name}" for name in RETIRED_ENTRIES]
+    rsync_dir(stage_dir / "services", Path(SERVICES_PATH), excludes=retired)
+    rsync_dir(stage_dir / "deploy_runners", Path(RUNNER_ROOT), excludes=retired)
 
     if INCLUDE_WORKSPACE and (stage_dir / "deploy_workspace").exists():
-        rsync_dir(stage_dir / "deploy_workspace", Path(WORKSPACE_PATH), delete=True)
+        rsync_dir(stage_dir / "deploy_workspace", Path(WORKSPACE_PATH))
 
     env_src = stage_dir / "config" / "fastdeploy.env"
     if env_src.exists():
@@ -730,6 +651,8 @@ def restore_files_from_stage(stage_dir: Path) -> None:
         run_cmd(["chmod", "0644", TRAEFIK_CONFIG_PATH])
 
     restore_sudoers_from_stage(stage_dir / "sudoers")
+    # Else the service starts with the unit file from before.
+    run_cmd(["systemctl", "daemon-reload"])
 
 
 def validate_safety_snapshot(snapshot_dir: Path) -> None:
@@ -799,12 +722,15 @@ def stop_every_writer() -> str:
     return f"not stopped: {', '.join(failed)}" if failed else "all services stopped"
 
 
-def run_rollback(snapshot_dir: Path, switch: PostgresSwitch, states: dict[str, str], restart: list[str]) -> str:
+def run_rollback(
+    snapshot_dir: Path, absent: list[str], switch: PostgresSwitch, states: dict[str, str], restart: list[str]
+) -> str:
     files = database = "untouched"
     try:
         stop_writers(states)
         validate_safety_snapshot(snapshot_dir)
         files = "incomplete"
+        remove_created(absent)
         restore_files_from_stage(snapshot_dir)
         apply_permissions()
         files = "restored"
@@ -840,6 +766,7 @@ def backup(cenv: Dict) -> int:
     work_dir = create_run_dir("fd-backup-")
     stage_dir = work_dir / "backup"
     stage_dir.mkdir(parents=True, exist_ok=True)
+    warnings: list[str] = []
 
     try:
         emit_step("init", "running", "Validating configuration")
@@ -855,14 +782,14 @@ def backup(cenv: Dict) -> int:
         emit_step("dump_database", "success", f"Database dump created ({db_dump_path.stat().st_size:,} bytes)")
 
         emit_step("copy_services", "running", "Copying services directory")
-        rsync_dir(Path(SERVICES_PATH), stage_dir / "services", delete=True)
+        rsync_dir(Path(SERVICES_PATH), stage_dir / "services", live=warnings)
         emit_step("copy_services", "success", "Services copied")
 
         emit_step("copy_runners", "running", "Copying deploy runners")
         runners_src = Path(RUNNER_ROOT)
         runners_stage = stage_dir / "deploy_runners"
         if runners_src.exists():
-            rsync_dir(runners_src, runners_stage, delete=True)
+            rsync_dir(runners_src, runners_stage, live=warnings)
             runners_present = True
             emit_step("copy_runners", "success", "Deploy runners copied")
         else:
@@ -872,7 +799,7 @@ def backup(cenv: Dict) -> int:
 
         emit_step("copy_workspace", "running", "Copying optional workspace")
         if INCLUDE_WORKSPACE and Path(WORKSPACE_PATH).exists():
-            rsync_dir(Path(WORKSPACE_PATH), stage_dir / "deploy_workspace", delete=True)
+            rsync_dir(Path(WORKSPACE_PATH), stage_dir / "deploy_workspace", live=warnings)
             emit_step("copy_workspace", "success", "Workspace copied")
         else:
             emit_step("copy_workspace", "success", "Workspace skipped")
@@ -931,6 +858,7 @@ def backup(cenv: Dict) -> int:
         }
         (stage_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
         make_checksum_manifest(stage_dir, stage_dir / "manifest.sha256")
+        warnings += not_restorable(stage_dir)
 
         emit_step("upload", "running", "Creating archive and uploading to MinIO")
         tarball_path = work_dir / f"{timestamp}.tar.gz"
@@ -939,7 +867,7 @@ def backup(cenv: Dict) -> int:
         checksum = calculate_sha256(tarball_path)
         size_bytes = tarball_path.stat().st_size
         run_cmd([MC_PATH, "cp", str(tarball_path), f"{MINIO_ALIAS}/{bucket}/{key}"])
-        emit_step("upload", "success", f"Uploaded {size_bytes:,} bytes")
+        emit_step("upload", "success", f"Uploaded {size_bytes:,} bytes{warning_note(warnings)}")
 
         emit_step("verify", "running", "Verifying uploaded object")
         run_cmd([MC_PATH, "stat", f"{MINIO_ALIAS}/{bucket}/{key}"])
@@ -954,7 +882,7 @@ def backup(cenv: Dict) -> int:
             checksum_sha256=checksum,
             file_count=file_count,
         )
-        finish_stdout("success", f"Backup completed: {bucket}/{key}")
+        finish_stdout("success", f"Backup completed: {bucket}/{key}{warning_note(warnings)}")
         return 0
 
     except Exception as exc:
@@ -1000,6 +928,7 @@ def restore(cenv: Dict) -> int:
     files_state = database_state = "untouched"
     states: dict[str, str] = {}
     restart = []
+    absent: list[str] = []
     database = None
     destructive_phase_started = False
     # Set right before each regular return: anything else that leaves the run
@@ -1026,8 +955,8 @@ def restore(cenv: Dict) -> int:
         emit_step("verify_checksum", "success", "Checksum verified")
 
         emit_step("extract", "running", "Extracting backup archive")
-        safe_extract_tarball(tarball_path, extract_dir)
-        emit_step("extract", "success", "Archive extracted")
+        left_out = safe_extract_tarball(tarball_path, extract_dir)
+        emit_step("extract", "success", f"Archive extracted{left_out_note(left_out)}")
 
         emit_step("validate", "running", "Validating backup contents")
         manifest_path = extract_dir / "manifest.json"
@@ -1046,7 +975,7 @@ def restore(cenv: Dict) -> int:
             if not path.exists():
                 raise FileNotFoundError(f"Required backup content missing: {path.relative_to(extract_dir)}")
 
-        verify_checksum_manifest(extract_dir, extract_dir / "manifest.sha256")
+        verify_checksum_manifest(extract_dir, extract_dir / "manifest.sha256", left_out)
 
         if ENFORCE_HOST_MATCH:
             backup_host = manifest.get("host", "")
@@ -1086,6 +1015,7 @@ def restore(cenv: Dict) -> int:
 
         # systemd or an operator may have started a writer during the snapshot.
         require_writers_still_stopped(states, stopped)
+        absent = absent_before_restore(extract_dir)
         emit_step("restore_files", "running", "Restoring filesystem data")
         destructive_phase_started = True
         # Kept until a restore or rollback is confirmed (also on KeyboardInterrupt).
@@ -1125,7 +1055,7 @@ def restore(cenv: Dict) -> int:
             checksum_sha256=actual_checksum,
             file_count=files_restored,
         )
-        finish_stdout("success", "Restore completed successfully")
+        finish_stdout("success", f"Restore completed successfully{left_out_note(left_out)}")
         keep_snapshot = safety_snapshot_dir is not None and not CLEANUP_SAFETY_SNAPSHOT
         finished = True
         return 0
@@ -1145,7 +1075,7 @@ def restore(cenv: Dict) -> int:
                         f"files={files_state}; database={database_state}; writers={states}"
                     )
                 emit_step("rollback", "running", "Attempting rollback from safety snapshot")
-                outcome = run_rollback(safety_snapshot_dir, database, states, restart)
+                outcome = run_rollback(safety_snapshot_dir, absent, database, states, restart)
                 keep_snapshot = not CLEANUP_SAFETY_SNAPSHOT
                 emit_step("rollback", "success", outcome)
                 message += f"; rollback completed: {outcome}"

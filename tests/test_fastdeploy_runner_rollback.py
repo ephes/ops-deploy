@@ -72,12 +72,13 @@ class Restore:
         r.load_new_database = lambda path: Database(self, path.read_text())
         r.run_health_check = self.health
 
-    def extract(self, archive: Path, stage: Path) -> None:
+    def extract(self, archive: Path, stage: Path) -> list[str]:
         for name in ("database/fastdeploy.dump", "services/value", "deploy_runners/value", "config/fastdeploy.env"):
             (stage / name).parent.mkdir()
             (stage / name).write_text("replacement")
         (stage / "manifest.json").write_text("{}")
         (stage / "manifest.sha256").touch()
+        return []
 
     def copy(self, copy: Callable[[Path], Path], path: Path) -> Path:
         assert set(self.state.values()) == {"inactive"}
@@ -131,6 +132,8 @@ class Restore:
             elif action == "reset-failed":
                 assert self.state[service] == "failed"
                 self.state[service] = "inactive"
+            elif action == "daemon-reload":
+                pass
             else:
                 assert action == "start"
                 self.state[service] = "active"

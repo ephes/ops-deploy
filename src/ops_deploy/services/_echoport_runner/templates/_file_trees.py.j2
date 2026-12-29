@@ -1,0 +1,145 @@
+# ── Directory trees in an archive (shared: templates/_file_trees.py.j2) ─────
+# Needs run_cmd() and calculate_sha256().
+import re
+from collections.abc import Iterable
+
+COPY_PASSES = 5
+RSYNC_VANISHED = 24  # nothing went wrong except files that were gone when rsync came to them
+
+
+def rsync_dir(
+    src: Path, dst: Path, add_only: bool = False, excludes: list[str] | None = None, live: list[str] | None = None
+) -> None:
+    """Mirror a directory; a missing one is skipped.
+
+    `add_only` copies what `dst` does not have; nothing there is replaced or deleted.
+
+    `live` is given for a copy next to a running service, which may delete
+    files meanwhile. The copy is then repeated until a whole pass meets no
+    vanished file, and a warning goes into the list. So a name that is listed
+    but never there (a damaged file system) still fails, like any other error.
+    With the service stopped nothing may vanish.
+    """
+    if not src.exists():
+        return
+    dst.mkdir(parents=True, exist_ok=True)
+    args = ["rsync", "-a", "--ignore-existing" if add_only else "--delete"]
+    args.extend(f"--exclude={pattern}" for pattern in excludes or [])
+    args.extend([f"{src}/", f"{dst}/"])
+    for attempt in range(1, (1 if live is None else COPY_PASSES) + 1):
+        if attempt > 1:
+            time.sleep(1)
+        result = run_cmd(args, check=False)
+        if result.returncode != RSYNC_VANISHED:
+            break
+    if result.returncode:
+        detail = (result.stderr or "").strip()[-500:]
+        raise RuntimeError(f"rsync of {src} failed with exit status {result.returncode}: {detail}")
+    if live is not None and attempt > 1:
+        live.append(f"files vanished from {src} during the copy, complete after {attempt} passes")
+
+
+def warning_note(warnings: list[str]) -> str:
+    return "".join(f"; WARNING: {warning}" for warning in warnings)
+
+
+def _shown(name: str) -> str:
+    """A name need not be valid UTF-8, but a message must be."""
+    return name.encode("utf-8", "backslashreplace").decode()
+
+
+def _names(names: list[str]) -> str:
+    return _shown(", ".join(names[:10])) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
+
+
+def leads_outside(name: str, target: str) -> bool:
+    """Whether the link `name` of an archive points to something outside it."""
+    inside = os.path.normpath(os.path.join(os.path.dirname(name), target))
+    return os.path.isabs(target) or inside.split(os.sep)[0] == os.pardir
+
+
+def not_restorable(root_dir: Path) -> list[str]:
+    """A warning if a restore will leave out entries of this tree (see safe_extract_tarball)."""
+    names = []
+    for path in root_dir.rglob("*"):
+        name = path.relative_to(root_dir).as_posix()
+        if leads_outside(name, os.readlink(path)) if path.is_symlink() else not (path.is_file() or path.is_dir()):
+            names.append(name)
+    if not names:
+        return []
+    return [f"a restore will leave out {len(names)} link(s) out of the archive or special file(s): {_names(sorted(names))}"]
+
+
+def _check_member_path(member: tarfile.TarInfo, extract_dir: Path) -> None:
+    root = extract_dir.resolve()
+    if member.name.startswith("/"):
+        raise ValueError(f"Tarball contains absolute path: {_shown(member.name)}")
+    if ".." in Path(member.name).parts:
+        raise ValueError(f"Tarball contains path traversal: {_shown(member.name)}")
+    if not (extract_dir / member.name).resolve().is_relative_to(root):
+        raise ValueError(f"Tarball member escapes extraction root: {_shown(member.name)}")
+    if member.islnk() and not (extract_dir / member.linkname).resolve().is_relative_to(root):
+        raise ValueError(f"Tarball hardlink escapes extraction root: {_shown(member.name)} -> {_shown(member.linkname)}")
+
+
+def safe_extract_tarball(tarball_path: Path, extract_dir: Path) -> list[str]:
+    """Extract into the empty `extract_dir` and return the names left out.
+
+    Links out of the archive, FIFOs and devices are left out: one of them in a
+    backed-up directory must not make the whole archive unusable. A member
+    whose own path leads outside refuses the archive before anything is extracted.
+    """
+    with tarfile.open(tarball_path, "r:gz") as tar:
+        members, left_out = [], []
+        for member in tar.getmembers():
+            _check_member_path(member, extract_dir)
+            if member.isdev() or (member.issym() and leads_outside(member.name, member.linkname)):
+                left_out.append(member.name)
+            else:
+                members.append(member)
+        tar.extractall(extract_dir, members=members)
+    return left_out
+
+
+def left_out_note(left_out: list[str]) -> str:
+    if not left_out:
+        return ""
+    return warning_note([f"left out {len(left_out)} link(s) out of the archive or special file(s): {_names(left_out)}"])
+
+
+def make_checksum_manifest(root_dir: Path, manifest_path: Path) -> None:
+    """One line per regular file. Links have none: what they point to is no part of the archive, or has its own."""
+    lines = []
+    for path in sorted(root_dir.rglob("*"), key=lambda p: p.relative_to(root_dir).as_posix()):
+        if path.is_symlink() or not path.is_file() or path == manifest_path:
+            continue
+        line = f"{calculate_sha256(path)}  ./{path.relative_to(root_dir).as_posix()}"
+        if "\n" in line:  # as sha256sum writes it
+            line = "\\" + line.replace("\\", "\\\\").replace("\n", "\\n")
+        lines.append(line + "\n")
+    manifest_path.write_bytes(os.fsencode("".join(lines)))
+
+
+def verify_checksum_manifest(root_dir: Path, manifest_path: Path, left_out: Iterable[str] = ()) -> None:
+    if not manifest_path.exists():
+        raise FileNotFoundError("manifest.sha256 missing from backup archive")
+
+    # Only "\n" ends a line: a name may end in a space or hold a carriage return.
+    for line in filter(None, os.fsdecode(manifest_path.read_bytes()).split("\n")):
+        if line.startswith("\\"):
+            line = re.sub(r"\\(.)", lambda match: "\n" if match[1] == "n" else match[1], line[1:])
+        parts = line.split("  ", 1)
+        if len(parts) != 2:
+            raise ValueError(f"Invalid checksum manifest line: {_shown(line)}")
+        expected, rel_path = parts
+        clean_rel = rel_path[2:] if rel_path.startswith("./") else rel_path
+        target = root_dir / clean_rel
+        # Archives from before 2026-12-29 list links, too, with the checksum of
+        # what they pointed to on the host.
+        if clean_rel in left_out or target.is_symlink():
+            continue
+        if not target.exists() or not target.is_file():
+            raise FileNotFoundError(f"Checksum target missing: {_shown(clean_rel)}")
+        actual = calculate_sha256(target)
+        if actual != expected:
+            raise ValueError(f"Checksum mismatch for {_shown(clean_rel)}: expected {expected}, got {actual}")

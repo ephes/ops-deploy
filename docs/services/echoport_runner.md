@@ -205,6 +205,35 @@ re-registered runner. `tests/test_echoport_runner_archive_names.py` runs
 `safe_extract_tarball` of every template that has it with such names and with
 real escapes; the generic runner and GoToSocial extract with functions of their own.
 
+### Directory trees in an archive (`_file_trees.py.j2`)
+
+The FastDeploy, Weeknotes, Paperless, SnappyMail and Vaultwarden runners copy
+whole directories with `rsync` and check them against `manifest.sha256` on a
+restore.
+
+- **Links out of the archive** (an absolute target, or `..` beyond the
+  archive's root), FIFOs and devices are left out by a restore. The backup
+  names them in a `WARNING` in its `upload` step and in its final message, the
+  restore in `extract` and its final message. Everything else is restored.
+  Because the restore mirrors directories, such a link is gone from the live
+  directory afterwards; create it again by hand or with the next deploy. Until
+  2026-12-29 one such link made the restore refuse the whole archive, after
+  backups that reported success. Archives from before then are restorable with a
+  re-registered runner.
+- **Files that vanish during the copy.** A backup copies next to the running
+  service. When `rsync` reports vanished files (exit status 24), the copy is
+  repeated, up to five passes, until one meets none; the backup then ends with
+  a `WARNING`. A name that stays listed but cannot be read (a damaged file
+  system) therefore still fails the backup, and so does every other error, at
+  once. Where the service is stopped (safety snapshot, restore) nothing may
+  vanish, and status 24 is an error. Only the first of the two safety
+  copies of Paperless is made next to the running service.
+- The manifest lists regular files only. Names that end in a space or hold a
+  line break or carriage return no longer fail the check.
+
+`tests/test_echoport_runner_file_trees.py` runs backup and extraction of these
+runners with real `rsync` and `tar`.
+
 ### SQLite files copied from a remote host
 
 The runners on `marina_staging_backup.py.j2` and
@@ -289,6 +318,8 @@ What differs per runner:
   before the first change until the restore or the rollback is complete. After
   a failed rollback or an interruption it stays there. A rollback also removes
   the files that only the restore created.
+- Vaultwarden, interrupted with Ctrl-C (SIGINT): before the first change the
+  service starts again, after it the service stays stopped.
 - Home Assistant: the old databases (recorder, Zigbee and
   `homeassistant_backup_config_sqlite_databases`) move to
   `<site root>.pre-restore-databases-<UTC stamp>/` (mode 0700), beside the
@@ -350,7 +381,21 @@ of the database.
 
 Paperless takes its safety snapshot while the service still runs, brings it
 up to date after the stop, and holds it as `<work dir>/paperless-recovery-<run>`
-until the restore or the rollback is complete.
+until the restore or the rollback is complete. The archive decides which of
+`consume`, `export` and `logs` a restore writes to, and the snapshot holds
+exactly those, whatever today's `include_*` settings are. What lies in `consume`
+is not in Paperless yet, and the scanner can add to it at any time. Restore and
+rollback therefore only add documents there. If another document has the name of
+an archived one, the archived one is left out and a `WARNING` names it.
+The consumer starts only after the restored state has passed its checks, so a
+rollback cannot take away a document that it has just read.
+
+A rollback of these runners and of the mail runners also removes the files
+that only the restore created (a Traefik route, a unit, a sudoers file). After
+a failure before the first change Paperless tries to start each of its
+services, also when an earlier one fails, and the result names those that do
+not run. An interrupt (Ctrl-C, SIGINT) is handled as
+[for FastDeploy](#fastdeploy-restore-recovery).
 
 **On staging** (`_staging_postgres_restore.py.j2`, the four homepage and
 python-podcast runners) the names are fixed, because the restore runs every
@@ -380,13 +425,21 @@ command guard refuses this option, so it works only on a host without the guard.
 - PostfixAdmin shares its database with Postfix and Dovecot, which keep
   running. The runner writes all rows in one transaction, so any error
   leaves the old ones. The rollback also deletes the rows that only the
-  restore added.
+  restore added. An existing domain assignment gets the archive's `active`.
+  Admins and assignments that the archive lacks stay, and a `WARNING` in the
+  `restore_db` step and the final message names them: after a break-in, remove
+  them by hand.
 - SnappyMail has no database. Its archive must hold both data directories
-  before anything stops.
+  before anything stops. A backup fails without the PHP pool file and warns
+  about a missing Traefik route.
 - Both start nginx and PHP-FPM only on a complete state. After a failed
   rollback (also when only its health check fails) both units stay stopped, which takes down every site of this nginx, and
   the error names the held snapshot
   (`<work dir>/postfixadmin-recovery-<run>`, `snappymail-recovery-<run>`).
+- After a failure before the first change, whatever ran before starts again,
+  also a unit whose stop reported an error. The error names a unit that does
+  not (`not running again: ...`). Ctrl-C (SIGINT) does the same; after the first
+  change it leaves both units stopped and keeps the snapshot.
 
 `tests/test_echoport_runner_postgres_restore.py` runs the rendered runners
 against a throwaway PostgreSQL cluster: broken and empty dumps, open sessions,
@@ -574,7 +627,9 @@ It restarts previously active writers only after files, ownership and database
 have been restored. An interrupt (Ctrl-C, SIGINT) before the first data change
 starts the previously active writers again; after it (also during failure handling and rollback),
 the runner stops all writers, also those it had already started on the
-restored data, and keeps the snapshot.
+restored data, and keeps the snapshot. Restore and rollback both end the file
+copy with `systemctl daemon-reload`, so the service starts with the unit file
+that is in place.
 
 On failure, the Echoport result includes the original error, rollback progress
 for files and database, and the last known state of each writer (with automatic
