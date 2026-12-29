@@ -21,6 +21,7 @@ from ops_deploy.base import (
     HeadlessModeConfig,
     HostnameConfig,
     NodejsInstallConfig,
+    PrivatePathsConfig,
     ShellBasicsConfig,
     SshAuthorizedKeysConfig,
     SystemdUnitMasksConfig,
@@ -29,6 +30,7 @@ from ops_deploy.base import (
     deploy_headless_mode,
     deploy_hostname,
     deploy_nodejs_install,
+    deploy_private_paths,
     deploy_shell_basics,
     deploy_ssh_authorized_keys,
     deploy_systemd_unit_masks,
@@ -184,3 +186,28 @@ def test_shell_basics_for_a_user(smoke_host: SmokeHost, smoke_user: str) -> None
     finally:
         smoke_host.run(f"rm -rf {SCRATCH}")
         smoke_host.run("update-alternatives --auto editor")
+
+
+def test_private_paths(smoke_host: SmokeHost, smoke_user: str) -> None:
+    old, dump, orphan = f"/home/{smoke_user}/old", f"{SCRATCH}/dump.sql", f"{SCRATCH}/orphan"
+    smoke_host.run(
+        f"mkdir -p {SCRATCH} && install -d -o {smoke_user} -g {smoke_user} -m 0755 {old} && "
+        f"runuser -u {smoke_user} -- touch {old}/db.sqlite3 && touch {dump} && chmod 644 {dump} && "
+        # Kept data of a removed account.
+        f"install -d -o 4242 -g 4243 -m 0755 {orphan}"
+    )
+    try:
+        twice(
+            smoke_host,
+            "private_paths",
+            deploy_private_paths,
+            PrivatePathsConfig(paths=(old, dump, orphan, "/srv/missing/x")),
+        )
+
+        for path in (f"{old}/db.sqlite3", dump):
+            assert smoke_host.run(f"runuser -u nobody -- cat {path}", check=False).returncode != 0
+        modes = smoke_host.out(f"stat -c '%a %U' {old} {dump} {orphan}").splitlines()
+        assert modes == [f"750 {smoke_user}", "640 root", "750 UNKNOWN"]
+        smoke_host.run(f"runuser -u {smoke_user} -- cat {old}/db.sqlite3")
+    finally:
+        smoke_host.run(f"rm -rf {old} {dump} {orphan}")

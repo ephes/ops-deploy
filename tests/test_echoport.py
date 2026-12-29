@@ -160,8 +160,10 @@ def converged(cfg: EchoportConfig, secrets: SecretValues, **drift: str) -> dict[
         **fakehost.system_account("echoport", HOME),
         **fakehost.mc_installed(),
     }
-    for path in (HOME, SITE, f"{SITE}/cache", f"{HOME}/logs", f"{SITE}/src", f"{SITE}/src/backups"):
+    for path in (HOME, f"{HOME}/logs", f"{SITE}/src", f"{SITE}/src/backups"):
         responses.update(fakehost.directory(path, user="echoport"))
+    for path in (SITE, f"{SITE}/cache"):
+        responses.update(fakehost.directory(path, user="echoport", mode="drwxr-x---"))
     for path in ("/etc/systemd/system", "/etc/traefik/dynamic", "/etc/logrotate.d"):
         responses.update(fakehost.directory(path))
     responses.update(fakehost.directory("/etc/minio/policies", mode="drwxr-x---"))
@@ -278,6 +280,15 @@ def test_second_run_changes_nothing_mutating(cfg: EchoportConfig) -> None:
     assert run.uploads == []
     assert stdin_writes(run) == []
     assert not any("rm -rf" in c or "chown" in c for c in run.executed_commands)
+
+
+def test_an_open_site_is_closed_and_the_logs_stay_reachable(cfg: EchoportConfig) -> None:
+    secrets = values(cfg)
+    run = deploy(cfg, secrets, {**converged(cfg, secrets), **fakehost.directory(SITE, user="echoport")})
+
+    # The home and the logs (0755 in ``converged``) are left as they are: a log shipper reads there.
+    assert changed_names(run) == {f"Ensure directory {SITE}"}
+    assert f"chmod 750 {SITE}" in run.executed_commands
 
 
 def test_a_missing_mc_is_installed_before_the_cleanup_alias(cfg: EchoportConfig) -> None:

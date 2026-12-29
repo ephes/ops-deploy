@@ -513,7 +513,8 @@ def deploy_archive(cfg: ArchiveConfig, secrets: SecretValues, rsync: RsyncRunner
     cfg = resolve(cfg, secrets)
     env_content, shell_env = render_env(cfg, secrets, shell=False), render_env(cfg, secrets, shell=True)
 
-    system_user(cfg.user, home=cfg.home, directories=[cfg.site_path, cfg.static_root])
+    # Only the service and root read below the home (database, media).
+    system_user(cfg.user, home=cfg.home, directories=[cfg.site_path, cfg.static_root], mode="0750")
     # Before the media migration script, which uses python3 too.
     apt.packages(name="Install runtime packages", packages=["python3", "python3-venv", "sqlite3", "rsync"])
     env = secret_file(

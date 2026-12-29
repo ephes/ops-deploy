@@ -56,7 +56,13 @@ def configure_layout(
     for path in directories(cfg):
         collected.append(
             files.directory(
-                name=f"Ensure Home Assistant directory {path}", path=path, user=cfg.user, group=cfg.group, mode="0755"
+                name=f"Ensure Home Assistant directory {path}",
+                path=path,
+                user=cfg.user,
+                group=cfg.group,
+                # Home Assistant writes databases and integration credentials 0644, and a
+                # restore leaves copies next to the site: the home closes all of them.
+                mode="0750" if path == cfg.home else "0755",
             )
         )
     if not cfg.enable_udev_rule:

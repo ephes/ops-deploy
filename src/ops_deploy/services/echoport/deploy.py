@@ -1160,7 +1160,11 @@ def deploy_echoport(cfg: EchoportConfig, secrets: SecretValues, rsync: RsyncRunn
         if store.account is not None:
             _minio_account(cfg, secrets, store)
 
-    system_user(cfg.user, group=cfg.group, home=cfg.home, directories=[cfg.site_path, cfg.cache_dir, cfg.logs_dir])
+    # The home and the logs stay open: a log shipper reads there as its own user.
+    system_user(cfg.user, group=cfg.group, home=cfg.home, directories=[cfg.logs_dir])
+    for path in (cfg.site_path, cfg.cache_dir):
+        # The database is in the site: only the service and root read there.
+        files.directory(name=f"Ensure directory {path}", path=str(path), user=cfg.user, group=cfg.group, mode="0750")
 
     # A stale certifi/pip lock fails here, before any operation.
     require_lock_floors(cfg.source_path, "echoport source")

@@ -264,6 +264,7 @@ reach the host only through `secret_file` (`.env`, the stamp) or stdin.
 | `unit` | `service_name` (`_` → `-`) | unit and route file name |
 | `user`, `group` | required, `user` | |
 | `home`, `site_path` | required | absolute, letters, digits and `_ . -` only |
+| `private_home` | `false` | the home, the site and its cache `0750` instead of `0755`. Dumps, private media and databases below the home are then closed to other users of the host. Not for a site whose files another account reads (a web server that serves the media itself) |
 | `shell` | `/bin/bash` | `/usr/bin/fish` for classic sites |
 | `apt_packages` | `()` | Debian packages installed first, before the user (heis: `fish`, `rsync`, `sqlite3`; no cache update) |
 | `fish` | `false` | fish config and the `<app>/venv` link to `.venv` (excluded from the sync) |

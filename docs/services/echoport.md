@@ -120,7 +120,8 @@ for another single-file release.
    to no group, and the policy holds the document. The root credentials never
    leave the host.
 3. `system_user`: group, user, `/home/echoport`, `site`, `site/cache`,
-   `logs`. An existing user is not modified (on macmini it is a non-system
+   `logs`. The site is `0750`, because the database is in it; the home and
+   `logs` stay `0755` for a log shipper with its own account. An existing user is not modified (on macmini it is a non-system
    user with group `users`, which the role created without a system flag);
    differences are logged as warnings.
 4. `sync_tree` of `src/django/` to `site/` (`--delete`, files owned by the

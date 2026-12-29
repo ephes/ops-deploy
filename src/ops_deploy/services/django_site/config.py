@@ -684,6 +684,8 @@ class DjangoSiteConfig(BaseServiceConfig):
     group: UnixUser | None = None
     home: PurePosixPath
     site_path: PurePosixPath
+    # Close the home, the site and its cache to every other user of the host (0750 instead of 0755).
+    private_home: bool = False
     shell: Literal["/usr/bin/fish", "/bin/bash"] = "/bin/bash"
     # Debian packages the site needs on the host, installed first (no cache update).
     apt_packages: tuple[Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9.+-]+$")], ...] = ()

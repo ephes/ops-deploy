@@ -5,8 +5,8 @@ their own (hostname, unit masks, headless mode, journald, shell basics, authoriz
 the Echoport remote command guard,
 SSH guard, dpkg foreign architectures, stale binary restart, unattended upgrades, IPv4 options drop, remote LUKS
 unlock, boot-visible i915, external bind storage, NFS client mounts, tlshd, default qdisc, CPU TCC offset,
-interface name pins, timer schedules) or as a step of a service deploy (uv, Node.js). They are deploys, not
-shared helpers, so they sit outside the size-capped helpers/ops/core layer.
+interface name pins, timer schedules, private paths) or as a step of a service deploy (uv, Node.js). They are
+deploys, not shared helpers, so they sit outside the size-capped helpers/ops/core layer.
 """
 
 from ops_deploy.base._common import RoleConfig
@@ -38,6 +38,7 @@ from ops_deploy.base.ip_options_drop import IpOptionsDropConfig, deploy_ip_optio
 from ops_deploy.base.journald_config import JournaldConfig, deploy_journald_config
 from ops_deploy.base.nfs_client_mount import NfsClientConfig, NfsClientMount, NfsHostsEntry, deploy_nfs_client_mount
 from ops_deploy.base.nodejs_install import NodejsInstallConfig, deploy_nodejs_install
+from ops_deploy.base.private_paths import PrivatePathsConfig, deploy_private_paths
 from ops_deploy.base.remote_luks_unlock import RemoteLuksUnlockConfig, deploy_remote_luks_unlock
 from ops_deploy.base.shell_basics import ShellBasicsConfig, deploy_shell_basics
 from ops_deploy.base.ssh_authorized_key_entries import (
@@ -85,6 +86,7 @@ __all__ = [
     "NfsClientMount",
     "NfsHostsEntry",
     "NodejsInstallConfig",
+    "PrivatePathsConfig",
     "RemoteLuksUnlockConfig",
     "RoleConfig",
     "RootExcludedUserUnit",
@@ -118,6 +120,7 @@ __all__ = [
     "deploy_journald_config",
     "deploy_nfs_client_mount",
     "deploy_nodejs_install",
+    "deploy_private_paths",
     "deploy_remote_luks_unlock",
     "deploy_shell_basics",
     "deploy_ssh_authorized_key_entries",

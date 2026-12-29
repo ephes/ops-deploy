@@ -468,13 +468,13 @@ def _django(
     if migrations is None:
         verify_probe(migrations_check, name="homelab migrations", expect="current")
 
-    # "Fix database permissions": the role's 0644 (not tightened here).
+    # The database holds the accounts' password hashes. SQLite gives its sidecar files the same mode.
     owner = f"{cfg.user}:{cfg.group}"
     current = _quiet_probe(f"stat -c '%U:%G %a' {db}")
     server.shell(
         name="Fix database permissions",
-        commands=[f"if [ -e {db} ]; then chown {owner} {db} && chmod 0644 {db}; fi"],
-        _if=_changed(bool(current) and current != f"{owner} 644", [] if current else [migrate]),
+        commands=[f"if [ -e {db} ]; then chown {owner} {db} && chmod 0600 {db}; fi"],
+        _if=_changed(bool(current) and current != f"{owner} 600", [] if current else [migrate]),
     )
 
     # ``--dry-run`` copies nothing; "0 static files copied" means current.
@@ -528,6 +528,7 @@ def deploy_homelab(cfg: HomelabConfig, secrets: SecretValues, rsync: RsyncRunner
             cfg.cache_dir,
             *(cfg.media_root / subdir for subdir in cfg.media_subdirs),
         ],
+        mode="0750",  # only the service and root read below the home
     )
 
     # source.yml

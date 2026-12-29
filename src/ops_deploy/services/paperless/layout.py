@@ -78,9 +78,13 @@ def directories(cfg: PaperlessConfig) -> None:
     )
     for child in children:
         path = cfg.external_storage_root + ("/" + child if child else "")
-        # The original scanner task finally makes consume0775. Converge that
-        # final mode directly instead of0755→0775 on every healthy deployment.
-        mode = "0775" if child == "consume" and cfg.scanner_enabled else "0755"
+        # The original scanner task finally makes consume 0775. Converge that
+        # final mode directly instead of 0755→0775 on every healthy deployment.
+        # Not less: Paperless reads the scanner account's files as "other".
+        # The root closes everything below it to the other users of the host.
+        mode = "0755" if child else "0750"
+        if child == "consume" and cfg.scanner_enabled:
+            mode = "0775"
         files.directory(
             name=f"Ensure Paperless storage {child or 'root'}", path=path, user=cfg.username, group=cfg.group, mode=mode
         )

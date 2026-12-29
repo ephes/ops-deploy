@@ -173,7 +173,7 @@ class HomelabRestoreConfig(_Site):
     expected_content: str = Field(default="", pattern=r"^[^\n\r]*$")
     fix_permissions: StrictBool = True
     env_mode: FileMode = "0600"
-    media_mode: FileMode = "0755"
+    media_mode: FileMode = "0750"
     required_fields: tuple[str, ...] = ("slug", "timestamp", "host")
 
     def guarded_paths(self) -> dict[str, str]:

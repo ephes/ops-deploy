@@ -559,6 +559,7 @@ def _deploy(cfg: DjangoSiteConfig, secrets: SecretValues, rsync: RsyncRunner) ->
         home=cfg.home,
         shell=cfg.shell,
         directories=[cfg.site_path, cfg.cache_dir],
+        mode="0750" if cfg.private_home else "0755",
     )
     for path in cfg.data_dirs:
         files.directory(

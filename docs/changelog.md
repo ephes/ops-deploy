@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Databases and documents are no longer readable for every account on the host. The next deploy changes modes only
+  and restarts nothing because of them:
+    - [homelab](services/homelab.md): the database is 0600 and the home 0750, after a restore too.
+    - [archive](services/archive.md), [homeassistant](services/homeassistant.md): the home is 0750.
+    - [echoport](services/echoport.md#what-the-deploy-does): the site is 0750; the home and the logs stay open.
+    - [paperless](services/paperless.md#deployment-and-recovery): `external_storage_root` and the
+      scanner's SFTP chroot are 0750.
+    - [django_site](services/django_site.md#configuration-djangositeconfig): new `private_home` (off by default)
+      for the home, the site and its cache.
+
+  An account that reads there under its own name (a web server, a log shipper) needs the service's group or an ACL
+  first. Deploying an older commit opens them again.
+- [private_paths](base.md#private_paths): new base deploy that closes leftovers of removed services to other users.
 - Tests: the suite waits and computes less, and tests of timeouts and kills no longer depend on the machine's load
   ([Development](development.md)). No change to a deploy.
 - [work_app](services/work_app.md#journal): the journal no longer gets a line for every successful `GET` request. The

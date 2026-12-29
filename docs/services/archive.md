@@ -73,7 +73,8 @@ Defaults follow the role's `defaults/main.yml`.
 
 1. Checks secrets and settings (the role's and playbook's asserts) and
    renders both env files; fails before any operation.
-2. `system_user`: user, group, `/home/archive`, `site`, `site/staticfiles`;
+2. `system_user`: user, group, `/home/archive`, `site`, `site/staticfiles` (`0750`: only
+   the service and root read the database and the media there);
    runtime packages `python3`, `python3-venv`, `sqlite3`, `rsync` (the media
    migration uses `python3`).
 3. `.env` (systemd format) and `.env.shell` (double-quoted) through

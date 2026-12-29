@@ -300,6 +300,11 @@ contents were inspected.
 
 ## Deployment and recovery
 
+`external_storage_root` is `0750`: other users of the host cannot reach the documents
+below it. The scanner account writes to `consume` through its bind mount in the SFTP
+chroot, which bypasses that directory; the chroot is therefore `root:<scanner_group> 0750`.
+`consume` stays `0775`, because Paperless reads the files of the scanner account as "other".
+
 Existing Python trust floors are checked before dependencies change. The
 deployment reuses the uv, Redis and PostgreSQL implementations (PostgreSQL 17
 by default; a caller passes the host's major in `PostgresInstallConfig`, which

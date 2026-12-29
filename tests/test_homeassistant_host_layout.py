@@ -64,7 +64,8 @@ def test_current_rule_skips_both_deferred_commands_and_keeps_other_groups() -> N
         ],
     }
     for path in directories(cfg):
-        responses.update(fakehost.directory(path, user=cfg.user))
+        mode = "drwxr-x---" if path == cfg.home else "drwxr-xr-x"
+        responses.update(fakehost.directory(path, user=cfg.user, mode=mode))
 
     def component() -> None:
         run_udev_handlers(configure_layout(cfg))
@@ -74,3 +75,20 @@ def test_current_rule_skips_both_deferred_commands_and_keeps_other_groups() -> N
     assert not run.mutating_changed_ops
     assert not run.uploads
     assert not any("udevadm" in command or "usermod" in command for command in run.executed_commands)
+
+
+def test_only_the_home_is_closed_to_other_users() -> None:
+    cfg = HomeAssistantRuntimeConfig(enable_udev_rule=False)
+    responses = {
+        **fakehost.LINUX,
+        "cat /etc/group": ["homeassistant:x:1000:", "dialout:x:20:"],
+        "cat /etc/passwd | cut": [
+            "homeassistant:x:1000:1000::/home/homeassistant:/bin/bash|homeassistant|homeassistant dialout||!"
+        ],
+    }
+    for path in directories(cfg):
+        responses.update(fakehost.directory(path, user=cfg.user))
+    run = run_deploy_fake(lambda: configure_layout(cfg), responses=responses)
+
+    assert run.succeeded, run.error
+    assert [command for command in run.executed_commands if "chmod" in command] == [f"chmod 750 {cfg.home}"]

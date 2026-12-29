@@ -382,6 +382,17 @@ def test_a_failure_after_a_restarting_collectstatic_keeps_the_restart_owed(
     assert "systemctl restart marina.service" not in run.executed_commands
 
 
+def test_a_private_home_closes_home_site_and_cache_only_when_asked(
+    cfg: DjangoSiteConfig, secrets: SecretValues
+) -> None:
+    paths = (HOME, SITE, f"{SITE}/cache")
+    for private, expected in ((False, []), (True, [f"chmod 750 {path}" for path in paths])):
+        run = deploy(cfg.model_copy(update={"private_home": private}), secrets, converged(cfg, secrets))
+
+        assert [c for c in run.executed_commands if c.startswith("chmod ")] == expected
+        assert not any("systemctl restart" in c for c in run.executed_commands)
+
+
 def test_without_fish_there_is_no_fish_config_or_venv_link(cfg: DjangoSiteConfig, secrets: SecretValues) -> None:
     run = deploy(cfg.model_copy(update={"fish": False, "shell": "/bin/bash"}), secrets, rsync=changed())
 

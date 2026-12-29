@@ -51,8 +51,14 @@ def configure_scanner(cfg: PaperlessConfig, credentials: PaperlessCredentials) -
         payload=SecretStr(scanner_password_payload(cfg, credentials, apply=False)),
         deferred=account.will_change,
     )
+    # sshd wants it owned by root and writable by nobody else. The group lets the
+    # scanner in; the other users of the host must not read the inbox below it.
     files.directory(
-        name="Ensure root-owned scanner chroot", path=cfg.sftp_chroot_dir, user="root", group="root", mode="0755"
+        name="Ensure root-owned scanner chroot",
+        path=cfg.sftp_chroot_dir,
+        user="root",
+        group=cfg.scanner_group,
+        mode="0750",
     )
     inbox = f"{cfg.sftp_chroot_dir}/inbox"
     # A mounted inbox is the consume directory. Chowning it to scanner first

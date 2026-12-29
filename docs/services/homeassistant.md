@@ -111,7 +111,10 @@ SDK controls prove ordering and notification selection, not real systemd trust
 or completion of the separate UV system-certificate maintenance workflow.
 
 The prepared account/layout component retains the original append-only dialout
-membership, home/shell settings and ordered0755 directory ownership. It returns
+membership, home/shell settings and ordered 0755 directory ownership; only the home
+is 0750. Home Assistant writes its databases (recorder, GPS Timeline) and
+`core.config_entries` 0644, and a restore leaves copies next to the site, so the home
+closes all of them to other users of the host. The component returns
 the exact static udev-rule dependency for the original deferred handler boundary;
 reload-rules and tty trigger run only when that rule changed. Synthetic connector
 checks cover current-rule suppression and unrelated group preservation. This is

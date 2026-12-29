@@ -644,7 +644,8 @@ def test_restore_script_puts_the_backup_back_and_keeps_a_pre_restore_copy(tmp_pa
     assert not (p["site"] / "db.sqlite3-wal").exists()
     assert not (p["site"] / "media" / "new.png").exists()
     assert (p["site"] / ".env").read_text() == "MARKER=original\n"
-    assert (p["site"] / "media").stat().st_mode & 0o777 == 0o755
+    assert (p["site"] / "media").stat().st_mode & 0o777 == 0o750
+    assert (p["site"] / "db.sqlite3").stat().st_mode & 0o777 == 0o600
     log = calls(tmp_path)
     assert log[:2] == ["systemctl is-active homelab", "systemctl stop homelab"]
     assert any(
@@ -963,7 +964,7 @@ def test_restore_optional_media(tmp_path: Path, flag_value: str) -> None:
             assert not any(str(dest) in line for line in calls(tmp_path))
         else:
             assert list(dest.iterdir()) == []
-            assert dest.stat().st_mode & 0o777 == 0o755
+            assert dest.stat().st_mode & 0o777 == 0o750
 
 
 @needs_rsync

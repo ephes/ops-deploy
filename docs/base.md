@@ -44,6 +44,7 @@ change.
 | `boot_visible_i915` | `boot_visible_i915` | `BootVisibleI915Config` | `deploy_boot_visible_i915` |
 | `external_bind_storage` | none (result of `host_storage_migrate`) | `ExternalBindStorageConfig`, `BindSource`, `EngineBinds` | `deploy_external_bind_storage` |
 | `timer_schedules` | none (pyinfra only) | `TimerSchedulesConfig`, `TimerSchedule` | `deploy_timer_schedules` |
+| `private_paths` | none (pyinfra only) | `PrivatePathsConfig` | `deploy_private_paths` |
 | `tlshd` | none (new) | `TlshdConfig` | `deploy_tlshd` (`tlshd_operations` inside another deploy) |
 | `nfs_client_mount` | none (new) | `NfsClientConfig`, `NfsClientMount`, `NfsHostsEntry` | `deploy_nfs_client_mount` |
 | `default_qdisc` | none (pyinfra only) | `DefaultQdiscConfig` | `deploy_default_qdisc` |
@@ -1291,6 +1292,22 @@ since the last run is made up for at once, so do not deploy between the new time
 day of a run. Otherwise nothing is started. A timer the host does not have and a time systemd cannot read
 are refused before any change. An entry that is dropped leaves its drop-in on the host: remove the file and run
 `systemctl daemon-reload`.
+
+## private_paths
+
+Takes the access of other users away from leftovers that no service deploy manages: the
+data of a removed service, the home of a site that is kept but no longer deployed, old dumps.
+
+```python
+PrivatePathsConfig(paths=("/srv/old-app", "/home/retired"))
+```
+
+`paths` are files or directories at least two levels deep; a directory closes everything below
+it. Where others have any access, the deploy runs `chmod o=` with the user and group ID of the
+path, not as root; the account may be gone. Owner, group and the group's access stay. A path that
+does not exist is only a warning. A path that is or contains a symbolic link is refused before any
+change, and once more by the command itself. Check first that no other account needs the path, for example a web server or a
+log shipper. An entry that is dropped stays closed; `chmod o=rx <path>` opens it again.
 
 ## tlshd
 

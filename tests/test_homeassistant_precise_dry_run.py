@@ -464,6 +464,7 @@ def test_layout_collects_its_prerequisites_and_plans_none_when_current() -> None
         "cat /etc/group": [f"{cfg.group}:x:1000:", "dialout:x:20:"],
         "cat /etc/passwd | cut": [f"{cfg.user}:x:1000:1000::{cfg.home}:/bin/bash|{cfg.user}|{cfg.user} dialout||!"],
         **{key: value for path in directories(cfg) for key, value in fakehost.directory(path, user=cfg.user).items()},
+        **fakehost.directory(cfg.home, user=cfg.user, mode="drwxr-x---"),
     }
     run = run_deploy_fake(lambda: configure_layout(cfg, prerequisites=collected), responses=responses)
     assert run.succeeded, run.error

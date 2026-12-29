@@ -122,7 +122,7 @@ def converged(cfg: ArchiveConfig, secrets: SecretValues, **drift: str) -> dict[s
     content.update(drift)
     responses: dict[str, Any] = {**fakehost.LINUX, **fakehost.system_account("archive", "/home/archive")}
     for path in ("", "/site", "/site/staticfiles"):
-        responses.update(fakehost.directory(f"/home/archive{path}", user="archive"))
+        responses.update(fakehost.directory(f"/home/archive{path}", user="archive", mode="drwxr-x---"))
     for path in ("/etc/systemd/system", "/etc/traefik/dynamic"):
         responses.update(fakehost.directory(path))
     for path, text in content.items():
@@ -199,6 +199,15 @@ def test_second_run_changes_nothing_mutating(cfg: ArchiveConfig) -> None:
     assert run.changed_ops == READ_ONLY
     assert run.uploads == []
     assert run.stdin == []
+
+
+def test_an_open_home_is_closed_without_a_restart(cfg: ArchiveConfig) -> None:
+    secrets = values(cfg)
+    responses = {**converged(cfg, secrets), **fakehost.directory("/home/archive", user="archive")}
+    run = deploy(cfg, secrets, responses)
+
+    assert changed_names(run) == {"Ensure directory /home/archive"}
+    assert "chmod 750 /home/archive" in run.executed_commands
 
 
 def test_s3_second_run_changes_nothing_mutating(tmp_path: Path) -> None:

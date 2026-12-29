@@ -217,7 +217,7 @@ phase=restoring
 for spec in ${planned_dirs[@]+"${planned_dirs[@]}"}; do
     name=${spec%%:*}
     dest=${spec#*:}
-    mode=0755
+    mode=0750
     if [ "$name" = media ]; then mode=$MEDIA_MODE; fi
     ensure_dir "$USER_NAME" "$GROUP_NAME" "$mode" "$dest"
     if [ "$name" = static ] && [ "$REBUILD_STATIC" = 1 ]; then
@@ -227,10 +227,10 @@ for spec in ${planned_dirs[@]+"${planned_dirs[@]}"}; do
         ensure_dir "$USER_NAME" "$GROUP_NAME" "$mode" "$dest"
     fi
 done
-ensure_missing_dirs "$USER_NAME" "$GROUP_NAME" 0755 "media:$MEDIA_MODE"
+ensure_missing_dirs "$USER_NAME" "$GROUP_NAME" 0750 "media:$MEDIA_MODE"
 
 if has "$database"; then
-    install_sqlite_database "$USER_NAME" "$GROUP_NAME" 0644 "$payload/$database" "$DB"
+    install_sqlite_database "$USER_NAME" "$GROUP_NAME" 0600 "$payload/$database" "$DB"
 fi
 if [ "$RESTORE_ENV" = 1 ] && has env/.env; then
     copy_file "$USER_NAME" "$GROUP_NAME" "$ENV_MODE" "$payload/env/.env" "$ENV_FILE"

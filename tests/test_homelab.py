@@ -90,12 +90,12 @@ def converged(cfg: HomelabConfig, secrets: SecretValues, **drift: Any) -> dict[s
         VENV_LINK: ["present"],
         DEPS: ["current"],
         MIGRATIONS: ["current"],
-        DB_MODE: ["homelab:homelab 644"],
+        DB_MODE: ["homelab:homelab 600"],
         STATIC: ["current"],
         SERVICES: ["current"],
     }
     for path in ("", "/site", "/site/staticfiles", "/site/cache", "/site/media/services", "/site/media/services/logos"):
-        responses.update(fakehost.directory(f"{HOME}{path}", user="homelab"))
+        responses.update(fakehost.directory(f"{HOME}{path}", user="homelab", mode="drwxr-x---"))
     for path in ("/etc/systemd/system", "/etc/traefik/dynamic"):
         responses.update(fakehost.directory(path))
     for path, text in content.items():
@@ -138,7 +138,7 @@ def test_first_run_installs_everything(cfg: HomelabConfig, secrets: SecretValues
     commands = run.executed_commands
     assert "useradd -d /home/homelab -s /bin/bash -g homelab -r -M homelab" in commands
     migrate = next(c for c in commands if "manage.py migrate --noinput" in c)
-    db_mode = next(c for c in commands if f"chmod 0644 {DB}" in c)
+    db_mode = next(c for c in commands if f"chmod 0600 {DB}" in c)
     collect = next(c for c in commands if "manage.py collectstatic --noinput'" in c)
     services = next(c for c in commands if "manage.py add_default_services" in c)
     order = [UV_VENV, UV_SYNC, migrate, db_mode, collect, services, "systemctl start homelab.service"]
@@ -360,11 +360,18 @@ def test_foreign_ownership_is_fixed_alone(cfg: HomelabConfig, secrets: SecretVal
     assert any("-exec chown -h homelab:homelab {} +" in c for c in run.executed_commands)
 
 
-def test_database_mode_is_set_to_the_roles_0644(cfg: HomelabConfig, secrets: SecretValues) -> None:
-    run = deploy(cfg, secrets, converged(cfg, secrets, **{DB_MODE: ["homelab:homelab 600"]}))
+def test_an_open_database_is_closed(cfg: HomelabConfig, secrets: SecretValues) -> None:
+    run = deploy(cfg, secrets, converged(cfg, secrets, **{DB_MODE: ["homelab:homelab 644"]}))
 
     assert run.mutating_changed_ops == changed("Fix database permissions")
-    assert any(f"chown homelab:homelab {DB} && chmod 0644 {DB}" in c for c in run.executed_commands)
+    assert any(f"chown homelab:homelab {DB} && chmod 0600 {DB}" in c for c in run.executed_commands)
+
+
+def test_an_open_home_is_closed(cfg: HomelabConfig, secrets: SecretValues) -> None:
+    run = deploy(cfg, secrets, converged(cfg, secrets, **fakehost.directory(HOME, user="homelab")))
+
+    assert f"Ensure directory {HOME}" in str(run.mutating_changed_ops)
+    assert f"chmod 750 {HOME}" in run.executed_commands
 
 
 def test_pending_default_services_run_alone(cfg: HomelabConfig, secrets: SecretValues) -> None:

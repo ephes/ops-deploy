@@ -68,7 +68,8 @@ another `homelab_traefik_config_path` (always
 1. Checks the secrets and renders `.env` and the route inputs (fails before
    any operation).
 2. `system_user` (`/bin/bash`; an existing user is not modified); `home`,
-   `site`, `staticfiles`, `cache` and the media subdirectories `0755`.
+   `site`, `staticfiles`, `cache` and the media subdirectories `0750`: only the
+   service and root read there.
 3. `sync_tree` of `src/` into `site/src` **without `--delete`** and with the
    role's excludes (`__pycache__`, `*.pyc`, `.pytest_cache`, `.coverage`,
    `htmlcov`, `.mypy_cache`), owned by the service user; `manage.py` (`0755`),
@@ -97,7 +98,7 @@ another `homelab_traefik_config_path` (always
    copied files, venv, dependencies or `.env` changed, or a read-only
    `migrate --check --plan` finds unapplied migrations. The check runs only
    when `db.sqlite3`, `.env` and the venv exist.
-10. `db.sqlite3` to `homelab:homelab 0644`, the role's mode (not tightened),
+10. `db.sqlite3` to `homelab:homelab 0600` (the role left it `0644`),
     when a read-only `stat` shows otherwise or the database appeared this run.
 11. `manage.py collectstatic --noinput` after the same changes as migrate, or
     when a read-only `collectstatic --dry-run` would copy files.
@@ -318,7 +319,8 @@ complete checksums, explicitly set `validate_checksums=False` on
    its `.incomplete` suffix and must never be used for recovery.
 5. Put back static, media and cache
    (`rsync -a --checksum`, with `--delete` when configured), the database (copied beside the live file, then the stale
-   `-wal`/`-shm`/`-journal` go and the copy is renamed into place), `.env`, the unit and the route, fix ownership, reload systemd and
+   `-wal`/`-shm`/`-journal` go and the copy is renamed into place), all with the deploy's modes (directories `0750`,
+   database `0600`), `.env`, the unit and the route, fix ownership, reload systemd and
    Traefik when their files changed, run `manage.py check --deploy` and
    `showmigrations` as `homelab`, check the database's integrity, restart
    `homelab` and probe the health URL (6 tries, 3 s apart).
