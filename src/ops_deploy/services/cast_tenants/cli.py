@@ -11,6 +11,8 @@
   (:mod:`~ops_deploy.services.cast_tenants.packages`).
 - ``start`` starts the sites after a boot, a few at a time.
 - ``publish`` publishes what customers gave a date (:mod:`~ops_deploy.services.cast_tenants.publish`).
+- ``transcripts`` goes on with the transcripts that customers ordered
+  (:mod:`~ops_deploy.services.cast_tenants.transcripts`).
 - ``update`` brings every finished site to the installed release and settings;
   ``stale`` lists the sites that need it.
 
@@ -50,7 +52,8 @@ from pyinfra.api.exceptions import PyinfraError
 from pyinfra.api.operations import run_ops
 from pyinfra.api.state import BaseStateCallback
 
-from ops_deploy.services.cast_tenants import backup, packages, publish, shared, site, status
+from ops_deploy.core.secrets import SecretContent
+from ops_deploy.services.cast_tenants import backup, packages, publish, shared, site, status, transcripts
 from ops_deploy.services.cast_tenants.agent import (
     COMMAND,
     WORKERS,
@@ -150,6 +153,19 @@ class Store:
         if path.exists() and (found := re.search(r"^DJANGO_SECRET_KEY=(\S+)$", path.read_text(), re.MULTILINE)):
             return found[1]
         return secrets.token_urlsafe(50)
+
+    def environment(self, tenant: Tenant, settings: HostSettings, secret_key: str) -> SecretContent:
+        """The site's environment file, with the key for Voxhelm if the host has one.
+
+        With a release from before the command for transcripts nobody gets it: its django-cast finds the access in the
+        environment, misses the queue for it and refuses to start.
+        """
+
+        token = ""
+        if transcripts.available(settings):
+            with contextlib.suppress(FileNotFoundError):
+                token = (self.root / site.VOXHELM_TOKEN_FILE).read_text().strip()
+        return site.render_env(tenant, settings, secret_key, token)
 
     def names(self) -> dict[str, str]:
         """Every name that ever got a certificate order, with the day of the first one or, restored, an old one."""
@@ -330,7 +346,7 @@ def set_up(tenant: Tenant, settings: HostSettings, store: Store, report: Reporte
         # Should this run stop half-way, the site counts as stale for every release, the old one included.
         store.save(tenant.model_copy(update={"applied": INTERRUPTED}))
     ask_for_certificate(tenant, settings)
-    env = site.render_env(tenant, settings, store.secret_key(tenant))
+    env = store.environment(tenant, settings, store.secret_key(tenant))
     change = site.keep_closed if tenant.suspended else site.set_up
     converge(change, report, FAILURES, tenant=tenant, settings=settings, env=env)
     store.save(tenant.model_copy(update={"applied": settings.digest}))
@@ -544,6 +560,7 @@ def update_sites(store: Store) -> int:
         raise Busy
 
     failed = []
+    waited: set[str] = set()
     waiting = [tenant.slug for tenant in stale(store)]
     while waiting:
         slug = waiting.pop(0)
@@ -557,6 +574,9 @@ def update_sites(store: Store) -> int:
             tenant = store.load(slug)
             if tenant is not None and tenant.applied != store.settings().digest:
                 waiting.append(slug)
+                if slug not in waited:
+                    waited.add(slug)
+                    say(f"cast-tenants: {slug} is at work (import, export or transcript) and gets its update after it")
                 time.sleep(1)
         except OrderError:
             failed.append(slug)
@@ -624,7 +644,33 @@ def activate_site(store: Store, slug: str) -> None:
         tenant = store.load(slug)
         if tenant is None or not tenant.check_copy:
             raise OrderError(f"{slug} is no copy that a restore has set up under another name.")
-        store.save(tenant.model_copy(update={"check_copy": False}))
+        # Its environment changes, too: a copy has no access to Voxhelm.
+        tenant = tenant.model_copy(update={"check_copy": False, "applied": INTERRUPTED})
+        store.save(tenant)
+        try:
+            set_up(tenant, store.settings(), store, lambda step: None)
+        except OrderError as error:
+            message = f"{slug} is no copy any more, but did not get its new settings. cast-tenants update goes on."
+            raise OrderError(message) from error
+
+
+def run_transcripts(store: Store, slug: str, *, may_start: bool) -> int:
+    """What ``cast-transcripts-<slug>.service`` does. While something else is at work on the site: nothing."""
+
+    class Busy(Exception):
+        pass
+
+    def busy() -> NoReturn:
+        raise Busy
+
+    try:
+        with locked(busy, site_lock(slug)):
+            tenant = store.load(slug)
+            if tenant is None:
+                return 0
+            return transcripts.look_after_site(tenant, store.settings(), may_start=may_start)
+    except Busy:
+        return 0  # the next look is in a minute
 
 
 def say(message: str) -> None:
@@ -697,7 +743,7 @@ def restore_site(store: Store, text: str, *, report: Reporter = lambda step: Non
                 )
                 # The same site gets its key back, a copy of it one of its own.
                 key = copy.secret_key if back else store.secret_key(tenant)
-                env = site.render_env(tenant, settings, key)
+                env = store.environment(tenant, settings, key)
                 converge(site.set_up_account, report, FAILURES, tenant=tenant, env=env)
                 backup.put_in_place(backup.prepare(private, tenant), Path(site.home(tenant)))
             if tenant.suspended:
@@ -757,7 +803,7 @@ def import_package(store: Store, source: IO[bytes], report: Reporter) -> tuple[s
             with locked():
                 settings = store.settings()
                 tenant = reserve(order, settings, store, time_zone=found.time_zone, importing=True)
-                env = site.render_env(tenant, settings, store.secret_key(tenant))
+                env = store.environment(tenant, settings, store.secret_key(tenant))
                 converge(site.set_up_unopened, report, FAILURES, tenant=tenant, settings=settings, env=env)
             with locked(path=IMPORT_LOCK):
                 notes = packages.fill_new_site(tenant, settings, path, report)
@@ -844,6 +890,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     export.add_argument("slug")
     commands.add_parser("import-package", help="set a new site up from a package, both from standard input")
     commands.add_parser("publish", help="publish on every site what has a date that has come")
+    transcript = commands.add_parser("transcripts", help="go on with the transcripts that customers ordered")
+    transcript.add_argument("slug", nargs="?", help="only this site, and wait for the end")
+    transcript.add_argument("--no-new", action="store_true", help="only look after those that Voxhelm has already")
     commands.add_parser("status", help="write the state of all sites for the monitoring")
     agent = commands.add_parser("agent", help="fetch and carry out orders")
     agent.add_argument("--url", type=check_agent_url, help="other address than the configured one, for a test")
@@ -885,6 +934,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_import_package(store)
     if options.command == "publish":
         return publish.publish(store, locked)
+    if options.command == "transcripts":
+        if options.slug is None:
+            return transcripts.look_after_all(store, locked)
+        return run_transcripts(store, options.slug, may_start=not options.no_new)
     if options.command == "snapshot":
         return backup.snapshot(store)
     if options.command == "restore":

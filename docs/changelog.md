@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- [cast_tenants](services/cast_tenants.md#transcripts): transcripts by Voxhelm at the click of a button. New: `voxhelm` (`VoxhelmConfig`) with address,
+  model, priority and limits, and the optional secret `voxhelm_token`; without it nothing changes for the sites. `cast-tenants-transcripts.timer` looks for orders
+  every minute and gives each site a run of its own, which updates and orders wait for. Suspended sites, copies to look at and sites during an import
+  start nothing. `cast-tenants activate` now restarts the site, which gets its access then. The status report has the new
+  `$.transcripts.late`: add it to the monitoring after the deploy, because older reports do not have it. Needs a cast_hosting with `run_transcripts` (46bc4b5).
+  Before going back to an older commit see [Going back](services/cast_tenants.md#going-back).
 - [vaultwarden](services/echoport_runner.md#putting-a-restored-database-in-place-_restore_switchpyj2): the backup includes the settings
   saved in the admin panel (`data/config.json`). Before, a restore reported success, but settings saved after the backup stayed in
   force, so the admin panel and registration could stand open. On an empty host the settings were gone. A restore now moves the

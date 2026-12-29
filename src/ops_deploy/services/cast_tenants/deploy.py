@@ -34,6 +34,7 @@ from ops_deploy.services.cast_tenants.site import (
     RELEASES,
     SRV,
     TOOLS,
+    VOXHELM_TOKEN_FILE,
 )
 from ops_deploy.services.cast_tenants.status import REPORT
 from ops_deploy.services.metrics_endpoint import common
@@ -47,6 +48,7 @@ BUSY = "cast-tenants-busy"
 SEND = "cast-tenants-packages"
 START = "cast-tenants-start"
 PUBLISH = "cast-tenants-publish"
+TRANSCRIPTS = "cast-tenants-transcripts"
 SNAPSHOT_UNIT = "cast-tenants-snapshot.service"
 UPLOADER = "cast-restore"
 TAILNET = ("localhost", "100.64.0.0/10")
@@ -202,6 +204,26 @@ def _publish() -> None:
     service_rollout(f"{PUBLISH}.timer", restart_when=[timer])
 
 
+def _transcripts() -> None:
+    """Transcripts by Voxhelm, on all sites; without access to it the timer finds nothing to do."""
+
+    service = systemd_unit(f"{TRANSCRIPTS}.service", render(PACKAGE, "transcripts.service.j2", command=COMMAND))
+    timer = systemd_unit(f"{TRANSCRIPTS}.timer", render(PACKAGE, "transcripts.timer.j2"))
+    systemd.daemon_reload(name="Reload systemd for the transcripts", _if=any_changed(service, timer))
+    service_rollout(f"{TRANSCRIPTS}.timer", restart_when=[timer])
+
+
+def _voxhelm_token(settings: HostSettings, token: str) -> None:
+    """Root's alone. ``cast-tenants`` writes it into the environment of each site."""
+
+    path = ETC / VOXHELM_TOKEN_FILE
+    if settings.voxhelm is None:
+        files.file(name="Remove the key for Voxhelm", path=str(path), present=False)
+        return
+    content = SecretContent(token + "\n")
+    secret_file(name="Write the key for Voxhelm", path=path, content=content, user="root", group="root")
+
+
 def _template_site(release: PurePosixPath) -> None:
     """The empty site that ``cast-parent@`` warms up with. A release before that package gets none."""
 
@@ -265,7 +287,8 @@ def deploy_cast_tenants(
 ) -> None:
     secrets.require(cfg.required_secret_keys)
     password = common.password(secrets) if cfg.status is not None else ""
-    settings = cfg.settings(secrets["login_public_key"])
+    voxhelm_token = secrets.get("voxhelm_token", "").strip()
+    settings = cfg.settings(secrets["login_public_key"], voxhelm_token)
     apt.packages(name="Install ffmpeg", packages=["ffmpeg"])
     # Customers may enter, but not list, what holds the others' names.
     for path, mode in ((SRV, "0755"), (RELEASES, "0755"), (TOOLS, "0755"), (SRV / "sites", "0711"), (ETC, "0755")):
@@ -290,6 +313,8 @@ def deploy_cast_tenants(
         commands=[f"touch {AGENT_RESTART}"],
         _if=lambda: owed_restart or any(op.will_change for op in agent_reads),
     )
+    # Before the settings, whose mark of the key brings it to the sites.
+    _voxhelm_token(settings, voxhelm_token)
     changed: list[OperationMeta] = [
         files.put(
             name="Write the host's settings",
@@ -332,6 +357,7 @@ def deploy_cast_tenants(
         _retry_delay=1,
     )
     _publish()
+    _transcripts()
     _backup_and_status()
     if cfg.status is not None:
         server.shell(

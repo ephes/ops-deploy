@@ -16,7 +16,7 @@ cfg = CastTenantsConfig(
     agent_url="https://manage.example.com",
     secrets=SecretRef("secrets/prod/podcasts.yml"),
 )
-deploy_cast_tenants(cfg, secrets)  # agent_token, login_public_key
+deploy_cast_tenants(cfg, secrets)  # agent_token, login_public_key, optionally voxhelm_token
 ```
 
 ## Two parts
@@ -67,9 +67,10 @@ management site hands it out again after 15 minutes, three times at most.
 | `cast-tenants update` | brings those up to date; goes on after a failure and exits 1 |
 | `cast-tenants start` | starts the sites after a boot, see [Many sites at once](#many-sites-at-once) |
 | `cast-tenants publish` | publishes on every site what has a date that has come, see [Episodes with a date](#episodes-with-a-date) |
+| `cast-tenants transcripts` | goes on with the transcripts that customers ordered; with `<slug>` for one site, see [Transcripts](#transcripts) |
 | `cast-tenants snapshot` | lays every finished site out for the backup, see [Backup](#backup-and-restore) |
 | `cast-tenants restore` | sets a site up from a copy, as the JSON on standard input says |
-| `cast-tenants activate <slug>` | lets a copy from a restore publish what has a date, see [Backup](#backup-and-restore) |
+| `cast-tenants activate <slug>` | makes a copy from a restore an ordinary test site, which publishes what has a date, see [Backup](#backup-and-restore) |
 | `cast-tenants export <slug>` | writes the whole site as one file to standard output, see [A whole site as one file](#a-whole-site-as-one-file) |
 | `cast-tenants import-package` | sets up a new site from such a file; JSON line and file come on standard input |
 | `cast-tenants status` | writes the report for the monitoring, see [Status](#status-for-the-monitoring) |
@@ -227,6 +228,8 @@ first run after `resume`, within a minute, as after an outage: the episodes appe
 Dates that are still to come are kept as they are. Whoever offers `resume` should say so beforehand, because the customer cannot
 change the plan while the site is suspended.
 
+**Transcripts.** Nothing is ordered or uploaded while a site is suspended. An order that was open goes on after `resume`.
+
 **Backup and monitoring.** A suspended site is in every backup, and `$.backup.old` watches it. It is never in `$.sites.down`,
 `$.feeds.broken` or `$.schedule.late`; `$.sites.suspended` is the number of these sites.
 
@@ -252,6 +255,41 @@ through the records of all finished sites, in both modes, so there is nothing to
 - A site that fails does not stop the others and is tried again a minute later. `$.schedule.late` in the
   [status](#status-for-the-monitoring) names it, and says so when there was no run for 15 minutes.
 - Log: `journalctl -u cast-tenants-publish`.
+
+## Transcripts
+
+With `voxhelm` in the configuration and the secret `voxhelm_token` the page of an episode in the CMS has the button "Generate transcript", and
+[Voxhelm](https://github.com/ephes/voxhelm) makes it. All sites share the one key. Without the secret, or with a cast_hosting from before
+`run_transcripts`, there is no button, and everything else works. What happens on the site is described in cast_hosting's
+`docs/deployment.md` ("Transcripts"); here is what the host does.
+
+**Access.** Each site gets address, key, model, priority and its limits for a day in its environment file, which only root and the
+site can read. The key is on no command line, in no log and in no backup. Another key, address or limit reaches the existing sites with the update
+of the deploy, which restarts them one after the other.
+
+**The work.** A click only writes a line into the site's database. `cast-tenants-transcripts.timer` starts `cast-tenants transcripts`
+every minute. The account of each site asks its database whether there is something to do (`files/transcripts_due.py`), which
+takes milliseconds. A site that has something gets a unit of its own, `cast-transcripts-<slug>.service`, and in it one run of `manage.py run_transcripts` with
+the account, limits and sandbox of the site. It is the same for a site with a service of its own and one in shared mode.
+
+- **A long upload holds up nobody else.** Four sites work at the same time, those that have waited the longest first. A run may take 30 minutes.
+- **An upload is not cut off.** The run holds the lock of its site. So an update by a deploy, `suspend`, `remove`, `restore` and every other order for this site
+  wait for its end, normally seconds, 30 minutes at worst. The deploy says for which site it waits. To go on at once,
+  `systemctl stop cast-transcripts-<slug>`: the next run begins the upload again; after three stops the customer has to.
+  A waiting order keeps one of the agent's two workers, so with an import in the other one the orders of all customers wait, too.
+  A backup neither waits nor disturbs. After a restart of the host the upload begins again by itself.
+- **Nothing starts** on a suspended site, a [copy to look at](#a-copy-to-look-at), a site that waits for its update, and while an import, an export
+  or another order works on the site. The next look is a minute later.
+- **Limits:** `transcripts_per_day` and `hours_per_day` for each site, `transcripts_per_day_all_sites` for the host. When the last one
+  is reached, runs only look after what Voxhelm has already (`--no-new`), and the page says that it goes on tomorrow at the latest. The day
+  begins at midnight in `Europe/Berlin`. Runs at work count as one transcript each, so the limit is never exceeded, but an order
+  may wait an hour although one place was left.
+- **A proxy before Voxhelm needs time for uploads.** Traefik ends a request after 60 seconds unless its entry point has a longer `readTimeout`, and then
+  a long recording never arrives. An address in the tailnet, straight to Voxhelm, avoids that.
+- **Voxhelm is not there:** the order waits, and the page says so. That is no message of the monitoring here.
+- `$.transcripts.late` in the [status](#status-for-the-monitoring) names a site whose order has waited 30 minutes for a run, and says so when nobody
+  has looked for 15 minutes.
+- Log: `journalctl -u 'cast-transcripts-*'` for the runs, `journalctl -u cast-tenants-transcripts` for the look at all sites.
 
 ## Backup and restore
 
@@ -349,11 +387,13 @@ was called off in the original since then would go online. So:
 
 - **Nothing happens on it by itself.** `cast-tenants publish` passes it by: no episode goes online, and none offline. This stays so after an
   update, after `suspend` and `resume`, and when the copy itself comes back from a backup. An editor who signs in can still publish by hand.
-- **No site can send mail or order transcripts at present**: its environment has neither a mail server nor access to Voxhelm.
-  Whoever adds one, or a timer that works on the sites, has to leave out the records with `check_copy`; a test keeps watch over the environment.
+- **It can neither send mail nor order transcripts**: its environment has neither a mail server (no site has one at present) nor access
+  to Voxhelm, and no run works on it, also when the backup has an open order.
+  Whoever adds a mail server, or a timer that works on the sites, has to leave out the records with `check_copy`; a test keeps watch over the environment.
 - **It can always go:** the order `remove` with the site's mail address takes it away, also when it is suspended because
   the original was. A copy of a suspended site is suspended at first; `resume` opens it, still without publishing.
-- **Only `cast-tenants activate <slug>`** makes it an ordinary test site. Everything that is overdue is published within a minute.
+- **Only `cast-tenants activate <slug>`** makes it an ordinary test site; it restarts with the environment of one. Everything that is
+  overdue is published within a minute, and an open order for a transcript goes on. If it fails, the site is no copy any more, and `cast-tenants update` or the next deploy finishes it.
 
 What the original had online at the time of the backup is online in the copy as well, at another address that search engines do not index.
 
@@ -371,6 +411,7 @@ otherwise names up to ten sites, so fifty dead sites are one entry:
 | `$.backup.old` | the last good copy of a site is older than three hours |
 | `$.backup.incomplete` | a site has lost a file in the last 24 hours that its database still names, see [Backup](#backup-and-restore) |
 | `$.schedule.late` | an episode with a date did not go online on time, or nobody looked at the dates for 15 minutes |
+| `$.transcripts.late` | an ordered transcript has waited 30 minutes for a run, or nobody looked for orders for 15 minutes, see [Transcripts](#transcripts) |
 
 Which podcasts a site has, `cast-tenants publish` asks its database every minute (public podcasts only) and
 writes to `/run/cast-tenants-publish.json`. So a podcast may have any address, and a site with only a blog has no feed to check.
@@ -449,11 +490,13 @@ the processors are shared equally among the sites. What needs an order is the st
 | `/etc/cast-tenants/config.json` | `HostSettings`: domain, commits, limits |
 | `/etc/cast-tenants/tenants/<slug>.json` | record of the site, written first and removed last |
 | `/etc/cast-tenants/tenants/<slug>.env` | its environment, `0640`, readable by the site only |
+| `/etc/cast-tenants/voxhelm-token` | the key for Voxhelm, root's alone; only there with the secret `voxhelm_token` |
 | `/srv/cast-tenants/packages/<slug>` | the package of a site for its owner and the notes about it, for seven days; in no backup |
 | `/etc/tmpfiles.d/cast-tenants.conf` | removes old packages and forgotten uploads for a restore |
 | `/srv/cast-tenants/export`, `incoming`, `replaced` | the last copy of each site, uploads for a restore, files of replaced sites |
 | `/var/lib/cast-tenants-agent/<management site>/<id>.json` | orders the agent works on, root's alone |
 | `/run/cast-tenants-publish.json` | time of the last `cast-tenants publish`, the sites that failed and the podcasts of each site |
+| `/run/cast-tenants-transcripts.json` | time of the last `cast-tenants transcripts` and the sites whose orders do not go on |
 | `/etc/cast-tenants/backups.json` | time of each site's last good copy |
 | `/etc/cast-tenants/missing-files.json` | for each site the files that its database names and that are lost, with the time when that was noticed (0: from its first copy on) |
 | `/etc/cast-tenants/names.json` | names with their first certificate order; a name that came back on a new host has a date a week before its return |
@@ -503,9 +546,11 @@ sites only know the public one.
 | `threads`, `memory_max` | `4`, `768M` | per site |
 | `shared_max_awake`, `shared_idle` | `60`, `120` | sites in shared mode: how many run at once, seconds until one sleeps |
 | `status` | none | `StatusEndpointConfig`: `port`, metrics-httpd release, optionally `bind`, `path`, `auth_user` |
+| `voxhelm` | none | `VoxhelmConfig`: `api_base` (an `https` origin, or `http` in the tailnet, `*.ts.net`, and on the host itself), `model` (`cohere`), `priority` (`low`), for each site `transcripts_per_day` (5) and `hours_per_day` (8), for the host `transcripts_per_day_all_sites` (20); see [Transcripts](#transcripts) |
 
 Secrets: `agent_token` and `login_public_key` (32 raw bytes in base64), with `status`
-also `endpoint_password`.
+also `endpoint_password`. Optional is `voxhelm_token` (`optional_secret_keys`): when it is missing or empty, `voxhelm` has no effect, and a deploy
+takes the access away from the sites again.
 
 The host needs `uv` in `/usr/local/bin`, Traefik with a file provider on
 `/etc/traefik/dynamic`, and Python 3 for pyinfra. ffmpeg is installed.
@@ -524,6 +569,10 @@ know: the service fails every minute without harm. Stop and disable the timer un
 date wait until then. Such a tool also refuses to read the record of a site whose mail address it does not know
 (`&` or umlauts), and then works for no site any more. Look at them before with
 `grep email /etc/cast-tenants/tenants/*.json`. With one of them keep the present tool and go back only with cast_hosting.
+
+A tool from before `cast-tenants transcripts` does the same with `cast-tenants-transcripts.timer`: stop and disable it. The sites lose the button with the
+update by that tool, and open orders wait until the newer one is back. `/etc/cast-tenants/voxhelm-token` stays; delete it when
+the key is not needed any more. A cast_hosting from before `run_transcripts` needs nothing by hand: its sites get no access to Voxhelm.
 
 A tool from before `cast-tenants start` leaves `cast-tenants-start.service` enabled and its command unknown: the
 service fails at boot, and `cast-tenants.target` starts all sites at once, as before.

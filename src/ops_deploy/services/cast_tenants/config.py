@@ -178,6 +178,44 @@ class Order(_Model):
         return self
 
 
+# In the environment file of a site, which knows no quotes, and in an HTTP header.
+VOXHELM_TOKEN = r"[A-Za-z0-9._~+/=-]{16,512}"
+
+
+class VoxhelmConfig(_Model):
+    """Transcripts at the click of a button: what every site gets, besides the key that all of them share."""
+
+    # Origin of a Voxhelm.
+    api_base: Annotated[StrictStr, Field(max_length=200)]
+    model: Annotated[StrictStr, Field(pattern=r"^[A-Za-z0-9._-]{1,64}$")] = "cohere"
+    # Place in Voxhelm's queue.
+    priority: Literal["low", "normal", "high"] = "low"
+    # What one site gets in a day.
+    transcripts_per_day: Annotated[int, Field(ge=1, le=1000)] = 5
+    hours_per_day: Annotated[float, Field(gt=0, le=1000)] = 8
+    # And all sites together.
+    transcripts_per_day_all_sites: Annotated[int, Field(ge=1, le=100_000)] = 20
+
+    @field_validator("api_base")
+    @classmethod
+    def _origin(cls, value: str) -> str:
+        url = urlsplit(value)
+        if f"{url.scheme}://{url.netloc}" != value or not re.fullmatch(r"[A-Za-z0-9.:-]+", url.netloc):
+            raise ValueError("Voxhelm's address must be an origin such as https://voxhelm.example.com")
+        # The key and the audio of drafts travel with every request. Tailscale encrypts what goes to its own names.
+        private = url.hostname in {"127.0.0.1", "localhost"} or str(url.hostname).endswith(".ts.net")
+        if url.scheme != "https" and not (url.scheme == "http" and private):
+            raise ValueError("Voxhelm's address must use https")
+        return value
+
+
+class HostVoxhelm(VoxhelmConfig):
+    """The same on the host, where the key has a file of its own."""
+
+    # Tells one key from another, so that a new key reaches the existing sites. Says nothing about the key.
+    key_mark: Annotated[str, Field(pattern=r"^[0-9a-f]{16}$")]
+
+
 class HostSettings(_Model):
     """``/etc/cast-tenants/config.json``: what the ``cast-tenants`` command needs to know about the host."""
 
@@ -199,6 +237,8 @@ class HostSettings(_Model):
     # The 32 raw bytes of the Ed25519 key in base64; the private half stays with the site that signs.
     login_public_key: str
     agent_url: str
+    # None: no site has access to Voxhelm.
+    voxhelm: HostVoxhelm | None = None
 
     @field_validator("login_public_key")
     @classmethod
@@ -243,9 +283,11 @@ class HostSettings(_Model):
     def digest(self) -> str:
         """Changes when an existing site has to be brought up to date."""
 
-        # Only the parents of sites in shared mode read these; the deploy restarts them.
-        parents = {"shared_max_awake", "shared_idle"}
-        return hashlib.sha256(self.model_dump_json(exclude=parents).encode()).hexdigest()[:16]
+        # Only the parents of sites in shared mode read the first two; the deploy restarts them. The third one is not
+        # for the sites.
+        others: dict[str, Any] = {"shared_max_awake": True, "shared_idle": True}
+        others["voxhelm"] = {"transcripts_per_day_all_sites"}
+        return hashlib.sha256(self.model_dump_json(exclude=others).encode()).hexdigest()[:16]
 
 
 def check_agent_url(value: str) -> str:
@@ -350,6 +392,8 @@ class CastTenantsConfig(BaseServiceConfig):
     """The hosting host: the shared release, the ``cast-tenants`` command and its agent."""
 
     required_secret_keys: ClassVar[tuple[str, ...]] = ("agent_token", "login_public_key")
+    # Without it the sites have no access to Voxhelm, and all else works.
+    optional_secret_keys: ClassVar[tuple[str, ...]] = ("voxhelm_token",)
 
     service_name: ServiceName = "cast_tenants"
     user: UnixUser = "root"
@@ -368,6 +412,8 @@ class CastTenantsConfig(BaseServiceConfig):
     shared_idle: int = 120
     # None: no report over HTTP; the report itself is always written.
     status: StatusEndpointConfig | None = None
+    # Used only together with the secret ``voxhelm_token``.
+    voxhelm: VoxhelmConfig | None = None
 
     @field_validator("site_path")
     @classmethod
@@ -377,7 +423,13 @@ class CastTenantsConfig(BaseServiceConfig):
             raise ValueError("site_path is fixed")
         return value
 
-    def settings(self, login_public_key: str) -> HostSettings:
+    def settings(self, login_public_key: str, voxhelm_token: str = "") -> HostSettings:
+        voxhelm = None
+        if self.voxhelm is not None and voxhelm_token:
+            if not re.fullmatch(VOXHELM_TOKEN, voxhelm_token):
+                raise ValueError("voxhelm_token has characters that no key has, or not enough of them")
+            mark = hashlib.sha256(voxhelm_token.encode()).hexdigest()[:16]
+            voxhelm = HostVoxhelm(**self.voxhelm.model_dump(), key_mark=mark)
         return HostSettings(
             domain=self.domain,
             release=self.source.commit,
@@ -391,4 +443,5 @@ class CastTenantsConfig(BaseServiceConfig):
             shared_idle=self.shared_idle,
             login_public_key=login_public_key,
             agent_url=self.agent_url,
+            voxhelm=voxhelm,
         )

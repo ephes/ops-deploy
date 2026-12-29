@@ -36,6 +36,7 @@ SKIP = {
     "import-site",
     "export.lock",
     "export-site",
+    "transcripts.lock",
 }
 
 

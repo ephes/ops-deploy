@@ -12,6 +12,7 @@ from ops_deploy.services.cast_tenants.config import (
     SourceDir,
     StatusEndpointConfig,
     Tenant,
+    VoxhelmConfig,
 )
 from ops_deploy.services.cast_tenants.deploy import deploy_cast_tenants
 
@@ -22,5 +23,6 @@ __all__ = [
     "SourceDir",
     "StatusEndpointConfig",
     "Tenant",
+    "VoxhelmConfig",
     "deploy_cast_tenants",
 ]

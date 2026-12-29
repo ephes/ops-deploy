@@ -33,6 +33,8 @@ PACKAGES = SRV / "packages"
 TOOLS = SRV / "tools"
 PYTHON_STORE = SRV / "python"
 EDITOR = "editor"
+# Below ETC: the key that all sites share.
+VOXHELM_TOKEN_FILE = "voxhelm-token"
 # For a suspended site ``files/busy.py`` answers with a notice; the words are part of it.
 NOTICE_PATH = "/suspended"
 NOTICE_WORDS = "This podcast is currently unavailable."
@@ -86,7 +88,23 @@ def unit_properties(tenant: Tenant, settings: HostSettings) -> tuple[tuple[str, 
     )
 
 
-def render_env(tenant: Tenant, settings: HostSettings, secret_key: str) -> SecretContent:
+def voxhelm_env(tenant: Tenant, settings: HostSettings, token: str) -> dict[str, str]:
+    """With these the CMS has its button for transcripts. A copy to look at gets none."""
+
+    voxhelm = settings.voxhelm
+    if voxhelm is None or not token or tenant.check_copy:
+        return {}
+    return {
+        "CAST_VOXHELM_API_BASE": voxhelm.api_base,
+        "CAST_VOXHELM_API_KEY": token,
+        "CAST_VOXHELM_MODEL": voxhelm.model,
+        "CAST_VOXHELM_PRIORITY": voxhelm.priority,
+        "TRANSCRIPTS_PER_DAY": str(voxhelm.transcripts_per_day),
+        "TRANSCRIPT_HOURS_PER_DAY": str(voxhelm.hours_per_day),
+    }
+
+
+def render_env(tenant: Tenant, settings: HostSettings, secret_key: str, voxhelm_token: str = "") -> SecretContent:
     """Read by systemd and by ``sh``: every value is plain, none needs quotes."""
 
     return stdin_env(
@@ -100,6 +118,7 @@ def render_env(tenant: Tenant, settings: HostSettings, secret_key: str) -> Secre
             "PDCST_LOGIN_PUBLIC_KEY": settings.login_public_key,
             "ACCOUNT_URL": settings.account_url,
             "PYTHONDONTWRITEBYTECODE": "1",
+            **voxhelm_env(tenant, settings, voxhelm_token),
         }
     )
 

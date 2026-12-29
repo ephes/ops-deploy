@@ -11,6 +11,7 @@ wrong, so fifty broken sites are one entry. New sites are in it by their record:
 - ``backup.old``: sites whose last good copy is too old;
 - ``backup.incomplete``: sites that have lost a file since yesterday, although a page still needs it;
 - ``schedule.late``: sites whose episodes with a date did not go online, or nobody looks at the dates any more;
+- ``transcripts.late``: sites whose ordered transcripts do not go on, or nobody looks at the orders any more;
 - ``disk.used_percent`` of the file system with all sites.
 """
 
@@ -30,7 +31,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from ops_deploy.services.cast_tenants import backup, publish, site
+from ops_deploy.services.cast_tenants import backup, publish, site, transcripts
 from ops_deploy.services.cast_tenants.agent import Api, ApiError, NoRedirect
 from ops_deploy.services.cast_tenants.config import HostSettings, Tenant
 
@@ -179,15 +180,15 @@ def podcasts_of(report: Path) -> dict[str, list[str] | None]:
         return {}
 
 
-def late(report: Path, now: float) -> str:
-    """Sites that did not publish what was due, or that ``cast-tenants publish`` does not run."""
+def late(report: Path, now: float, what: str = "the dates") -> str:
+    """Sites that did not get what was due, or that the command with this report does not run every minute."""
 
     try:
         last = json.loads(report.read_text())
     except (OSError, ValueError):
-        return "nobody has looked at the dates yet"
+        return f"nobody has looked at {what} yet"
     if now - last["finished"] > PUBLISH_MAX_AGE:
-        return f"nobody has looked at the dates for {int(now - last['finished']) // 60} minutes"
+        return f"nobody has looked at {what} for {int(now - last['finished']) // 60} minutes"
     return names(last["late"])
 
 
@@ -199,6 +200,7 @@ def collect(
     sleep: Callable[[float], None] = time.sleep,
     disk: Path = Path(site.SRV),
     published: Path = publish.REPORT,
+    transcribed: Path = transcripts.REPORT,
 ) -> dict[str, Any]:
     settings: HostSettings = store.settings()
     tenants = [tenant for tenant in store.all() if tenant.applied]
@@ -221,6 +223,7 @@ def collect(
             "incomplete": names(incomplete_copies(tenants, backup.read_missing(store.root), now)),
         },
         "schedule": {"late": late(published, now)},
+        "transcripts": {"late": late(transcribed, now, "the transcripts")},
         "disk": {"used_percent": round(100 * usage.used / (usage.used + usage.free)), "free_gb": usage.free // 10**9},
     }
 

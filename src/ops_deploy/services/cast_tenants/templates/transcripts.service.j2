@@ -1,0 +1,13 @@
+# Managed by ops-deploy (cast_tenants). Local changes are overwritten.
+# Only asks and starts; the work is done in cast-transcripts-<slug>.service, one for each site.
+[Unit]
+Description=Podcast hosting: look for ordered transcripts
+
+[Service]
+Type=oneshot
+ExecStart={{ command }} transcripts
+TimeoutStartSec=1800
+PrivateTmp=true
+# What it says itself, but not a line of systemd for every start and end.
+SyslogLevel=notice
+LogLevelMax=notice
