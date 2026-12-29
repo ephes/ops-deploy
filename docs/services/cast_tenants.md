@@ -268,6 +268,18 @@ on the Echoport host and has no list of customers: a new site is in the next bac
 3. It stores `<timestamp>/<slug>.tar.gz` per site (database, record, Django secret key,
    list of files) and `manifest.json` last.
 
+**Stored files stay readable.** The bucket shows the name and size of a stored file, not whether its content is still right. So each
+run also reads a part of the stored files and compares them with their SHA-256: every file has its hour of the week, and a run takes the
+hours since the last backup, 24 at most. Each file is read once a week, whether the backup runs every day or every hour, and an hourly run reads less than a hundredth.
+
+- A damaged file is replaced with the one from the host. The final message has a `WARNING`, and the older backups are whole again.
+- If the host does not have it any more and a kept backup names it, that backup cannot be restored. The run stores its own
+  backup, then **fails** and says which backups of which site are concerned. So do the runs of the next six hours, because
+  a monitoring of an hourly backup may forgive a single failed run; then it is quiet until the file's hour a week later. A second copy of
+  the bucket may still have the file. "This run has no copy of the site" means that the copy of a site failed or the site is gone: if it is
+  there, its next copy within those six hours replaces the file, a later one only when the file's hour comes again. When nobody has it, delete `current/objects/<slug>/<sha256>` to end the message; the names are
+  below `damaged` in the `manifest.json` of these runs. The backups named can still not be restored then.
+
 A site whose copy fails, takes longer than 25 minutes or needs more than 1 GB of memory is left out, the others are backed up, and the status report
 names it when its last good copy is older than three hours. So the backup has to run every hour; with a longer
 interval `$.backup.old` reports all sites between two runs. The host needs `rsync`, and its

@@ -12,6 +12,11 @@ In the bucket, below the target's name:
 - ``<timestamp>/<site>.tar.gz``: a site's database, record and list of files;
 - ``<timestamp>/manifest.json``: the sites of this backup, written last.
 
+Every stored file is also read once a week and its content compared, by the hour: each run
+reads the part of the hours since the last backup. A damaged one is replaced with the file
+from the host. If the host does not have it any more and a kept backup names it, the run
+stores its own backup and then fails, and so do those of the next hours.
+
 A restore concerns one site and needs its new name, which Echoport cannot pass. So
 the restore action refuses, and an operator runs this script with ``--fetch SITE``:
 it checks a site's copy and uploads it to INCOMING on the host, where
@@ -60,6 +65,10 @@ SITE_FILES = ("db.sqlite3", "files.json", "site.json")
 OBJECTS_PREFIX = f"{TARGET}/current"
 MANIFEST_MAX_BYTES = 65536
 CLOCK_DIFFERENCE = 300
+CHECK_HOURS = 7 * 24  # every stored file is read once in this time
+CHECK_HOURS_MAX = 24  # as many of them in one run, however long the pause was
+REPEAT_HOURS = 6  # a single failed run of an hourly backup reaches nobody
+REPEAT_MAX = 50  # of the damaged files, for the size of the manifest
 
 
 {% include '_report.py.j2' %}
@@ -106,6 +115,69 @@ def stored_objects(bucket: str) -> dict:
     return found
 
 
+{% include '_object_check.py.j2' %}
+
+
+
+def hour_of(run: str) -> int:
+    return int(datetime.strptime(run, "%Y-%m-%dT%H-%M-%S").replace(tzinfo=timezone.utc).timestamp()) // 3600
+
+
+def hours_since(last: Optional[str], timestamp: str) -> range:
+    """The hours after the last complete backup, whose part of the stored files this one checks."""
+    now = hour_of(timestamp)
+    return range(max(hour_of(last) if last else 0, now - CHECK_HOURS_MAX) + 1, now + 1)
+
+
+def check_stored(bucket: str, stored: dict, timestamp: str, folder: Path) -> tuple:
+    """How many stored files were read, the damaged ones as {(site, sha256): hour when that was first noticed}."""
+    keys = {entry["key"] for entry in listing(f"{bucket}/{TARGET}/")}
+    runs = [run for run in {key.split("/")[0] for key in keys} if RUN.fullmatch(run) and f"{run}/manifest.json" in keys]
+    last = max((run for run in runs if run < timestamp), default=None)
+    now, known = hour_of(timestamp), {}
+    if last:
+        try:
+            manifest = json.loads(run_cmd([MC_PATH, "cat", store(f"{bucket}/{TARGET}/{last}/manifest.json")]))
+            known = {(site, name): since for site, name, since in manifest.get("damaged", [])}
+        except Exception:  # they have their turn again in a week
+            pass
+    names = {}
+    for site, name in stored:
+        names.setdefault(site, []).append(name)
+    count, damaged = 0, {}
+    for site in sorted(names):
+        due = {name for hour in hours_since(last, timestamp) for name in due_for_check(names[site], hour, CHECK_HOURS)}
+        due |= {name for name in names[site] if known.get((site, name), 0) > now - REPEAT_HOURS}
+        count += len(due)
+        for name in damaged_objects(f"{bucket}/{OBJECTS_PREFIX}/objects/{site}", sorted(due), folder):
+            since = known.get((site, name), 0)
+            damaged[site, name] = since if since > now - REPEAT_HOURS else now
+    return count, damaged
+
+
+def backups_with(bucket: str, wanted: set, present, folder: Path) -> list:
+    """For each site the complete backups that name one of the files or cannot be read."""
+    found = []
+    for site in sorted({site for site, _ in wanted}):
+        runs = []
+        for run in sorted(runs_with(bucket, site)):
+            archive, names = folder / "older.tar.gz", folder / "older"
+            names.mkdir(exist_ok=True)
+            try:
+                run_cmd([MC_PATH, "cp", "--quiet", store(f"{bucket}/{TARGET}/{run}/{site}.tar.gz"), str(archive)])
+                with tarfile.open(archive, "r:gz") as tar, tar.extractfile("files.json") as source:
+                    (names / "files.json").write_bytes(source.read())
+                if any((site, file["sha256"]) in wanted for file in read_site_files(names)):
+                    runs.append(run)
+            except Exception:  # damaged, too: it must not keep this run from storing its own backup
+                runs.append(run)
+        if runs:
+            found.append(f"{site}: {len(runs)} backups, {runs[0]}" + (f" to {runs[-1]}" if len(runs) > 1 else "")
+                         # The host may have the file all the same. Else a later run replaces it.
+                         + ("" if site in present else " (this run has no copy of the site)"))
+    return found
+
+
 def fetch_objects(site: str, wanted: dict, folder: Path) -> None:
     """Load the named files of a site from the host and check them."""
     rules = folder.parent / f"{site}.rules"
@@ -117,7 +189,7 @@ def fetch_objects(site: str, wanted: dict, folder: Path) -> None:
             raise RuntimeError(f"A file of {site} changed while it was copied")
 
 
-def backup(bucket: str, key_prefix: str, timestamp: str) -> None:
+def backup(bucket: str, key_prefix: str, timestamp: str) -> int:
     work = create_run_dir("cast-tenants-")
     try:
         started = time.time()
@@ -140,9 +212,12 @@ def backup(bucket: str, key_prefix: str, timestamp: str) -> None:
 
         emit_step("files", "running", "Copying new files")
         stored = stored_objects(bucket)
-        new = 0
+        checked, damaged = check_stored(bucket, stored, timestamp, work / "check")
+        replaced = {(site, name) for site, name in damaged if name in sites.get(site, {})}
+        new = -len(replaced)
         for site, objects in sites.items():
-            missing = {name: size for name, size in objects.items() if stored.get((site, name)) != size}
+            missing = {name: size for name, size in objects.items()
+                       if stored.get((site, name)) != size or (site, name) in replaced}
             if not missing:
                 continue
             folder = work / "objects" / site
@@ -157,7 +232,14 @@ def backup(bucket: str, key_prefix: str, timestamp: str) -> None:
             lost = [name for name, size in objects.items() if stored.get((site, name)) != size]
             if lost:
                 raise RuntimeError(f"{len(lost)} files of {site} did not arrive in the bucket")
-        emit_step("files", "success", f"{new} new files")
+        for site in sorted({site for site, _ in replaced}):
+            names = sorted(name for place, name in replaced if place == site)
+            if damaged_objects(f"{bucket}/{OBJECTS_PREFIX}/objects/{site}", names, work / "check"):
+                raise RuntimeError(f"A damaged stored file of {site} could not be replaced")
+        gone = {key: since for key, since in damaged.items() if key not in replaced}
+        incomplete = backups_with(bucket, set(gone), sites, work) if gone else []
+        note = f"; WARNING: {len(replaced)} damaged stored files replaced" if replaced else ""
+        emit_step("files", "success", f"{new} new files, {checked} stored ones checked{note}")
 
         emit_step("upload", "running", "Storing the sites")
         archives = {}
@@ -180,6 +262,8 @@ def backup(bucket: str, key_prefix: str, timestamp: str) -> None:
                 "bytes": size,
                 "count": count,
                 "sites": archives,
+                # For the next runs, see check_stored().
+                "damaged": [[*key, gone[key]] for key in sorted(gone)[:REPEAT_MAX]] if incomplete else [],
             }
         ).encode()
         if len(manifest) > MANIFEST_MAX_BYTES:
@@ -188,9 +272,18 @@ def backup(bucket: str, key_prefix: str, timestamp: str) -> None:
         path.write_bytes(manifest)
         run_cmd([MC_PATH, "cp", "--quiet", str(path), store(f"{bucket}/{key_prefix}/manifest.json")])
         emit_step("upload", "success", f"Stored {len(archives)} sites")
+        if incomplete:
+            # The result below still counts: Echoport notes this backup's key with the failed run.
+            message = (f"This backup is stored, but older ones cannot be restored: {len(gone)} damaged stored files "
+                       f"are not in the copy from the host. {'; '.join(incomplete)}")[:1500]
+            emit_step("error", "failure", message)
         emit_result(True, bucket=bucket, key=key_prefix, size_bytes=size, file_count=count,
                     checksum_sha256=hashlib.sha256(manifest).hexdigest())
-        finish_stdout("success", f"Backup of {len(archives)} sites, {new} new files")
+        if incomplete:
+            finish_stdout("failure", message)
+            return 1
+        finish_stdout("success", f"Backup of {len(archives)} sites, {new} new files{note}")
+        return 0
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -299,14 +392,13 @@ def main() -> int:
             raise ValueError("Unexpected time or place of the backup")
         if env.get("ECHOPORT_BUCKET", DEFAULT_BUCKET) != DEFAULT_BUCKET:
             raise ValueError("Unexpected bucket")
-        backup(DEFAULT_BUCKET, f"{TARGET}/{timestamp}", timestamp)
+        return backup(DEFAULT_BUCKET, f"{TARGET}/{timestamp}", timestamp)
     except Exception as exc:
         message = f"{type(exc).__name__}: {exc}"[:1500]
         emit_step("error", "failure", message)
         emit_result(False, error=message)
         finish_stdout("failure", message)
         return 1
-    return 0
 
 
 if __name__ == "__main__":

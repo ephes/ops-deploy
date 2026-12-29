@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import datetime
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -92,6 +93,8 @@ class World:
         self.runner._emit = lambda obj: None
         self.result: dict[str, Any] = {}
         self.runner.emit_result = lambda success, **values: self.result.update(success=success, **values)
+        self.finish = ("", "")
+        self.runner.finish_stdout = lambda status, message: setattr(self, "finish", (status, message))
         self.works = 0
 
         def work_dir(prefix: str) -> Path:
@@ -169,9 +172,10 @@ class World:
                 shutil.copyfile(source, place)
         return ""
 
-    def back_up(self, run: str = RUN) -> None:
+    def back_up(self, run: str = RUN) -> int:
         self.transferred.clear()
-        self.runner.backup("backups", f"cast-tenants/{run}", run)
+        code: int = self.runner.backup("backups", f"cast-tenants/{run}", run)
+        return code
 
     def restore(self, slug: str, new: str, *, run: str | None = None, replace: bool = False) -> str:
         self.runner.fetch("backups", slug, run, "upload")
@@ -854,6 +858,113 @@ def test_a_damaged_object_is_not_restored(world: World) -> None:
     with pytest.raises(RuntimeError, match="damaged"):
         world.restore("site-one", "site-copy")
     assert world.store.load("site-copy") is None
+
+
+def stored(world: World, data: bytes, slug: str = "site-one") -> Path:
+    return world.bucket / "backups/cast-tenants/current/objects" / slug / hashlib.sha256(data).hexdigest()
+
+
+def later(hours: int, run: str = RUN) -> str:
+    form = "%Y-%m-%dT%H-%M-%S"
+    return (datetime.datetime.strptime(run, form) + datetime.timedelta(hours=hours)).strftime(form)
+
+
+def its_turn(world: World, path: Path) -> int:
+    """How many hours after RUN an hourly backup reads this stored file."""
+
+    hours = range(1, 169)
+    return next(h for h in hours if world.runner.due_for_check([path.name], world.runner.hour_of(later(h)), 168))
+
+
+@pytest.mark.parametrize("damage", ["content", "unreadable"])
+def test_a_damaged_stored_file_is_replaced_within_a_week(world: World, damage: str) -> None:
+    before = content(world.add("site-one", 20000))
+    world.back_up()
+    path = stored(world, AUDIO)
+    path.write_bytes(b"x" * len(AUDIO))
+    copy: Callable[[list[str]], str] = world.run_cmd
+
+    def unreadable(args: list[str]) -> str:
+        """mc breaks off at an object the store cannot read, as after a bad sector."""
+        if args[1] == "cp" and any(word.endswith(path.name) for word in args) and path.read_bytes() != AUDIO:
+            raise RuntimeError("mc failed (1)")
+        return copy(args)
+
+    if damage == "unreadable":
+        world.runner.run_cmd = unreadable
+    finished = []
+    for day in range(1, 8):
+        assert world.back_up(later(24 * day)) == 0
+        assert world.transferred in ([], [path.name])
+        finished.append(world.finish[1])
+    warning = "Backup of 1 sites, 0 new files; WARNING: 1 damaged stored files replaced"
+    assert [message for message in finished if "WARNING" in message] == [warning]
+    # The first backup, too.
+    world.restore("site-one", "site-copy", run=RUN)
+    assert content(world.srv / "sites/site-copy") == before
+
+
+def test_a_damaged_file_that_the_host_no_longer_has_is_reported_until_somebody_hears_it(world: World) -> None:
+    home = world.add("site-one", 20000)
+    (home / "media/alt.mp3").write_bytes(b"ID3 old")
+    world.add("site-two", 20001)
+    world.back_up()
+    (home / "media/alt.mp3").unlink()
+    path = stored(world, b"ID3 old")
+    path.write_bytes(b"x" * 7)
+    turn = its_turn(world, path)
+    if turn > 1:
+        assert world.back_up(later(turn - 1)) == 0
+
+    # The monitoring takes a single failed run of an hourly backup for bad luck.
+    for hour in range(turn, turn + 6):
+        assert world.back_up(later(hour)) == 1
+        assert world.result["success"]  # this backup is stored
+        assert world.runner.runs_with("backups", "site-one")[0] == later(hour)
+        status, message = world.finish
+        assert status == "failure"
+        assert message.endswith(f"1 damaged stored files are not in the copy from the host. site-one: 1 backups, {RUN}")
+    assert world.back_up(later(turn + 6)) == 0
+    assert world.back_up(later(turn + 7)) == 0
+    world.restore("site-one", "site-copy")
+
+    # A week later once more, unless no backup names it any more.
+    (world.bucket / f"backups/cast-tenants/{RUN}/site-one.tar.gz").write_bytes(b"damaged, too")
+    assert world.back_up(later(turn + 168)) == 1
+    assert world.finish[1].endswith(f"site-one: 1 backups, {RUN}")
+    shutil.rmtree(world.bucket / "backups/cast-tenants" / RUN)
+    assert world.back_up(later(turn + 169)) == 0
+
+
+def test_a_damaged_file_of_a_site_without_a_copy_waits_for_the_next_one(world: World) -> None:
+    home = world.add("site-one", 20000)
+    world.add("site-two", 20001)
+    world.back_up()
+    path = stored(world, AUDIO)
+    path.write_bytes(b"x" * len(AUDIO))
+    turn = its_turn(world, path)
+    (home / "db.sqlite3").rename(home / "away")
+    assert world.back_up(later(turn)) == 1
+    assert world.finish[1].endswith(f"site-one: 1 backups, {RUN} (this run has no copy of the site)")
+    (home / "away").rename(home / "db.sqlite3")
+    assert world.back_up(later(turn + 1)) == 0
+    assert path.read_bytes() == AUDIO
+
+
+def test_every_stored_file_has_its_turn_whatever_the_schedule(world: World) -> None:
+    names = [hashlib.sha256(str(number).encode()).hexdigest() for number in range(700)]
+    world.add("site-one", 20000)
+    for step in (1, 24):
+        parts = []
+        for number in range(168 // step):
+            last, now = later(step * number), later(step * (number + 1))
+            hours = world.runner.hours_since(last, now)
+            parts.append([name for hour in hours for name in world.runner.due_for_check(names, hour, 168)])
+        assert sorted(name for part in parts for name in part) == sorted(names)
+        assert max(map(len, parts)) < 2 * 700 * step / 168 + 10
+    # After a pause a run stays short: what it leaves out has its turn a week later.
+    assert len(world.runner.hours_since(RUN, later(1000))) == 24
+    assert len(world.runner.hours_since(None, RUN)) == 24
 
 
 @pytest.mark.parametrize("path", ["../x", "/etc/x", "media//x", "media/../../x", "db.sqlite3", "db.sqlite3-wal", ""])

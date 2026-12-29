@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [cast_tenants](services/cast_tenants.md#backup-and-restore): the backup of the podcast sites notices a damaged stored file. Before, it
+  recognized one by name and size only and reported success, while no backup that names the file could be restored. Every
+  stored file is now read once a week, spread over the runs, and a damaged one is replaced from the host. If the host no longer has
+  it, the run stores its backup and fails with the site and the affected backups. Register `cast-tenants-backup` again. No new setting.
 - [cast_tenants](services/cast_tenants.md#backup-and-restore): the copy of a site that was uploaded for a restore which never began no
   longer stays on the host for good. systemd-tmpfiles removes it after a day. No new setting.
 - [cast_tenants](services/cast_tenants.md#two-parts): after a deploy that stopped between the files of the agent and its restart, the
