@@ -74,7 +74,7 @@ def test_everything_fine_is_empty(store: cli.Store) -> None:
     store.save(tenant(slug="unfinished"))
     sleeps: list[float] = []
     report = collect(store, Web(), sleeps=sleeps)
-    assert report["sites"] == {"total": 2, "down": ""}
+    assert report["sites"] == {"total": 2, "suspended": 0, "down": ""}
     assert report["feeds"]["broken"] == report["orders"]["stuck"] == report["backup"]["old"] == ""
     assert 0 < report["disk"]["used_percent"] <= 100
     assert sleeps == []

@@ -272,6 +272,12 @@ class Desk:
             path.unlink(missing_ok=True)
 
 
+def first_step(kind: object) -> str:
+    """What an order of this kind begins with, for a sign of life before it does."""
+
+    return "address" if kind in {"remove", "suspend"} else "account"
+
+
 def goes_on(api: Api, job: dict[str, Any], *, once: bool = False, sleep: Sleep = time.sleep) -> bool:
     """Tell the site that an interrupted order goes on, which gives it 15 new minutes. False: it is over there.
 
@@ -279,7 +285,7 @@ def goes_on(api: Api, job: dict[str, Any], *, once: bool = False, sleep: Sleep =
     """
 
     log(f"job {job['id']} was interrupted")
-    first = "address" if job.get("kind") == "remove" else "account"
+    first = first_step(job.get("kind"))
     while True:
         try:
             api.step(job["id"], {"name": first, "state": "running"})

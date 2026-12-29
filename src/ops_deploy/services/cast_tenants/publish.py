@@ -48,7 +48,8 @@ def publish(store: Any, host_lock: Callable[[], AbstractContextManager[None]], *
         # An import may go on.
         with host_lock():
             tenant, settings = store.load(slug), store.settings()
-            if tenant is None or not tenant.applied or not something_due(tenant, settings):
+            # A suspended site publishes nothing. What becomes due meanwhile is in the first run after it is resumed.
+            if tenant is None or tenant.suspended or not tenant.applied or not something_due(tenant, settings):
                 continue
             try:
                 if tenant.applied != settings.digest:

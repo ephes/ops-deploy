@@ -38,7 +38,7 @@ until its time of 15 minutes is over. Locks below `/run` keep them apart, also f
 - `cast-tenants-<slug>.lock` for a whole order: nothing else touches the site, not
   even an update, until its import is done.
 - `cast-tenants.lock` while the host changes (users, ports, units, routes): sites are
-  set up, updated and removed one after the other.
+  set up, updated, suspended and removed one after the other.
 - `cast-tenants.import.lock` during an import: the disk gets one at a time, whoever
   ordered it.
 
@@ -90,6 +90,9 @@ addresses follow the rule of Django's `EmailValidator`, which the sites use too:
   (`address`, `service`, `data`). It works only for sites whose record on the host
   says `test`, whatever the order says, and only with the site's mail address.
   Everything else is refused.
+- `suspend` closes a site to visitors and keeps all of it (`address`, `service`), `resume`
+  brings the same site back (the steps of `create`). Both work for every site, only with the
+  site's mail address. See [Suspended sites](#suspended-sites).
 
 Every order may run again. A site that exists keeps its title, theme, language,
 port, key and `test` mark; an order with another mail address for the same slug is
@@ -97,6 +100,61 @@ refused. A removed site counts as removed when the order comes again.
 
 The messages in steps and results are for customers and name no paths. Details are
 in the journal of `cast-tenants-agent.service`.
+
+## Suspended sites
+
+For a customer who has left or does not pay. `suspend` and `resume` are orders like the others, so the management
+site sends them, or an operator types them (`cast-tenants run`). The `suspended` mark in the site's record on the host decides from
+then on, and whatever reads the record keeps to it.
+
+**What visitors get.** Every address of the site, CMS, feed, audio and login links included, answers with a short notice
+in German and English that says only that the podcast is currently unavailable. The status is 503 with `Retry-After: 3600`:
+
+- 404, 410 or a redirect would say something about the address that is not true. After a 410 or a permanent redirect
+  podcast apps drop the feed or replace its address for good. A 503 means "later": apps keep the subscription and ask again.
+- A 200 would be a broken feed, and search engines would take the notice for the page.
+- An hour, so that apps that heed it see a resumed podcast after an hour at the latest. What a directory
+  does with a feed that is away for months is its own decision.
+
+The route stays with its names and its certificate, which Traefik goes on renewing. It leads to
+`cast-tenants-busy.service`, which reads nothing of a request but its path.
+
+**What happens on the host.** The route changes first, then the site's process ends: its own service is removed, or its
+record in the parent process. An import of the site is waited for. Account, port, database, media, secret key and
+certificate stay. No order leads from here to a deletion: `remove` refuses a suspended site, also a test site, and so do
+`create` and `import`. `resume` is the only way on. Until the site answers again, visitors see the notice.
+
+**It stays suspended:**
+
+| | |
+|---|---|
+| after a restart of the host | there is no unit and no record in a parent process that could start it |
+| after a deploy, `cast-tenants update` | the site gets the new settings and the migrations of its database at once, together with all others, but is not started |
+| after `cast-tenants mode` | the new mode counts from `resume` on |
+| after a restore | a copy of a suspended site is suspended, also under another name; `"replace": true` leaves an existing site as it is, open or suspended |
+
+Migrating with every update and not only with `resume` has three reasons: a migration that fails shows during the deploy, when somebody
+is there to look, and not when the customer comes back; no site skips releases whose migrations have been put together
+or taken out since; and the commands of the installed release work on the database at any time.
+
+**Commands for a suspended site.** Release, account, environment file and database fit together, so `manage.py` commands of the
+release run as for every other site, for example an export (`site.manage_command` has the account and the environment).
+Take the locks of the site and of the host, as `publish` does with the latter.
+
+**Episodes with a date.** Nothing goes online or offline while a site is suspended. What became due in the meantime is made up for by the
+first run after `resume`, within a minute, as after an outage: the episodes appear with the date of their plan.
+Dates that are still to come are kept as they are. Whoever offers `resume` should say so beforehand, because the customer cannot
+change the plan while the site is suspended.
+
+**Backup and monitoring.** A suspended site is in every backup, and `$.backup.old` watches it. It is never in `$.sites.down`,
+`$.feeds.broken` or `$.schedule.late`; `$.sites.suspended` is the number of these sites.
+
+Both orders may run again and may be interrupted: the record changes first, and what stopped half-way is finished by the same order or by
+the next deploy. A site whose last update failed can be suspended, too; the update stays owed. A `resume` that fails leaves
+the notice up and the site owed to the next deploy, and the monitoring reports it.
+
+A backup knows only what was suspended when it was made. After a site came back from an older one under its own name (a lost host),
+send `suspend` again for the sites suspended since then.
 
 ## Episodes with a date
 
@@ -150,7 +208,7 @@ reads `{"source": NAME, "slug": SLUG, "replace": false}`:
   there until somebody deletes them.
 
 Should the set-up fail after the data is in place, send a `create` order for the site; it
-goes on from there and keeps the data. Move a copy only to a release that is at least as new.
+goes on from there and keeps the data. For a suspended site send `suspend` instead, or leave it to the next deploy. Move a copy only to a release that is at least as new.
 
 ## Status for the monitoring
 
@@ -160,7 +218,7 @@ otherwise names up to ten sites, so fifty dead sites are one entry:
 
 | Path | Not empty when |
 |---|---|
-| `$.sites.down` | the start page does not answer over the public address |
+| `$.sites.down` | the start page does not answer over the public address (not for suspended sites) |
 | `$.feeds.broken` | the site answers, but its feed at `/show/` is no feed or its newest audio does not arrive |
 | `$.orders.stuck` | orders are open and nothing happened for 30 minutes, the oldest is older than 6 hours, or the management site does not answer |
 | `$.backup.old` | the last good copy of a site is older than 36 hours |
@@ -169,7 +227,7 @@ otherwise names up to ten sites, so fifty dead sites are one entry:
 `$.backup.old` is about the copy on the host. Whether it reached the bucket only Echoport
 knows: watch the age of the target's last run there as well.
 
-`$.disk.used_percent` and `$.disk.free_gb` are numbers. What fails is looked at again
+`$.sites.total`, `$.sites.suspended` (part of the total), `$.disk.used_percent` and `$.disk.free_gb` are numbers. What fails is looked at again
 after 20 seconds. With `status=StatusEndpointConfig(port=…)` metrics-httpd serves the
 report in the tailnet with a password and adds `$.meta.age_seconds`; taking `status` out
 again leaves `cast-tenants-status-endpoint.service` running until you disable it.
@@ -216,8 +274,8 @@ the processors are shared equally among the sites. What needs an order is the st
 - **An update** goes site by site (`cast-tenants update`), also with hundreds of them.
 - **A site that does not answer** (it still waits for its start, restarts or is broken) shows a page with status 503 and
   `Retry-After: 5` instead of a 502. Traefik takes it from `cast-tenants-busy.service`, a small server that systemd starts
-  with the first visitor who needs it; `cast-tenants-busy.socket` holds its port, the one below `port_base`. It gets
-  neither cookies nor other headers of the visitor. The page does not reload by itself, because
+  with the first visitor who needs it; `cast-tenants-busy.socket` holds its port, the one below `port_base`. Here it gets
+  neither cookies nor other headers of the visitor. The same server has the notice of [suspended sites](#suspended-sites). The page does not reload by itself, because
   whoever sent a form would lose it.
 - **An answer that takes longer than two minutes** after the end of the request ends with the same page.
   For the upload itself the limit is Traefik's `readTimeout` of the entry point
@@ -234,7 +292,7 @@ the processors are shared equally among the sites. What needs an order is the st
 | `/srv/cast-tenants/sites/<slug>` | home of the site, `0700`: database, media, cache |
 | `/srv/cast-tenants/releases/<commit>/template-site` | an empty site; the parent process warms up with a copy of it |
 | `/etc/cast-tenants/parents/<commit>/<port>.json` | sites in shared mode: user, directory and environment file, root's alone |
-| `/etc/traefik/dynamic/cast-tenants-busy.yml` | what the routes of all sites share: the page for a site that does not answer, the longest wait |
+| `/etc/traefik/dynamic/cast-tenants-busy.yml` | what the routes of all sites share: the page for a site that does not answer, the notice of a suspended one, the longest wait |
 | `/etc/cast-tenants/config.json` | `HostSettings`: domain, commits, limits |
 | `/etc/cast-tenants/tenants/<slug>.json` | record of the site, written first and removed last |
 | `/etc/cast-tenants/tenants/<slug>.env` | its environment, `0640`, readable by the site only |
@@ -313,6 +371,10 @@ date wait until then. Such a tool also refuses to read the record of a site whos
 
 A tool from before `cast-tenants start` leaves `cast-tenants-start.service` enabled and its command unknown: the
 service fails at boot, and `cast-tenants.target` starts all sites at once, as before.
+
+A tool from before `suspend` cannot read the record of a suspended site and then works for no site any more. That is on
+purpose: it would open the site. While a site is suspended, keep the present tool and go back only with cast_hosting, or resume
+the site first. `grep -l suspended /etc/cast-tenants/tenants/*.json` finds them.
 
 Before going back to a tool without shared mode, or to a cast_hosting without
 `hosting/shared.py`, move every site to a service of its own (`cast-tenants mode <slug> own`):

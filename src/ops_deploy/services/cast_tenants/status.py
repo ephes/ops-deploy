@@ -3,7 +3,8 @@
 Each part is a text that is empty while everything is fine, and otherwise names what is
 wrong, so fifty broken sites are one entry. New sites are in it by their record:
 
-- ``sites.down``: the start page does not answer over the public address;
+- ``sites.down``: the start page does not answer over the public address. Suspended sites are never
+  in it; ``sites.suspended`` counts them;
 - ``feeds.broken``: the site answers, but its feed or the newest audio in it does not;
 - ``orders.stuck``: the management site has orders, and nothing happens with them;
 - ``backup.old``: sites whose last good copy is too old;
@@ -169,12 +170,17 @@ def collect(
 ) -> dict[str, Any]:
     settings: HostSettings = store.settings()
     tenants = [tenant for tenant in store.all() if tenant.applied]
-    found = check_sites(tenants, settings, get, sleep)
-    # Not those that were removed meanwhile.
-    found = {slug: problem for slug, problem in found.items() if problem and store.load(slug) is not None}
+    found = check_sites([tenant for tenant in tenants if not tenant.suspended], settings, get, sleep)
+    # Not those that were removed or suspended meanwhile.
+    present = {slug: store.load(slug) for slug, problem in found.items() if problem}
+    found = {slug: found[slug] for slug, tenant in present.items() if tenant is not None and not tenant.suspended}
     usage = shutil.disk_usage(disk)
     return {
-        "sites": {"total": len(tenants), "down": names(slug for slug, problem in found.items() if problem == "down")},
+        "sites": {
+            "total": len(tenants),
+            "suspended": sum(tenant.suspended for tenant in tenants),
+            "down": names(slug for slug, problem in found.items() if problem == "down"),
+        },
         "feeds": {"broken": names(slug for slug, problem in found.items() if problem == "feed")},
         "orders": {"stuck": orders(api, sleep)},
         "backup": {"old": names(old_copies(tenants, backup.read_state(store.root), time.time()))},

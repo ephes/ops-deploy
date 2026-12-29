@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- [cast_tenants](services/cast_tenants.md#suspended-sites): new orders `suspend` and `resume`. A suspended site is closed to
+  visitors, feed, audio and CMS included: every address shows a short notice with status 503, so podcast apps keep the
+  subscription. Nothing is deleted, the backup goes on, and the site stays closed through restarts, updates and restores until
+  `resume` brings it back. Updates migrate its database at once. The status report has `$.sites.suspended`. Nothing changes for
+  the other sites. Before pinning an older commit, resume suspended sites: an older tool cannot read their records.
 - Rebuilding a host, second drill. Nothing changes on a host that is set up:
     - [echoport_runner](services/echoport_runner.md#putting-a-restored-database-in-place-_restore_switchpyj2): a
       restored SQLite database keeps the mode of the one it replaces (`0600` where there was none). Before, it was

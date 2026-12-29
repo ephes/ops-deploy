@@ -1,4 +1,4 @@
-"""Set up, update and remove one site: pyinfra operations on the host itself (``@local``).
+"""Set up, update, suspend and remove one site: pyinfra operations on the host itself (``@local``).
 
 The nested deploys ``account``, ``database``, ``service`` and ``address`` are
 the steps a customer sees; each may run again at any time.
@@ -31,6 +31,9 @@ RELEASES = SRV / "releases"
 TOOLS = SRV / "tools"
 PYTHON_STORE = SRV / "python"
 EDITOR = "editor"
+# For a suspended site ``files/busy.py`` answers with a notice; the words are part of it.
+NOTICE_PATH = "/suspended"
+NOTICE_WORDS = "This podcast is currently unavailable."
 
 
 def home(tenant: Tenant) -> PurePosixPath:
@@ -197,6 +200,11 @@ def _site_address(tenant: Tenant, settings: HostSettings) -> None:
     http_check(f"{tenant.url(settings)}/health/", retries=60, delay=2, name="Open it over HTTPS")
 
 
+@deploy("address")
+def _site_notice(tenant: Tenant, settings: HostSettings) -> None:
+    route_put(name="Write the route", src=render_route(tenant, settings), dest=str(route_path(tenant)))
+
+
 @deploy("Set up")
 def set_up(tenant: Tenant, settings: HostSettings, env: SecretContent) -> None:
     _site_account(tenant=tenant, env=env)
@@ -234,6 +242,39 @@ def _drop_site_service(tenant: Tenant) -> None:
     )
 
 
+@deploy("address")
+def _notice_shown(tenant: Tenant, settings: HostSettings) -> None:
+    # Not only the status: a site that does not answer has a 503, too.
+    probe = f"curl -sS --max-time 5 {tenant.url(settings)}/ | grep -qF {shlex.quote(NOTICE_WORDS)}"
+    server.shell(name="Open it over HTTPS", commands=[probe], _retries=60, _retry_delay=2)
+
+
+def _close_site(tenant: Tenant, settings: HostSettings) -> None:
+    if not tenant.suspended:
+        raise ValueError("only suspended sites are closed")
+    _site_notice(tenant=tenant, settings=settings)
+    _drop_site_service(tenant=tenant)
+
+
+@deploy("Suspend")
+def close_site(tenant: Tenant, settings: HostSettings) -> None:
+    """The notice instead of the site, and no process of it. Account, files, key and certificate stay."""
+
+    _close_site(tenant, settings)
+    # Last: whatever the way from outside looks like, the site itself is off.
+    _notice_shown(tenant=tenant, settings=settings)
+
+
+@deploy("Keep suspended")
+def keep_closed(tenant: Tenant, settings: HostSettings, env: SecretContent) -> None:
+    """A suspended site with the installed release and settings: like :func:`set_up`, but it stays closed."""
+
+    _close_site(tenant, settings)
+    _site_account(tenant=tenant, env=env)
+    _site_database(tenant=tenant, settings=settings)
+    _notice_shown(tenant=tenant, settings=settings)
+
+
 @deploy("data")
 def _drop_site_data(tenant: Tenant) -> None:
     user, where = tenant.user, shlex.quote(str(home(tenant)))
@@ -253,6 +294,8 @@ def _drop_site_data(tenant: Tenant) -> None:
 def take_down(tenant: Tenant) -> None:
     if not tenant.test:
         raise ValueError("only test sites may be removed")
+    if tenant.suspended:
+        raise ValueError("a suspended site is kept")
     _drop_site_address(tenant=tenant)
     _drop_site_service(tenant=tenant)
     _drop_site_data(tenant=tenant)

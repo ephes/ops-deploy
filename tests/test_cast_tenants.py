@@ -153,7 +153,7 @@ def _no_lock(wait: Callable[[], None] = lambda: None, path: Path = cli.LOCK) -> 
 @pytest.mark.parametrize(
     "changes",
     [
-        {"kind": "suspend"},
+        {"kind": "delete"},
         {"slug": "ab"},
         {"slug": "a" * 33},
         {"slug": "-abc"},

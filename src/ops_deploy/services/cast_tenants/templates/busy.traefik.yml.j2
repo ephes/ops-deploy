@@ -11,6 +11,10 @@ http:
         query: /
         # Cookies and passwords are none of its business.
         errorRequestHeaders: []
+    # Before the same service in the route of a suspended site: whatever was asked for, the answer is the notice.
+    cast-tenants-suspended:
+      replacePath:
+        path: {{ notice_path }}
   services:
     cast-tenants-busy:
       loadBalancer:

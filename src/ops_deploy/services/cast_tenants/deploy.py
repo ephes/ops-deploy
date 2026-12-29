@@ -24,7 +24,7 @@ from ops_deploy.services._traefik_routes import route_put
 from ops_deploy.services.cast_tenants import shared
 from ops_deploy.services.cast_tenants.backup import EXPORT, INCOMING
 from ops_deploy.services.cast_tenants.config import CastTenantsConfig, HostSettings, SourceDir, StatusEndpointConfig
-from ops_deploy.services.cast_tenants.site import ETC, PACKAGE, PYTHON_STORE, RELEASES, SRV, TOOLS
+from ops_deploy.services.cast_tenants.site import ETC, NOTICE_PATH, PACKAGE, PYTHON_STORE, RELEASES, SRV, TOOLS
 from ops_deploy.services.cast_tenants.status import REPORT
 from ops_deploy.services.metrics_endpoint import common
 
@@ -123,7 +123,7 @@ def _visitors(settings: HostSettings, tool: PurePosixPath) -> None:
     systemd.service(name=f"Enable {START}", service=f"{START}.service", running=None, enabled=True)
     route_put(
         name="Write what all routes share",
-        src=render(PACKAGE, "busy.traefik.yml.j2", port=settings.busy_port),
+        src=render(PACKAGE, "busy.traefik.yml.j2", port=settings.busy_port, notice_path=NOTICE_PATH),
         dest=str(DYNAMIC_DIR / f"{BUSY}.yml"),
     )
 

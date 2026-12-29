@@ -1,4 +1,4 @@
-"""What Traefik shows for a site that does not answer: 503, and when to come back.
+"""What Traefik shows for a site that does not answer, and for a suspended one: 503, and when to come back.
 
 Runs with the Python of the system, away from the rest of this package. systemd holds the port, so that no
 customer's process can take it, and starts this with the first visitor who needs it.
@@ -106,6 +106,20 @@ class BoundedRequestMixin:
 # --- bounded-httpd end ---
 
 
+# The path that the route of a suspended site asks for (site.NOTICE_PATH).
+NOTICE_PATH = "/suspended"
+# 503 and not 404 or 410: podcast apps keep the subscription and ask again. Seconds until then; an hour at most
+# passes before they see a site that is back.
+NOTICE_RETRY = 3600
+NOTICE = """<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Zurzeit nicht verfügbar</title>
+<p>Dieser Podcast ist zurzeit nicht verfügbar.
+<p lang="en">This podcast is currently unavailable.
+""".encode()
+
 RETRY = 5  # seconds
 # No reload by itself: whoever sent a form would lose what they wrote.
 PAGE = b"""<!doctype html>
@@ -118,16 +132,22 @@ PAGE = b"""<!doctype html>
 
 class Busy(BoundedRequestMixin, BaseHTTPRequestHandler):
     def do_GET(self) -> None:
+        # The rest of the request is nobody's business here: a suspended site gets it with cookies and passwords.
+        suspended = self.path.partition("?")[0] == NOTICE_PATH
+        retry, page = (NOTICE_RETRY, NOTICE) if suspended else (RETRY, PAGE)
         self.send_response(503)
         for name, value in {
-            "Retry-After": str(RETRY),
+            "Retry-After": str(retry),
             "Cache-Control": "no-store",
             "Content-Type": "text/html; charset=utf-8",
-            "Content-Length": str(len(PAGE)),
+            "Content-Length": str(len(page)),
         }.items():
             self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(PAGE)
+        if self.command != "HEAD":
+            self.wfile.write(page)
+
+    do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_GET
 
     def log_message(self, *_: object) -> None:
         """Traefik has the line in its access log."""

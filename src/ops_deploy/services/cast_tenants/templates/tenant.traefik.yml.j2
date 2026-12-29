@@ -4,14 +4,18 @@
         - web-secure
       middlewares:
         - {{ tenant.unit }}-headers
-        - {{ tenant.unit }}-gzip
+        - {{ "cast-tenants-suspended" if tenant.suspended else tenant.unit ~ "-gzip" }}
         - cast-tenants-busy
-      service: {{ tenant.unit }}
+      service: {{ "cast-tenants-busy" if tenant.suspended else tenant.unit }}
       tls:
         certResolver: {{ settings.cert_resolver }}
 {% endmacro -%}
 # Managed by ops-deploy (cast_tenants). Local changes are overwritten.
+{%- if tenant.suspended %}
+# Suspended podcast site: a notice for everybody. The route stays, and with it the certificate.
+{%- else %}
 # Public podcast site of a customer, no Basic Auth; the CMS has its own login.
+{%- endif %}
 http:
   routers:
     {{ tenant.unit }}:
@@ -36,6 +40,7 @@ http:
         customRequestHeaders:
           X-Forwarded-Proto: https
 {{- edge.request_headers(10) }}
+{%- if not tenant.suspended %}
 
     {{ tenant.unit }}-gzip:
       compress:
@@ -60,3 +65,4 @@ http:
         serversTransport: cast-tenants
         servers:
           - url: "http://127.0.0.1:{{ tenant.port }}"
+{%- endif %}

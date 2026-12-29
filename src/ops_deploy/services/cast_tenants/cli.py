@@ -1,4 +1,4 @@
-"""``cast-tenants``: the one way sites are set up, updated and removed on the host.
+"""``cast-tenants``: the one way sites are set up, updated, suspended and removed on the host.
 
 - ``run`` carries out one order, a JSON object on standard input
   (:class:`~ops_deploy.services.cast_tenants.config.Order`). It writes one JSON
@@ -54,6 +54,7 @@ from ops_deploy.services.cast_tenants.agent import (
     Api,
     Desk,
     NoRedirect,
+    first_step,
     serve_orders,
     serve_side_by_side,
 )
@@ -65,6 +66,9 @@ MANAGE_WITH_STDIN = (
     "from django.core.management import execute_from_command_line; "
     "execute_from_command_line(['manage.py', *sys.argv[1:], '--', sys.stdin.readline().rstrip('\\n')])"
 )
+
+# What curl says when the certificate of an address is not valid for it, as that of Traefik's own making.
+NO_CERTIFICATE = 60
 
 Reporter = Callable[[dict[str, Any]], None]
 
@@ -84,6 +88,7 @@ FAILURES = {
     "data": "The data of the site could not be removed.",
 }
 REMOVE_FAILURE = "The site could not be removed completely. Please try again."
+SUSPEND_FAILURE = "The podcast could not be suspended completely. Please try again."
 
 
 class OrderError(Exception):
@@ -193,7 +198,9 @@ def port_free(port: int) -> bool:
     return True
 
 
-def reserve(order: Order, settings: HostSettings, store: Store, *, had_certificate: bool = False) -> Tenant:
+def reserve(
+    order: Order, settings: HostSettings, store: Store, *, had_certificate: bool = False, suspended: bool = False
+) -> Tenant:
     """The site's record: the existing one unchanged, else a new one with a port of its own."""
 
     existing = store.load(order.slug)
@@ -206,7 +213,8 @@ def reserve(order: Order, settings: HostSettings, store: Store, *, had_certifica
     port = next((p for p in ports if p not in used and port_free(p)), None)
     if port is None:
         raise OrderError("There is no room for another podcast at the moment.")
-    tenant = Tenant(port=port, **order.model_dump(include={"slug", "title", "language", "theme", "email", "test"}))
+    fields = order.model_dump(include={"slug", "title", "language", "theme", "email", "test"})
+    tenant = Tenant(port=port, suspended=suspended, **fields)
     today, limit = datetime.date.today(), settings.new_names_per_week
     store.add_name(tenant.host(settings), today, limit, had_certificate=had_certificate)
     store.save(tenant)
@@ -265,17 +273,28 @@ def converge(change: Callable[..., Any], report: Reporter, failures: dict[str, s
     steps.close()
 
 
-def set_up(tenant: Tenant, settings: HostSettings, store: Store, report: Reporter) -> None:
-    if not tenant.applied and Path(site.route_path(tenant)).exists():
-        # Traefik orders a certificate only when a route appears, so an order
-        # that failed needs the route to appear again.
+def ask_for_certificate(tenant: Tenant, settings: HostSettings) -> None:
+    """Traefik orders a certificate only when a route appears, so after an order that failed the route has to
+    appear again."""
+
+    if not Path(site.route_path(tenant)).exists():
+        return
+    probe = ["curl", "-s", "-o", "/dev/null", "--max-time", "5", f"{tenant.url(settings)}/health/"]
+    if subprocess.run(probe, check=False).returncode == NO_CERTIFICATE:
         converge(site.withdraw_route, lambda step: None, FAILURES, tenant=tenant)
         time.sleep(3)
+
+
+def set_up(tenant: Tenant, settings: HostSettings, store: Store, report: Reporter) -> None:
+    """Bring a site to what its record, the release and the settings say; a suspended one stays closed."""
+
     if tenant.applied:
         # Should this run stop half-way, the site counts as stale for every release, the old one included.
         store.save(tenant.model_copy(update={"applied": INTERRUPTED}))
+    ask_for_certificate(tenant, settings)
     env = site.render_env(tenant, settings, store.secret_key(tenant))
-    converge(site.set_up, report, FAILURES, tenant=tenant, settings=settings, env=env)
+    change = site.keep_closed if tenant.suspended else site.set_up
+    converge(change, report, FAILURES, tenant=tenant, settings=settings, env=env)
     store.save(tenant.model_copy(update={"applied": settings.digest}))
 
 
@@ -287,8 +306,51 @@ def remove_site(order: Order, store: Store, report: Reporter) -> None:
         raise OrderError("Only test sites can be removed.")
     if tenant.email.lower() != order.email.lower():
         raise OrderError("This address belongs to somebody else.")
+    if tenant.suspended:
+        # No way leads from a suspended site to a deleted one.
+        raise OrderError("This podcast is suspended. Please resume it first.")
     converge(site.take_down, report, dict.fromkeys(FAILURES, REMOVE_FAILURE), tenant=tenant)
     store.forget(tenant)
+
+
+def _known(order: Order, store: Store) -> Tenant:
+    tenant = store.load(order.slug)
+    if tenant is None:
+        raise OrderError("There is no such podcast.")
+    if tenant.email.lower() != order.email.lower():
+        raise OrderError("This address belongs to somebody else.")
+    return tenant
+
+
+def suspend_site(order: Order, settings: HostSettings, store: Store, report: Reporter) -> None:
+    """Close a site to visitors and keep all of it.
+
+    First the record: from here on nothing starts the site again, and an update finishes what stops half-way.
+    """
+
+    before = _known(order, store)
+    tenant = before.model_copy(update={"suspended": True, "applied": INTERRUPTED})
+    store.save(tenant)
+    ask_for_certificate(tenant, settings)
+    failures = dict.fromkeys(FAILURES, SUSPEND_FAILURE)
+    converge(site.close_site, report, failures, tenant=tenant, settings=settings)
+    if before.applied == settings.digest:
+        store.save(tenant.model_copy(update={"applied": before.applied}))
+        return
+    # An update, the first setup or an earlier run did not come to its end. The site is closed all the same;
+    # should its database fail here, the next update tries again.
+    with contextlib.suppress(OrderError):
+        set_up(tenant, settings, store, lambda step: None)
+
+
+def resume_site(order: Order, settings: HostSettings, store: Store, report: Reporter) -> Tenant:
+    """The same site again. Visitors see the notice until it answers, also if this fails."""
+
+    before = _known(order, store)
+    # Never empty: then the record says that the site is open, and unfinished, before anything of it changes.
+    tenant = before.model_copy(update={"suspended": False, "applied": before.applied or INTERRUPTED})
+    set_up(tenant, settings, store, report)
+    return tenant
 
 
 def import_command(tenant: Tenant, settings: HostSettings, limit: int | None) -> list[str]:
@@ -354,14 +416,21 @@ def carry_out(order: Order, store: Store, report: Reporter) -> str:
     def waiting(step: str) -> Callable[[], None]:
         return lambda: report({"name": step, "state": "running"})
 
-    first = "address" if order.kind == "remove" else "account"
+    first = first_step(order.kind)
     with locked(waiting(first), site_lock(order.slug)):
         with locked(waiting(first)):
             settings = store.settings()
             if order.kind == "remove":
                 remove_site(order, store, report)
                 return ""
+            if order.kind == "suspend":
+                suspend_site(order, settings, store, report)
+                return ""
+            if order.kind == "resume":
+                return f"{resume_site(order, settings, store, report).url(settings)}/"
             tenant = reserve(order, settings, store)
+            if tenant.suspended:
+                raise OrderError("This podcast is suspended. Please resume it first.")
             set_up(tenant, settings, store, report)
         if order.kind == "import" and order.feed_url is not None:
             command = import_command(tenant, settings, order.limit)
@@ -454,7 +523,7 @@ def start_sites(store: Store) -> None:
     """
 
     settings = store.settings()
-    own = [tenant for tenant in store.all() if tenant.applied and not tenant.shared]
+    own = [tenant for tenant in store.all() if tenant.applied and not tenant.shared and not tenant.suspended]
     with ThreadPoolExecutor(os.cpu_count() or 1) as pool:
         for _ in pool.map(lambda tenant: start_site(tenant, settings), own):
             pass
@@ -508,13 +577,21 @@ def restore_site(store: Store, text: str, *, report: Reporter = lambda step: Non
                 # After the loss of a host all its sites come back at once. Let's Encrypt does not count names
                 # that had a certificate before.
                 back = copy.tenant.slug == request.slug
-                tenant = reserve(backup.order_for(copy, request.slug), settings, store, had_certificate=back)
+                order, suspended = backup.order_for(copy, request.slug), copy.tenant.suspended
+                # What was closed to the public stays so, also under another name.
+                tenant = reserve(order, settings, store, had_certificate=back, suspended=suspended)
                 # The same site gets its key back, a copy of it one of its own.
                 key = copy.secret_key if back else store.secret_key(tenant)
                 env = site.render_env(tenant, settings, key)
                 converge(site.set_up_account, report, FAILURES, tenant=tenant, env=env)
             backup.put_in_place(private, tenant, Path(site.home(tenant)))
+            if tenant.suspended:
+                # Should the rest fail, the next update finishes it: a "create" would open it.
+                tenant = tenant.model_copy(update={"applied": INTERRUPTED})
+                store.save(tenant)
             set_up(tenant, settings, store, report)
+            if tenant.suspended:
+                print(f"cast-tenants: {tenant.slug} is suspended, as before", file=sys.stderr)
             return f"{tenant.url(settings)}/"
     finally:
         backup.clean_up(private)

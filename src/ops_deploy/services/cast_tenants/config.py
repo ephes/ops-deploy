@@ -127,7 +127,7 @@ class Order(_Model):
     # The queue may add fields that this version does not know.
     model_config = ConfigDict(extra="ignore", frozen=True, hide_input_in_errors=True)
 
-    kind: Literal["create", "import", "remove"]
+    kind: Literal["create", "import", "remove", "suspend", "resume"]
     slug: Slug
     title: Title
     language: Language
@@ -247,17 +247,17 @@ class Tenant(_Model):
     test: StrictBool
     # A copy of the release's parent process instead of a service of its own (``cast-tenants mode``).
     shared: StrictBool = False
-    # HostSettings.digest of the last complete setup; empty: never finished; INTERRUPTED: finished once,
-    # and a later run has not come to its end.
+    # Closed to visitors until it is resumed: a notice instead of the site, no process, everything else kept.
+    suspended: StrictBool = False
+    # HostSettings.digest of the last complete setup; empty: never finished; INTERRUPTED: a later run, or the
+    # suspension of a site in any state, has not come to its end, and the next update finishes it.
     applied: str = ""
 
     @model_serializer(mode="wrap")
     def _as_before(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        # A tool without shared mode refuses fields that it does not know.
+        # A tool from before these fields refuses them. For a suspended site that is right: it would open it.
         data: dict[str, Any] = handler(self)
-        if not self.shared:
-            data.pop("shared", None)
-        return data
+        return {key: value for key, value in data.items() if value or key not in {"shared", "suspended"}}
 
     @property
     def user(self) -> str:
