@@ -22,7 +22,7 @@ from unittest.mock import patch
 
 import pytest
 
-from ops_deploy.backups.remote import CommandResult, RemoteCommandError, SubprocessRunner
+from ops_deploy.backups.remote import SSH_FAILED, CommandResult, RemoteCommandError, SubprocessRunner
 from ops_deploy.infra.traefik_tx import engine, runner, transport
 from ops_deploy.infra.traefik_tx.transport import TransactionStatus, TransportError
 
@@ -220,7 +220,7 @@ def test_stage_refuses_before_connecting(request_: dict[str, Any], transaction_i
         ),
         (
             CommandResult(255, "", "ssh: connect to host secret.example port 22: Connection refused\n"),
-            "failed (exit 255)",
+            SSH_FAILED,
         ),
         (CommandResult(0, "not json", ""), "unusable result"),
         (CommandResult(0, "[]", ""), "unusable result"),

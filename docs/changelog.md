@@ -7,6 +7,15 @@
   the installed Traefik in the same isolation, and refuses more than before: a candidate that answers any probe
   differently. The report names `stable`, `ingress_preserved` and the deviating probes; the deploy's error says which
   pair failed, why and where the report is. Nothing to configure.
+- [traefik](traefik.md): when ssh itself fails, the transaction and probe commands say so and point to
+  `~/.ssh/known_hosts`. Before, a changed host key read only "inspect: failed (exit 255)".
+- [echoport](services/echoport.md#other-s3-stores): new `MinioAccount(provision=False)` for a store whose own deploy
+  creates the account on another host. Echoport then deploys without a RustFS on its host. The default is unchanged.
+  Before pinning an older commit, take the setting out of the config.
+- [echoport_runner](services/echoport_runner.md#fastdeploy-restore-recovery): FastDeploy restores on a machine that has
+  no runner directory yet, and ends the runs the archive holds as open. Before, the restore refused there ("Missing
+  safety snapshot directory: deploy_runners"), and after every restore FastDeploy's deploy refused because of an "open
+  deployment". Takes effect when `fastdeploy-backup` is registered again. The archive format stays the same.
 - [backup](infra.md#declared-zfs-storage-and-scheduled-backup-configuration): the mail pull copies nothing and fails when the source holds less
   than 80 % of the mail files or of the database dump that the copy has. Before, a rebuilt mail host without its data
   would have emptied the copy. No new setting. The next deploy replaces the script.

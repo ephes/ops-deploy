@@ -6,7 +6,7 @@
   "echoport-backup-macmini": "ff5f65aecfb3956a30397615d290234bf71f4723e8fe6dfa602810019249903c",
   "echoport-backup-switched-fixture": "7f22d5755d9623b1f04272821e6aa54cab6999b6ac0d5ecf7f6800d3f6b9e324",
   "echoport-self-backup": "45cbffa47c9a251979f85f5abd7e6d41f42203de413c02e4e5b1950e16c605d9",
-  "fastdeploy-backup": "af59c86c274b2d218911e336126f6ad5d64b819ee3bf3c785153c2a74e0a7a47",
+  "fastdeploy-backup": "a1ad1b15c8379a9b1c4d4ed95e2ec591a5a5e65f9232c6887dfe2f3e3080c388",
   "ggs-lennestrasse-staging-db-backup": "023ddfddc97dac44a532e2caa1f4f5f053db6fdc069318f7bf5f0c3f888f0a55",
   "gotosocial-backup": "bfa47da850d0fdcf64eb46e66f679a7f9546374fcab7c59a8431fcceefbe21e1",
   "graphyard-backup": "97200d2b4c89aa88019c2889fa0847ef4c9d981d85feb1217435ac458e3fac06",
@@ -30,5 +30,5 @@
   "unifi-backup": "59a5d5f7a70eafc066e63650ca903de02665c18b3482b3ea15fda820c681462c",
   "vaultwarden-backup": "baec43d7ff98fc35cfd4c725b2113660c4864bfe418c61a70b79d187ab0d2fe5",
   "villakunterbunt-staging-backup": "6d685812ab79e040575a048a9c4aa84d53f8bdd4371aedc0a5b6b8c385bf4473",
-  "weeknotes-home-backup": "10a49382c41968281ec60dc94f06c444622dc40e005ef14edeb6dc1cc0e8f7f3"
+  "weeknotes-home-backup": "680621e19b147296252d177fb2c943103d55a6d089842dd516b7ff3e83541653"
 }

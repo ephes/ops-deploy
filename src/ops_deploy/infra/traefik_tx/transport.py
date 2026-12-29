@@ -45,7 +45,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from ops_deploy.backups.remote import CommandResult, RemoteCommandError, Runner
+from ops_deploy.backups.remote import SSH_FAILED, CommandResult, RemoteCommandError, Runner
 from ops_deploy.infra.traefik_probes import PROGRAM as PROBE_PROGRAM
 
 ENGINE = (Path(__file__).parent / "engine.py").read_bytes()
@@ -208,6 +208,8 @@ def _failure(what: str, result: CommandResult) -> TransportError:
     lines = result.stderr.strip().splitlines()
     if lines and lines[-1].startswith("traefik tx: "):
         return TransportError(f"{what}: {lines[-1].removeprefix('traefik tx: ')}")
+    if result.returncode == 255:  # ssh's own status
+        return TransportError(f"{what}: {SSH_FAILED}")
     return TransportError(f"{what}: failed (exit {result.returncode})")
 
 

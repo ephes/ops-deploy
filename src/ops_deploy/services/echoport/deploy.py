@@ -153,6 +153,9 @@ class MinioAccount(_Part):
     provisioner: Literal["rustfs_admin"] = "rustfs_admin"
     # The environment file ops-deploy's RustFS deploy writes (root-only).
     rustfs_env_file: PurePosixPath = PurePosixPath("/etc/default/rustfs")
+    # False: the alias uses the account, but another deploy creates it, e.g.
+    # that of a RustFS primary on another host. Then this one needs no RustFS here.
+    provision: bool = True
 
     @property
     def user(self) -> str:
@@ -1157,7 +1160,7 @@ def deploy_echoport(cfg: EchoportConfig, secrets: SecretValues, rsync: RsyncRunn
     # Echoport (MINIO_MC_PATH) and its cleanup alias use the pinned client.
     install_mc(str(cfg.minio_mc_path))
     for store in cfg.stores:
-        if store.account is not None:
+        if store.account is not None and store.account.provision:
             _minio_account(cfg, secrets, store)
 
     # The home and the logs stay open: a log shipper reads there as its own user.

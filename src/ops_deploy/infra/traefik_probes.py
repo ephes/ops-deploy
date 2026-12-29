@@ -49,7 +49,7 @@ from pydantic import (
 from pyinfra.api import DeployError, deploy
 from pyinfra.operations import files, server
 
-from ops_deploy.backups.remote import CommandResult, RemoteCommandError, Runner
+from ops_deploy.backups.remote import SSH_FAILED, CommandResult, RemoteCommandError, Runner
 from ops_deploy.base._common import RoleConfig, output, require_linux
 from ops_deploy.core.secrets import SecretContent
 from ops_deploy.helpers.checks import mark_read_only
@@ -296,6 +296,8 @@ def _failure(what: str, result: CommandResult) -> ProbeError:
     lines = result.stderr.strip().splitlines()
     if lines and lines[-1].startswith("traefik probes: "):
         return ProbeError(f"{what}: {lines[-1].removeprefix('traefik probes: ')}")
+    if result.returncode == 255:  # ssh's own status
+        return ProbeError(f"{what}: {SSH_FAILED}")
     return ProbeError(f"{what}: failed (exit {result.returncode})")
 
 

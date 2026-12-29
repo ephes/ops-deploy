@@ -67,7 +67,7 @@ Defaults follow the role's `defaults/main.yml`.
 | `scheduler_enabled`, `scheduler_interval` | `true`, `*/5` | crontab minute field |
 | `cleanup_enabled`, `cleanup_hour` | `true`, `3` | needs `minio_url` |
 | `minio_mc_path`, `minio_alias`, `minio_url`, `minio_verify_bucket` | `/usr/local/bin/mc`, `minio`, none, `backups` | the cleanup user's alias and the bucket it must reach |
-| `minio_account` | `None` | `MinioAccount(name, bucket, allow_put, allow_delete, policy_dir, provisioner, rustfs_env_file)`, defaults `echoport-retention`, `backups`, `false`, `true`, `/etc/minio/policies`, `rustfs_admin` (the only value), `/etc/default/rustfs`: the alias's own account (see below); needs `cleanup_enabled` |
+| `minio_account` | `None` | `MinioAccount(name, bucket, allow_put, allow_delete, policy_dir, provisioner, rustfs_env_file, provision)`, defaults `echoport-retention`, `backups`, `false`, `true`, `/etc/minio/policies`, `rustfs_admin` (the only value), `/etc/default/rustfs`, `true`: the alias's own account (see below); needs `cleanup_enabled` |
 | `store_aliases` | `()` | `StoreAlias(alias, url, verify_bucket, account)`: one more alias of the cleanup user per other object store, each with its own account there (see "One alias per store"); needs `minio_account` |
 | `staging_db_refresh_*` | off | `enabled`, `hour` (`2`), `minute` (`20`), `targets`, `triggered_by` |
 | `token_warn_days` | `21` | the daily token check fails when a service token expires within this many days (step 15) |
@@ -250,6 +250,12 @@ Different Condition values still differ.
 
 Point `minio_url` at the RustFS primary; with that one alias, the retention
 job and `mc stat` checks reach only the store it names.
+
+When the primary runs on another host, its own deploy has to create the
+account. Set `provision=False` then: step 2 is left out, so this deploy needs
+no RustFS on its host. The alias uses the account as before, and step 12 still
+proves it against the store. An account that this deploy created on a local
+RustFS earlier stays there.
 
 ### One alias per store
 

@@ -425,6 +425,9 @@ The FastDeploy, Weeknotes and Paperless runners restore in this order:
 
 1. Create `<db>_restore_<UTC stamp>` and load the dump into it. The first
    error ends the load (`pg_restore --exit-on-error`, `ON_ERROR_STOP`).
+   FastDeploy's dump holds the backup run that wrote it, and any other run of
+   that moment, as open. They get the current time as their end, or FastDeploy's
+   deploy would refuse for good. History shows them as incomplete.
 2. Check it: every table in `public` is readable as the application's role,
    and there is at least one row. Until here the service runs on the live
    database, and a failure only drops the new one.
@@ -682,8 +685,9 @@ each unit's `ActiveState` and `InactiveExitTimestampMonotonic` before taking
 the safety snapshot, and again after it: a writer that left `inactive`
 meanwhile (started, or failed after running) or started and stopped again
 stops the restore before any data changes. The snapshot must contain
-the services and runner directories and the environment file; the old database
-stays in PostgreSQL ([above](#putting-a-restored-postgresql-database-in-place-_postgres_switchpyj2)).
+the services and runner directories and the environment file (a runner
+directory that does not exist yet, as on a new machine, counts as empty); the
+old database stays in PostgreSQL ([above](#putting-a-restored-postgresql-database-in-place-_postgres_switchpyj2)).
 A stop or snapshot failure before data changes brings previously active
 writers back. Rollback checks the stop and snapshot again before copying files.
 It restarts previously active writers only after files, ownership and database

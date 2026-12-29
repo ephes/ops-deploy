@@ -941,6 +941,21 @@ def test_rustfs_account_without_admin_access_changes_nothing(tmp_path: Path) -> 
     assert stdin_writes(run) == []
 
 
+def test_account_created_elsewhere_needs_no_rustfs_on_this_host(tmp_path: Path) -> None:
+    elsewhere = MinioAccount(provision=False)
+    cfg = make_cfg(tmp_path, minio_url="http://store.example:9020", minio_account=elsewhere)
+    secrets = values(cfg)
+    run = deploy(cfg, secrets, {**converged(cfg, secrets), MC_PROBE: ["none"]})
+
+    commands = [*run.executed_commands, *(command for command, _ in run.stdin)]
+    assert not any("/etc/default/rustfs" in command for command in commands)
+    assert not any("MinIO account" in op.name or "MinIO policy" in op.name for op in run.ops)
+    # The alias still holds that account, and the deploy proves it against the store.
+    alias = next(json.loads(text) for command, text in stdin_writes(run) if "alias import" in command)
+    assert (alias["accessKey"], alias["url"]) == (elsewhere.user, "http://store.example:9020")
+    assert run.op("Deploy echoport | Verify the cleanup user can reach the MinIO bucket").read_only
+
+
 # -- one alias per object store (two stores side by side) ------------------------
 
 

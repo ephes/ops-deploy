@@ -11,6 +11,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,7 +24,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from ops_deploy.backups.remote import CommandResult, RemoteCommandError, SubprocessRunner
+from ops_deploy.backups.remote import SSH_FAILED, CommandResult, RemoteCommandError, SubprocessRunner
 from ops_deploy.infra import (
     ProbeBaseline,
     ProbeError,
@@ -396,6 +397,7 @@ def fixed(result: CommandResult | Exception) -> Any:
         (CommandResult(1, "", "traefik probes: /usr/bin/python3 3.11 or newer is required\n"), "3.11 or newer"),
         (CommandResult(1, "", "traefik probes: no probes\n"), "capture: no probes$"),
         (CommandResult(1, "", "Traceback ...\nKeyError: 192.0.2.10\n"), r"capture: failed \(exit 1\)$"),
+        (CommandResult(255, "", "Host key for 192.0.2.10 has changed\n"), rf"capture: {re.escape(SSH_FAILED)}$"),
         (CommandResult(0, "not json", ""), "unusable result"),
         (CommandResult(0, '{"observations": [], "dynamic": {}}', ""), "unusable result"),
         (CommandResult(0, '{"observations": [{"status": "200", "exit": 0}], "dynamic": {}, "x": 1}', ""), "unusable"),

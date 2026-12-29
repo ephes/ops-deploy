@@ -26,6 +26,9 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
+# For callers that must not pass on ssh's own message (it names the host).
+SSH_FAILED = "ssh failed (exit 255); try ssh to the host by hand: connection, login or an old key in ~/.ssh/known_hosts"
+
 
 class RemoteCommandError(RuntimeError):
     """The script could not be run at all (ssh missing, timeout, bad argument)."""

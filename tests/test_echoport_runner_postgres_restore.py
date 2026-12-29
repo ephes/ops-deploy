@@ -286,6 +286,44 @@ def test_local_failed_health_check_returns_the_old_database(local: Local) -> Non
     assert not list(local.work.iterdir())
 
 
+@pytest.mark.parametrize("healthy", [True, False])
+def test_fastdeploy_restore_on_a_machine_without_runner_root(server: Cluster, tmp_path: Path, healthy: bool) -> None:
+    local = Local(server, tmp_path, "fastdeploy-backup")
+    runner_root = Path(local.runner.RUNNER_ROOT)
+    shutil.rmtree(runner_root)
+    local.runner.rsync_dir = load_runner("fastdeploy-backup").rsync_dir  # the real one, which skips a missing source
+    if not healthy:
+        local.unhealthy()
+    assert local.restore() == (0 if healthy else 1), local.error
+    assert local.running()
+    if healthy:
+        assert (runner_root / "value").read_text() == "restored"
+    else:
+        assert "rollback completed: files=restored; database=restored" in local.error
+        assert not list(runner_root.iterdir())
+        assert local.file.read_text() == "original"
+
+
+def test_fastdeploy_restore_ends_the_runs_the_archive_holds_as_open(server: Cluster, tmp_path: Path) -> None:
+    local = Local(server, tmp_path, "fastdeploy-backup")
+    create = local.create
+
+    def with_runs(name: str, value: str | None) -> None:
+        create(name, value)
+        server.sql(
+            f'SET ROLE "{local.owner}"; CREATE TABLE deployment (id int, finished timestamptz);'
+            "INSERT INTO deployment VALUES (7, '2026-01-01 00:00+00'), (8, NULL);",
+            db=name,
+        )
+
+    local.create = with_runs  # type: ignore[method-assign]
+    assert local.restore() == 0, local.error
+    runs = "SELECT id FROM deployment WHERE finished {} ORDER BY id;"
+    assert server.sql(runs.format("IS NULL"), db=local.name).split() == []
+    assert server.sql(runs.format("= '2026-01-01 00:00+00'"), db=local.name).split() == ["7"]
+    assert server.sql(runs.format("> now() - interval '1 hour'"), db=local.name).split() == ["8"]
+
+
 def test_local_failed_switch_starts_on_the_old_database(local: Local) -> None:
     local.fail = lambda args: "RENAME" in args[-1] and "_pre_restore_" in args[-1]
     assert local.restore() == 1

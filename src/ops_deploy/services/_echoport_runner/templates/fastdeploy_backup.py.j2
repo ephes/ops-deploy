@@ -396,6 +396,22 @@ def run_pg_dump(out_path: Path) -> None:
 {% include '_postgres_switch.py.j2' %}
 
 
+# FastDeploy's archive holds the backup run that wrote it, still open, and any
+# other run of that moment. None of them reports to the restored database any
+# more: FastDeploy would show them as running and its deploy would refuse for
+# good. Their steps stay as they were, so they count as neither succeeded nor
+# failed. Weeknotes, on this template too, has no such table.
+END_ARCHIVED_RUNS = """
+DO $end$
+BEGIN
+  IF to_regclass('public.deployment') IS NOT NULL THEN
+    UPDATE public.deployment SET finished = now() WHERE finished IS NULL;
+  END IF;
+END
+$end$;
+"""
+
+
 def load_new_database(dump_path: Path) -> PostgresSwitch:
     """The dump in a new, checked database next to the live one."""
 
@@ -408,10 +424,11 @@ def load_new_database(dump_path: Path) -> PostgresSwitch:
         if result.returncode != 0:
             error = result.stderr.decode(errors="replace").strip()
             raise RuntimeError(f"pg_restore failed: {error or 'unknown error'}")
+        switch._sql(END_ARCHIVED_RUNS, database)
 
-    database = PostgresSwitch(DB_NAME, DB_USER)
-    database.load(pg_restore)
-    return database
+    switch = PostgresSwitch(DB_NAME, DB_USER)
+    switch.load(pg_restore)
+    return switch
 
 
 def count_services_snapshot() -> int:
@@ -613,6 +630,8 @@ def create_safety_snapshot(snapshot_dir: Path) -> Path:
     snapshot_dir.mkdir(parents=True, exist_ok=True)
 
     rsync_dir(Path(SERVICES_PATH), snapshot_dir / "services")
+    # A new machine has no runner root yet: an empty one, as in a backup.
+    (snapshot_dir / "deploy_runners").mkdir(exist_ok=True)
     rsync_dir(Path(RUNNER_ROOT), snapshot_dir / "deploy_runners")
     if INCLUDE_WORKSPACE and Path(WORKSPACE_PATH).exists():
         rsync_dir(Path(WORKSPACE_PATH), snapshot_dir / "deploy_workspace")
