@@ -6,6 +6,10 @@
   websites, and Macs convert them. The intake listens on one address in the VPN; Traefik only knows the API of the websites, so
   `/worker/` cannot be reached through it. A worker runs as a LaunchDaemon or, if Apple's encoder needs a logged-in user, as a
   LaunchAgent; the deploy fails if the worker cannot convert videos there.
+- [mediahelm](services/mediahelm.md#groups-of-sites): groups of sites whose keys follow from one secret (`site_groups`, secret
+  `site_secret_<group>`), so a new site needs no deploy. All sites of a group share `group_max_bytes`, and `blocked_sites` shuts out single
+  ones. With a group `mediahelm.env` holds a secret and not only hashes. Without the new settings nothing changes. Needs a Mediahelm that
+  knows `MEDIAHELM_SITE_SECRETS`; an older one ignores all three.
 - [django_site](services/django_site.md#static-files-and-the-running-site): going back to an older version of a theme no longer
   breaks its pages. `collectstatic` left out files whose copy was newer than the source, so the `manifest.json` of the
   newer version stayed and pages answered with 500 (`Missing staticfiles manifest entry`), until a later deploy copied it. The

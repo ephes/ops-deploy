@@ -22,6 +22,7 @@ from tests.mediahelm_fixtures import key, make_source
 
 HOME = "/home/mediahelm"
 COMMIT = "a" * 40
+SITE_ID = "0b7f3c1e-5d2a-4c68-9e41-7a1d2f6b8c90"
 RECORD = f"{HOME}/site/.ops-deploy-source"
 MARKER = "/var/lib/ops-deploy/mediahelm/.ops-deploy-pending"
 UNIT = "/etc/systemd/system/mediahelm.service"
@@ -152,6 +153,41 @@ def test_environment_is_what_mediahelm_reads(cfg: MediahelmConfig) -> None:
     assert int(env["MEDIAHELM_MIN_FREE_BYTES"]) == 5 * 1024**3
 
 
+def test_a_group_of_sites_needs_its_secret_on_the_host(tmp_path: Path, cfg: MediahelmConfig) -> None:
+    grouped = make_cfg(
+        tmp_path, site_groups=("tests",), blocked_sites=(f"tests.{SITE_ID}", "blog"), group_max_bytes=30 * 1024**3
+    )
+    assert set(grouped.key_names) - set(cfg.key_names) == {"site_secret_tests"}
+
+    lines = render_env(grouped, values(grouped)).reveal().decode().splitlines()
+
+    # Everything else is the same as without a group.
+    before = render_env(cfg, values(cfg)).reveal().decode().splitlines()
+    assert [line for line in lines if line not in before] == [
+        f'MEDIAHELM_SITE_SECRETS="tests={key("site_secret_tests")}"',
+        f"MEDIAHELM_GROUP_MAX_BYTES={30 * 1024**3}",
+        f'MEDIAHELM_BLOCKED_SITES="tests.{SITE_ID} blog"',
+    ]
+    assert [line for line in before if line not in lines] == []
+
+
+def test_without_a_group_the_environment_stays_as_it_was(cfg: MediahelmConfig) -> None:
+    lines = render_env(cfg, values(cfg)).reveal().decode().splitlines()
+
+    names = ["DATA_DIR", "LISTEN", "SITE_KEYS", "WORKER_KEYS", "SITE_MAX_BYTES", "MIN_FREE_BYTES"]
+    assert [line.split("=")[0] for line in lines[1:]] == [f"MEDIAHELM_{name}" for name in names]
+
+
+def test_the_secret_of_a_group_goes_only_into_the_environment(tmp_path: Path) -> None:
+    grouped = make_cfg(tmp_path, site_groups=("tests",))
+    run = deploy(grouped, fakehost.LINUX, changed=True)
+
+    ((_, payload),) = run.stdin
+    assert key("site_secret_tests") in base64.b64decode("".join(payload.split())).decode()
+    uploads = "".join(run.upload(path).decode() for path in (UNIT, ROUTE))
+    assert key("site_secret_tests") not in "\n".join(run.executed_commands) + uploads
+
+
 def test_unit_lets_only_the_vpn_in(cfg: MediahelmConfig) -> None:
     lines = render_unit(cfg).splitlines()
 
@@ -221,6 +257,14 @@ def test_route_check(
         {"sites": ("blog", "blog")},
         {"sites": ("Blog Staging",)},
         {"workers": ()},
+        {"site_groups": ("blog",)},  # the name of a site
+        {"site_groups": ("tests", "tests")},
+        {"site_groups": ("a" * 21,)},
+        {"blocked_sites": ("unknown",)},
+        {"blocked_sites": (f"tests.{SITE_ID}",)},  # no such group
+        {"site_groups": ("tests",), "blocked_sites": ("tests.17",)},
+        {"site_groups": ("tests",), "blocked_sites": (f"tests.{SITE_ID}.{'0' * 64}",)},  # a key
+        {"group_max_bytes": 1024},
         {"site_max_bytes": 1024},
         {"site_path": "/srv/mediahelm"},
         {"source_commit": "main"},
@@ -235,6 +279,16 @@ def test_config_refuses_another_directory(tmp_path: Path) -> None:
     (tmp_path / "other").mkdir()
     with pytest.raises(ConfigValidationError, match="not a Mediahelm checkout"):
         make_cfg(tmp_path, source_path=tmp_path / "other")
+
+
+def test_the_secret_of_a_group_is_checked_like_a_key(tmp_path: Path) -> None:
+    grouped = make_cfg(tmp_path, site_groups=("tests",))
+    for weak in ("short-secret", key("site_secret_tests") + "\n"):
+        with pytest.raises(ValueError, match=r"mediahelm new-key.*site_secret_tests") as error:
+            run_deploy_fake(deploy_mediahelm, grouped, values(grouped, site_secret_tests=weak))
+        assert weak.strip() not in str(error.value)
+    with pytest.raises(ValueError, match="key of its own"):
+        run_deploy_fake(deploy_mediahelm, grouped, values(grouped, site_secret_tests=key("site_key_blog")))
 
 
 def test_keys_are_checked_without_showing_them(cfg: MediahelmConfig) -> None:
