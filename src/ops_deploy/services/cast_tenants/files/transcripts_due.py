@@ -18,7 +18,8 @@ SELECT max(0, julianday('now') - min(julianday(
     CASE WHEN run_after < '9998-01-01' THEN run_after ELSE enqueued_at END
 ))) * 86400
 FROM django_tasks_database_dbtaskresult
-WHERE status = 'RUNNING' OR run_after <= datetime('now') OR run_after >= '9998-01-01'
+WHERE backend_name = 'cast_transcripts'
+    AND (status = 'RUNNING' OR run_after <= datetime('now') OR run_after >= '9998-01-01')
 """
 JOBS = "SELECT count(*) FROM hosting_transcriptjob WHERE started_at >= ?"
 

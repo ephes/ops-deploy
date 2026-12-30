@@ -16,7 +16,7 @@ cfg = CastTenantsConfig(
     agent_url="https://manage.example.com",
     secrets=SecretRef("secrets/prod/podcasts.yml"),
 )
-deploy_cast_tenants(cfg, secrets)  # agent_token, login_public_key, optionally voxhelm_token
+deploy_cast_tenants(cfg, secrets)  # agent_token, login_public_key, optionally voxhelm_token and mediahelm_site_secret
 ```
 
 ## Two parts
@@ -68,6 +68,7 @@ management site hands it out again after 15 minutes, three times at most.
 | `cast-tenants start` | starts the sites after a boot, see [Many sites at once](#many-sites-at-once) |
 | `cast-tenants publish` | publishes on every site what has a date that has come, see [Episodes with a date](#episodes-with-a-date) |
 | `cast-tenants transcripts` | goes on with the transcripts that customers ordered; with `<slug>` for one site, see [Transcripts](#transcripts) |
+| `cast-tenants conversions` | has the photos and videos of the sites converted by Mediahelm, see [Photos and videos](#photos-and-videos) |
 | `cast-tenants snapshot` | lays every finished site out for the backup, see [Backup](#backup-and-restore) |
 | `cast-tenants restore` | sets a site up from a copy, as the JSON on standard input says |
 | `cast-tenants open-restored [<slug> …]` | opens podcasts for the public that came back closed after the loss of a host; without a name it lists them, see [After the loss of a host](#after-the-loss-of-a-host) |
@@ -267,6 +268,9 @@ change the plan while the site is suspended.
 
 **Transcripts.** Nothing is ordered or uploaded while a site is suspended. An order that was open goes on after `resume`.
 
+**Photos and videos.** The site sends nothing to Mediahelm: `suspend` ends the run at work, and none starts. What was open goes on after `resume`; what Mediahelm
+has deleted meanwhile is sent again.
+
 **Backup and monitoring.** A suspended site is in every backup, and `$.backup.old` watches it. It is never in `$.sites.down`,
 `$.feeds.broken` or `$.schedule.late`; `$.sites.suspended` is the number of these sites.
 
@@ -328,6 +332,44 @@ the account, limits and sandbox of the site. It is the same for a site with a se
 - `$.transcripts.late` in the [status](#status-for-the-monitoring) names a site whose order has waited 30 minutes for a run, and says so when nobody
   has looked for 15 minutes.
 - Log: `journalctl -u 'cast-transcripts-*'` for the runs, `journalctl -u cast-tenants-transcripts` for the look at all sites.
+
+## Photos and videos
+
+With `mediahelm` in the configuration and the secret `mediahelm_site_secret` a [Mediahelm](mediahelm.md) makes the sizes of all photos and converts videos, never the
+process that answers the visitors. Without the secret, or with a cast_hosting from before `run_conversions`, the sites scale photos themselves as before. What
+happens on the site is described in cast_hosting's `docs/deployment.md` ("Photos and videos"); here is what the host does.
+
+**What leaves the host.** The whole original of every photo and video that somebody uploads, also on private sites and in drafts, with everything that the camera has
+written into it. (The sites remove the place from photos when they are uploaded, but not from videos.) It goes over `https` to `api_base` and from there to the computer that converts it. Mediahelm deletes the original
+once it is converted and the results when the site has them, after a day at the latest. It learns the number of the site, but neither its name nor its address
+or its customer. The results are files of the site like all others, so a private site shows them only to those whom it lets in.
+
+**A key for each site.** For Mediahelm the site is `<group>.<number>`, and its key is this name with a signature (HMAC-SHA-256) by the
+[secret of the group](mediahelm.md#groups-of-sites). `cast-tenants` derives it whenever it writes the environment of a site, from the
+[number](#the-number-of-a-site) that goes into the same file. So a new site has its key at once, and a site whose number changes gets another key. A site without a number, or
+with `unknown`, has none and scales its photos itself until it gets one. The secret is in a file that only root reads; a site gets nothing but its own key, which is on no
+command line, in no log and in no backup. Another secret, group or address reaches the existing sites with the update of the deploy, which restarts them one after the other.
+
+**The work.** An upload only writes lines into the site's database. `cast-tenants-conversions.timer` starts `cast-tenants conversions` three times a minute, and
+the account of each site asks its database whether something is due (`files/conversions_due.py`). A site that has something gets a unit of its own,
+`cast-conversions-<slug>.service`, with one run of `manage.py run_conversions`. It is the same for a site with a service of its own and one in shared mode. A site at rest
+costs a few milliseconds for the question, no memory, and sends nothing.
+
+- **The website notices little.** The run has the account and the sandbox of the site, but 512 MB of its own and a lower priority. When it fails or reaches its limit,
+  the site goes on. Four sites work at the same time, those that have waited the longest first.
+- **It ends when nothing is due soon.** While Mediahelm works on a photo it waits, normally some seconds. For a long video, or while Mediahelm is away, django-cast looks
+  again less and less often, every two minutes at most, and each look is a short run.
+- **Nothing waits for it.** Unlike a run for transcripts it does not hold the lock of the site. An update, `suspend`, `remove` and `restore` stop it, which takes up to 30 seconds, and what it
+  had not finished goes on later. Nothing starts on a suspended or unfinished site or one that waits for its update.
+- **A [copy to look at](#a-copy-to-look-at)** has a number and a key of its own. The photos that somebody looks at there are converted like everywhere, or the website would have to.
+- **After a restore** the orders in the database of the copy are thrown away before the site starts: they belong to files that the site from the time of the backup
+  has sent. A photo that lacks a size is ordered again when somebody opens a page with it. A video that waited for its conversion at the time of the backup is not: visitors get
+  it as it was uploaded, and its page in the CMS says "waiting" until somebody cancels the conversion there and starts it again.
+- **Mediahelm is not there, or full** (all sites of a group share its `group_max_bytes`): uploading and publishing go on, visitors see the original meanwhile,
+  and the orders wait.
+- `$.conversions.late` in the [status](#status-for-the-monitoring) names a site when a photo or video has waited six hours for Mediahelm (counted from the first look at it, also after
+  `resume` or a restart of the host), when something was due for 30 minutes and no run came, and says so when nobody has looked for 15 minutes.
+- Log: `journalctl -u 'cast-conversions-*'` for the runs, `journalctl -u cast-tenants-conversions` for the look at all sites.
 
 ## Backup and restore
 
@@ -487,11 +529,12 @@ A site that comes back under another name is a second site with the content of t
 a test site and has a key of its own, and its record says `check_copy`. Its dates are as old as the backup, and what
 was called off in the original since then would go online. So:
 
-- **Nothing happens on it by itself.** `cast-tenants publish` passes it by: no episode goes online, and none offline. This stays so after an
+- **Nothing goes online on it by itself.** `cast-tenants publish` passes it by: no episode goes online, and none offline. This stays so after an
   update, after `suspend` and `resume`, and when the copy itself comes back from a backup. An editor who signs in can still publish by hand.
 - **It can neither send mail nor order transcripts**: its environment has neither a mail server (no site has one at present) nor access
   to Voxhelm, and no run works on it, also when the backup has an open order.
   Whoever adds a mail server, or a timer that works on the sites, has to leave out the records with `check_copy`; a test keeps watch over the environment.
+- **It scales photos like every site**, with a [key for Mediahelm](#photos-and-videos) of its own. Only what somebody looks at is ordered; the orders of the original are gone.
 - **It can always go:** the order `remove` with the site's mail address takes it away, also when it is suspended because
   the original was. A copy of a suspended site is suspended at first; `resume` opens it, still without publishing.
 - **Only `cast-tenants activate <slug>`** makes it an ordinary test site; it restarts with the environment of one. Everything that is
@@ -514,6 +557,7 @@ otherwise names up to ten sites, so fifty dead sites are one entry:
 | `$.backup.incomplete` | a site has lost a file in the last 24 hours that its database still names, see [Backup](#backup-and-restore) |
 | `$.schedule.late` | an episode with a date did not go online on time, or nobody looked at the dates for 15 minutes |
 | `$.transcripts.late` | an ordered transcript has waited 30 minutes for a run, or nobody looked for orders for 15 minutes, see [Transcripts](#transcripts) |
+| `$.conversions.late` | a photo or video has waited 6 hours for Mediahelm or 30 minutes for a run, or nobody looked for 15 minutes, see [Photos and videos](#photos-and-videos) |
 
 Which podcasts a site has and whether it is private, `cast-tenants publish` asks its database every minute (public podcasts only) and
 writes to `/run/cast-tenants-publish.json`. So a podcast may have any address, and a site with only a blog or a private one has no feed to check.
@@ -594,12 +638,14 @@ the processors are shared equally among the sites. What needs an order is the st
 | `/etc/cast-tenants/tenants/<slug>.json` | record of the site, written first and removed last |
 | `/etc/cast-tenants/tenants/<slug>.env` | its environment with its Django key and its number, `0640`, readable by the site only |
 | `/etc/cast-tenants/voxhelm-token` | the key for Voxhelm, root's alone; only there with the secret `voxhelm_token` |
+| `/etc/cast-tenants/mediahelm-site-secret` | the secret from which the key of each site for Mediahelm follows, root's alone; only there with the secret `mediahelm_site_secret` |
 | `/srv/cast-tenants/packages/<slug>` | the package of a site for its owner and the notes about it, for seven days; in no backup |
 | `/etc/tmpfiles.d/cast-tenants.conf` | removes old packages and forgotten uploads for a restore |
 | `/srv/cast-tenants/export`, `incoming`, `replaced` | the last copy of each site, uploads for a restore, files of replaced sites |
 | `/var/lib/cast-tenants-agent/<management site>/<id>.json` | orders the agent works on, root's alone |
 | `/run/cast-tenants-publish.json` | time of the last `cast-tenants publish`, the sites that failed, the podcasts of each site and the private sites |
 | `/run/cast-tenants-transcripts.json` | time of the last `cast-tenants transcripts` and the sites whose orders do not go on |
+| `/run/cast-tenants-conversions.json` | the same for `cast-tenants conversions`, and the oldest open order of each site |
 | `/etc/cast-tenants/backups.json` | time of each site's last good copy |
 | `/etc/cast-tenants/never-private.json` | sites that a restore has closed though they never were private in their backup, with the time of that backup, see [After the loss of a host](#after-the-loss-of-a-host) |
 | `/etc/cast-tenants/feeds.json` | the published feeds of each site as it said last, for the report to the management site |
@@ -660,10 +706,11 @@ sites only know the public one.
 | `shared_max_awake`, `shared_idle` | `60`, `120` | sites in shared mode: how many run at once, seconds until one sleeps |
 | `status` | none | `StatusEndpointConfig`: `port`, metrics-httpd release, optionally `bind`, `path`, `auth_user` |
 | `voxhelm` | none | `VoxhelmConfig`: `api_base` (an `https` origin, or `http` in the tailnet, `*.ts.net`, and on the host itself), `model` (`cohere`), `priority` (`low`), for each site `transcripts_per_day` (5) and `hours_per_day` (8), for the host `transcripts_per_day_all_sites` (20); see [Transcripts](#transcripts) |
+| `mediahelm` | none | `MediahelmAccess`: `api_base` (an `https` origin) and `group`, the name in Mediahelm's `site_groups`; see [Photos and videos](#photos-and-videos) |
 
 Secrets: `agent_token` and `login_public_key` (32 raw bytes in base64), with `status`
 also `endpoint_password`. Optional is `voxhelm_token` (`optional_secret_keys`): when it is missing or empty, `voxhelm` has no effect, and a deploy
-takes the access away from the sites again.
+takes the access away from the sites again. The same holds for `mediahelm_site_secret` and `mediahelm`; it is Mediahelm's `site_secret_<group>`.
 
 The host needs `uv` in `/usr/local/bin`, Traefik with a file provider on
 `/etc/traefik/dynamic`, and Python 3 for pyinfra. ffmpeg is installed.
@@ -695,6 +742,15 @@ date wait until then. Such a tool also refuses to read the record of a site whos
 A tool from before `cast-tenants transcripts` does the same with `cast-tenants-transcripts.timer`: stop and disable it. The sites lose the button with the
 update by that tool, and open orders wait until the newer one is back. `/etc/cast-tenants/voxhelm-token` stays; delete it when
 the key is not needed any more. A cast_hosting from before `run_transcripts` needs nothing by hand: its sites get no access to Voxhelm.
+
+**Without Mediahelm again.** Take `mediahelm` out of the configuration and deploy: the sites lose their keys with the update and scale photos themselves, and what was open waits. Converted photos and
+videos stay. A cast_hosting from before `run_conversions` does the same by itself, also with the present tool. Photos that were waiting at that moment stay without their sizes, and visitors
+see the original; `manage.py sync_renditions` of the site makes them. No database has to be changed for that. A tool from before `cast-tenants conversions` leaves three things behind:
+
+- `cast-tenants-conversions.timer` runs on with a command it does not know: stop and disable it.
+- `/etc/cast-tenants/mediahelm-site-secret` stays: delete it.
+- Its transcripts take open orders for photos for their own, start a run for them every minute and report the site as late. So take `mediahelm` out first and, for a site where orders are
+  open, execute `DELETE FROM django_tasks_database_dbtaskresult WHERE backend_name = 'cast_conversions'` in its database, as its account.
 
 A tool from before `cast-tenants report` leaves `cast-tenants-report.timer` running, whose command it does not know: stop and disable it. It takes the numbers out of the
 environments with its update, so that the sites take every login link for their address again, and does not compare them in orders. The newer tool asks for them again;

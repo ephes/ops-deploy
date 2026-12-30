@@ -1,0 +1,11 @@
+# Managed by ops-deploy (cast_tenants). Local changes are overwritten.
+[Unit]
+Description=Podcast hosting: look for photos and videos to convert, three times a minute
+
+[Timer]
+# Not in the same second as cast-tenants-publish.timer and cast-tenants-transcripts.timer.
+OnCalendar=*:*:05/20
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

@@ -582,8 +582,10 @@ def test_the_steps_after_a_restore_start_nothing() -> None:
 
     done = run(("--private",))
     assert done.succeeded, done.error
-    assert list(dict.fromkeys(op.name.split(" | ")[1] for op in done.ops)) == ["account", "database", "access"]
-    commands = done.executed_commands
+    parts = list(dict.fromkeys(op.name.split(" | ")[1] for op in done.ops))
+    assert parts == ["account", "database", "conversions", "access"]
+    stop = "systemctl stop cast-conversions-my-podcast.service 2>/dev/null || true"
+    commands = [command.replace(stop, "") for command in done.executed_commands]
     (close,) = [number for number, command in enumerate(commands) if "close_restored_site --private" in command]
     (migrate,) = [number for number, command in enumerate(commands) if "migrate" in command]
     assert migrate < close

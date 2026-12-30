@@ -28,6 +28,8 @@ from ops_deploy.core.config import BaseServiceConfig, ServiceName, UnixUser
 from ops_deploy.core.git_source import CommitSha
 from ops_deploy.helpers.traefik import Hostname
 from ops_deploy.services._metrics_httpd import HttpdReleaseFields
+from ops_deploy.services.mediahelm.deploy import KEY as MEDIAHELM_SECRET
+from ops_deploy.services.mediahelm.deploy import GroupName
 from ops_deploy.services.metrics_endpoint.common import Bind, EndpointConfig, Package, PlainPath, Port, UrlPath
 
 # pydantic's ``$`` matches at the very end only, not before a line break.
@@ -220,6 +222,31 @@ class HostVoxhelm(VoxhelmConfig):
     key_mark: Annotated[str, Field(pattern=r"^[0-9a-f]{16}$")]
 
 
+class MediahelmAccess(_Model):
+    """Photos and videos are converted by a Mediahelm: where it is, and the group of sites that it knows these as."""
+
+    # Origin of a Mediahelm.
+    api_base: Annotated[StrictStr, Field(max_length=200)]
+    # Each site is ``<group>.<number of the site>`` there, with a key that follows from the secret of the group.
+    group: GroupName
+
+    @field_validator("api_base")
+    @classmethod
+    def _origin(cls, value: str) -> str:
+        url = urlsplit(value)
+        # The key and the photos of drafts and private sites travel with every request.
+        if f"https://{url.netloc}" != value or not re.fullmatch(r"[A-Za-z0-9.:-]+", url.netloc):
+            raise ValueError("Mediahelm's address must be an origin such as https://mediahelm.example.com")
+        return value
+
+
+class HostMediahelm(MediahelmAccess):
+    """The same on the host, where the secret has a file of its own."""
+
+    # Tells one secret from another, so that new keys reach the existing sites. Says nothing about the secret.
+    secret_mark: Annotated[str, Field(pattern=r"^[0-9a-f]{16}$")]
+
+
 class HostSettings(_Model):
     """``/etc/cast-tenants/config.json``: what the ``cast-tenants`` command needs to know about the host."""
 
@@ -243,6 +270,8 @@ class HostSettings(_Model):
     agent_url: str
     # None: no site has access to Voxhelm.
     voxhelm: HostVoxhelm | None = None
+    # None: every site scales its photos itself.
+    mediahelm: HostMediahelm | None = None
 
     @field_validator("login_public_key")
     @classmethod
@@ -334,8 +363,9 @@ class Tenant(_Model):
     # could load the files of its drafts before their rows are there. Only the same import or ``remove`` goes on.
     importing: StrictBool = False
     # Set up by a restore under another name, only to look at. Its dates are as old as the backup: what was called off
-    # since would go online. So nothing happens on it by itself (no dates, and no mails or jobs, should sites get them),
-    # and it can always be removed. Only ``cast-tenants activate`` changes that.
+    # since would go online. So nothing happens on it by itself (no dates, no transcripts, and no mails, should sites
+    # get them), and it can always be removed. Only ``cast-tenants activate`` changes that. The photos that somebody
+    # looks at are converted there too.
     check_copy: StrictBool = False
     # While a restore exchanges the files of the site: the directory below ``replaced`` for the former ones. Whatever
     # sets the site up looks first which files are there (``backup.settle``).
@@ -373,6 +403,10 @@ class Tenant(_Model):
         # No slug turns this into the name of another site's service.
         return f"cast-import-{self.slug}"
 
+    @property
+    def conversions_unit(self) -> str:
+        return f"cast-conversions-{self.slug}"
+
     def host(self, settings: HostSettings) -> str:
         return f"{self.slug}.{settings.domain}"
 
@@ -405,8 +439,8 @@ class CastTenantsConfig(BaseServiceConfig):
     """The hosting host: the shared release, the ``cast-tenants`` command and its agent."""
 
     required_secret_keys: ClassVar[tuple[str, ...]] = ("agent_token", "login_public_key")
-    # Without it the sites have no access to Voxhelm, and all else works.
-    optional_secret_keys: ClassVar[tuple[str, ...]] = ("voxhelm_token",)
+    # Without the first the sites have no access to Voxhelm, without the second none to Mediahelm, and all else works.
+    optional_secret_keys: ClassVar[tuple[str, ...]] = ("voxhelm_token", "mediahelm_site_secret")
 
     service_name: ServiceName = "cast_tenants"
     user: UnixUser = "root"
@@ -427,6 +461,8 @@ class CastTenantsConfig(BaseServiceConfig):
     status: StatusEndpointConfig | None = None
     # Used only together with the secret ``voxhelm_token``.
     voxhelm: VoxhelmConfig | None = None
+    # Used only together with the secret ``mediahelm_site_secret``, that of the group.
+    mediahelm: MediahelmAccess | None = None
 
     @field_validator("site_path")
     @classmethod
@@ -436,13 +472,19 @@ class CastTenantsConfig(BaseServiceConfig):
             raise ValueError("site_path is fixed")
         return value
 
-    def settings(self, login_public_key: str, voxhelm_token: str = "") -> HostSettings:
+    def settings(self, login_public_key: str, voxhelm_token: str = "", mediahelm_site_secret: str = "") -> HostSettings:
         voxhelm = None
         if self.voxhelm is not None and voxhelm_token:
             if not re.fullmatch(VOXHELM_TOKEN, voxhelm_token):
                 raise ValueError("voxhelm_token has characters that no key has, or not enough of them")
             mark = hashlib.sha256(voxhelm_token.encode()).hexdigest()[:16]
             voxhelm = HostVoxhelm(**self.voxhelm.model_dump(), key_mark=mark)
+        mediahelm = None
+        if self.mediahelm is not None and mediahelm_site_secret:
+            if not MEDIAHELM_SECRET.fullmatch(mediahelm_site_secret):
+                raise ValueError("mediahelm_site_secret is none that `mediahelm new-key` prints")
+            mark = hashlib.sha256(mediahelm_site_secret.encode()).hexdigest()[:16]
+            mediahelm = HostMediahelm(**self.mediahelm.model_dump(), secret_mark=mark)
         return HostSettings(
             domain=self.domain,
             release=self.source.commit,
@@ -457,4 +499,5 @@ class CastTenantsConfig(BaseServiceConfig):
             login_public_key=login_public_key,
             agent_url=self.agent_url,
             voxhelm=voxhelm,
+            mediahelm=mediahelm,
         )

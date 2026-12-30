@@ -8,6 +8,7 @@ happens on the host itself, in the ``cast-tenants`` command
 from ops_deploy.services.cast_tenants.config import (
     CastTenantsConfig,
     HostSettings,
+    MediahelmAccess,
     Order,
     SourceDir,
     StatusEndpointConfig,
@@ -19,6 +20,7 @@ from ops_deploy.services.cast_tenants.deploy import deploy_cast_tenants
 __all__ = [
     "CastTenantsConfig",
     "HostSettings",
+    "MediahelmAccess",
     "Order",
     "SourceDir",
     "StatusEndpointConfig",

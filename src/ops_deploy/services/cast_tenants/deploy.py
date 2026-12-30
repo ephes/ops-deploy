@@ -28,6 +28,7 @@ from ops_deploy.services.cast_tenants.config import CastTenantsConfig, HostSetti
 from ops_deploy.services.cast_tenants.packages import SENDER
 from ops_deploy.services.cast_tenants.site import (
     ETC,
+    MEDIAHELM_SECRET_FILE,
     NOTICE_PATH,
     PACKAGE,
     PACKAGES,
@@ -50,6 +51,7 @@ SEND = "cast-tenants-packages"
 START = "cast-tenants-start"
 PUBLISH = "cast-tenants-publish"
 TRANSCRIPTS = "cast-tenants-transcripts"
+CONVERSIONS = "cast-tenants-conversions"
 REPORT_SITES = "cast-tenants-report"
 SNAPSHOT_UNIT = "cast-tenants-snapshot.service"
 UPLOADER = "cast-restore"
@@ -227,6 +229,26 @@ def _transcripts() -> None:
     service_rollout(f"{TRANSCRIPTS}.timer", restart_when=[timer])
 
 
+def _conversions() -> None:
+    """Photos and videos by Mediahelm, on all sites; without access to it the timer finds nothing to do."""
+
+    service = systemd_unit(f"{CONVERSIONS}.service", render(PACKAGE, "conversions.service.j2", command=COMMAND))
+    timer = systemd_unit(f"{CONVERSIONS}.timer", render(PACKAGE, "conversions.timer.j2"))
+    systemd.daemon_reload(name="Reload systemd for the conversions", _if=any_changed(service, timer))
+    service_rollout(f"{CONVERSIONS}.timer", restart_when=[timer])
+
+
+def _mediahelm_secret(settings: HostSettings, secret: str) -> None:
+    """Root's alone. ``cast-tenants`` derives the key of each site from it."""
+
+    path = ETC / MEDIAHELM_SECRET_FILE
+    if settings.mediahelm is None:
+        files.file(name="Remove the secret for Mediahelm", path=str(path), present=False)
+        return
+    content = SecretContent(secret + "\n")
+    secret_file(name="Write the secret for Mediahelm", path=path, content=content, user="root", group="root")
+
+
 def _voxhelm_token(settings: HostSettings, token: str) -> None:
     """Root's alone. ``cast-tenants`` writes it into the environment of each site."""
 
@@ -317,7 +339,8 @@ def deploy_cast_tenants(
     _keep_private_sites(cfg.source)
     password = common.password(secrets) if cfg.status is not None else ""
     voxhelm_token = secrets.get("voxhelm_token", "").strip()
-    settings = cfg.settings(secrets["login_public_key"], voxhelm_token)
+    mediahelm_secret = secrets.get("mediahelm_site_secret", "").strip()
+    settings = cfg.settings(secrets["login_public_key"], voxhelm_token, mediahelm_secret)
     apt.packages(name="Install ffmpeg", packages=["ffmpeg"])
     # Customers may enter, but not list, what holds the others' names.
     for path, mode in ((SRV, "0755"), (RELEASES, "0755"), (TOOLS, "0755"), (SRV / "sites", "0711"), (ETC, "0755")):
@@ -342,8 +365,9 @@ def deploy_cast_tenants(
         commands=[f"touch {AGENT_RESTART}"],
         _if=lambda: owed_restart or any(op.will_change for op in agent_reads),
     )
-    # Before the settings, whose mark of the key brings it to the sites.
+    # Before the settings, whose marks of the keys bring them to the sites.
     _voxhelm_token(settings, voxhelm_token)
+    _mediahelm_secret(settings, mediahelm_secret)
     changed: list[OperationMeta] = [
         files.put(
             name="Write the host's settings",
@@ -387,6 +411,7 @@ def deploy_cast_tenants(
     )
     _publish()
     _transcripts()
+    _conversions()
     _report()
     _backup_and_status()
     if cfg.status is not None:

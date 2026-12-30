@@ -13,6 +13,7 @@ wrong, so fifty broken sites are one entry. New sites are in it by their record:
 - ``backup.incomplete``: sites that have lost a file since yesterday, although a page still needs it;
 - ``schedule.late``: sites whose episodes with a date did not go online, or nobody looks at the dates any more;
 - ``transcripts.late``: sites whose ordered transcripts do not go on, or nobody looks at the orders any more;
+- ``conversions.late``: sites whose photos or videos wait for hours, or nobody looks at them any more;
 - ``disk.used_percent`` of the file system with all sites.
 """
 
@@ -32,7 +33,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from ops_deploy.services.cast_tenants import backup, publish, site, transcripts
+from ops_deploy.services.cast_tenants import backup, conversions, publish, site, transcripts
 from ops_deploy.services.cast_tenants.agent import Api, ApiError, NoRedirect
 from ops_deploy.services.cast_tenants.config import HostSettings, Tenant
 
@@ -213,6 +214,7 @@ def collect(
     disk: Path = Path(site.SRV),
     published: Path = publish.REPORT,
     transcribed: Path = transcripts.REPORT,
+    converted: Path = conversions.REPORT,
 ) -> dict[str, Any]:
     settings: HostSettings = store.settings()
     tenants = [tenant for tenant in store.all() if tenant.applied]
@@ -236,6 +238,7 @@ def collect(
         },
         "schedule": {"late": late(published, now)},
         "transcripts": {"late": late(transcribed, now, "the transcripts")},
+        "conversions": {"late": late(converted, now, "the photos and videos")},
         "disk": {"used_percent": round(100 * usage.used / (usage.used + usage.free)), "free_gb": usage.free // 10**9},
     }
 

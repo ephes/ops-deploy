@@ -344,7 +344,8 @@ def kept_name(tenant: Tenant) -> str:
 
 
 def stop_site(tenant: Tenant) -> None:
-    subprocess.run(["systemctl", "stop", f"{tenant.import_unit}.service"], check=False, stderr=subprocess.DEVNULL)
+    for unit in (tenant.import_unit, tenant.conversions_unit):
+        subprocess.run(["systemctl", "stop", f"{unit}.service"], check=False, stderr=subprocess.DEVNULL)
     shared.stop(tenant)
 
 

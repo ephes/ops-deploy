@@ -32,7 +32,8 @@ SITE_NAMES = {"CAST_VOXHELM_API_BASE", "CAST_VOXHELM_API_KEY", "CAST_VOXHELM_MOD
 SITE_NAMES |= {"TRANSCRIPTS_PER_DAY", "TRANSCRIPT_HOURS_PER_DAY"}
 
 TABLES = """
-CREATE TABLE django_tasks_database_dbtaskresult (status varchar, enqueued_at datetime, run_after datetime NOT NULL);
+CREATE TABLE django_tasks_database_dbtaskresult
+    (status varchar, enqueued_at datetime, run_after datetime NOT NULL, backend_name varchar);
 CREATE TABLE hosting_transcriptjob (started_at datetime)
 """
 
@@ -47,8 +48,8 @@ def next_look(minutes: float, status: str = "READY") -> str:
     return row(status, "'2020-01-01 00:00:00'", f"datetime('now', '{minutes} minutes') || '.123456'")
 
 
-def row(status: str, enqueued: str, after: str) -> str:
-    return f"INSERT INTO django_tasks_database_dbtaskresult VALUES ('{status}', {enqueued}, {after})"
+def row(status: str, enqueued: str, after: str, backend: str = "cast_transcripts") -> str:
+    return f"INSERT INTO django_tasks_database_dbtaskresult VALUES ('{status}', {enqueued}, {after}, '{backend}')"
 
 
 def job(when: str = "datetime('now')") -> str:
@@ -129,6 +130,8 @@ def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Host:
 def test_only_sites_with_something_to_do_load_django(host: Host) -> None:
     host.add("quiet")
     host.add("later", next_look(+20))
+    # What Mediahelm has to do is no matter of these runs.
+    host.add("photos", queued(90).replace("cast_transcripts", "cast_conversions"))
     host.add("new", queued())
     host.add("due", next_look(-1), shared=True)
     host.add("stopped", next_look(-2, "RUNNING"))

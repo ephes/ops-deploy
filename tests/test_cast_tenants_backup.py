@@ -372,7 +372,7 @@ def test_an_existing_site_is_only_replaced_on_demand_and_kept(
     assert content(kept) == now
     # Stopped, and not enabled for the next boot either.
     unit = "cast-tenant-site-one.service"
-    assert world.stopped == ["cast-import-site-one.service", unit, unit]
+    assert world.stopped == ["cast-import-site-one.service", "cast-conversions-site-one.service", unit, unit]
 
 
 @pytest.fixture

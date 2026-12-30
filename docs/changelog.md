@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- [cast_tenants](services/cast_tenants.md#photos-and-videos): a Mediahelm makes the sizes of the photos and converts the videos of the sites, instead of their web processes. New:
+  `mediahelm` (`MediahelmAccess`) with address and group, and the optional secret `mediahelm_site_secret`; without them nothing changes for the sites. The key of a site
+  follows from its number, so it needs no deploy; a site without a number gets none. `cast-tenants-conversions.timer` looks three times a minute and starts a run with its own memory limit
+  for each site that needs one, `cast-conversions-<slug>`; there is no process for sites at rest. The originals leave the host: tell the customers. A restore throws away the orders in the database of the
+  copy. The status report has the new `$.conversions.late`: add it to the monitoring after the deploy, because older reports do not have it. Needs a cast_hosting
+  with `run_conversions`. Before going back to an older commit see [Going back](services/cast_tenants.md#going-back).
 - [cast_tenants](services/cast_tenants.md#decisions): posting 30 photos with 12 megapixels no longer ends a site at its `memory_max`. The services of
   the sites and the parents of sites in shared mode run with `MALLOC_MMAP_THRESHOLD_=131072`, so that the memory for a photo goes back
   to Linux after it. Needs a cast_hosting with django-cast d2da579f or later, which scales one photo at a time; each alone is not enough. No new setting and the

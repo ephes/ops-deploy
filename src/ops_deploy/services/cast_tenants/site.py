@@ -6,9 +6,11 @@ the steps a customer sees; each may run again at any time.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import shlex
 from io import StringIO
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from pyinfra.api import deploy
 from pyinfra.operations import files, server
@@ -23,6 +25,7 @@ from ops_deploy.services._traefik_routes import route_absent, route_swap
 from ops_deploy.services.cast_tenants import shared
 from ops_deploy.services.cast_tenants.config import HostSettings, Tenant
 from ops_deploy.services.django_site.django import stdin_env
+from ops_deploy.services.mediahelm.deploy import SITE_ID
 
 PACKAGE = "ops_deploy.services.cast_tenants"
 ETC = PurePosixPath("/etc/cast-tenants")
@@ -35,6 +38,9 @@ PYTHON_STORE = SRV / "python"
 EDITOR = "editor"
 # Below ETC: the key that all sites share.
 VOXHELM_TOKEN_FILE = "voxhelm-token"
+# And the secret from which the key of each site for Mediahelm follows. No site may read it.
+MEDIAHELM_SECRET_FILE = "mediahelm-site-secret"
+FORGET_CONVERSIONS = Path(__file__).parent / "files" / "forget_conversions.py"
 # For a suspended site ``files/busy.py`` answers with a notice; the words are part of it.
 NOTICE_PATH = "/suspended"
 NOTICE_WORDS = "This podcast is currently unavailable."
@@ -104,8 +110,30 @@ def voxhelm_env(tenant: Tenant, settings: HostSettings, token: str) -> dict[str,
     }
 
 
+def mediahelm_env(settings: HostSettings, secret: str, site_id: str) -> dict[str, str]:
+    """With these the site has its photos and videos converted.
+
+    Its key follows from its number, so it changes with it. Without a number there is none: Mediahelm refuses anything
+    else, and all such sites would be the same one.
+    """
+
+    if settings.mediahelm is None or not secret or not SITE_ID.fullmatch(site_id):
+        return {}
+    name = f"{settings.mediahelm.group}.{site_id}"
+    signature = hmac.new(secret.encode(), name.encode(), hashlib.sha256).hexdigest()
+    return {
+        "CAST_MEDIAHELM_API_BASE": settings.mediahelm.api_base,
+        "CAST_MEDIAHELM_API_KEY": f"{name}.{signature}",
+    }
+
+
 def render_env(
-    tenant: Tenant, settings: HostSettings, secret_key: str, voxhelm_token: str = "", site_id: str = ""
+    tenant: Tenant,
+    settings: HostSettings,
+    secret_key: str,
+    voxhelm_token: str = "",
+    site_id: str = "",
+    mediahelm_secret: str = "",
 ) -> SecretContent:
     """Read by systemd and by ``sh``: every value is plain, none needs quotes."""
 
@@ -123,6 +151,7 @@ def render_env(
             "ACCOUNT_URL": settings.account_url,
             "PYTHONDONTWRITEBYTECODE": "1",
             **voxhelm_env(tenant, settings, voxhelm_token),
+            **mediahelm_env(settings, mediahelm_secret, site_id),
         }
     )
 
@@ -152,8 +181,16 @@ def manage_command(tenant: Tenant, settings: HostSettings, *arguments: str) -> s
     return f"cd {shlex.quote(str(release_dir(settings)))} && {command}"
 
 
+def _stop_conversions(tenant: Tenant) -> str:
+    """Nothing starts them again while the caller has the lock of the host; what is left goes on later."""
+
+    return f"systemctl stop {tenant.conversions_unit}.service 2>/dev/null || true"
+
+
 @deploy("account")
 def _site_account(tenant: Tenant, env: SecretContent) -> None:
+    # First: they have the old settings, and the database may be migrated next.
+    server.shell(name="Stop the conversions", commands=[_stop_conversions(tenant)])
     system_user(tenant.user, home=home(tenant), shell="/usr/sbin/nologin", mode="0700")
     secret_file(
         name="Write the settings", path=env_path(tenant), content=env, user="root", group=tenant.user, mode="0640"
@@ -262,6 +299,17 @@ def _close_to_former_guests(tenant: Tenant, settings: HostSettings, options: tup
     server.shell(name="Switch off the accounts but the owner's", commands=[command])
 
 
+@deploy("conversions")
+def _forget_conversions(tenant: Tenant, settings: HostSettings) -> None:
+    """The orders in the copy are those of the site at that time, whose files Mediahelm has or had."""
+
+    command = ["runuser", "-u", tenant.user, "--", "env", "-i", "LANG=C.UTF-8"]
+    command += [f"{release_dir(settings)}/.venv/bin/python", "-I", "-c", FORGET_CONVERSIONS.read_text()]
+    # From a directory that the account may enter.
+    script = f"cd / && {shlex.join([*command, f'{home(tenant)}/db.sqlite3'])}"
+    server.shell(name="Forget what was ordered from Mediahelm", commands=[script])
+
+
 @deploy("Close after a restore")
 def close_restored(tenant: Tenant, settings: HostSettings, env: SecretContent, options: tuple[str, ...]) -> None:
     """The database of a copy for the installed release, without the guests and editors of that time. Starts nothing.
@@ -271,6 +319,7 @@ def close_restored(tenant: Tenant, settings: HostSettings, env: SecretContent, o
 
     _site_account(tenant=tenant, env=env)
     _site_database(tenant=tenant, settings=settings)
+    _forget_conversions(tenant=tenant, settings=settings)
     _close_to_former_guests(tenant=tenant, settings=settings, options=options)
 
 
@@ -290,6 +339,7 @@ def _drop_site_service(tenant: Tenant) -> None:
         name="Stop and remove the service",
         commands=[
             f"systemctl stop {tenant.import_unit}.service 2>/dev/null || true",
+            _stop_conversions(tenant),
             shared.leave(tenant),
             *_drop_unit(tenant),
         ],

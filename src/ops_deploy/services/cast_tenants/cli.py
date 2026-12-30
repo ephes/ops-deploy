@@ -13,6 +13,8 @@
 - ``publish`` publishes what customers gave a date (:mod:`~ops_deploy.services.cast_tenants.publish`).
 - ``transcripts`` goes on with the transcripts that customers ordered
   (:mod:`~ops_deploy.services.cast_tenants.transcripts`).
+- ``conversions`` has the photos and videos of the sites converted by Mediahelm
+  (:mod:`~ops_deploy.services.cast_tenants.conversions`).
 - ``report`` tells the management site which sites there are, and gives a number to those from before there were any
   (:mod:`~ops_deploy.services.cast_tenants.site_report`).
 - ``open-restored`` opens podcasts for the public that a restore has closed because nobody could tell what they were
@@ -61,6 +63,7 @@ from ops_deploy.core.secrets import SecretContent
 from ops_deploy.services.cast_tenants import (
     access,
     backup,
+    conversions,
     feeds,
     packages,
     publish,
@@ -209,6 +212,11 @@ class Store:
         found = self.site_id(tenant)
         return "" if found == UNKNOWN else found
 
+    def has_conversions(self, tenant: Tenant) -> bool:
+        """Whether Mediahelm works for this site. One without a number has no key."""
+
+        return bool(self._value(tenant, "CAST_MEDIAHELM_API_KEY"))
+
     def _value(self, tenant: Tenant, name: str) -> str:
         path = self.tenants / f"{tenant.slug}.env"
         found = re.search(rf"^{name}=(\S+)$", path.read_text(), re.MULTILINE) if path.exists() else None
@@ -217,20 +225,22 @@ class Store:
     def environment(
         self, tenant: Tenant, settings: HostSettings, secret_key: str, site_id: str | None = None
     ) -> SecretContent:
-        """The site's environment file, with the key for Voxhelm if the host has one. Without ``site_id`` it keeps its
-        own.
+        """The site's environment file, with the key for Voxhelm and one of its own for Mediahelm if the host has them.
+        Without ``site_id`` it keeps its own.
 
-        With a release from before the command for transcripts nobody gets it: its django-cast finds the access in the
-        environment, misses the queue for it and refuses to start.
+        With a release from before the command for transcripts nobody gets the first: its django-cast finds the access
+        in the environment, misses the queue for it and refuses to start.
         """
 
-        token = ""
+        token = secret = ""
+        site_id = self.site_id(tenant) if site_id is None else site_id
         if transcripts.available(settings):
             with contextlib.suppress(FileNotFoundError):
                 token = (self.root / site.VOXHELM_TOKEN_FILE).read_text().strip()
-        return site.render_env(
-            tenant, settings, secret_key, token, self.site_id(tenant) if site_id is None else site_id
-        )
+        if conversions.available(settings):
+            with contextlib.suppress(FileNotFoundError):
+                secret = (self.root / site.MEDIAHELM_SECRET_FILE).read_text().strip()
+        return site.render_env(tenant, settings, secret_key, token, site_id, secret)
 
     def names(self) -> dict[str, str]:
         """Every name that ever got a certificate order, with the day of the first one or, restored, an old one."""
@@ -1217,6 +1227,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     transcript = commands.add_parser("transcripts", help="go on with the transcripts that customers ordered")
     transcript.add_argument("slug", nargs="?", help="only this site, and wait for the end")
     transcript.add_argument("--no-new", action="store_true", help="only look after those that Voxhelm has already")
+    commands.add_parser("conversions", help="have the photos and videos of the sites converted")
     commands.add_parser("report", help="tell the management site which sites there are")
     commands.add_parser("status", help="write the state of all sites for the monitoring")
     agent = commands.add_parser("agent", help="fetch and carry out orders")
@@ -1261,6 +1272,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return publish.publish(store, locked)
     if options.command == "report":
         return report_sites(store)
+    if options.command == "conversions":
+        return conversions.look_after_all(store, locked)
     if options.command == "transcripts":
         if options.slug is None:
             return transcripts.look_after_all(store, locked)

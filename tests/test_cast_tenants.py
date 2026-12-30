@@ -705,7 +705,8 @@ def test_a_site_for_a_package_gets_neither_a_process_nor_an_address() -> None:
     run = run_deploy_fake(site.set_up_unopened, tenant(), settings(), env, responses=_host(user=False))
     assert run.succeeded, run.error
     assert list(dict.fromkeys(op.name.split(" | ")[1] for op in run.ops)) == ["account", "database"]
-    done = " ".join(run.uploaded_paths + run.executed_commands)
+    stop = "systemctl stop cast-conversions-my-podcast.service 2>/dev/null || true"
+    done = " ".join(run.uploaded_paths + run.executed_commands).replace(stop, "")
     assert "setup_instance" in done
     assert not [word for word in ("traefik", "systemctl", "/etc/systemd", "cast-parent") if word in done]
 
