@@ -52,6 +52,7 @@ from ops_deploy.services.django_site import Route
 from ops_deploy.services.django_site.render import render as render_django
 from ops_deploy.services.graphyard._common import render_role as render_graphyard
 from ops_deploy.services.mailgun_relay.deploy import render_role as render_mailgun
+from ops_deploy.services.mediahelm.deploy import render_route as render_mediahelm_route
 from ops_deploy.services.native_app.render import render_route as render_native_route
 from ops_deploy.services.openclaw import layout as openclaw_layout
 from ops_deploy.services.postfixadmin import PostfixAdminConfig
@@ -68,6 +69,7 @@ from tests.test_cast_tenants import tenant as cast_tenant
 from tests.test_daybook_operations_api import config as operations_config
 from tests.test_django_site_postgres import config as django_config
 from tests.test_mailgun_relay import config as mailgun_config
+from tests.test_mediahelm import make_cfg as mediahelm_cfg
 from tests.test_openclaw_golden import role_variables as openclaw_variables
 
 ROOT = Path(__file__).parents[1]
@@ -228,6 +230,7 @@ SAMPLES: dict[str, Sample] = {
         render_mailgun("traefik-mailgun-relay.yml.j2", mailgun_config(ingress_enabled=True))
     ],
     "services/mastodon/templates/traefik.yml.j2": goldens("mastodon/traefik.yml"),
+    "services/mediahelm/templates/mediahelm.traefik.yml.j2": lambda tmp: [render_mediahelm_route(mediahelm_cfg(tmp))],
     "services/metube/templates/metube-traefik.yml.j2": goldens("metube/*/metube-traefik.yml"),
     "services/native_app/templates/route.yml.j2": lambda _tmp: native_routes(),
     "services/opaq_app/templates/opaq-app.traefik.yml.j2": goldens("opaq_app/*/traefik.yml"),

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Managed by ops-deploy (mediahelm_worker). -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{{ cfg.label | e }}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>{{ cfg.launcher_path | string | e }}</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>{{ cfg.path | e }}</string>
+    <key>PYTHONUNBUFFERED</key>
+    <string>1</string>
+  </dict>
+{% if cfg.session == "daemon" %}
+  <key>UserName</key>
+  <string>{{ cfg.user | e }}</string>
+{% endif %}
+  <key>WorkingDirectory</key>
+  <string>{{ cfg.work_dir | string | e }}</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>ExitTimeOut</key>
+  <integer>30</integer>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>{{ cfg.log_path | string | e }}</string>
+  <key>StandardErrorPath</key>
+  <string>{{ cfg.log_path | string | e }}</string>
+</dict>
+</plist>

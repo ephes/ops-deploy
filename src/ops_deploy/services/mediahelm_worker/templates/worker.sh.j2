@@ -1,0 +1,7 @@
+#!/bin/sh
+# mediahelm worker - managed by ops-deploy (mediahelm_worker service), do not edit
+set -eu
+set -a
+. {{ cfg.env_path | string | quote }}
+set +a
+exec {{ (cfg.venv_path ~ "/bin/mediahelm") | quote }} work

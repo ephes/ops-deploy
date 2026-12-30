@@ -1,0 +1,31 @@
+{% import "_edge.j2" as edge -%}
+# mediahelm - managed by ops-deploy (mediahelm service), do not edit.
+# Only the API of the websites (/v1/) has a router. The API of the workers
+# (/worker/) has none, so nobody reaches it here, wherever a request comes from.
+http:
+  routers:
+    {{ cfg.service_name }}:
+      rule: "Host(`{{ cfg.traefik_host }}`) && PathPrefix(`/v1/`)"
+      entryPoints:
+        - {{ cfg.traefik_entrypoint }}
+      middlewares:
+        - {{ cfg.service_name }}-allowlist
+        - {{ cfg.service_name }}-edge-headers
+      service: {{ cfg.service_name }}
+      tls: {}
+
+  middlewares:
+    {{ cfg.service_name }}-allowlist:
+      ipAllowList:
+        sourceRange: {{ allowed_networks_json }}
+    {{ cfg.service_name }}-edge-headers:
+      headers:
+        customRequestHeaders:
+{{- edge.request_headers(10) }}
+
+  services:
+    {{ cfg.service_name }}:
+      loadBalancer:
+        passHostHeader: true
+        servers:
+          - url: "http://{{ cfg.listen_host }}:{{ cfg.port }}"

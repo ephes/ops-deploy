@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [mediahelm](services/mediahelm.md) and [mediahelm_worker](services/mediahelm_worker.md): new. An intake takes images and videos from
+  websites, and Macs convert them. The intake listens on one address in the VPN; Traefik only knows the API of the websites, so
+  `/worker/` cannot be reached through it. A worker runs as a LaunchDaemon or, if Apple's encoder needs a logged-in user, as a
+  LaunchAgent; the deploy fails if the worker cannot convert videos there.
 - [django_site](services/django_site.md#static-files-and-the-running-site): going back to an older version of a theme no longer
   breaks its pages. `collectstatic` left out files whose copy was newer than the source, so the `manifest.json` of the
   newer version stayed and pages answered with 500 (`Missing staticfiles manifest entry`), until a later deploy copied it. The

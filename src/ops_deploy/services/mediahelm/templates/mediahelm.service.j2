@@ -1,0 +1,40 @@
+# mediahelm - managed by ops-deploy (mediahelm service), do not edit
+[Unit]
+Description=Mediahelm (queue of images and videos that other machines convert)
+Wants=network-online.target
+After=network-online.target tailscaled.service
+
+[Service]
+Type=simple
+# The address below belongs to the VPN: until that is up, the start fails and is tried again.
+Restart=always
+RestartSec=5
+User={{ cfg.user }}
+Group={{ cfg.user }}
+WorkingDirectory={{ cfg.data_path }}
+EnvironmentFile={{ cfg.env_path }}
+UMask=0077
+# gunicorn puts its control socket there. The home is read-only.
+RuntimeDirectory={{ cfg.service_name }}
+RuntimeDirectoryMode=0700
+Environment=XDG_RUNTIME_DIR=/run/{{ cfg.service_name }}
+ExecStart={{ cfg.venv_path }}/bin/mediahelm serve
+TimeoutStopSec=30
+
+# The port is for the reverse proxy on this host and for workers in these networks, and it calls nobody.
+IPAddressDeny=any
+IPAddressAllow=localhost {{ cfg.worker_networks | join(" ") }}
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ReadWritePaths={{ cfg.data_path }}
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target
