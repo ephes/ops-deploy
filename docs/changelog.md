@@ -17,6 +17,9 @@
   and the site does not start on a half-migrated one. The unit may now write where the hardened web unit may, and each of its two commands has 5 minutes; before,
   it had no limit. `<unit>-restore-switch-back.service` first stops a migration that still runs. Only for sites with `restore_scrub`;
   deploy them once, the runners stay as they are. No new setting.
+- [cast_tenants](services/cast_tenants.md#suspended-sites): below `/cms/` of a suspended site the notice now says that the plan is over, that
+  nothing has been deleted and how to keep what was just written, with a link to the customer's account. Visitors read the same as before,
+  now with a readable layout. The status stays 503. No new setting, and no route changes.
 - [cast_tenants](services/cast_tenants.md#the-number-of-a-site): every site has a number that never changes (`site_id`). After a removal and a restore the same name could
   mean two sites, and orders and login links for one were taken by the other when the mail address was the same. The number comes with the order, is in the environment of the site and
   in its backup, and is compared in orders, restores and login links. The new `cast-tenants-report.timer` tells the management site every five minutes which sites there

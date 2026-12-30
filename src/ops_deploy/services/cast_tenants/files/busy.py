@@ -4,7 +4,9 @@ Runs with the Python of the system, away from the rest of this package. systemd 
 customer's process can take it, and starts this with the first visitor who needs it.
 """
 
+import html
 import socket
+import sys
 from http.server import BaseHTTPRequestHandler
 
 # --- bounded-httpd begin: keep identical to ops_deploy/services/_metrics_httpd/files/bounded_httpd.py ---
@@ -111,14 +113,59 @@ NOTICE_PATH = "/suspended"
 # 503 and not 404 or 410: podcast apps keep the subscription and ask again. Seconds until then; an hour at most
 # passes before they see a site that is back.
 NOTICE_RETRY = 3600
-NOTICE = """<!doctype html>
+# Traefik says here what was asked for before the route replaced it. Another one from the visitor stands before it.
+ASKED = "X-Replaced-Path"
+CMS = "/cms/"
+HEAD = """<!doctype html>
 <html lang="de">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
 <title>Zurzeit nicht verfügbar</title>
-<p>Dieser Podcast ist zurzeit nicht verfügbar.
+<style>
+body { max-width: 34em; margin: 12vh auto; padding: 0 1.5em; font: 1.1em/1.5 system-ui, sans-serif; color: #222; background: #fff }
+h1 { font-size: 1.5em; line-height: 1.2 }
+[lang=en] { margin-top: 2.5em; color: #555 }
+a { color: inherit }
+@media (prefers-color-scheme: dark) { body { color: #eee; background: #181818 } [lang=en] { color: #aaa } }
+</style>
+"""
+# Without the name of the podcast: a private site shows strangers not even that, and nobody can tell here which one is.
+NOTICE = f"""{HEAD}<h1>Dieser Podcast ist zurzeit nicht verfügbar.</h1>
 <p lang="en">This podcast is currently unavailable.
 """.encode()
+
+
+def cms_notice(account_url: str, *, sent: bool) -> bytes:
+    """For those who write there: why, that nothing is lost, and the way to the account (empty: none is known).
+
+    sent: what they wrote came along. Going back loses it, because the browser may keep no page of the CMS. The answer to
+    a form it can load again, and then it sends the form again. So the link leaves this tab alone. A new sign-in before that
+    makes the form invalid (CSRF token), and the account has a button that signs in.
+    """
+
+    account = html.escape(account_url)
+    kept = kept_en = link = link_en = ""
+    if sent:
+        kept = """
+<p><strong>Was du gerade gesendet hast, ist noch nicht gespeichert.</strong> Es steckt nur noch in diesem Tab: Lass ihn offen
+und geh nicht zurück. Wenn der Podcast wieder da ist, lade als Erstes diese Seite neu und bestätige, dass dein Browser alles
+noch einmal senden soll. Solange du noch angemeldet bist, wird es dann gespeichert. Öffne die Redaktion vorher nirgendwo anders,
+sonst geht es verloren."""
+        kept_en = """
+<p><strong>What you have just sent is not saved yet.</strong> It is only in this tab: keep it open and do not go back.
+Once the podcast is back, first reload this page and confirm that your browser may send everything again. As long as you are
+still signed in, it is saved then. Do not open the editor anywhere else before that, or it is lost."""
+    if account:
+        link = f'\n<p><a href="{account}" target="_blank">Zu deinem Konto (neuer Tab)</a>'
+        link_en = f'\n<p><a href="{account}" target="_blank">To your account (new tab)</a>'
+    return f"""{HEAD}<h1>Der Tarif ist ausgelaufen, deshalb ist dieser Podcast offline.</h1>
+<p>Gelöscht ist nichts. Mit einem neuen Tarif kommt er in wenigen Minuten von selbst zurück, mit allem, was gespeichert war.{kept}{link}
+<div lang="en">
+<h1>The plan is over, so this podcast is offline.</h1>
+<p>Nothing has been deleted. With a new plan it comes back by itself within a few minutes, with everything that was saved.{kept_en}{link_en}
+</div>
+""".encode()
+
 
 RETRY = 5  # seconds
 # No reload by itself: whoever sent a form would lose what they wrote.
@@ -131,10 +178,16 @@ PAGE = b"""<!doctype html>
 
 
 class Busy(BoundedRequestMixin, BaseHTTPRequestHandler):
+    account_url = ""
+
     def do_GET(self) -> None:
         # The rest of the request is nobody's business here: a suspended site gets it with cookies and passwords.
-        suspended = self.path.partition("?")[0] == NOTICE_PATH
-        retry, page = (NOTICE_RETRY, NOTICE) if suspended else (RETRY, PAGE)
+        retry, page = RETRY, PAGE
+        if self.path.partition("?")[0] == NOTICE_PATH:
+            asked = (self.headers.get_all(ASKED) or [""])[-1]
+            retry, page = NOTICE_RETRY, NOTICE
+            if asked.startswith(CMS):
+                page = cms_notice(self.account_url, sent=self.command == "POST")
         self.send_response(503)
         for name, value in {
             "Retry-After": str(retry),
@@ -153,12 +206,14 @@ class Busy(BoundedRequestMixin, BaseHTTPRequestHandler):
         """Traefik has the line in its access log."""
 
 
-def serve(listener: socket.socket) -> BoundedThreadingTCPServer:
-    server = BoundedThreadingTCPServer(listener.getsockname(), Busy, bind_and_activate=False)
+def serve(listener: socket.socket, account_url: str = "") -> BoundedThreadingTCPServer:
+    handler = type("Handler", (Busy,), {"account_url": account_url})
+    server = BoundedThreadingTCPServer(listener.getsockname(), handler, bind_and_activate=False)
     server.socket.close()
     server.socket = listener
     return server
 
 
 if __name__ == "__main__":
-    serve(socket.socket(fileno=3)).serve_forever()  # 3: the first one from systemd
+    # 3: the first one from systemd. The argument is the address of the customers' account, if there is one.
+    serve(socket.socket(fileno=3), *sys.argv[1:2]).serve_forever()

@@ -160,7 +160,9 @@ def _visitors(settings: HostSettings, tool: PurePosixPath) -> None:
 
     script = tool / "src/ops_deploy/services/cast_tenants/files/busy.py"
     socket = systemd_unit(f"{BUSY}.socket", render(PACKAGE, "busy.socket.j2", port=settings.busy_port))
-    service = systemd_unit(f"{BUSY}.service", render(PACKAGE, "busy.service.j2", script=script))
+    service = systemd_unit(
+        f"{BUSY}.service", render(PACKAGE, "busy.service.j2", script=script, account_url=settings.account_url)
+    )
     start = systemd_unit(f"{START}.service", render(PACKAGE, "start.service.j2", command=COMMAND))
     sites = systemd_unit("cast-tenants.target", render(PACKAGE, "sites.target.j2"))
     systemd.daemon_reload(name="Reload systemd for the visitors", _if=any_changed(socket, service, start, sites))

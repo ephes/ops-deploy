@@ -301,10 +301,13 @@ def test_every_address_of_a_suspended_site_leads_to_the_notice(cfg: CastTenantsC
     assert path == site.NOTICE_PATH == runpy.run_path(str(BUSY))["NOTICE_PATH"]
 
 
+ACCOUNT = "https://example.org/dashboard/"
+
+
 @pytest.fixture
 def page() -> Iterator[http.client.HTTPConnection]:
     listener = socket.create_server(("127.0.0.1", 0))
-    server = runpy.run_path(str(BUSY))["serve"](listener)
+    server = runpy.run_path(str(BUSY))["serve"](listener, ACCOUNT)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield http.client.HTTPConnection("127.0.0.1", listener.getsockname()[1], timeout=10)
     server.shutdown()
@@ -323,6 +326,47 @@ def test_the_notice_is_neutral_and_not_for_good(page: http.client.HTTPConnection
         return
     assert "Dieser Podcast ist zurzeit nicht verfügbar." in text
     assert site.NOTICE_WORDS in text
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_who_writes_in_the_cms_reads_why_and_where_to_go(page: http.client.HTTPConnection, method: str) -> None:
+    page.putrequest(method, site.NOTICE_PATH)
+    page.putheader("X-Replaced-Path", "/")  # from the visitor; Traefik adds its own behind it
+    page.putheader("X-Replaced-Path", "/cms/pages/3/edit/")
+    page.endheaders()
+    answer = page.getresponse()
+    text = answer.read().decode()
+    assert (answer.status, answer.headers["Retry-After"]) == (503, "3600")
+    for words in ("Der Tarif ist ausgelaufen", "Gelöscht ist nichts", "The plan is over", "Nothing has been deleted"):
+        assert words in text
+    # In a tab of its own: this one has what was sent.
+    assert text.count(f'<a href="{ACCOUNT}" target="_blank">') == 2
+    for words in ("ist noch nicht gespeichert", "is not saved yet"):
+        assert (words in text) == (method == "POST")
+
+
+@pytest.mark.parametrize("path", ["/", "/show/feed/podcast/mp3/rss.xml", "/cmsx/", "/show/cms/"])
+def test_visitors_read_nothing_about_the_plan(page: http.client.HTTPConnection, path: str) -> None:
+    page.request("GET", site.NOTICE_PATH, headers={"X-Replaced-Path": path})
+    text = page.getresponse().read().decode()
+    assert site.NOTICE_WORDS in text
+    assert "Tarif" not in text
+    assert ACCOUNT not in text
+
+
+def test_without_a_public_management_site_there_is_no_link(cfg: CastTenantsConfig) -> None:
+    text = runpy.run_path(str(BUSY))["cms_notice"]("", sent=True).decode()
+    assert "Gelöscht ist nichts" in text
+    assert "<a " not in text
+    ready = {f"test -e /srv/cast-tenants/{kind}": ["ready"] for kind in ("releases", "tools")}
+    for url, ending in (("https://example.org", f"busy.py {ACCOUNT}\n"), ("http://127.0.0.1:8000", "busy.py\n")):
+        run = run_deploy_fake(
+            deploy_cast_tenants,
+            cfg.model_copy(update={"agent_url": url}),
+            SECRETS,
+            responses={**fakehost.LINUX, **ready},
+        )
+        assert ending in run.upload("/etc/systemd/system/cast-tenants-busy.service").decode()
 
 
 def test_a_site_that_starts_does_not_show_the_notice(page: http.client.HTTPConnection) -> None:

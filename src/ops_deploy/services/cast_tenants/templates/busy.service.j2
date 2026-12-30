@@ -4,7 +4,7 @@ Description=Podcast hosting: answers for sites that do not answer
 Requires=cast-tenants-busy.socket
 
 [Service]
-ExecStart=/usr/bin/python3 -I {{ script }}
+ExecStart=/usr/bin/python3 -I {{ script }}{{ " " ~ account_url if account_url else "" }}
 Restart=on-failure
 DynamicUser=yes
 MemoryMax=64M

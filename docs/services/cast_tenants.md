@@ -215,8 +215,9 @@ For a customer who has left or does not pay. `suspend` and `resume` are orders l
 site sends them, or an operator types them (`cast-tenants run`). The `suspended` mark in the site's record on the host decides from
 then on, and whatever reads the record keeps to it.
 
-**What visitors get.** Every address of the site, CMS, feed, audio and login links included, answers with a short notice
-in German and English that says only that the podcast is currently unavailable. The status is 503 with `Retry-After: 3600`:
+**What visitors get.** Every address of the site, feed, audio and login links included, answers with a short notice
+in German and English that says only that the podcast is currently unavailable. Not even its name is on it: a private site
+shows that to nobody, and only its database knows whether it is private. The status is 503 with `Retry-After: 3600`:
 
 - 404, 410 or a redirect would say something about the address that is not true. After a 410 or a permanent redirect
   podcast apps drop the feed or replace its address for good. A 503 means "later": apps keep the subscription and ask again.
@@ -225,7 +226,16 @@ in German and English that says only that the podcast is currently unavailable. 
   does with a feed that is away for months is its own decision.
 
 The route stays with its names and its certificate, which Traefik goes on renewing. It leads to
-`cast-tenants-busy.service`, which reads nothing of a request but its path.
+`cast-tenants-busy.service`, which reads nothing of a request but its method, its path and the address that was asked for.
+
+**What editors get.** Below `/cms/` the notice, with the same status, says why: the plan is over and nothing has been deleted.
+Whoever has just saved something reads that it is not saved yet and how to keep it: leave the tab open and reload it after
+`resume`, then the browser sends the form again (tried in Chromium and WebKit). Going back loses it, because the browser may
+keep no page of the CMS, and so does a new sign-in before the reload, also with "Open the editor" in the account: Django then
+refuses the old form. If the management site has a public address (`agent_url` with `https`), the notice links to the
+customer's account there, in a new tab. Traefik passes on the address that was asked for as `X-Replaced-Path`. Anybody can read this
+page, so it says nothing about the podcast or the customer. It speaks of a plan also when an operator has suspended the site
+for another reason.
 
 **What happens on the host.** The route changes first, then the site's process ends: its own service is removed, or its
 record in the parent process. An import of the site is waited for. Account, port, database, media, secret key and
@@ -561,7 +571,7 @@ the processors are shared equally among the sites. What needs an order is the st
 - **A site that does not answer** (it still waits for its start, restarts or is broken) shows a page with status 503 and
   `Retry-After: 5` instead of a 502. Traefik takes it from `cast-tenants-busy.service`, a small server that systemd starts
   with the first visitor who needs it; `cast-tenants-busy.socket` holds its port, the one below `port_base`. Here it gets
-  neither cookies nor other headers of the visitor. The same server has the notice of [suspended sites](#suspended-sites). The page does not reload by itself, because
+  neither cookies nor other headers of the visitor. The same server has the notices of [suspended sites](#suspended-sites). The page does not reload by itself, because
   whoever sent a form would lose it.
 - **An answer that takes longer than two minutes** after the end of the request ends with the same page.
   For the upload itself the limit is Traefik's `readTimeout` of the entry point
@@ -578,7 +588,7 @@ the processors are shared equally among the sites. What needs an order is the st
 | `/srv/cast-tenants/sites/<slug>` | home of the site, `0700`: database, media, cache |
 | `/srv/cast-tenants/releases/<commit>/template-site` | an empty site; the parent process warms up with a copy of it |
 | `/etc/cast-tenants/parents/<commit>/<port>.json` | sites in shared mode: user, directory and environment file, root's alone |
-| `/etc/traefik/dynamic/cast-tenants-busy.yml` | what the routes of all sites share: the page for a site that does not answer, the notice of a suspended one, the longest wait |
+| `/etc/traefik/dynamic/cast-tenants-busy.yml` | what the routes of all sites share: the page for a site that does not answer, the notices of a suspended one, the longest wait |
 | `/etc/cast-tenants/agent-restart` | only while a deploy owes the agent a restart |
 | `/etc/cast-tenants/config.json` | `HostSettings`: domain, commits, limits |
 | `/etc/cast-tenants/tenants/<slug>.json` | record of the site, written first and removed last |
