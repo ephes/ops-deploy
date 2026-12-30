@@ -79,6 +79,7 @@ from ops_deploy.services.django_site.django import (
     migrations_probe,
     python_install_command,
     python_present,
+    recollect_static,
     site_shell,
     static_collected,
     stdin_env,
@@ -741,14 +742,18 @@ def _deploy(cfg: DjangoSiteConfig, secrets: SecretValues, rsync: RsyncRunner) ->
     for group in cfg.steps.extra:
         if group.after == "migrate":
             _step_group(cfg, group, triggers, secrets)
+    before_static = [
+        # The restart it owes is written down before the files change.
+        *([_touch(cfg, restart_marker)] if cfg.steps.restart_after_collectstatic else []),
+        *([recollect_static(cfg)] if "--clear" not in cfg.steps.collectstatic_args else []),
+    ]
     static = manage(
         cfg,
         "Collect static files",
         ("collectstatic", *cfg.steps.collectstatic_args),
         gate=[pending, deps],
         force=not static_collected(cfg),
-        # The restart it owes is written down before the files change.
-        before=_touch(cfg, restart_marker) if cfg.steps.restart_after_collectstatic else "",
+        before=" && ".join(before_static),
     )
 
     for static_path in cfg.steps.required_static:

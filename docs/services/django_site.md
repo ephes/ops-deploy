@@ -371,7 +371,8 @@ right after the migrations (heis's content reconcilers), the default
 7. `migrate` when the source or the dependencies changed or a read-only
    `migrate --check` finds unapplied migrations (it reports nothing to
    [Sentry](#sentry-and-the-migration-probe)); `collectstatic` when the
-   source or the dependencies changed or the manifest is missing; the step
+   source or the dependencies changed or the manifest is missing, after
+   [dating the collected files back](#static-files-and-the-running-site); the step
    groups; `ensure_superuser` when the account is missing, inactive, not
    staff/superuser, has another email, or the admin secrets changed since the
    last run (an HMAC keyed with the Django secret in `~/.ops-deploy-admin`,
@@ -414,6 +415,28 @@ The markers live in the site's state directory `/var/lib/ops-deploy/<service_nam
 cannot plant a symlink there that a root `touch` or write would follow. A
 converged deploy reads it and changes nothing.
 
+## Static files and the running site
+
+The new code, the migrations and the static files replace the old ones in place, while the old process goes on with what it
+has loaded. Only the restart in step 8 starts the new code, after `migrate` and `collectstatic`. If one of them fails, the
+deploy stops before the restart: the old process stays, `.ops-deploy-pending` too, and the next run repeats the steps. Until
+then the new code lies on the disk, so a reboot or a crash of the old process would start it half done. Without
+`app.preload` a single gunicorn worker that is replaced after a timeout loads it, too. Repeat the deploy, or deploy the old
+version, before that happens.
+
+Without help `collectstatic` leaves out every file whose copy in `staticfiles/` is newer than its source. An older version of
+a package that comes back from uv's cache has old files, so the copies of the newer version stayed. On staging that broke
+homepage and python-podcast on 2026-12-29, after every change between two versions of cast-vue: `cast_vue/manifest.json`
+named a script of the other version, and each page with that theme answered with 500 (`Missing staticfiles manifest entry for
+'cast_vue/main-….js'`) until the next deploy that copied the file. So the deploy first dates all collected files back
+to 1971, and `collectstatic` copies them again. Files that no package has any more stay, for pages that visitors still have open.
+Sites with `--clear` in `steps.collectstatic_args` do without it. `--clear` is not the default because it empties the directory
+first: the running site has no static files until they are copied, and none at all when `collectstatic` then fails.
+
+Two things remain. A migration that takes something away the running code needs breaks the site from `migrate` to the
+restart. And whoever undoes a migration by hand while the newer code still runs breaks it until the older code is deployed;
+on 2026-12-29 that was almost a minute.
+
 ## Tests
 
 - `tests/test_django_site.py` (fake connector): the rendered files, first run,
@@ -421,7 +444,8 @@ converged deploy reads it and changes nothing.
   markers (pending, restart), a failed run that keeps them, `.env` rotation,
   the switch from marina's old files (one restart, then nothing), step groups
   (triggers, marker, `always`, `after`), `apt_packages`, the canonical
-  redirect, `restart_after_collectstatic`, `fish` off,
+  redirect, `restart_after_collectstatic`, dating the static files back, a failed
+  `migrate` or `collectstatic` (no restart), `fish` off,
   secret and config validation, leak checks.
 - The transitional equivalence tests ran every scenario of the old
   `services/marina` and `services/heis` tests through both modules (equal

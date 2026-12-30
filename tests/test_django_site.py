@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path, PurePosixPath
@@ -366,6 +367,54 @@ def test_collectstatic_can_restart(cfg: DjangoSiteConfig, secrets: SecretValues)
     # The restart is owed from before the files change: a failure after it leaves the marker.
     collect = next(c for c in restarting.executed_commands if "collectstatic" in c)
     assert collect.startswith(f"{touch(RESTART)} && ")
+
+
+def test_collectstatic_copies_every_file_again(cfg: DjangoSiteConfig, secrets: SecretValues, tmp_path: Path) -> None:
+    """An older package version from uv's cache is older than the collected copy of the newer one."""
+
+    run = deploy(cfg, secrets, converged(cfg, secrets), rsync=changed())
+
+    # One command: collectstatic runs only after all files are dated back.
+    collect = next(c for c in run.executed_commands if "manage.py collectstatic" in c)
+    dated_back, _, rest = collect.partition(f" && cd {SITE} && ")
+    assert "manage.py collectstatic --noinput" in rest
+    argv = shlex.split(dated_back)
+    assert argv[:7] == ["cd", SITE, "&&", "runuser", "-u", "marina", "--"]
+    script = argv[-1]
+    # A first deploy has no directory yet; then every file in it, also in a directory below.
+    subprocess.run(["sh", "-c", script], cwd=tmp_path, check=True)
+    nested = tmp_path / "staticfiles" / "cast_vue"
+    nested.mkdir(parents=True)
+    files = [nested.parent / "staticfiles.json", nested / "manifest.json", nested / "a name with spaces.js"]
+    for path in files:
+        path.write_text("{}")
+    subprocess.run(["sh", "-c", script], cwd=tmp_path, check=True)
+    oldest_in_a_wheel = 315532800  # 1980-01-01: a zip file knows no earlier date
+    assert all(0 < path.stat().st_mtime < oldest_in_a_wheel - 86400 for path in files)
+
+
+def test_collectstatic_with_clear_dates_nothing_back(cfg: DjangoSiteConfig, secrets: SecretValues) -> None:
+    site = cfg.model_copy(update={"steps": Steps(collectstatic_args=("--noinput", "--clear"))})
+
+    run = deploy(site, secrets, converged(cfg, secrets), rsync=changed())
+
+    collect = next(c for c in run.executed_commands if "manage.py collectstatic" in c)
+    assert "touch -d" not in collect
+
+
+@pytest.mark.parametrize("step", ["manage.py migrate --noinput", "manage.py collectstatic"])
+def test_a_failed_step_leaves_the_running_process_alone(
+    cfg: DjangoSiteConfig, secrets: SecretValues, step: str
+) -> None:
+    site = cfg.model_copy(update={"steps": Steps(migrate_args=("--noinput",))})
+    responses = {**converged(cfg, secrets), step: {"success": False}}
+
+    run = deploy(site, secrets, responses, rsync=changed(), succeed=False)
+
+    assert any(step in c for c in run.executed_commands)
+    assert touch(PENDING) in run.executed_commands
+    assert CLEAR not in run.executed_commands
+    assert not any(c.startswith("systemctl") for c in run.executed_commands)
 
 
 def test_a_failure_after_a_restarting_collectstatic_keeps_the_restart_owed(

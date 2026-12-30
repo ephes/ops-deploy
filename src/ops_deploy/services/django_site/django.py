@@ -218,6 +218,21 @@ def static_collected(cfg: DjangoSiteConfig) -> bool:
     return fact(f"test -f {manifest} && echo present || true") == "present"
 
 
+def recollect_static(cfg: DjangoSiteConfig) -> str:
+    """Date the collected files back, so that ``collectstatic`` copies every one of them again.
+
+    It leaves out a file whose copy is newer than the source. When an older
+    version of a package comes back from uv's cache, that is the copy of the
+    newer version: a theme's Vite ``manifest.json`` then names scripts that
+    ``staticfiles.json`` does not have, and its pages answer with 500.
+    ``--clear`` would take the files from the running site instead.
+    """
+
+    # Older than any date a source can have; not 0, which WhiteNoise reads as "no date".
+    script = "test ! -d staticfiles || find staticfiles/ -type f -exec touch -d 1971-01-01T00:00:00 {} +"
+    return site_shell(cfg, script)
+
+
 def digest(*parts: object) -> str:
     return hashlib.sha256("|".join(map(str, parts)).encode()).hexdigest()
 

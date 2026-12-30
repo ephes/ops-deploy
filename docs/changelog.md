@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- [django_site](services/django_site.md#static-files-and-the-running-site): going back to an older version of a theme no longer
+  breaks its pages. `collectstatic` left out files whose copy was newer than the source, so the `manifest.json` of the
+  newer version stayed and pages answered with 500 (`Missing staticfiles manifest entry`), until a later deploy copied it. The
+  deploy now makes `collectstatic` copy every file again. Holds for all sites without `--clear` in `steps.collectstatic_args`. No new
+  setting, and nothing to do: it takes effect with the next deploy that changes the code or the dependencies.
 - [django_site](services/django_site.md#restore-scrub): **Changed:** `<unit>-restore-scrub.service` runs `manage.py migrate` after the
   scrub. When the host has newer code than the environment its database is copied from, tables and columns were missing after
   the restore and pages answered with 500. A failed migration counts like a failed scrub: the restore returns to the old database,
