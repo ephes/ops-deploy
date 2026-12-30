@@ -56,7 +56,8 @@ def ask(tenant: Tenant, settings: HostSettings) -> Feeds | None:
         ["timeout", "--kill-after=10", "60", "sh", "-c", command], stdout=subprocess.PIPE, text=True, errors="replace"
     )
     try:
-        shows = [show for show in json.loads(result.stdout) if show["kind"] == "podcast"]
+        # Without an episode a podcast has no feed yet.
+        shows = [show for show in json.loads(result.stdout) if show["kind"] == "podcast" and show["feeds"]]
         # The first one is for the apps and the directories.
         found = [{"title": str(show["title"])[:MAX_TITLE], "url": str(show["feeds"][0])} for show in shows[:MAX_FEEDS]]
     except (ValueError, TypeError, KeyError, IndexError):

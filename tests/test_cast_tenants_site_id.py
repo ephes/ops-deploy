@@ -170,6 +170,15 @@ def test_a_number_that_did_not_reach_its_site_is_brought_again(
     assert (number(world), world.record().applied) == (ONE, settings().digest)
 
 
+def test_another_setup_that_fails_leaves_the_number_to_the_report(world: Hosting) -> None:
+    add(world, ONE)
+    world.store.save(world.record().model_copy(update={"applied": NUMBERING}))
+    world.breaks = "set_up"
+    with pytest.raises(cli.OrderError):
+        cli.set_up(world.record(), settings(), world.store, lambda step: None)
+    assert world.record().applied == NUMBERING
+
+
 def test_what_an_update_owes_is_left_to_the_update(world: Hosting, management: Management) -> None:
     add(world)
     world.store.save(world.record().model_copy(update={"applied": INTERRUPTED}))
@@ -271,9 +280,14 @@ def test_a_site_that_gives_no_answer_keeps_its_feeds_and_is_asked_again(
         assert cli.report_sites(world.store) == 0
         assert management.told == before
     assert len(asked) == 5
-    (tmp_path / "manage.py").write_text("print('[]')")  # it is private now
-    cli.report_sites(world.store)
-    assert [found["feeds"] for found in management.told] == [[]]
+    nothing = "[]", '[{"title": "Neu", "kind": "podcast", "feeds": []}]'  # it is private now, or has no episode yet
+    for answer in nothing:
+        world.sql(SITE, "INSERT INTO t VALUES ('changed')")
+        (tmp_path / "manage.py").write_text(f"print({answer!r})")
+        for _ in range(2):
+            cli.report_sites(world.store)
+            assert [found["feeds"] for found in management.told] == [[]]
+    assert len(asked) == 7
 
 
 def test_a_release_without_the_command_is_not_asked(world: Hosting, management: Management, asked: list[str]) -> None:

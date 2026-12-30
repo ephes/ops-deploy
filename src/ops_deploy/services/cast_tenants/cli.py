@@ -481,6 +481,8 @@ def set_up(
 
     if tenant.importing:
         raise OrderError(UNFINISHED_IMPORT)
+    if tenant.applied == NUMBERING:
+        unfinished = NUMBERING  # when this fails, too, the next report still brings the number
     if tenant.replacing:
         tenant = settle_exchange(tenant, store)
     if tenant.restored:
@@ -843,7 +845,7 @@ def set_mode(store: Store, slug: str, mode: str) -> None:
         try:
             set_up(after, settings, store, lambda step: None)
         except OrderError:
-            set_up(before.model_copy(update={"applied": INTERRUPTED}), settings, store, lambda step: None)
+            set_up(before, settings, store, lambda step: None)
             raise OrderError(f"{slug} did not work as {mode} and is back in its old mode.") from None
 
 
