@@ -306,6 +306,8 @@ def check_agent_url(value: str) -> str:
 
 
 INTERRUPTED = "interrupted"
+# The same, but it is ``cast-tenants report`` that has not come to its end: nobody watches it, so it goes on by itself.
+NUMBERING = "numbering"
 # Whether a site was private before a restore; empty: no restore is under way.
 Restored = Literal["", "public", "private", "unknown"]
 
@@ -343,6 +345,7 @@ class Tenant(_Model):
     restored: Restored = ""
     # HostSettings.digest of the last complete setup; empty: never finished; INTERRUPTED: a later run, or the
     # suspension of a site in any state, has not come to its end, and the next update finishes it.
+    # NUMBERING: the next report does.
     applied: str = ""
 
     @model_serializer(mode="wrap")

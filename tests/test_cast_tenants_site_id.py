@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 import uuid
@@ -12,7 +14,7 @@ from typing import Any
 import pytest
 
 from ops_deploy.services.cast_tenants import agent, backup, cli, feeds, site, site_report
-from ops_deploy.services.cast_tenants.config import INTERRUPTED
+from ops_deploy.services.cast_tenants.config import INTERRUPTED, NUMBERING
 from tests.test_cast_tenants import order, settings, tenant
 from tests.test_cast_tenants_access import SITE, Hosting, lose, world
 
@@ -146,18 +148,48 @@ def test_without_the_management_site_nothing_is_guessed(
     assert number(world) == ""
 
 
-def test_a_site_that_waits_for_its_update_or_is_busy_gets_its_number_later(
+def test_a_number_that_did_not_reach_its_site_is_brought_again(
     world: Hosting, management: Management, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Nobody watches the report, and until then the site publishes nothing. But not every five minutes."""
+
     add(world)
     management.known = {SITE: (ONE, EMAIL)}
     world.breaks = "set_up"
-    assert cli.report_sites(world.store) == 0
-    # Its environment has the number, but the process may not: the update makes up for it.
-    assert world.record().applied == INTERRUPTED
+    assert cli.report_sites(world.store) == 1
+    # Its environment has the number, but the process may not.
+    assert (number(world), world.record().applied) == (ONE, NUMBERING)
     world.breaks = ""
+    world.done.clear()
+    assert cli.report_sites(world.store) == 0
+    assert world.done == []
+    record = world.store.path(SITE)
+    os.utime(record, (0, record.stat().st_mtime - cli.NUMBER_AGAIN - 1))
+    assert cli.report_sites(world.store) == 0
+    assert world.done == ["set_up site-one"]
+    assert (number(world), world.record().applied) == (ONE, settings().digest)
+
+
+def test_what_an_update_owes_is_left_to_the_update(world: Hosting, management: Management) -> None:
+    add(world)
+    world.store.save(world.record().model_copy(update={"applied": INTERRUPTED}))
+    cli.report_sites(world.store)
+    assert (world.done, number(world)) == ([], "")
     assert cli.update_sites(world.store) == 0
-    assert number(world) == ONE
+    cli.report_sites(world.store)
+    assert number(world) != ""
+
+
+def test_many_sites_get_their_numbers_in_several_reports(
+    world: Hosting, management: Management, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for port, slug in enumerate(("site-one", "site-three", "site-two"), 20000):
+        add(world, slug=slug, port=port)
+    clock = iter(range(0, 10**6, site_report.SECONDS))
+    monkeypatch.setattr("time.monotonic", lambda: next(clock))  # time for one of them
+    for done in (1, 2, 3):
+        cli.report_sites(world.store)
+        assert len(world.done) == done
 
 
 def test_a_suspension_from_a_backup_is_reported(world: Hosting, management: Management) -> None:
@@ -326,12 +358,16 @@ def test_a_copy_without_a_number_opens_to_nobody_before_the_report(world: Hostin
     assert number(world) == ONE
 
 
-def test_a_site_without_files_gets_the_number_of_its_copy(world: Hosting) -> None:
-    add(world, ONE)
+@pytest.mark.parametrize(("copied", "wanted"), [(ONE, ONE), ("", cli.UNKNOWN)])
+def test_a_site_without_files_gets_the_number_of_its_copy(world: Hosting, copied: str, wanted: str) -> None:
+    """As after a restore that broke off before the account was there."""
+
+    add(world, copied)
     world.back_up()
     (world.store.tenants / f"{SITE}.env").unlink()
+    shutil.rmtree(world.srv / "sites" / SITE)
     world.restore(SITE, SITE, replace=True)
-    assert number(world) == ONE
+    assert number(world) == wanted
 
 
 def test_a_former_site_with_the_same_name_says_nothing_about_a_copy(

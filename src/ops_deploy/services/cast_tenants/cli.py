@@ -83,6 +83,7 @@ from ops_deploy.services.cast_tenants.agent import (
 from ops_deploy.services.cast_tenants.config import (
     DEFAULT_TIME_ZONE,
     INTERRUPTED,
+    NUMBERING,
     Email,
     HostSettings,
     Order,
@@ -134,6 +135,7 @@ UNFINISHED_RESTORE = "The restore of this podcast has not come to its end."
 # In the environment of a site that came back from a copy without a number: no login link has this one. Its number comes
 # with the next report.
 UNKNOWN = "unknown"
+NUMBER_AGAIN = 3600
 
 
 class OrderError(Exception):
@@ -463,10 +465,18 @@ def finish_restore(tenant: Tenant, settings: HostSettings, store: Store) -> Tena
     return done
 
 
-def set_up(tenant: Tenant, settings: HostSettings, store: Store, report: Reporter, site_id: str = "") -> None:
+def set_up(
+    tenant: Tenant,
+    settings: HostSettings,
+    store: Store,
+    report: Reporter,
+    site_id: str = "",
+    *,
+    unfinished: str = INTERRUPTED,
+) -> None:
     """Bring a site to what its record, the release and the settings say; a suspended one stays closed.
 
-    ``site_id``: its number, if it has none yet.
+    ``site_id``: its number, if it has none yet. ``unfinished`` is in the record until this is done.
     """
 
     if tenant.importing:
@@ -479,10 +489,10 @@ def set_up(tenant: Tenant, settings: HostSettings, store: Store, report: Reporte
     if store.known_id(tenant) or not site_id:
         site_id = store.site_id(tenant)
     elif tenant.applied:
-        tenant = tenant.model_copy(update={"applied": INTERRUPTED})  # only a restart brings it to the site
+        tenant = tenant.model_copy(update={"applied": unfinished})  # only a restart brings it to the site
     if tenant.applied:
         # Should this run stop half-way, the site counts as stale for every release, the old one included.
-        store.save(tenant.model_copy(update={"applied": INTERRUPTED}))
+        store.save(tenant.model_copy(update={"applied": unfinished}))
     ask_for_certificate(tenant, settings)
     env = store.environment(tenant, settings, store.secret_key(tenant), site_id)
     change = site.keep_closed if tenant.suspended else site.set_up
@@ -706,26 +716,37 @@ def give_number(store: Store, asked: Tenant, site_id: str) -> bool:
 
     with locked(busy, site_lock(asked.slug)), locked():
         tenant = store.load(asked.slug)
-        if tenant is None or (tenant.port, tenant.email) != (asked.port, asked.email) or store.known_id(tenant):
+        if tenant is None or (tenant.port, tenant.email) != (asked.port, asked.email):
             return False
+        if tenant.applied == NUMBERING:
+            # It holds up the orders of others, so what fails again and again has its turn once an hour.
+            if time.time() - store.path(tenant.slug).stat().st_mtime < NUMBER_AGAIN:
+                return False
         # What has to come first brings the next update; then the next report has the number again.
-        if tenant.applied == INTERRUPTED or tenant.restored or tenant.importing:
+        elif store.known_id(tenant) or tenant.applied == INTERRUPTED or tenant.restored or tenant.importing:
             return False
-        set_up(tenant, store.settings(), store, lambda step: None, site_id)
+        set_up(tenant, store.settings(), store, lambda step: None, site_id, unfinished=NUMBERING)
         return True
 
 
 def report_sites(store: Store) -> int:
+    """What ``cast-tenants-report.service`` does."""
+
     try:
         token = (store.root / "agent-token").read_text().strip()
     except FileNotFoundError:
         say("cast-tenants: no report: this host has no token for the management site")
         return 1
+    failed = []
 
     def give(tenant: Tenant, site_id: str) -> bool:
-        with contextlib.suppress(Busy, OrderError):
+        try:
             return give_number(store, tenant, site_id)
-        return False
+        except Busy:
+            return False
+        except OrderError:
+            failed.append(tenant.slug)
+            return False
 
     def ask(tenant: Tenant) -> feeds.Feeds | None:
         # Nobody removes or restores the site meanwhile.
@@ -735,7 +756,10 @@ def report_sites(store: Store) -> int:
         return None
 
     addresses = feeds.look(store, ask)
-    return site_report.tell_management(store, Api(store.settings().agent_url, token), addresses, give)
+    code = site_report.tell_management(store, Api(store.settings().agent_url, token), addresses, give)
+    if failed:
+        say(f"cast-tenants: not set up with their number, tried again in an hour: {', '.join(failed)}")
+    return 1 if failed else code
 
 
 def update_sites(store: Store) -> int:
@@ -904,7 +928,7 @@ def replace_files(
     if not (home / "db.sqlite3").exists() or (site_copy.site_id and not store.known_id(existing)):
         # Also what is left of a restore that broke off before the account was there. The former files are of the same
         # site as the copy, so its number is right for them, too.
-        number = store.known_id(existing) or site_copy.site_id or store.site_id(existing)
+        number = store.known_id(existing) or site_copy.site_id or UNKNOWN
         env = store.environment(existing, settings, store.secret_key(existing), number)
         converge(site.set_up_account, report, FAILURES, tenant=existing, env=env)
     ready = backup.prepare(private, existing)

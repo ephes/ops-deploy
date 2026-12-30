@@ -131,6 +131,7 @@ with the podcast and sends it in every order. On the host it is in the environme
 - **A site from before there were numbers** gets the one of its podcast as the answer to this report, if the mail address is the same; one that the management site does not know, for example from
   `import-package`, gets one of its own. For that its process restarts once. `cast-tenants update` asks before it begins, so after a deploy it is the restart
   that comes anyway. A management site that does not know the report yet (404) is no error; the numbers come once it does. Until then a site takes every link that is for its address.
+  One report spends ten minutes on this at most, and the next one goes on. When it fails for a site, the record says `numbering`, the unit fails, and it is tried again after an hour or with the next update.
 - **After a restore** the site has the number of its copy, and a [copy to look at](#a-copy-to-look-at) has a new one. `"replace": true` is refused when the copy is of a former site with the same
   name. A copy without a number leads to `PDCST_SITE_ID=unknown`: no login link opens the site until the next report has brought a number.
 - **To let a site take the number of its podcast** although it has another one, because you know that they belong together: delete the line `PDCST_SITE_ID` in

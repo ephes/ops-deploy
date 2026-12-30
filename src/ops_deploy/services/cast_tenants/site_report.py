@@ -18,16 +18,19 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 from ops_deploy.services.cast_tenants.agent import Api, ApiError
-from ops_deploy.services.cast_tenants.config import Tenant
+from ops_deploy.services.cast_tenants.config import NUMBERING, Tenant
 from ops_deploy.services.cast_tenants.feeds import Feeds
 
 # The management site takes 64 KiB at once.
 MAX_BODY = 48 * 1024
+# What one report spends on bringing numbers to sites, some seconds for each. The unit has half an hour.
+SECONDS = 600
 
 
 def batches(sites: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
@@ -52,11 +55,11 @@ def tell_management(store: Any, api: Api, feeds: Mapping[str, Feeds], give: Call
 
     # A copy to look at is no podcast of the management site, and has its number from the beginning.
     tenants = [tenant for tenant in store.all() if tenant.applied and not tenant.importing and not tenant.check_copy]
-    without = [tenant for tenant in tenants if not store.known_id(tenant)]
+    todo = [tenant for tenant in tenants if tenant.applied == NUMBERING or not store.known_id(tenant)]
     sites = []
     for tenant in tenants:
         found: dict[str, Any] = {"slug": tenant.slug, "site_id": store.known_id(tenant), "suspended": tenant.suspended}
-        if tenant in without:
+        if not found["site_id"]:
             found["email"] = tenant.email
         if tenant.slug in feeds:
             found["feeds"] = feeds[tenant.slug]
@@ -71,7 +74,10 @@ def tell_management(store: Any, api: Api, feeds: Mapping[str, Feeds], give: Call
             return 0
         print(f"cast-tenants: no report: {error}", file=sys.stderr)
         return 1
-    for tenant in without:
-        if give(tenant, ids.get(tenant.slug) or str(uuid.uuid4())):
+    end = time.monotonic() + SECONDS
+    for tenant in todo:
+        if time.monotonic() > end:
+            break
+        if give(tenant, store.known_id(tenant) or ids.get(tenant.slug) or str(uuid.uuid4())):
             print(f"cast-tenants: {tenant.slug} has a number now", file=sys.stderr)
     return 0
