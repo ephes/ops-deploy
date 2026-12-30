@@ -424,18 +424,15 @@ def finish_restore(tenant: Tenant, settings: HostSettings, store: Store) -> Tena
     database = Path(site.home(tenant)) / "db.sqlite3"
     if not database.exists():
         raise OrderError(NO_FILES)
-    closes = access.can_close(settings)
-    if not closes:
-        found = access.ask_access(tenant, settings, database)
-        if tenant.restored != "public" or found is None or found.knows_guests:
-            say(
-                f"cast-tenants: {tenant.slug} stays closed: it may have guests, and the installed cast_hosting has no "
-                "close_restored_site to shut them out. Deploy one that has it; that also finishes the restore."
-            )
-            raise OrderError(UNFINISHED_RESTORE)
+    if not access.can_shut_out(settings):
+        say(
+            f"cast-tenants: {tenant.slug} stays closed: the installed cast_hosting has no switch_off_restored_accounts "
+            "to shut out who was removed since the backup. Deploy one that has it; that also finishes the restore."
+        )
+        raise OrderError(UNFINISHED_RESTORE)
     # With another key no access of a program is valid any more, and nobody is signed in.
     env = store.environment(tenant, settings, new_secret_key())
-    options = None if not closes else () if tenant.restored == "public" else ("--private",)
+    options = () if tenant.restored == "public" else ("--private",)
     converge(
         site.close_restored, lambda step: None, FAILURES, tenant=tenant, settings=settings, env=env, options=options
     )
@@ -443,6 +440,11 @@ def finish_restore(tenant: Tenant, settings: HostSettings, store: Store) -> Tena
     done = tenant.model_copy(update={"restored": ""})
     store.save(done)
     say(f"cast-tenants: everybody has to sign in to {tenant.slug} again, and every program needs a new access")
+    say(
+        f"cast-tenants: all accounts of {tenant.slug} but the owner's are switched off, because nobody knows here who "
+        "was removed since the backup. The owner has the password of that time again, and switches the others on in "
+        "the CMS under Settings > Users."
+    )
     if after is None or after.private:
         reason = {
             "public": "it was private once",
@@ -869,8 +871,8 @@ def judge_copy(
     database: Path,
     settings: HostSettings,
     store: Store,
-) -> tuple[Restored, access.Access | None]:
-    """What the record gets as ``restored``, before the files of the copy are in place, and what their database says.
+) -> Restored:
+    """What the record gets as ``restored``, before the files of the copy are in place.
 
     Tells the operator, and keeps in mind whether they may open the site.
     """
@@ -882,7 +884,7 @@ def judge_copy(
     # Also takes away what an earlier restore has left there.
     store.set_never_private(tenant.slug, site_copy.taken_at if openable else None)
     say(f"cast-tenants: {tenant.slug}: in the backup of {when(site_copy.taken_at)} {access.in_words(copied, copy)}")
-    return restored, copy
+    return restored
 
 
 def replace_files(
@@ -890,6 +892,11 @@ def replace_files(
 ) -> Tenant:
     """Give a site the files of a copy. If that breaks off, it goes on with those it had."""
 
+    if not access.can_shut_out(settings):
+        raise backup.RestoreError(
+            "The installed cast_hosting has no switch_off_restored_accounts to shut out who was removed since the "
+            "backup; nothing was changed. Deploy one that has it."
+        )
     home = Path(site.home(existing))
     if existing.replacing:
         with contextlib.suppress(OrderError):
@@ -908,12 +915,7 @@ def replace_files(
     try:
         backup.stop_site(tenant)
         # Not earlier: until now somebody could make the site private.
-        restored, copy = judge_copy(existing, existing, site_copy, ready / "db.sqlite3", settings, store)
-        if not access.can_close(settings) and (restored != "public" or copy is None or copy.knows_guests):
-            raise backup.RestoreError(
-                "The site or its copy may have guests, and the installed cast_hosting has no close_restored_site to "
-                "shut them out. The files stay as they were. Deploy one that has it."
-            )
+        restored = judge_copy(existing, existing, site_copy, ready / "db.sqlite3", settings, store)
         marked = tenant.model_copy(update={"restored": restored})
         backup.exchange(ready, tenant, home, lambda: store.save(marked))
     except BaseException:
@@ -988,7 +990,7 @@ def restore_site(store: Store, text: str, *, report: Reporter = lambda step: Non
                     and same_number(copy.site_id, store.known_id(original))
                 ):
                     original = None  # the name of a removed site belongs to another one by now
-                restored, _ = judge_copy(tenant, original, copy, ready / "db.sqlite3", settings, store)
+                restored = judge_copy(tenant, original, copy, ready / "db.sqlite3", settings, store)
                 tenant = tenant.model_copy(update={"restored": restored})
                 store.save(tenant)
                 backup.put_in_place(ready, Path(site.home(tenant)))

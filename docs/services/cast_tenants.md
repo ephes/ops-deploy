@@ -414,7 +414,8 @@ site answers, whether it replaces a site, brings back a lost one or sets up a co
 
 1. **What was the site at last?** Read from the site itself, after it has stopped and before its files are exchanged; for a copy to look at, from
    the original beside it. The answer is in the record as `restored`: `private`, `public` or `unknown`.
-2. The copy takes its place and is migrated. Then `manage.py close_restored_site` of cast_hosting runs, with `--private` for `private` and `unknown`.
+2. The copy takes its place and is migrated. Then `manage.py close_restored_site` of cast_hosting runs, with `--private` for `private` and `unknown`, and
+   `manage.py switch_off_restored_accounts`, which leaves only the account of the owner switched on.
 3. The site gets a new Django key. Then `restored` goes, and the site starts.
 
 | The site was at last | In the copy | After the restore |
@@ -435,10 +436,15 @@ what the site was in the backup and when that was made, and why it is closed. **
 restart of the host (its unit is disabled), and nothing exports it. The next update or order does them first. `$.sites.down` reports the site meanwhile.
 If a lost site has no files yet ("The files of this podcast are not there."), do the same restore again, now with `"replace": true`: the name exists.
 
-**A cast_hosting without `close_restored_site`** restores what is from before private sites as ever, with a new key. A copy that has the tables for private sites
-is refused for `"replace": true`, and the present site goes on; with a free name it stays closed until a deploy brings a cast_hosting with the command.
+**The accounts of the CMS** are those of the backup, also of people who were removed since. So all of them are switched off but the owner's: the oldest
+superuser account that was active in the backup, the one that the login from the management site opens. Tell the owner after a restore:
 
-**What a restore does bring back** are accounts of the CMS that were deleted since, with the passwords they had. Look at Settings > Users.
+- The others cannot sign in at first. Under Settings > Users the owner sets "Active" again for those who still belong there, and deletes the rest. Their passwords are those of the backup.
+- The owner's own password is the one of the time of the backup, too. If it was changed since because somebody else knew it, change it again. "Open the
+  editor" on the management site works without it, and so does the mail for a new password.
+
+**A cast_hosting without `switch_off_restored_accounts`** cannot finish a restore. `"replace": true` is refused before the site stops, and a site with a free
+name stays closed until a deploy brings a cast_hosting with the command.
 
 ### After the loss of a host
 

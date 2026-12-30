@@ -258,19 +258,20 @@ def set_up_account(tenant: Tenant, env: SecretContent) -> None:
 def _close_to_former_guests(tenant: Tenant, settings: HostSettings, options: tuple[str, ...]) -> None:
     command = manage_command(tenant, settings, "close_restored_site", *options)
     server.shell(name="Forget who was let in", commands=[command])
+    command = manage_command(tenant, settings, "switch_off_restored_accounts")
+    server.shell(name="Switch off the accounts but the owner's", commands=[command])
 
 
 @deploy("Close after a restore")
-def close_restored(tenant: Tenant, settings: HostSettings, env: SecretContent, options: tuple[str, ...] | None) -> None:
-    """The database of a copy for the installed release, without the guests of that time. Starts nothing.
+def close_restored(tenant: Tenant, settings: HostSettings, env: SecretContent, options: tuple[str, ...]) -> None:
+    """The database of a copy for the installed release, without the guests and editors of that time. Starts nothing.
 
-    ``options`` of ``close_restored_site``; None for a release without private sites.
+    ``options``: of ``close_restored_site``.
     """
 
     _site_account(tenant=tenant, env=env)
     _site_database(tenant=tenant, settings=settings)
-    if options is not None:
-        _close_to_former_guests(tenant=tenant, settings=settings, options=options)
+    _close_to_former_guests(tenant=tenant, settings=settings, options=options)
 
 
 @deploy("Withdraw")

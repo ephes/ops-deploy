@@ -1,13 +1,14 @@
-"""Private sites: whom a customer has let in, or shut out, a restore must not turn back.
+"""Whom a customer has let in, or shut out, a restore must not turn back.
 
 cast_hosting's private site (its ``docs/deployment.md``, "A private site") keeps the switch, the guests with their
-devices and the open invitations in the site's database. A copy of the backup has them as they were then. So every
-restore
+devices and the open invitations in the site's database, and so are the accounts of the CMS. A copy of the backup has
+them as they were then. So every restore
 
 1. finds out whether the site was private at last (:func:`last_known`) and writes that into the record as ``restored``,
    before the files of the copy are in place;
-2. closes the site with cast_hosting's ``close_restored_site`` and gives it a new Django key before it answers again
-   (``cli.finish_restore``). The accesses for programs hang on that key. Only then ``restored`` goes.
+2. closes the site with cast_hosting's ``close_restored_site``, switches off all accounts but the owner's with
+   ``switch_off_restored_accounts`` and gives it a new Django key before it answers again (``cli.finish_restore``).
+   The accesses for programs hang on that key. Only then ``restored`` goes.
 
 As long as the record has it, nothing starts or opens the site.
 
@@ -32,6 +33,8 @@ OPEN_SITE = Path(__file__).parent / "files" / "open_site.py"
 # In a release: it has private sites, and it has the command that closes them after a restore.
 PRIVATE_SITES = "hosting/private_site.py"
 CLOSE = "hosting/management/commands/close_restored_site.py"
+# And the one that leaves only the owner's account. A release that has it has the others, too.
+SWITCH_OFF = "hosting/management/commands/switch_off_restored_accounts.py"
 
 
 @dataclass(frozen=True)
@@ -49,8 +52,10 @@ def knows_private_sites(settings: HostSettings) -> bool:
     return Path(site.release_dir(settings), PRIVATE_SITES).exists()
 
 
-def can_close(settings: HostSettings) -> bool:
-    return Path(site.release_dir(settings), CLOSE).exists()
+def can_shut_out(settings: HostSettings) -> bool:
+    """Whether the release can finish a restore."""
+
+    return all(Path(site.release_dir(settings), command).exists() for command in (CLOSE, SWITCH_OFF))
 
 
 def _ask(tenant: Tenant, settings: HostSettings, script: Path, *arguments: str) -> str:

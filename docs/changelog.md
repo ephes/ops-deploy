@@ -30,7 +30,10 @@
   was made private since came back public, and removed guests and revoked accesses of programs worked again. The site now stays closed until
   cast_hosting's `close_restored_site` has run, also after a restore that broke off, a restart of the host or an update. **Changed:** after every restore everybody signs in
   to the CMS again and every program needs a new access. When the present state of a site is lost, a copy with the tables for private sites comes back private; its owner opens
-  it in the CMS. A cast_hosting without the command goes on restoring what is from before private sites.
+  it in the CMS.
+- [cast_tenants](services/cast_tenants.md#who-was-let-in-at-the-time-of-the-backup): after a restore an editor who was removed since the backup could sign in again. **Changed:** every
+  restore now switches off all accounts of the CMS but the owner's before the site answers, also for a copy to look at and after the loss of a host. The owner switches them on again
+  under Settings > Users. Needs a cast_hosting with `switch_off_restored_accounts`; with an older one `"replace": true` is refused and a lost site stays closed until the next deploy.
 - [cast_tenants](services/cast_tenants.md#after-the-loss-of-a-host): after the loss of a host the operator can open the podcasts for the public, several at once, with
   `cast-tenants open-restored <slug> …`; without a name it lists them. A site that was private in its backup, or once before, stays closed, and so does one in
   whose CMS somebody has signed in since. Every restore now says what the site was in the backup and when that was made. No new setting.

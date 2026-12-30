@@ -24,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from ops_deploy.services.cast_tenants import backup, cli, publish, shared, site, status
+from ops_deploy.services.cast_tenants import access, backup, cli, publish, shared, site, status
 from tests.test_cast_tenants import _no_lock, order, settings, tenant
 from tests.test_echoport_runner_fresh_install import load_runner
 
@@ -58,6 +58,9 @@ class World:
             path.mkdir(parents=True)
         (base / "etc/config.json").write_text(settings().model_dump_json())
         self.store = cli.Store(base / "etc")
+        self.release = base / "release"
+        monkeypatch.setattr(site, "release_dir", lambda settings: self.release)
+        self.install()
         monkeypatch.setattr(site, "home", lambda t: self.srv / "sites" / t.slug)
         monkeypatch.setattr(backup, "INCOMING", self.srv / "incoming")
         monkeypatch.setattr(backup.take_in, "__kwdefaults__", {"incoming": self.srv / "incoming"})
@@ -104,6 +107,15 @@ class World:
             return path
 
         self.runner.create_run_dir = work_dir
+
+    def install(self, *, private_sites: bool = True, shuts_out: bool = True) -> None:
+        """What of a cast_hosting the command looks at."""
+
+        shutil.rmtree(self.release, ignore_errors=True)
+        parts = [access.PRIVATE_SITES] if private_sites else []
+        for name in (*parts, *((access.CLOSE, access.SWITCH_OFF) if shuts_out else ())):
+            (self.release / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.release / name).touch()
 
     def converge(self, change: Any, report: Any, failures: Any, **arguments: Any) -> None:
         if change is site.set_up_account:

@@ -34,20 +34,10 @@ class Hosting(World):
 
     def __init__(self, base: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         super().__init__(base, monkeypatch)
-        self.release = base / "release"
-        monkeypatch.setattr(site, "release_dir", lambda settings: self.release)
         monkeypatch.setattr(shared, "PARENTS", base / "parents")
-        self.install()
         # What pyinfra did, each with what a stranger would have seen at that moment; and where it breaks off.
         self.done: list[str] = []
         self.breaks = ""
-
-    def install(self, *, private_sites: bool = True, closes: bool = True) -> None:
-        shutil.rmtree(self.release, ignore_errors=True)
-        for name, there in ((access.PRIVATE_SITES, private_sites), (access.CLOSE, closes)):
-            if there:
-                (self.release / name).parent.mkdir(parents=True, exist_ok=True)
-                (self.release / name).touch()
 
     def sql(self, slug: str, *statements: str) -> None:
         with closing(sqlite3.connect(self.srv / "sites" / slug / "db.sqlite3")) as database:
@@ -79,7 +69,7 @@ class Hosting(World):
                 if (self.release / access.PRIVATE_SITES).exists():
                     database.executescript(GUESTS.replace("TABLE", "TABLE IF NOT EXISTS"))
                 options = arguments["options"]
-                if options is not None and (options or database.execute("SELECT 1 FROM hosting_siteaccess").fetchone()):
+                if options or database.execute("SELECT 1 FROM hosting_siteaccess").fetchone():
                     assert options in ((), ("--private",))
                     database.executescript(
                         "DELETE FROM hosting_device; INSERT OR REPLACE INTO hosting_siteaccess VALUES (1, 1)"
@@ -485,33 +475,41 @@ def test_files_that_come_back_keep_their_guests(closed: Hosting, monkeypatch: py
     assert (closed.record().restored, closed.done) == ("", ["set_up site-one"])
 
 
-# --- a cast_hosting without the command, or without private sites ---
+# --- a cast_hosting without the commands, or without private sites ---
 
 
 @pytest.mark.parametrize("private_sites", [False, True])
-def test_without_the_command_a_podcast_from_before_private_sites_comes_back(
-    world: Hosting, private_sites: bool
+def test_without_the_command_no_restore_lets_in_the_accounts_of_the_backup(
+    world: Hosting, private_sites: bool, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    world.install(private_sites=private_sites, closes=False)
+    """Whether the copy knows guests or not: an editor who was removed since is in every copy."""
+
     world.add(SITE, 20000)
     world.back_up()
-    key = world.key(SITE)
-    world.restore(SITE, SITE, replace=True)
-    world.restore(SITE, "site-copy")
+    world.install(private_sites=private_sites, shuts_out=False)
+    before = world.record()
+    # The present site is there and right, so it goes on.
+    with pytest.raises(backup.RestoreError, match="nothing was changed"):
+        world.restore(SITE, SITE, replace=True)
+    assert (world.done, world.stopped, world.record()) == ([], [], before)
+
     lose(world)
-    world.restore(SITE, SITE)
-    assert world.record().applied == settings().digest
-    assert world.record().restored == world.record("site-copy").restored == ""
-    assert world.key(SITE) != key  # no access of a program in any case
+    with pytest.raises(cli.OrderError):
+        world.restore(SITE, SITE)
+    assert cli.update_sites(world.store) == 1
+    assert "stays closed" in capsys.readouterr().err
+    assert (world.done, world.record().restored) == ([], "public")
+    world.install()
+    assert cli.update_sites(world.store) == 0
+    assert world.done == ["close_restored site-one", "set_up site-one"]
+    assert world.record().restored == ""
+    assert "all accounts of site-one but the owner's are switched off" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("step", ["account", "files"])
 def test_a_restore_that_never_had_files_can_begin_again(
     world: Hosting, monkeypatch: pytest.MonkeyPatch, step: str
 ) -> None:
-    """Also with a cast_hosting of today, and it comes back as the copy is."""
-
-    world.install(private_sites=False, closes=False)
     world.add(SITE, 20000)
     world.back_up()
     lose(world)
@@ -535,37 +533,13 @@ def test_a_restore_that_never_had_files_can_begin_again(
     assert (world.record().restored, world.record().applied) == ("", settings().digest)
 
 
-def test_without_the_command_a_copy_with_guests_stays_closed(
-    closed: Hosting, capsys: pytest.CaptureFixture[str]
-) -> None:
-    closed.switch(SITE, private=False)
-    closed.install(closes=False)
-    # The present site is there and right, so it goes on.
-    with pytest.raises(backup.RestoreError, match="no close_restored_site"):
-        closed.restore(SITE, SITE, replace=True)
-    assert closed.state(SITE) == (False, [])
-    assert closed.record().restored == ""
-    assert closed.done == ["set_up site-one"]
-
-    closed.done.clear()
-    lose(closed)
-    with pytest.raises(cli.OrderError):
-        closed.restore(SITE, SITE)
-    assert cli.update_sites(closed.store) == 1
-    assert "stays closed" in capsys.readouterr().err
-    assert (closed.done, closed.record().restored) == ([], "unknown")
-    closed.install()
-    assert cli.update_sites(closed.store) == 0
-    assert closed.state(SITE) == (True, [])
-
-
 def test_a_release_without_private_sites_never_gets_a_private_one(
     closed: Hosting, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The deploy looks before it begins. This one was closed only after that."""
 
     before = closed.record()
-    closed.install(private_sites=False, closes=False)
+    closed.install(private_sites=False)
     (closed.store.root / "config.json").write_text(settings(release="c" * 40).model_dump_json())
     assert cli.update_sites(closed.store) == 1
     assert "site-one is private and was left as it is" in capsys.readouterr().err
@@ -615,8 +589,10 @@ def test_the_steps_after_a_restore_start_nothing() -> None:
     assert migrate < close
     assert "runuser -u cast-20000" in commands[close]
     assert not [word for word in ("traefik", "systemctl", "/etc/systemd", "cast-parent") if word in " ".join(commands)]
-    assert "close_restored_site" in " ".join(run(()).executed_commands)
-    assert "close_restored_site" not in " ".join(run(None).executed_commands)
+    (accounts,) = [number for number, command in enumerate(commands) if "switch_off_restored_accounts" in command]
+    assert close < accounts
+    assert "runuser -u cast-20000" in commands[accounts]
+    assert "--private" not in " ".join(run(()).executed_commands)
 
 
 # --- the look before a deploy ---
