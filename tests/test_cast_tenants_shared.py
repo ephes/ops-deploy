@@ -195,3 +195,4 @@ def test_unit_of_the_parents(cfg: CastTenantsConfig) -> None:
     assert "--hide /srv/cast-tenants/sites --hide /etc/cast-tenants " in unit
     assert "--max-awake 60 --idle 120 --threads 4 --memory-max 768M\n" in unit
     assert "Type=notify-reload\n" in unit
+    assert "Environment=MALLOC_MMAP_THRESHOLD_=131072\n" in unit

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [cast_tenants](services/cast_tenants.md#decisions): posting 30 photos with 12 megapixels no longer ends a site at its `memory_max`. The services of
+  the sites and the parents of sites in shared mode run with `MALLOC_MMAP_THRESHOLD_=131072`, so that the memory for a photo goes back
+  to Linux after it. Needs a cast_hosting with django-cast d2da579f or later, which scales one photo at a time; each alone is not enough. No new setting and the
+  same limit. The deploy restarts every site once; those in shared mode wait meanwhile for their parent, which restarts too.
 - [mediahelm](services/mediahelm.md) and [mediahelm_worker](services/mediahelm_worker.md): new. An intake takes images and videos from
   websites, and Macs convert them. The intake listens on one address in the VPN; Traefik only knows the API of the websites, so
   `/worker/` cannot be reached through it. A worker runs as a LaunchDaemon or, if Apple's encoder needs a logged-in user, as a

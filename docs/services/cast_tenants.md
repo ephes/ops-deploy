@@ -633,6 +633,11 @@ sites only know the public one.
   have to read every customer's files, and a link that a taken-over site puts into its
   directory could lead it to those of another. With a release without that file the
   worker is `gthread`, and four slow downloads keep others waiting.
+- **`MALLOC_MMAP_THRESHOLD_=131072`** in `cast-tenant-*` and `cast-parent@`. Without a worker the sites scale photos in the web process, each
+  with some hundred megabytes, and glibc kept them: two people who posted 30 photos with 12 megapixels each at the same time ended the site several times. With
+  this setting and a cast_hosting that scales one photo at a time a site needs less than 500 MB for it (`anon` in its cgroup; the rest up to the limit is file
+  cache, which Linux takes back). In shared mode, too, only the site itself ended, not its neighbours or the parent: each has a cgroup of its own. While
+  two people post, their site answers visitors only after several seconds, because all four threads wait for photos; other sites do not notice.
 - **Routes are replaced as a whole** (`route_swap`): written beside their place and then renamed. All routes build on `cast-tenants-busy.yml`, and when
   Traefik read it half-written, every site answered with 404 for two seconds, until Traefik read again. Traefik's log may name a directory
   `.ops-secret.…` that is gone already; it reads again at once.

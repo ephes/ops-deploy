@@ -527,6 +527,7 @@ def test_unit_and_environment() -> None:
     assert "User=cast-20000\n" in unit
     assert "--bind 127.0.0.1:20000 --workers 1 --threads 4 " in unit
     assert "MemoryMax=768M\n" in unit
+    assert "Environment=MALLOC_MMAP_THRESHOLD_=131072\n" in unit
     assert f"ReadWritePaths={site.SRV}/sites/my-podcast\n" in unit
     env = dict(
         line.split("=", 1) for line in site.render_env(tenant(), settings(), "secret").reveal().decode().splitlines()

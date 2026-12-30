@@ -14,6 +14,8 @@ ExecStart={{ releases }}/%i/.venv/bin/python -m sharedparent --project hosting.s
 Environment=DJANGO_SETTINGS_MODULE=config.settings DJANGO_READ_DOT_ENV_FILE=false PYTHONDONTWRITEBYTECODE=1 LANG=C.UTF-8
 Environment=SITE_URL=https://template.invalid DJANGO_SECRET_KEY=template DATA_DIR={{ data }}
 Environment=DJANGO_LANGUAGE_CODE=de DJANGO_TIME_ZONE=Europe/Berlin
+# As in the service of a single site. glibc reads it when the parent starts, and the sites are copies of the parent.
+Environment=MALLOC_MMAP_THRESHOLD_=131072
 # Each site gets a cgroup, a user and a view of the files of its own from the parent.
 Delegate=cpu memory pids
 DelegateSubgroup=parent

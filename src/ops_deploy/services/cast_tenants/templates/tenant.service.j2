@@ -9,6 +9,9 @@ Type=simple
 Restart=always
 RestartSec=5
 ExecStart={{ release }}/.venv/bin/gunicorn config.wsgi:application --bind 127.0.0.1:{{ tenant.port }} --workers 1 --threads {{ settings.threads }} --timeout 600 --no-control-socket --forwarder-headers=
+# Scaling a photo takes some hundred megabytes. With this glibc gives them back after each one, instead of keeping them
+# until the site reaches MemoryMax.
+Environment=MALLOC_MMAP_THRESHOLD_=131072
 {% for name, value in properties %}
 {{ name }}={{ value }}
 {% endfor %}
