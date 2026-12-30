@@ -104,11 +104,15 @@ def voxhelm_env(tenant: Tenant, settings: HostSettings, token: str) -> dict[str,
     }
 
 
-def render_env(tenant: Tenant, settings: HostSettings, secret_key: str, voxhelm_token: str = "") -> SecretContent:
+def render_env(
+    tenant: Tenant, settings: HostSettings, secret_key: str, voxhelm_token: str = "", site_id: str = ""
+) -> SecretContent:
     """Read by systemd and by ``sh``: every value is plain, none needs quotes."""
 
     return stdin_env(
         {
+            # Without it the site takes every login link that is for its address.
+            **({"PDCST_SITE_ID": site_id} if site_id else {}),
             "SITE_URL": tenant.url(settings),
             "DJANGO_SECRET_KEY": secret_key,
             "DATA_DIR": str(home(tenant)),

@@ -1155,6 +1155,14 @@ def test_host_deploy_publishes_every_minute(cfg: CastTenantsConfig) -> None:
     assert commands.index("cast-tenants-publish.timer") < commands.index("cast-tenants update")
 
 
+def test_host_deploy_reports_its_sites_every_five_minutes(cfg: CastTenantsConfig) -> None:
+    ready = {f"test -e /srv/cast-tenants/{kind}": ["ready"] for kind in ("releases", "tools")}
+    run = run_deploy_fake(deploy_cast_tenants, cfg, SECRETS, responses={**fakehost.LINUX, **ready})
+    unit = "/etc/systemd/system/cast-tenants-report"
+    assert f"ExecStart={COMMAND} report\n" in run.upload(f"{unit}.service").decode()
+    assert "OnCalendar=*:2/5\n" in run.upload(f"{unit}.timer").decode()
+
+
 def test_the_only_key_on_a_command_line_is_no_key() -> None:
     # What the exception in test_become_environment_secrets.py stands for.
     source = (Path(cli.__file__).parent / "deploy.py").read_text()

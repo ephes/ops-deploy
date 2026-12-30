@@ -50,6 +50,7 @@ SEND = "cast-tenants-packages"
 START = "cast-tenants-start"
 PUBLISH = "cast-tenants-publish"
 TRANSCRIPTS = "cast-tenants-transcripts"
+REPORT_SITES = "cast-tenants-report"
 SNAPSHOT_UNIT = "cast-tenants-snapshot.service"
 UPLOADER = "cast-restore"
 TAILNET = ("localhost", "100.64.0.0/10")
@@ -204,6 +205,15 @@ def _publish() -> None:
     timer = systemd_unit(f"{PUBLISH}.timer", render(PACKAGE, "publish.timer.j2"))
     systemd.daemon_reload(name="Reload systemd for the publications", _if=any_changed(service, timer))
     service_rollout(f"{PUBLISH}.timer", restart_when=[timer])
+
+
+def _report() -> None:
+    """What the management site knows of the sites here."""
+
+    service = systemd_unit(f"{REPORT_SITES}.service", render(PACKAGE, "report.service.j2", command=COMMAND))
+    timer = systemd_unit(f"{REPORT_SITES}.timer", render(PACKAGE, "report.timer.j2"))
+    systemd.daemon_reload(name="Reload systemd for the report", _if=any_changed(service, timer))
+    service_rollout(f"{REPORT_SITES}.timer", restart_when=[timer])
 
 
 def _transcripts() -> None:
@@ -375,6 +385,7 @@ def deploy_cast_tenants(
     )
     _publish()
     _transcripts()
+    _report()
     _backup_and_status()
     if cfg.status is not None:
         server.shell(

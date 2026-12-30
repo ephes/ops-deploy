@@ -13,6 +13,8 @@
 - ``publish`` publishes what customers gave a date (:mod:`~ops_deploy.services.cast_tenants.publish`).
 - ``transcripts`` goes on with the transcripts that customers ordered
   (:mod:`~ops_deploy.services.cast_tenants.transcripts`).
+- ``report`` tells the management site which sites there are, and gives a number to those from before there were any
+  (:mod:`~ops_deploy.services.cast_tenants.site_report`).
 - ``open-restored`` opens podcasts for the public that a restore has closed because nobody could tell what they were
   (:mod:`~ops_deploy.services.cast_tenants.access`).
 - ``update`` brings every finished site to the installed release and settings;
@@ -39,6 +41,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -55,7 +58,17 @@ from pyinfra.api.operations import run_ops
 from pyinfra.api.state import BaseStateCallback
 
 from ops_deploy.core.secrets import SecretContent
-from ops_deploy.services.cast_tenants import access, backup, packages, publish, shared, site, status, transcripts
+from ops_deploy.services.cast_tenants import (
+    access,
+    backup,
+    packages,
+    publish,
+    shared,
+    site,
+    site_report,
+    status,
+    transcripts,
+)
 from ops_deploy.services.cast_tenants.agent import (
     COMMAND,
     WORKERS,
@@ -112,7 +125,14 @@ REMOVE_FAILURE = "The site could not be removed completely. Please try again."
 SUSPEND_FAILURE = "The podcast could not be suspended completely. Please try again."
 NO_FILES = "The files of this podcast are not there."
 UNFINISHED_IMPORT = "The import of this podcast has not come to its end."
+TAKEN = "This address is already taken."
+SOMEBODY_ELSES = "This address belongs to somebody else."
 UNFINISHED_RESTORE = "The restore of this podcast has not come to its end."
+
+
+# In the environment of a site that came back from a copy without a number: no login link has this one. Its number comes
+# with the next report.
+UNKNOWN = "unknown"
 
 
 class OrderError(Exception):
@@ -172,13 +192,30 @@ class Store:
     def secret_key(self, tenant: Tenant) -> str:
         """The key the site already has, else a new one. Besides here it is only in the backup of the site."""
 
-        path = self.tenants / f"{tenant.slug}.env"
-        if path.exists() and (found := re.search(r"^DJANGO_SECRET_KEY=(\S+)$", path.read_text(), re.MULTILINE)):
-            return found[1]
-        return new_secret_key()
+        return self._value(tenant, "DJANGO_SECRET_KEY") or new_secret_key()
 
-    def environment(self, tenant: Tenant, settings: HostSettings, secret_key: str) -> SecretContent:
-        """The site's environment file, with the key for Voxhelm if the host has one.
+    def site_id(self, tenant: Tenant) -> str:
+        """What the site compares with a login link; empty if it takes any. Not in the record: a tool from before it
+        could not read that."""
+
+        return self._value(tenant, "PDCST_SITE_ID")
+
+    def known_id(self, tenant: Tenant) -> str:
+        """The number that tells this site from others with its name, or nothing."""
+
+        found = self.site_id(tenant)
+        return "" if found == UNKNOWN else found
+
+    def _value(self, tenant: Tenant, name: str) -> str:
+        path = self.tenants / f"{tenant.slug}.env"
+        found = re.search(rf"^{name}=(\S+)$", path.read_text(), re.MULTILINE) if path.exists() else None
+        return found[1] if found else ""
+
+    def environment(
+        self, tenant: Tenant, settings: HostSettings, secret_key: str, site_id: str | None = None
+    ) -> SecretContent:
+        """The site's environment file, with the key for Voxhelm if the host has one. Without ``site_id`` it keeps its
+        own.
 
         With a release from before the command for transcripts nobody gets it: its django-cast finds the access in the
         environment, misses the queue for it and refuses to start.
@@ -188,7 +225,9 @@ class Store:
         if transcripts.available(settings):
             with contextlib.suppress(FileNotFoundError):
                 token = (self.root / site.VOXHELM_TOKEN_FILE).read_text().strip()
-        return site.render_env(tenant, settings, secret_key, token)
+        return site.render_env(
+            tenant, settings, secret_key, token, self.site_id(tenant) if site_id is None else site_id
+        )
 
     def names(self) -> dict[str, str]:
         """Every name that ever got a certificate order, with the day of the first one or, restored, an old one."""
@@ -252,6 +291,14 @@ def port_free(port: int) -> bool:
     return True
 
 
+def is_for(order: Order, tenant: Tenant, store: Store) -> bool:
+    """Whether an order means this very site, and not another one that has its name before or after it."""
+
+    if tenant.email.lower() != order.email.lower():
+        return False
+    return same_number(order.site_id, store.known_id(tenant))
+
+
 def reserve(
     order: Order,
     settings: HostSettings,
@@ -268,8 +315,8 @@ def reserve(
 
     existing = store.load(order.slug)
     if existing is not None:
-        if existing.email.lower() != order.email.lower():
-            raise OrderError("This address is already taken.")
+        if not is_for(order, existing, store):
+            raise OrderError(TAKEN)
         return existing
     used = {tenant.port for tenant in store.all()}
     ports = range(settings.port_base, settings.port_base + settings.max_tenants)
@@ -413,8 +460,11 @@ def finish_restore(tenant: Tenant, settings: HostSettings, store: Store) -> Tena
     return done
 
 
-def set_up(tenant: Tenant, settings: HostSettings, store: Store, report: Reporter) -> None:
-    """Bring a site to what its record, the release and the settings say; a suspended one stays closed."""
+def set_up(tenant: Tenant, settings: HostSettings, store: Store, report: Reporter, site_id: str = "") -> None:
+    """Bring a site to what its record, the release and the settings say; a suspended one stays closed.
+
+    ``site_id``: its number, if it has none yet.
+    """
 
     if tenant.importing:
         raise OrderError(UNFINISHED_IMPORT)
@@ -423,11 +473,15 @@ def set_up(tenant: Tenant, settings: HostSettings, store: Store, report: Reporte
     if tenant.restored:
         tenant = finish_restore(tenant, settings, store)
     keep_private(tenant, settings)
+    if store.known_id(tenant) or not site_id:
+        site_id = store.site_id(tenant)
+    elif tenant.applied:
+        tenant = tenant.model_copy(update={"applied": INTERRUPTED})  # only a restart brings it to the site
     if tenant.applied:
         # Should this run stop half-way, the site counts as stale for every release, the old one included.
         store.save(tenant.model_copy(update={"applied": INTERRUPTED}))
     ask_for_certificate(tenant, settings)
-    env = store.environment(tenant, settings, store.secret_key(tenant))
+    env = store.environment(tenant, settings, store.secret_key(tenant), site_id)
     change = site.keep_closed if tenant.suspended else site.set_up
     converge(change, report, FAILURES, tenant=tenant, settings=settings, env=env)
     store.save(tenant.model_copy(update={"applied": settings.digest}))
@@ -439,8 +493,8 @@ def remove_site(order: Order, store: Store, report: Reporter) -> None:
         return  # done by an earlier run of the same order, or never there
     if not tenant.test:
         raise OrderError("Only test sites can be removed.")
-    if tenant.email.lower() != order.email.lower():
-        raise OrderError("This address belongs to somebody else.")
+    if not is_for(order, tenant, store):
+        raise OrderError(SOMEBODY_ELSES)
     if tenant.suspended and not tenant.check_copy:
         # No way leads from a suspended site to a deleted one.
         raise OrderError("This podcast is suspended. Please resume it first.")
@@ -452,8 +506,8 @@ def _known(order: Order, store: Store) -> Tenant:
     tenant = store.load(order.slug)
     if tenant is None:
         raise OrderError("There is no such podcast.")
-    if tenant.email.lower() != order.email.lower():
-        raise OrderError("This address belongs to somebody else.")
+    if not is_for(order, tenant, store):
+        raise OrderError(SOMEBODY_ELSES)
     if tenant.importing:
         raise OrderError(UNFINISHED_IMPORT)
     return tenant
@@ -486,7 +540,7 @@ def resume_site(order: Order, settings: HostSettings, store: Store, report: Repo
     before = _known(order, store)
     # Never empty: then the record says that the site is open, and unfinished, before anything of it changes.
     tenant = before.model_copy(update={"suspended": False, "applied": before.applied or INTERRUPTED})
-    set_up(tenant, settings, store, report)
+    set_up(tenant, settings, store, report, order.site_id)
     return tenant
 
 
@@ -596,7 +650,7 @@ def carry_out(order: Order, store: Store, report: Reporter) -> str:
             tenant = reserve(order, settings, store)
             if tenant.suspended:
                 raise OrderError("This podcast is suspended. Please resume it first.")
-            set_up(tenant, settings, store, report)
+            set_up(tenant, settings, store, report, order.site_id)
         if order.kind == "import" and order.feed_url is not None:
             command = import_command(tenant, settings, order.limit)
             # An import can take long: others may change the host meanwhile, but the disk gets one import at a time.
@@ -636,15 +690,49 @@ def stale(store: Store) -> list[Tenant]:
     return [tenant for tenant in store.all() if tenant.applied and tenant.applied != digest]
 
 
+class Busy(Exception):
+    """Another command has the site."""
+
+
+def busy() -> NoReturn:
+    raise Busy
+
+
+def give_number(store: Store, asked: Tenant, site_id: str) -> bool:
+    """The number for a site from before there were any, or from a copy without one. It restarts for that."""
+
+    with locked(busy, site_lock(asked.slug)), locked():
+        tenant = store.load(asked.slug)
+        if tenant is None or (tenant.port, tenant.email) != (asked.port, asked.email) or store.known_id(tenant):
+            return False
+        # What has to come first brings the next update; then the next report has the number again.
+        if tenant.applied == INTERRUPTED or tenant.restored or tenant.importing:
+            return False
+        set_up(tenant, store.settings(), store, lambda step: None, site_id)
+        return True
+
+
+def report_sites(store: Store) -> int:
+    try:
+        token = (store.root / "agent-token").read_text().strip()
+    except FileNotFoundError:
+        say("cast-tenants: no report: this host has no token for the management site")
+        return 1
+
+    def give(tenant: Tenant, site_id: str) -> bool:
+        with contextlib.suppress(Busy, OrderError):
+            return give_number(store, tenant, site_id)
+        return False
+
+    return site_report.tell_management(store, Api(store.settings().agent_url, token), give)
+
+
 def update_sites(store: Store) -> int:
     """Every finished site that needs it. An import holds its site for long, but has brought it up to date before."""
 
-    class Busy(Exception):
-        pass
-
-    def busy() -> NoReturn:
-        raise Busy
-
+    if any(not store.known_id(tenant) for tenant in stale(store)):
+        # The number and the update with one restart. Without an answer the number comes later.
+        report_sites(store)
     failed = []
     waited: set[str] = set()
     waiting = [tenant.slug for tenant in stale(store)]
@@ -744,12 +832,6 @@ def activate_site(store: Store, slug: str) -> None:
 def run_transcripts(store: Store, slug: str, *, may_start: bool) -> int:
     """What ``cast-transcripts-<slug>.service`` does. While something else is at work on the site: nothing."""
 
-    class Busy(Exception):
-        pass
-
-    def busy() -> NoReturn:
-        raise Busy
-
     try:
         with locked(busy, site_lock(slug)):
             tenant = store.load(slug)
@@ -803,9 +885,11 @@ def replace_files(
     if existing.replacing:
         with contextlib.suppress(OrderError):
             existing = settle_exchange(existing, store)
-    if not (home / "db.sqlite3").exists():
-        # Also what is left of a restore that broke off before the account was there.
-        env = store.environment(existing, settings, store.secret_key(existing))
+    if not (home / "db.sqlite3").exists() or (site_copy.site_id and not store.known_id(existing)):
+        # Also what is left of a restore that broke off before the account was there. The former files are of the same
+        # site as the copy, so its number is right for them, too.
+        number = store.known_id(existing) or site_copy.site_id or store.site_id(existing)
+        env = store.environment(existing, settings, store.secret_key(existing), number)
         converge(site.set_up_account, report, FAILURES, tenant=existing, env=env)
     ready = backup.prepare(private, existing)
     # From here on every update finishes what stops half-way.
@@ -836,6 +920,12 @@ def replace_files(
     return settle_exchange(marked, store)
 
 
+def same_number(one: str, other: str) -> bool:
+    """Whether two sites with the same name and mail address may be the same; a missing number says nothing."""
+
+    return not one or not other or one == other
+
+
 def restore_site(store: Store, text: str, *, report: Reporter = lambda step: None) -> str:
     """Set a site up from a copy of the backup and return its address."""
 
@@ -855,6 +945,11 @@ def restore_site(store: Store, text: str, *, report: Reporter = lambda step: Non
             if existing is not None and copy.tenant.email.lower() != existing.email.lower():
                 # The name of a removed site may belong to somebody else by now.
                 raise backup.RestoreError("The copy belongs to another customer.")
+            if existing is not None and not same_number(copy.site_id, store.known_id(existing)):
+                raise backup.RestoreError(
+                    "The copy is of another site that had this name before; nothing was changed. "
+                    "Restore it under another name."
+                )
             if existing is not None:
                 tenant = replace_files(existing, private, copy, settings, store, report)
             else:
@@ -873,12 +968,17 @@ def restore_site(store: Store, text: str, *, report: Reporter = lambda step: Non
                     restored="unknown",
                     time_zone=copy.tenant.time_zone,
                 )
-                env = store.environment(tenant, settings, store.secret_key(tenant))
+                # A copy to look at is another site than the original.
+                number = (copy.site_id or UNKNOWN) if back else str(uuid.uuid4())
+                env = store.environment(tenant, settings, store.secret_key(tenant), number)
                 converge(site.set_up_account, report, FAILURES, tenant=tenant, env=env)
                 ready = backup.prepare(private, tenant)
                 original = None if back else store.load(copy.tenant.slug)
-                if original is not None and original.email.lower() != copy.tenant.email.lower():
-                    original = None  # the name of a removed site belongs to somebody else by now
+                if original is not None and not (
+                    original.email.lower() == copy.tenant.email.lower()
+                    and same_number(copy.site_id, store.known_id(original))
+                ):
+                    original = None  # the name of a removed site belongs to another one by now
                 restored, _ = judge_copy(tenant, original, copy, ready / "db.sqlite3", settings, store)
                 tenant = tenant.model_copy(update={"restored": restored})
                 store.save(tenant)
@@ -1080,6 +1180,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     transcript = commands.add_parser("transcripts", help="go on with the transcripts that customers ordered")
     transcript.add_argument("slug", nargs="?", help="only this site, and wait for the end")
     transcript.add_argument("--no-new", action="store_true", help="only look after those that Voxhelm has already")
+    commands.add_parser("report", help="tell the management site which sites there are")
     commands.add_parser("status", help="write the state of all sites for the monitoring")
     agent = commands.add_parser("agent", help="fetch and carry out orders")
     agent.add_argument("--url", type=check_agent_url, help="other address than the configured one, for a test")
@@ -1121,6 +1222,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_import_package(store)
     if options.command == "publish":
         return publish.publish(store, locked)
+    if options.command == "report":
+        return report_sites(store)
     if options.command == "transcripts":
         if options.slug is None:
             return transcripts.look_after_all(store, locked)

@@ -1,0 +1,10 @@
+# Managed by ops-deploy (cast_tenants). Local changes are overwritten.
+[Unit]
+Description=Podcast hosting: tell the management site which sites there are, every five minutes
+
+[Timer]
+OnCalendar=*:2/5
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

@@ -16,6 +16,7 @@ import fcntl
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -39,6 +40,7 @@ ERROR_SECONDS = 30
 RENEW_SECONDS = 300
 FINISH_WAITS = (5, 15, 30, 60, 120)
 MAX_ANSWER = 64 * 1024
+SITE_ID = r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 COMMAND = (sys.executable, "-m", "ops_deploy.services.cast_tenants")
 RUN = (*COMMAND, "run")
 CRASHED = {"success": False, "url": "", "message": "Something went wrong on the server. Please try again."}
@@ -113,6 +115,18 @@ class Api:
         if not isinstance(queue, dict):
             raise ApiError("GET /agent/jobs/status: not a status")
         return queue
+
+    def sites(self, sites: list[dict[str, Any]]) -> dict[str, str]:
+        """Report what the host has at which address. Returns the numbers of those that have none yet and are known."""
+
+        _, body = self._request("PUT", "/agent/sites", {"sites": sites})
+        try:
+            ids = json.loads(body)["ids"]
+        except (ValueError, KeyError, TypeError):
+            ids = None
+        if not isinstance(ids, dict) or not all(re.fullmatch(SITE_ID, str(value)) for value in ids.values()):
+            raise ApiError("PUT /agent/sites: not the numbers of sites")
+        return ids
 
     def step(self, job: int, step: dict[str, Any]) -> None:
         self._report("POST", f"/agent/jobs/{job}/steps", step)

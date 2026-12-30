@@ -74,13 +74,14 @@ management site hands it out again after 15 minutes, three times at most.
 | `cast-tenants activate <slug>` | makes a copy from a restore an ordinary test site, which publishes what has a date, see [Backup](#backup-and-restore) |
 | `cast-tenants export <slug>` | writes the whole site as one file to standard output, see [A whole site as one file](#a-whole-site-as-one-file) |
 | `cast-tenants import-package` | sets up a new site from such a file; JSON line and file come on standard input |
+| `cast-tenants report` | tells the management site which sites there are, see [The number of a site](#the-number-of-a-site) |
 | `cast-tenants status` | writes the report for the monitoring, see [Status](#status-for-the-monitoring) |
 | `cast-tenants agent` | fetches and carries out orders; `--once` (one after the other), `--url` and `--token-file` are for tests |
 
 ## Orders
 
 ```json
-{"kind": "create", "slug": "my-podcast", "title": "My podcast", "language": "en",
+{"kind": "create", "slug": "my-podcast", "site_id": "0b0e3a4c-6f0f-4c59-9f57-1d0f2f7f3f55", "title": "My podcast", "language": "en",
  "theme": "bootstrap5", "email": "customer@example.com", "test": true}
 ```
 
@@ -107,11 +108,31 @@ addresses follow the rule of Django's `EmailValidator`, which the sites use too:
   suspended, and needs the `id` of the order. See the next section.
 
 Every order may run again. A site that exists keeps its title, theme, language,
-port, key and `test` mark; an order with another mail address for the same slug is
+port, key, number and `test` mark; an order with another mail address or another `site_id` for the same slug is
 refused. A removed site counts as removed when the order comes again.
 
 The messages in steps and results are for customers and name no paths. Details are
 in the journal of `cast-tenants-agent.service`.
+
+## The number of a site
+
+A name can mean two sites, one after the other: the name of a removed site is free again, and a backup of the host or of the management site may
+bring the former one back. The mail address does not tell them apart for sure. So every site has a random number that never changes, `site_id`. The management site makes it
+with the podcast and sends it in every order. On the host it is in the environment file of the site as `PDCST_SITE_ID`, and in each of its backups.
+
+- **An order for another number is refused**, whatever it is, also `remove`. An order without one, typed by hand, counts for the site that is there.
+- **The site compares** it with the number in a login link (cast_hosting, `PDCST_SITE_ID`), so nobody gets into the editor of a site that only has the name of theirs.
+- **`cast-tenants report`** tells the management site every five minutes which number is at which name (`PUT /agent/sites`,
+  `cast-tenants-report.timer`). It shows a podcast there as "being checked" while another site has its name, and tells the operators.
+- **A site from before there were numbers** gets the one of its podcast as the answer to this report, if the mail address is the same; one that the management site does not know, for example from
+  `import-package`, gets one of its own. For that its process restarts once. `cast-tenants update` asks before it begins, so after a deploy it is the restart
+  that comes anyway. A management site that does not know the report yet (404) is no error; the numbers come once it does. Until then a site takes every link that is for its address.
+- **After a restore** the site has the number of its copy, and a [copy to look at](#a-copy-to-look-at) has a new one. `"replace": true` is refused when the copy is of a former site with the same
+  name. A copy without a number leads to `PDCST_SITE_ID=unknown`: no login link opens the site until the next report has brought a number.
+- **To let a site take the number of its podcast** although it has another one, because you know that they belong together: delete the line `PDCST_SITE_ID` in
+  `/etc/cast-tenants/tenants/<slug>.env` and run `cast-tenants report`.
+
+Log: `journalctl -u cast-tenants-report`.
 
 ## A whole site as one file
 
@@ -371,7 +392,7 @@ restore never begins because the connection broke, the daily run of systemd-tmpf
   lost host gets all its sites back at once (below the same `domain`: another one needs new certificates); with another name it is a
   [copy to look at](#a-copy-to-look-at).
 - **An existing name** is refused. With `"replace": true` a site goes back to its own
-  copy, and only to one of the same customer: it stops, its files move to `/srv/cast-tenants/replaced/<slug>-<time>` and stay
+  copy, and only to one of the same customer and with the same [number](#the-number-of-a-site): it stops, its files move to `/srv/cast-tenants/replaced/<slug>-<time>` and stay
   there until somebody deletes them. The new directory is prepared beside the site before it stops, and then takes the place of the
   present one as a whole. When this breaks off (a full disk, a lost connection), the former files come back and the site
   starts again. After a hard stop the record still says `replacing`: the next update or order looks which files
@@ -549,7 +570,7 @@ the processors are shared equally among the sites. What needs an order is the st
 | `/etc/cast-tenants/agent-restart` | only while a deploy owes the agent a restart |
 | `/etc/cast-tenants/config.json` | `HostSettings`: domain, commits, limits |
 | `/etc/cast-tenants/tenants/<slug>.json` | record of the site, written first and removed last |
-| `/etc/cast-tenants/tenants/<slug>.env` | its environment, `0640`, readable by the site only |
+| `/etc/cast-tenants/tenants/<slug>.env` | its environment with its Django key and its number, `0640`, readable by the site only |
 | `/etc/cast-tenants/voxhelm-token` | the key for Voxhelm, root's alone; only there with the secret `voxhelm_token` |
 | `/srv/cast-tenants/packages/<slug>` | the package of a site for its owner and the notes about it, for seven days; in no backup |
 | `/etc/tmpfiles.d/cast-tenants.conf` | removes old packages and forgotten uploads for a restore |
@@ -646,6 +667,10 @@ date wait until then. Such a tool also refuses to read the record of a site whos
 A tool from before `cast-tenants transcripts` does the same with `cast-tenants-transcripts.timer`: stop and disable it. The sites lose the button with the
 update by that tool, and open orders wait until the newer one is back. `/etc/cast-tenants/voxhelm-token` stays; delete it when
 the key is not needed any more. A cast_hosting from before `run_transcripts` needs nothing by hand: its sites get no access to Voxhelm.
+
+A tool from before `cast-tenants report` leaves `cast-tenants-report.timer` running, whose command it does not know: stop and disable it. It takes the numbers out of the
+environments with its update, so that the sites take every login link for their address again, and does not compare them in orders. The newer tool asks for them again;
+the management site answers with the same ones.
 
 A tool from before `cast-tenants start` leaves `cast-tenants-start.service` enabled and its command unknown: the
 service fails at boot, and `cast-tenants.target` starts all sites at once, as before.

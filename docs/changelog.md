@@ -17,6 +17,11 @@
   and the site does not start on a half-migrated one. The unit may now write where the hardened web unit may, and each of its two commands has 5 minutes; before,
   it had no limit. `<unit>-restore-switch-back.service` first stops a migration that still runs. Only for sites with `restore_scrub`;
   deploy them once, the runners stay as they are. No new setting.
+- [cast_tenants](services/cast_tenants.md#the-number-of-a-site): every site has a number that never changes (`site_id`). After a removal and a restore the same name could
+  mean two sites, and orders and login links for one were taken by the other when the mail address was the same. The number comes with the order, is in the environment of the site and
+  in its backup, and is compared in orders, restores and login links. The new `cast-tenants-report.timer` tells the management site every five minutes which sites there
+  are. Existing sites get their numbers by themselves, with the restart of the next deploy when the management site has `PUT /agent/sites` by then, otherwise later. Needs a cast_hosting that knows
+  `PDCST_SITE_ID` for the login links. No new setting. Before going back see [Going back](services/cast_tenants.md#going-back).
 - [cast_tenants](services/cast_tenants.md#who-was-let-in-at-the-time-of-the-backup): a restore lets nobody back in who was shut out after the backup. Before, a site that
   was made private since came back public, and removed guests and revoked accesses of programs worked again. The site now stays closed until
   cast_hosting's `close_restored_site` has run, also after a restore that broke off, a restart of the host or an update. **Changed:** after every restore everybody signs in

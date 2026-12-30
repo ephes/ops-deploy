@@ -34,7 +34,7 @@ from typing import Annotated, Any
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator
 
 from ops_deploy.services.cast_tenants import shared, site
-from ops_deploy.services.cast_tenants.config import HostSettings, Order, Restored, Slug, Tenant
+from ops_deploy.services.cast_tenants.config import HostSettings, Order, Restored, SiteId, Slug, Tenant
 
 SNAPSHOT = Path(__file__).parent / "files" / "snapshot_site.py"
 FILE_COLUMNS = Path(__file__).parent / "files" / "file_columns.py"
@@ -87,6 +87,8 @@ class SiteCopy(BaseModel):
     secret_key: Annotated[StrictStr, Field(pattern=r"^\S{20,200}$")]
     release: str
     taken_at: StrictInt
+    # Empty: it had none, or nobody knew it. Copies from before there were any lack it.
+    site_id: SiteId = ""
 
 
 class Restore(BaseModel):
@@ -150,6 +152,7 @@ def snapshot_site(
     columns: list[list[str]],
     lost: list[str],
     restored: Callable[[], Restored],
+    site_id: str = "",
     export: Path = EXPORT,
 ) -> list[str]:
     """Replace the site's export by a new one, or leave none. Returns the files that its database names in vain.
@@ -190,7 +193,7 @@ def snapshot_site(
     folder.mkdir(mode=0o700)
     (work / "db.sqlite3").rename(folder / "db.sqlite3")
     record = tenant.model_copy(update={"restored": unfinished})
-    copy = SiteCopy(tenant=record, secret_key=key, release=settings.release, taken_at=now)
+    copy = SiteCopy(tenant=record, secret_key=key, release=settings.release, taken_at=now, site_id=site_id)
     for name, text in (
         ("files.json", json.dumps([file.model_dump() for file in answer.files])),
         ("site.json", copy.model_dump_json(indent=2)),
@@ -222,7 +225,7 @@ def snapshot(store: Any, *, export: Path = EXPORT) -> int:
     for tenant in tenants:
         now, before = int(time.time()), missing.get(tenant.slug)
         try:
-            key, lost = store.secret_key(tenant), list(before or {})
+            key, site_id, lost = store.secret_key(tenant), store.known_id(tenant), list(before or {})
             found = snapshot_site(
                 tenant,
                 settings,
@@ -231,10 +234,12 @@ def snapshot(store: Any, *, export: Path = EXPORT) -> int:
                 columns=columns,
                 lost=lost,
                 restored=partial(restored, tenant.slug),
+                site_id=site_id,
                 export=export,
             )
             current = store.load(tenant.slug)
-            if current is None or (current.port, current.email) != (tenant.port, tenant.email):
+            same = current is not None and (current.port, current.email) == (tenant.port, tenant.email)
+            if not same or (site_id and store.known_id(tenant) != site_id):
                 raise LookupError("the site was removed meanwhile, and the name may be somebody else's")
         # LookupError: the account is gone, as after a removal.
         except (OSError, ValueError, LookupError, subprocess.CalledProcessError) as error:

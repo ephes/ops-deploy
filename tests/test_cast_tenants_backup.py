@@ -108,6 +108,7 @@ class World:
     def converge(self, change: Any, report: Any, failures: Any, **arguments: Any) -> None:
         if change is site.set_up_account:
             site.home(arguments["tenant"]).mkdir(exist_ok=True)  # type: ignore[attr-defined]
+        if change in (site.set_up_account, site.set_up, site.keep_closed):
             path = self.store.tenants / f"{arguments['tenant'].slug}.env"
             path.write_bytes(arguments["env"].reveal())
 

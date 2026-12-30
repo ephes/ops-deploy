@@ -64,7 +64,8 @@ class Hosting(World):
             return bool(private), [name for (name,) in database.execute("SELECT name FROM hosting_device")]
 
     def key(self, slug: str) -> str:
-        return (self.store.tenants / f"{slug}.env").read_text()
+        text = (self.store.tenants / f"{slug}.env").read_text()
+        return next(line for line in text.splitlines() if line.startswith("DJANGO_SECRET_KEY="))
 
     def converge(self, change: Any, report: Any, failures: Any, **arguments: Any) -> None:
         super().converge(change, report, failures, **arguments)

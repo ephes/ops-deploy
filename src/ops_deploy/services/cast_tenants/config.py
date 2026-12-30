@@ -92,6 +92,8 @@ RESERVED_SLUGS = frozenset(
 _PLAIN = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]*$"
 
 Slug = Annotated[StrictStr, Field(pattern=SLUG_PATTERN)]
+# A UUID. Tells a site from another one that has its name before or after it.
+SiteId = Annotated[StrictStr, Field(pattern=r"^([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})?$")]
 Title = Annotated[StrictStr, Field(min_length=1, max_length=200, pattern=_PLAIN)]
 # Mail addresses as the management site and the podcast sites check them: Django's EmailValidator, without quoted
 # names, IP addresses and "localhost", which the management site does not take either.
@@ -135,6 +137,8 @@ class Order(_Model):
     # Number of the order in the queue. The file of an export is named after it.
     id: Annotated[StrictInt, Field(ge=1)] | None = None
     slug: Slug
+    # Empty: from a management site that has no numbers for its podcasts yet, or typed by hand.
+    site_id: SiteId = ""
     title: Title
     language: Language
     theme: Theme
