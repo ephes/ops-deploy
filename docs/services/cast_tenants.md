@@ -428,12 +428,14 @@ directory (`DATA_DIR`):
 
 - **`tmp/`, the place for everything unfinished** of the site itself. ([Packages](#a-whole-site-as-one-file) are elsewhere.) It is on the same file system as the media, so a finished file can be moved to its
   place without being copied (the site cannot do that from its `/tmp`), and no address of the site leads
-  there. Whoever needs it creates it with the site's account and mode `0700`, and removes its files afterwards; nothing cleans up.
+  there. Whoever needs it creates it with the site's account and mode `0700`, and removes its files afterwards; nothing else cleans up, except in `tmp/unfinished`.
+- **`tmp/unfinished/`** has the uploads above 2.5 MB until they are complete (cast_hosting with `hosting/unfinished.py`). The site's `/tmp` is no place for them: on many hosts `/tmp` is in memory and
+  counts for `memory_max`. What a killed process has left in this directory goes at the next start of the site.
 - What cast_hosting's commands use themselves: `import.tmp`, `import-site/`, `export-site/` and their locks. A
   new name there needs an entry in `SKIP` (`files/snapshot_site.py`), or better goes below `tmp/`.
 - `cache/` and `upload-locks/`.
 
-An upload in the CMS is written to its final place below `media/` or `private-media/`. Django locks the file
+An upload above 2.5 MB is moved to its final place below `media/` or `private-media/` when it is complete. A smaller one and what the site makes itself are written there: Django locks the file
 until it is complete, and the snapshot leaves out new files with such a lock; the next backup has them.
 
 A retention that deletes old `<timestamp>` prefixes never touches `current/`: files that
