@@ -19,8 +19,18 @@
   deploy them once, the runners stay as they are. No new setting.
 - [cast_tenants](services/cast_tenants.md#a-customer-who-wants-everything-deleted): new order `erase` for a customer who wants everything deleted. It
   takes only a suspended site, by its number and mail address, and deletes database, media, exports, account, address and
-  the files kept by a restore; the copy for the backup goes with the next backup. It may be interrupted and repeated, and until it is through nothing opens the site again. `remove` for test sites stays as it was. **The media in the backup bucket have to be deleted by hand** once the last
-  backup with the site is gone. Deploy this before a management site that sends the order. No new setting.
+  the files kept by a restore; the copy for the backup goes with the next backup. It may be interrupted and repeated, and until it is through nothing opens the site again. `remove` for test sites stays as it was. Its files in the backups go by
+  themselves, see the next entry. Deploy this before a management site that sends the order. No new setting.
+- [cast_tenants](services/cast_tenants.md#what-leaves-the-backups), [echoport_runner](services/echoport_runner.md): the media of an erased site leave the
+  backups once they are 30 days old and no backup needs them. Before, nothing ever deleted media there. A site that is gone for another
+  reason (a lost host, a removed test site) keeps its media. **Changed:** the runner stores files by name and number of the site
+  (`current/objects/<slug>.<number>/`), so its first run copies the media of all sites once more; the backups from before can still be
+  restored from `current/objects/<slug>/`. When none of those is left, after the retention, delete the directories without a number by hand.
+  **New, and needed before this runner can be registered again:** the part `cleanup` of the registration
+  ([fields](services/echoport_runner.md#cleanup-beside-a-runner-cleanup)), with the variable `cast_tenants_backup_lock_file`. It sets up a daily timer on the
+  Echoport host and needs an `mc` alias that may delete in the bucket, for example that of Echoport's retention; the account of the runner still
+  cannot delete. It also deletes backups that failed, which Echoport's retention keeps for ever. Deploy `cast_tenants` first, then
+  register the runner, and then run a backup.
 - [cast_tenants](services/cast_tenants.md#suspended-sites): below `/cms/` of a suspended site the notice now says that the plan is over, that
   nothing has been deleted and how to keep what was just written, with a link to the customer's account. Visitors read the same as before,
   now with a readable layout. The status stays 503. No new setting, and no route changes.

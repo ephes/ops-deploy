@@ -9,7 +9,8 @@ where the backup runner fetches it (``_echoport_runner/templates/cast_tenants_ba
 The account of the site makes its own copy (``files/snapshot_site.py``); then the
 directory becomes root's. A site that fails is left out and does not stop the others;
 ``backups.json`` has the time of each site's last good copy for the monitoring, ``missing-files.json`` the files
-that its database names and that are lost.
+that its database names and that are lost. ``export/.erased.json`` is the list of the sites that an order ``erase`` has
+deleted for good: only their media may go from the bucket, too.
 
 ``restore`` sets a site up from such a copy that the runner has laid out below
 ``/srv/cast-tenants/incoming``. It never touches an existing site, unless it is told to
@@ -44,6 +45,8 @@ INCOMING = Path(site.SRV / "incoming")
 REPLACED = Path(site.SRV / "replaced")
 STATE = "backups.json"
 MISSING = "missing-files.json"
+# Below /etc/cast-tenants, and with a dot, which no site has, in the export. Shortened only when a site is back.
+ERASED = "erased.json"
 # The unit takes this as a success; a crash is none.
 SOME_FAILED = 3
 # How often a copy begins again because a restore has exchanged the files of the site meanwhile.
@@ -121,6 +124,27 @@ def read_missing(root: Path) -> dict[str, dict[str, int]]:
 
     path = root / MISSING
     return dict(json.loads(path.read_text())) if path.exists() else {}
+
+
+def read_erased(root: Path) -> dict[str, int]:
+    """``<slug>.<number>`` of every site that was erased, with the time; the name alone may be another site's by now."""
+
+    path = root / ERASED
+    return dict(json.loads(path.read_text())) if path.exists() else {}
+
+
+def note_erased(store: Any, slug: str, site_id: str) -> None:
+    known, name = read_erased(store.root), f"{slug}.{site_id}"
+    if name not in known:
+        store.write(store.root / ERASED, json.dumps({**known, name: int(time.time())}, indent=2) + "\n")
+
+
+def note_back(store: Any, slug: str, site_id: str) -> None:
+    """A restore has set an erased site up again. If it is lost later, its media have to stay."""
+
+    known = read_erased(store.root)
+    if known.pop(f"{slug}.{site_id}", None) is not None:
+        store.write(store.root / ERASED, json.dumps(known, indent=2) + "\n")
 
 
 def file_columns(settings: HostSettings) -> list[list[str]]:
@@ -215,7 +239,8 @@ def snapshot(store: Any, *, export: Path = EXPORT) -> int:
     missing = {slug: files for slug, files in read_missing(store.root).items() if slug in slugs}
     columns = file_columns(settings) if tenants else []
     for path in export.iterdir():
-        if path.name not in state:  # of a site that is gone, or left by a run that was stopped
+        # Of a site that is gone, or left by a run that was stopped.
+        if path.name not in state and path.name != f".{ERASED}":
             shutil.rmtree(path, ignore_errors=True)
     failed = []
 
@@ -263,6 +288,8 @@ def snapshot(store: Any, *, export: Path = EXPORT) -> int:
                 print(f"cast-tenants: {tenant.slug} has lost {len(new)} files, first {new[0]!r}", file=sys.stderr)
     store.write(store.root / STATE, json.dumps(state, indent=2) + "\n")
     store.write(store.root / MISSING, json.dumps(missing, indent=2) + "\n")
+    # Also when it is empty: the runner tells no list from an empty one.
+    store.write(export / f".{ERASED}", json.dumps(read_erased(store.root)) + "\n")
     print(f"cast-tenants: {len(tenants) - len(failed)} of {len(tenants)} sites copied", file=sys.stderr)
     return SOME_FAILED if failed else 0
 

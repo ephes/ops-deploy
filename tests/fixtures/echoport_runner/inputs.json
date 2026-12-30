@@ -901,6 +901,7 @@
         "cast_tenants_backup_export_dir": "/srv/cast-tenants/export",
         "cast_tenants_backup_host": "staging.example.invalid",
         "cast_tenants_backup_incoming_dir": "/srv/cast-tenants/incoming",
+        "cast_tenants_backup_lock_file": "/usr/local/libexec/fastdeploy/cast-tenants-backup/lock",
         "cast_tenants_backup_remote_user": "root",
         "cast_tenants_backup_snapshot_unit": "cast-tenants-snapshot.service",
         "cast_tenants_backup_target": "cast-tenants",

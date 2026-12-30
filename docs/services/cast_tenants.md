@@ -301,10 +301,11 @@ the files that a restore with `"replace": true` has kept (`replaced/<slug>-<time
 looks at what is left, and the same order goes on. `<slug>.erasing` beside the record says that a part may be missing: `resume`, `suspend`, `export` and a restore are
 refused then, because they would open or fill an empty site. When a backup is copying the site at that moment, the order waits up to two minutes for it.
 
-**What is left on this host:**
+**What is left** on this host and in the bucket, beside the backups themselves:
 
 | | |
 |---|---|
+| `erased.json`, and a note in the bucket (`erased/<slug>.<number>.json`) | name and number of the site stay, so that its media [leave the backups](#what-leaves-the-backups) and nobody else's |
 | `names.json`, Traefik's certificate | the name of the site. It counts against the weekly limit of new names; certificates are public anyway |
 | `export/<slug>`, the whole site as it was last | until the next backup, an hour. The runner may be fetching it, so `erase` leaves it alone |
 | `/etc/passwd-`, the copy that the system keeps (name of the site) | until the next site comes or goes |
@@ -313,13 +314,13 @@ refused then, because they would open or fill an empty site. When a backup is co
 | `backups.json`, `missing-files.json` (names of lost files) | until the next backup |
 | the journal, and wherever it is sent | names of sites, and what the commands of a site said about its content, for as long as the journal is kept |
 
-**The backups do not run out completely by themselves.** Databases and records (`<timestamp>/<slug>.tar.gz`) go with the retention of the backups. **The media do
-not:** `current/objects/<slug>/` stays until somebody deletes it, because no retention touches `current/`. When the last backup with the site is gone (`--list SITE` of the
-runner names none), delete that prefix. Until then the name must not go to anybody else: the files of the next site would lie in the same place.
+**The backups run out by themselves.** Databases and records (`<timestamp>/<slug>.tar.gz`) go with the retention of the backups, the media with the
+[daily cleanup](#what-leaves-the-backups) after it. The name may go to somebody else at once: the files of the next site lie in another place.
 Whether the storage below keeps versions or snapshots for longer is not known here.
 
-**A restore can bring it back,** but only by its name (`--fetch SITE`); nothing restores sites that nobody names. After the loss of a host take the list of the sites from the newest backup. If the site is there
-again all the same, `cast-tenants report` tells the management site so, which knows its number. Then send `erase` again as above.
+**A restore can bring it back,** but only by its name (`--fetch SITE`); nothing restores sites that nobody names. Then its media stay in the backups like those of any other site.
+After the loss of a host take the list of the sites from the newest backup. If the site is there
+again without anybody wanting it, `cast-tenants report` tells the management site so, which knows its number. Then send `erase` again as above.
 
 ## Episodes with a date
 
@@ -383,9 +384,10 @@ on the Echoport host and has no list of customers: a new site is in the next bac
    stops, and no media file is copied. Only new or changed files are read.
 2. It fetches databases, records and lists of files, and of the media only what the
    bucket does not have yet. Files are stored by their SHA-256 as
-   `current/objects/<slug>/<sha256>`.
+   `current/objects/<slug>.<number>/<sha256>` ([the number](#the-number-of-a-site)), so two sites that had one name after the
+   other share nothing. A site without a number has `<slug>` alone.
 3. It stores `<timestamp>/<slug>.tar.gz` per site (database, record, Django secret key,
-   list of files) and `manifest.json` last.
+   list of files) and `manifest.json` last, which names the place of each site's files (`objects`).
 
 **Stored files stay readable.** The bucket shows the name and size of a stored file, not whether its content is still right. So each
 run also reads a part of the stored files and compares them with their SHA-256: every file has its hour of the week, and a run takes the
@@ -396,7 +398,7 @@ hours since the last backup, 24 at most. Each file is read once a week, whether 
   backup, then **fails** and says which backups of which site are concerned. So do the runs of the next six hours, because
   a monitoring of an hourly backup may forgive a single failed run; then it is quiet until the file's hour a week later. A second copy of
   the bucket may still have the file. "This run has no copy of the site" means that the copy of a site failed or the site is gone: if it is
-  there, its next copy within those six hours replaces the file, a later one only when the file's hour comes again. When nobody has it, delete `current/objects/<slug>/<sha256>` to end the message; the names are
+  there, its next copy within those six hours replaces the file, a later one only when the file's hour comes again. When nobody has it, delete that file below `current/objects/` to end the message; the names are
   below `damaged` in the `manifest.json` of these runs. The backups named can still not be restored then.
 
 A site whose copy fails, takes longer than 25 minutes or needs more than 1 GB of memory is left out, the others are backed up, and the status report
@@ -437,10 +439,40 @@ directory (`DATA_DIR`):
 An upload in the CMS is written to its final place below `media/` or `private-media/`. Django locks the file
 until it is complete, and the snapshot leaves out new files with such a lock; the next backup has them.
 
-A retention that deletes old `<timestamp>` prefixes never touches `current/`: files that
-no backup names any more stay there. Delete `current/objects/<slug>/` by hand when a
-customer has left and the last backup with the site is gone
-([A customer who wants everything deleted](#a-customer-who-wants-everything-deleted)).
+### What leaves the backups
+
+Echoport's retention deletes successful backups when they are old enough. It never touches `current/`, and it keeps failed backups for ever. So
+the registration of the runner sets up a daily timer beside it (`cleanup`, `files/cast_tenants_cleanup/cleanup.py`).
+
+**The media of an erased site.** The order `erase` notes name and number in `/etc/cast-tenants/erased.json`. The next backup writes
+`erased/<slug>.<number>.json` into the bucket, with its own time, and from then on the bucket knows it without the host. The cleanup deletes
+`current/objects/<slug>.<number>/` when
+
+- this note is as old as the retention (30 days), **and**
+- no backup that is still there needs these files, a failed or unreadable one included, **and**
+- the newest complete backup is less than two days old. When the backups stand still or the clock is wrong, it deletes nothing at all.
+
+What the customer had deleted long before goes with it. What stays:
+
+- **A site that is gone for any other reason:** the host was lost, a test site or a [copy to look at](#a-copy-to-look-at) was taken away with `remove`, or
+  the host was lost before a backup heard of the `erase` (then send it again). There is no note, and nothing deletes these files. For a removed
+  test site or copy delete `current/objects/<slug>.<number>/` by hand when no manifest names the place any more.
+- **A site that a restore has brought back:** the host forgets the entry, and the cleanup deletes the note.
+- **Files without a number** (`current/objects/<slug>/`), from backups before there were places. Nobody can tell there whose they are. If the name is that of an
+  erased site, the cleanup says so every day until somebody has deleted them.
+
+**Failed backups:** those without a manifest, or with damaged files, which can have databases of customers in them. They go two days after the retention.
+
+**It fails, and so shows in a monitoring of timers,** when something needs a look: no list from the host (a tool from before there was one), no recent
+backup, files that are still needed a week after their time, more than 10 sites or 50 failed backups in one run (the rest goes in the next), or backups that
+are still there a week after the retention. The latter it also looks for in the targets of `watch`, for example the database of the management site, and deletes nothing there.
+Backups never fail because of it. Its lines name a site by its number only: `journalctl -u <unit>`.
+`cleanup.py --dry-run`, as the user of the unit, only says what would be deleted.
+
+Backup and cleanup hold one lock file, so neither works while the other does. The cleanup waits an hour at most, then has 15 minutes; what is not done
+goes in the next night.
+
+### Bring a site back
 
 To restore, the runner's script checks one site's copy and uploads it
 (`--list SITE`, `--fetch SITE --as NAME [--run TIMESTAMP]`); then `cast-tenants restore`
@@ -648,6 +680,7 @@ the processors are shared equally among the sites. What needs an order is the st
 | `/etc/cast-tenants/never-private.json` | sites that a restore has closed though they never were private in their backup, with the time of that backup, see [After the loss of a host](#after-the-loss-of-a-host) |
 | `/etc/cast-tenants/feeds.json` | the published feeds of each site as it said last, for the report to the management site |
 | `/etc/cast-tenants/missing-files.json` | for each site the files that its database names and that are lost, with the time when that was noticed (0: from its first copy on) |
+| `/etc/cast-tenants/erased.json` | the sites that `erase` has deleted, by name and number, with the time; a copy goes with every backup |
 | `/etc/cast-tenants/names.json` | names with their first certificate order; a name that came back on a new host has a date a week before its return |
 
 Old releases and tools stay in place; delete them by hand when no unit names them.
@@ -724,6 +757,10 @@ look: go back with cast_hosting first, then with the tool.
 
 A tool from before `restored` cannot read the record of a site whose restore did not come to its end, and then works for no site any more. That is on
 purpose: it would let in everybody of the backup. `grep -l restored /etc/cast-tenants/tenants/*.json` finds them; run `cast-tenants update` first.
+
+A tool from before `erased.json` erases without a note, so the media of that site stay in the backups; the newer tool makes the note when the order `erase` comes again.
+A backup runner from before the places finds no files for the backups of a newer one in `--fetch` once `current/objects/<slug>/` is gone: register the newer runner for it.
+It can run beside the newer tool, copies the media once more if they are not there, and the cleanup fails until the newer runner is back. To stop that, disable its timer.
 
 A tool from before `cast-tenants publish` leaves `cast-tenants-publish.timer` running, whose command it does not
 know: the service fails every minute without harm. Stop and disable the timer until the newer tool is back; episodes with a

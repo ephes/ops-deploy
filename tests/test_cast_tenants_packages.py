@@ -719,7 +719,7 @@ def test_nothing_opens_a_site_whose_import_was_stopped(
     assert json.loads(report.read_text())["podcasts"] == {}
     (tmp_path / "export").mkdir()
     assert backup.snapshot(store, export=tmp_path / "export") == 0
-    assert list((tmp_path / "export").iterdir()) == []
+    assert list((tmp_path / "export").glob("[!.]*")) == []
     # Orders, by hand or from the management site.
     for kind in ("create", "import", "suspend", "resume"):
         feed = {"feed_url": "https://example.org/feed.xml"} if kind == "import" else {}

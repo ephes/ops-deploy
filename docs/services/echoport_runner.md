@@ -1209,6 +1209,22 @@ heis-production also has
   timer (`root:root 0644`). systemd is reloaded only when a unit changed
   (the former playbook reloaded on every run); the timer is enabled and started.
 
+### Cleanup beside a runner (`cleanup`)
+
+The account of a runner cannot delete, and Echoport's retention deletes only successful backups by their date. What else has to go is the work of
+the task `cleanup` (after `runner`), today only for [cast_tenants](cast_tenants.md#what-leaves-the-backups). `CleanupTimer`:
+
+| Field | |
+|---|---|
+| `unit` | name of the service and the timer |
+| `user`, `home`, `alias` | who runs it, with whose `mc` configuration: Echoport's user and the alias of its retention, which may delete in the bucket. Never root. The task creates no account and gives no right |
+| `keep_days` | the same as `target_retention_days`, else the registration refuses |
+| `at` | time of day, after Echoport's own cleanup |
+| `watch` | other targets in which old backups are reported, never deleted |
+
+It installs `cleanup.py`, `cleanup.json` and `lock` beside `backup.py`. The lock file comes before the runner, which takes it for every backup (variable
+`<prefix>_lock_file`; it has to be this file). It is root's and readable for everybody, because the two run as different users.
+
 ### Staging restore scrub
 
 The homepage and python-podcast production-DB runners restore production

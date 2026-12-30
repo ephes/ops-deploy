@@ -7,10 +7,17 @@ with the key that is pinned to the remote command guard. The host lays all sites
 below EXPORT (``cast-tenants snapshot``); this runner knows no list of customers.
 
 In the bucket, below the target's name:
-- ``current/objects/<site>/<sha256>``: media and other files, stored once and shared
-  by all backups that name them;
+- ``current/objects/<place>/<sha256>``: media and other files, stored once and shared
+  by all backups of a site. The place is ``<site>.<number>``, so that two sites that had one name
+  after the other share nothing; ``<site>`` alone while the host does not know the number, and in
+  backups from before there were places;
 - ``<timestamp>/<site>.tar.gz``: a site's database, record and list of files;
-- ``<timestamp>/manifest.json``: the sites of this backup, written last.
+- ``<timestamp>/manifest.json``: the sites of this backup with their places, written last;
+- ``erased/<place>.json``: this site was deleted for good by an order ``erase``, and since which backup.
+
+This runner deletes nothing, and its account cannot. ``cleanup.py`` beside it, with the account of
+Echoport's retention, takes the files of an erased site away when no backup needs them any more.
+Both hold LOCK_FILE while they work.
 
 Every stored file is also read once a week and its content compared, by the hour: each run
 reads the part of the hours since the last backup. A damaged one is replaced with the file
@@ -25,6 +32,7 @@ it checks a site's copy and uploads it to INCOMING on the host, where
 Deployed by ops-deploy (pyinfra) from ops-control.
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -55,14 +63,18 @@ REMOTE = "{{ cast_tenants_backup_remote_user }}@{{ cast_tenants_backup_host }}"
 EXPORT = "{{ cast_tenants_backup_export_dir }}"
 INCOMING = "{{ cast_tenants_backup_incoming_dir }}"
 SNAPSHOT_UNIT = "{{ cast_tenants_backup_snapshot_unit }}"
+LOCK_FILE = "{{ cast_tenants_backup_lock_file }}"
 
 SSH = ["ssh", "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=30",
        "-o", "ServerAliveInterval=30"]
 SITE = re.compile(r"[a-z][a-z0-9-]{1,30}[a-z0-9]")
+SITE_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 RUN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}")
 SITE_FILES = ("db.sqlite3", "files.json", "site.json")
 OBJECTS_PREFIX = f"{TARGET}/current"
+ERASED_PREFIX = f"{TARGET}/erased"
+ERASED_LIST = ".erased.json"
 MANIFEST_MAX_BYTES = 65536
 CLOCK_DIFFERENCE = 300
 CHECK_HOURS = 7 * 24  # every stored file is read once in this time
@@ -106,12 +118,31 @@ def read_site_files(folder: Path) -> list:
 
 
 
+def place_of(site: str, site_id: str) -> str:
+    """The directory of a site's files. The name comes first, and no name has a dot."""
+    if site_id and not SITE_ID.fullmatch(site_id):
+        raise ValueError(f"The number of {site} is not valid")
+    return f"{site}.{site_id}" if site_id else site
+
+
+def place_in(manifest: dict, site: str) -> str:
+    """Where a backup has the files of a site."""
+    place = manifest["sites"][site].get("objects", site)
+    if place != site and place != place_of(site, place.partition(".")[2]):
+        raise ValueError(f"The manifest has no valid place for {site}")
+    return place
+
+
+def read_manifest(bucket: str, run: str) -> dict:
+    return json.loads(run_cmd([MC_PATH, "cat", store(f"{bucket}/{TARGET}/{run}/manifest.json")]))
+
+
 def stored_objects(bucket: str) -> dict:
-    """Sizes of all stored files, by (site, sha256)."""
+    """Sizes of all stored files, by (place, sha256)."""
     found = {}
     for entry in listing(f"{bucket}/{OBJECTS_PREFIX}/objects/"):
-        site, _, name = entry["key"].partition("/")
-        found[site, name] = entry["size"]
+        place, _, name = entry["key"].partition("/")
+        found[place, name] = entry["size"]
     return found
 
 
@@ -130,51 +161,52 @@ def hours_since(last: Optional[str], timestamp: str) -> range:
 
 
 def check_stored(bucket: str, stored: dict, timestamp: str, folder: Path) -> tuple:
-    """How many stored files were read, the damaged ones as {(site, sha256): hour when that was first noticed}."""
+    """How many stored files were read, the damaged ones as {(place, sha256): hour when that was first noticed}."""
     keys = {entry["key"] for entry in listing(f"{bucket}/{TARGET}/")}
     runs = [run for run in {key.split("/")[0] for key in keys} if RUN.fullmatch(run) and f"{run}/manifest.json" in keys]
     last = max((run for run in runs if run < timestamp), default=None)
     now, known = hour_of(timestamp), {}
     if last:
         try:
-            manifest = json.loads(run_cmd([MC_PATH, "cat", store(f"{bucket}/{TARGET}/{last}/manifest.json")]))
-            known = {(site, name): since for site, name, since in manifest.get("damaged", [])}
+            known = {(place, name): since for place, name, since in read_manifest(bucket, last).get("damaged", [])}
         except Exception:  # they have their turn again in a week
             pass
     names = {}
-    for site, name in stored:
-        names.setdefault(site, []).append(name)
+    for place, name in stored:
+        names.setdefault(place, []).append(name)
     count, damaged = 0, {}
-    for site in sorted(names):
-        due = {name for hour in hours_since(last, timestamp) for name in due_for_check(names[site], hour, CHECK_HOURS)}
-        due |= {name for name in names[site] if known.get((site, name), 0) > now - REPEAT_HOURS}
+    for place in sorted(names):
+        due = {name for hour in hours_since(last, timestamp) for name in due_for_check(names[place], hour, CHECK_HOURS)}
+        due |= {name for name in names[place] if known.get((place, name), 0) > now - REPEAT_HOURS}
         count += len(due)
-        for name in damaged_objects(f"{bucket}/{OBJECTS_PREFIX}/objects/{site}", sorted(due), folder):
-            since = known.get((site, name), 0)
-            damaged[site, name] = since if since > now - REPEAT_HOURS else now
+        for name in damaged_objects(f"{bucket}/{OBJECTS_PREFIX}/objects/{place}", sorted(due), folder):
+            since = known.get((place, name), 0)
+            damaged[place, name] = since if since > now - REPEAT_HOURS else now
     return count, damaged
 
 
 def backups_with(bucket: str, wanted: set, present, folder: Path) -> list:
-    """For each site the complete backups that name one of the files or cannot be read."""
+    """For each place the complete backups that name one of its files or cannot be read."""
     found = []
-    for site in sorted({site for site, _ in wanted}):
-        runs = []
+    for place in sorted({place for place, _ in wanted}):
+        site, runs = place.partition(".")[0], []
         for run in sorted(runs_with(bucket, site)):
             archive, names = folder / "older.tar.gz", folder / "older"
             names.mkdir(exist_ok=True)
             try:
+                if place_in(read_manifest(bucket, run), site) != place:
+                    continue
                 run_cmd([MC_PATH, "cp", "--quiet", store(f"{bucket}/{TARGET}/{run}/{site}.tar.gz"), str(archive)])
                 with tarfile.open(archive, "r:gz") as tar, tar.extractfile("files.json") as source:
                     (names / "files.json").write_bytes(source.read())
-                if any((site, file["sha256"]) in wanted for file in read_site_files(names)):
+                if any((place, file["sha256"]) in wanted for file in read_site_files(names)):
                     runs.append(run)
             except Exception:  # damaged, too: it must not keep this run from storing its own backup
                 runs.append(run)
         if runs:
             found.append(f"{site}: {len(runs)} backups, {runs[0]}" + (f" to {runs[-1]}" if len(runs) > 1 else "")
                          # The host may have the file all the same. Else a later run replaces it.
-                         + ("" if site in present else " (this run has no copy of the site)"))
+                         + ("" if place in present else " (this run has no copy of the site)"))
     return found
 
 
@@ -189,7 +221,37 @@ def fetch_objects(site: str, wanted: dict, folder: Path) -> None:
             raise RuntimeError(f"A file of {site} changed while it was copied")
 
 
+def note_erased(bucket: str, path: Path, present, timestamp: str) -> bool:
+    """Keep the host's list of erased sites in the bucket, also for the time after the host. Was there one to read?
+
+    It must not cost anybody a backup, so the manifest tells the cleanup, and that tells the operator.
+    """
+    try:
+        listed = set(json.loads(path.read_text()))
+        known = {entry["key"] for entry in listing(f"{bucket}/{ERASED_PREFIX}/")}
+        # One that is in this backup all the same was copied before it went, or is back. Then it is not over yet.
+        for place in sorted(listed - set(present)):
+            site, _, site_id = place.partition(".")
+            if not SITE.fullmatch(site) or not SITE_ID.fullmatch(site_id):
+                raise ValueError("The list of erased sites is not valid")
+            if f"{place}.json" not in known:
+                note = path.with_name("erased-site.json")
+                note.write_text(json.dumps({"since": timestamp}))
+                run_cmd([MC_PATH, "cp", "--quiet", str(note), store(f"{bucket}/{ERASED_PREFIX}/{place}.json")])
+        return True
+    except Exception as exc:
+        print(f"The list of erased sites was not kept: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return False
+
+
 def backup(bucket: str, key_prefix: str, timestamp: str) -> int:
+    # Let go when this process ends, however it does.
+    with open(LOCK_FILE) as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return locked_backup(bucket, key_prefix, timestamp)
+
+
+def locked_backup(bucket: str, key_prefix: str, timestamp: str) -> int:
     work = create_run_dir("cast-tenants-")
     try:
         started = time.time()
@@ -197,8 +259,11 @@ def backup(bucket: str, key_prefix: str, timestamp: str) -> int:
         ssh(f"systemctl start {SNAPSHOT_UNIT}")
         export = work / "export"
         export.mkdir()
-        rsync(["--safe-links", "--exclude=/.*", "--exclude=/*/objects/"], f"{REMOTE}:{EXPORT}/", f"{export}/")
-        sites = {}
+        rsync(["--safe-links", f"--include=/{ERASED_LIST}", "--exclude=/.*", "--exclude=/*/objects/"], f"{REMOTE}:{EXPORT}/", f"{export}/")
+        erased = work / "erased.json"
+        if (export / ERASED_LIST).exists():
+            (export / ERASED_LIST).rename(erased)
+        sites, places = {}, {}
         for folder in sorted(export.iterdir()):
             if not SITE.fullmatch(folder.name):
                 raise ValueError("The host exports something that is no site")
@@ -206,6 +271,7 @@ def backup(bucket: str, key_prefix: str, timestamp: str) -> int:
             if site["taken_at"] < started - CLOCK_DIFFERENCE:
                 raise RuntimeError(f"The host has only an old copy of {folder.name}")
             sites[folder.name] = {file["sha256"]: file["size"] for file in read_site_files(folder / "site")}
+            places[folder.name] = place_of(folder.name, site.get("site_id", ""))
         if not sites:
             raise RuntimeError("The host has no copy of any site")
         emit_step("snapshot", "success", f"{len(sites)} sites")
@@ -213,31 +279,33 @@ def backup(bucket: str, key_prefix: str, timestamp: str) -> int:
         emit_step("files", "running", "Copying new files")
         stored = stored_objects(bucket)
         checked, damaged = check_stored(bucket, stored, timestamp, work / "check")
-        replaced = {(site, name) for site, name in damaged if name in sites.get(site, {})}
+        present = {places[site]: objects for site, objects in sites.items()}
+        replaced = {(place, name) for place, name in damaged if name in present.get(place, {})}
         new = -len(replaced)
         for site, objects in sites.items():
+            place = places[site]
             missing = {name: size for name, size in objects.items()
-                       if stored.get((site, name)) != size or (site, name) in replaced}
+                       if stored.get((place, name)) != size or (place, name) in replaced}
             if not missing:
                 continue
             folder = work / "objects" / site
             folder.parent.mkdir(exist_ok=True)
             fetch_objects(site, missing, folder)
             run_cmd([MC_PATH, "cp", "--quiet", "--recursive", f"{folder}/",
-                     store(f"{bucket}/{OBJECTS_PREFIX}/objects/{site}/")])
+                     store(f"{bucket}/{OBJECTS_PREFIX}/objects/{place}/")])
             shutil.rmtree(folder)
             new += len(missing)
         stored = stored_objects(bucket)
         for site, objects in sites.items():
-            lost = [name for name, size in objects.items() if stored.get((site, name)) != size]
+            lost = [name for name, size in objects.items() if stored.get((places[site], name)) != size]
             if lost:
                 raise RuntimeError(f"{len(lost)} files of {site} did not arrive in the bucket")
-        for site in sorted({site for site, _ in replaced}):
-            names = sorted(name for place, name in replaced if place == site)
-            if damaged_objects(f"{bucket}/{OBJECTS_PREFIX}/objects/{site}", names, work / "check"):
-                raise RuntimeError(f"A damaged stored file of {site} could not be replaced")
+        for place in sorted({place for place, _ in replaced}):
+            names = sorted(name for at, name in replaced if at == place)
+            if damaged_objects(f"{bucket}/{OBJECTS_PREFIX}/objects/{place}", names, work / "check"):
+                raise RuntimeError(f"A damaged stored file of {place} could not be replaced")
         gone = {key: since for key, since in damaged.items() if key not in replaced}
-        incomplete = backups_with(bucket, set(gone), sites, work) if gone else []
+        incomplete = backups_with(bucket, set(gone), present, work) if gone else []
         note = f"; WARNING: {len(replaced)} damaged stored files replaced" if replaced else ""
         emit_step("files", "success", f"{new} new files, {checked} stored ones checked{note}")
 
@@ -249,7 +317,7 @@ def backup(bucket: str, key_prefix: str, timestamp: str) -> int:
                 for name in SITE_FILES:
                     tar.add(export / site / "site" / name, arcname=name)
             run_cmd([MC_PATH, "cp", "--quiet", str(archive), store(f"{bucket}/{key_prefix}/{archive.name}")])
-            archives[site] = {"sha256": sha256(archive), "files": len(objects)}
+            archives[site] = {"sha256": sha256(archive), "files": len(objects), "objects": places[site]}
         # Echoport's checks compare count and bytes with everything below objects_prefix.
         count, size = len(stored), sum(stored.values())
         manifest = json.dumps(
@@ -264,6 +332,7 @@ def backup(bucket: str, key_prefix: str, timestamp: str) -> int:
                 "sites": archives,
                 # For the next runs, see check_stored().
                 "damaged": [[*key, gone[key]] for key in sorted(gone)[:REPEAT_MAX]] if incomplete else [],
+                "erased_list": note_erased(bucket, erased, present, timestamp),
             }
         ).encode()
         if len(manifest) > MANIFEST_MAX_BYTES:
@@ -311,7 +380,7 @@ def fetch(bucket: str, site: str, run: Optional[str], name: str) -> None:
             raise RuntimeError(f"No such backup of {site}; there are: {', '.join(found[:40]) or 'none'}")
         run = run or found[0]
         prefix = f"{bucket}/{TARGET}/{run}"
-        manifest = json.loads(run_cmd([MC_PATH, "cat", store(f"{prefix}/manifest.json")]))
+        manifest = read_manifest(bucket, run)
         archive = work / "site.tar.gz"
         run_cmd([MC_PATH, "cp", "--quiet", store(f"{prefix}/{site}.tar.gz"), str(archive)])
         if sha256(archive) != manifest["sites"][site]["sha256"]:
@@ -325,9 +394,9 @@ def fetch(bucket: str, site: str, run: Optional[str], name: str) -> None:
         files = read_site_files(copy)
         objects = work / "objects"
         objects.mkdir()
-        wanted = sorted({file["sha256"] for file in files})
+        wanted, place = sorted({file["sha256"] for file in files}), place_in(manifest, site)
         for start in range(0, len(wanted), 100):
-            sources = [store(f"{bucket}/{OBJECTS_PREFIX}/objects/{site}/{item}") for item in wanted[start:start + 100]]
+            sources = [store(f"{bucket}/{OBJECTS_PREFIX}/objects/{place}/{item}") for item in wanted[start:start + 100]]
             run_cmd([MC_PATH, "cp", "--quiet", *sources, f"{objects}/"])
         for item in wanted:
             if sha256(objects / item) != item:

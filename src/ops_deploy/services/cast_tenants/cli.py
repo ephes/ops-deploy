@@ -508,6 +508,7 @@ def set_up(
     env = store.environment(tenant, settings, store.secret_key(tenant), site_id)
     change = site.keep_closed if tenant.suspended else site.set_up
     converge(change, report, FAILURES, tenant=tenant, settings=settings, env=env)
+    backup.note_back(store, tenant.slug, site_id)
     store.save(tenant.model_copy(update={"applied": settings.digest}))
 
 
@@ -549,6 +550,8 @@ def erase_site(order: Order, store: Store, report: Reporter) -> None:
         converge(site.erase, report, dict.fromkeys(FAILURES, ERASE_FAILURE), tenant=tenant)
     # Before the record goes: who gets the name next must not have them. Also when an earlier run came as far as here.
     backup.forget_replaced(order.slug)
+    # The backup deletes the media of this number, and of no other site, when its last copy has run out.
+    backup.note_erased(store, order.slug, order.site_id)
     store.forget(order.slug)
 
 

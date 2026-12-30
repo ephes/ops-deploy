@@ -91,6 +91,7 @@ from ops_deploy.services._echoport_runner.access import (
     known_hosts_entries,
     minio_access,
 )
+from ops_deploy.services._echoport_runner.cleanup import CleanupTimer, install_cleanup, install_lock, lock_path
 from ops_deploy.services._echoport_runner.nyxmon import NyxmonScript, upsert_nyxmon_script
 from ops_deploy.services._echoport_runner.render import _environment, render_text, runner_templates, text_names
 from ops_deploy.services._echoport_runner.rotation import Binding, TokenRotation, install_token_rotation
@@ -460,7 +461,8 @@ register_runner = deploy("Echoport backup runner registration")(install_registra
 # class B: "pg_restore": the mastodon playbook's pg_restore version check (after the packages);
 # "target": the token include and the playbook's own Echoport target script;
 # "temp_dir": the temp dir of a runner without the work dir (heis, villakunterbunt);
-# "token_rotation": heis's own monthly token rotation timer (after the target).
+# "token_rotation": heis's own monthly token rotation timer (after the target);
+# "cleanup": the daily cleanup of cast-tenants (after the runner, whose directory it shares).
 Task = Literal[
     "ssh_key",
     "known_hosts",
@@ -474,6 +476,7 @@ Task = Literal[
     "runner",
     "target",
     "token_rotation",
+    "cleanup",
 ]
 # Template variables named ``<prefix><suffix>`` must say what the registration provisions.
 _BOUND_SUFFIXES = ("_work_dir", "_work_mount", "_credentials_file", "_minio_url", "_default_bucket")
@@ -586,6 +589,8 @@ class DeployRunnerRegistration(RoleConfig):
     work_dir: WorkDir | None = None
     temp_dir: TempDir | None = None
     token_rotation: TokenRotation | None = None
+    # The runner's template reads the lock file as ``<prefix>_lock_file``; only this part installs it.
+    cleanup: CleanupTimer | None = None
     known_hosts: tuple[KnownHost, ...] = ()
     ssh_key: bool = False
     credentials: CredentialsFile | None = None
@@ -698,6 +703,13 @@ class DeployRunnerRegistration(RoleConfig):
                 problems.append(f"{self.runner.template} needs {name} (it has no default)")
             elif value != bound[suffix]:
                 problems.append(f"{name} must be what the registration provisions ({suffix.lstrip('_')})")
+        lock = None if self.cleanup is None else lock_path(self.runner.runner_dir)
+        given = {value for name, value in effective.items() if name.endswith("_lock_file")}
+        if given != ({lock} if lock else set()):
+            problems.append("the runner and its cleanup share one lock file, which the cleanup part installs")
+        retention = None if self.target is None else self.target.values.get("target_retention_days")
+        if self.cleanup is not None and retention != self.cleanup.keep_days:
+            problems.append("the cleanup keeps backups as long as the target's retention")
         if any(cfg.path != self.known_hosts_path for cfg in self.known_hosts):
             problems.append(f"the known hosts go to {self.known_hosts_path}")
         wanted = {
@@ -710,11 +722,13 @@ class DeployRunnerRegistration(RoleConfig):
             "work_dir": self.work_dir is not None,
             "temp_dir": self.temp_dir is not None,
             "token_rotation": self.token_rotation is not None,
+            "cleanup": self.cleanup is not None,
         }
         required = {"access", "runner"} | {task for task, present in wanted.items() if present}
         # The playbooks read pg_restore after its package, write the target after the runner
         # and install heis's rotation timer after the target.
-        for before, after in (("packages", "pg_restore"), ("runner", "target"), ("target", "token_rotation")):
+        order = (("packages", "pg_restore"), ("runner", "target"), ("target", "token_rotation"), ("runner", "cleanup"))
+        for before, after in order:
             if before in self.tasks and after in self.tasks and self.tasks.index(after) < self.tasks.index(before):
                 problems.append(f"the {after} task comes after the {before} task")
         if len(set(self.tasks)) != len(self.tasks) or not required <= set(self.tasks) <= required | {"mc"}:
@@ -894,7 +908,18 @@ def install_deploy_registration(
             assert cfg.token_rotation is not None
             assert token_user is not None
             install_token_rotation(cfg.token_rotation, token_user)
+        elif task == "cleanup":
+            assert cfg.cleanup is not None
+            install_cleanup(
+                cfg.cleanup,
+                folder=cfg.runner.runner_dir,
+                mc=cfg.access.mc,
+                bucket=cfg.access.bucket,
+                target=cfg.access.target,
+            )
         else:
+            if cfg.cleanup is not None:
+                install_lock(cfg.runner.runner_dir)
             install_runner(cfg.runner, variables)
 
 

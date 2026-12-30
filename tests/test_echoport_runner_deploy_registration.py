@@ -23,6 +23,7 @@ from ops_deploy.services._echoport_runner.access import (
     alias_digest,
     controller_keyscan,
 )
+from ops_deploy.services._echoport_runner.cleanup import CleanupTimer
 from ops_deploy.services._echoport_runner.registration import (
     CredentialsFile,
     DeployKey,
@@ -32,6 +33,7 @@ from ops_deploy.services._echoport_runner.registration import (
     media_credentials,
     register_deploy_runner,
 )
+from ops_deploy.services._echoport_runner.target import RunnerTarget
 from ops_deploy.services.vibe_coding.render import known_hosts as apply_known_host
 from ops_deploy.testing import run_deploy_fake
 from tests import fakehost
@@ -114,10 +116,10 @@ def registration(name: str = "homepage-staging-backup", **changes: Any) -> Deplo
             scoped=True,
             retired_aliases=() if media else ("minio",),
         ),
-        "packages": PACKAGES[name],
+        "packages": PACKAGES.get(name, ()),
         "variables": variables,
         "work_dir": WorkDir(path=work, owner="deploy"),
-        "tasks": TASKS[name],
+        "tasks": TASKS.get(name, ()),
         "known_hosts": tuple(KnownHost(name=host) for host in _host_names(name, variables)),
         "ssh_key": name in PRODUCTION_DB,
         "credentials": CredentialsFile(path=variables[prefix + "credentials_file"]) if media else None,
@@ -688,3 +690,67 @@ def test_two_known_hosts_refuse_a_file_without_a_final_newline() -> None:
         access_module.known_hosts_entries(cfgs, scan)
 
     assert "does not end with a newline" in refused(run_deploy_fake(plan, responses=responses))
+
+
+# -- cast-tenants: the cleanup beside the runner -----------------------------------------
+
+CLEANUP = CleanupTimer(
+    unit="cast-tenants-cleanup", user="echoport", home="/home/echoport", alias="rustfs", keep_days=30, at="03:40"
+)
+TASKS_WITHOUT_CLEANUP = ("packages", "mc", "access", "work_dir", "runner", "known_hosts", "target")
+TASKS_WITHOUT_TARGET = ("packages", "mc", "access", "work_dir", "runner", "known_hosts", "cleanup")
+FOLDER = "/usr/local/libexec/fastdeploy/cast-tenants-backup"
+
+
+def cast_tenants(**changes: Any) -> DeployRunnerRegistration:
+    name = "cast-tenants-backup"
+    target = RunnerTarget(name="cast-tenants", script="pass", values={"target_retention_days": 30})
+    values: dict[str, Any] = {
+        "packages": ("rsync",),
+        "known_hosts": (KnownHost(name="staging.example.invalid"),),
+        "target": target,
+        "cleanup": CLEANUP,
+        "tasks": ("packages", "mc", "access", "work_dir", "runner", "known_hosts", "target", "cleanup"),
+        **changes,
+    }
+    return registration(name, **values)
+
+
+def test_the_cleanup_runs_as_echoport_with_the_access_that_is_there() -> None:
+    cfg = cast_tenants()
+    responses = {**ANCESTORS, **MC_PRESENT, "mountpoint -q": ["mounted"], KINDS: ["dir", "dir", "missing"]}
+    responses["base64 -w0"] = ["absent"]
+    run = run_deploy_fake(register_deploy_runner, cfg, secret_key=SECRET, keyscan=scan, responses=responses)
+    assert run.succeeded, run.error
+    names = ops(run)
+    parts = [f"Ensure the lock of the backups {FOLDER}/lock", "Install the cast-tenants-backup runner script"]
+    assert [name for name in names if name in parts] == parts
+    settings = json.loads(run.upload(f"{FOLDER}/cleanup.json"))
+    assert (settings["alias"], settings["target"], settings["keep_days"]) == ("rustfs", "cast-tenants", 30)
+    assert settings["lock"] == f"{FOLDER}/lock"
+    assert f'LOCK_FILE = "{FOLDER}/lock"' in run.upload(cfg.runner.script).decode()
+    unit = run.upload("/etc/systemd/system/cast-tenants-cleanup.service").decode()
+    assert "\nUser=echoport\n" in unit
+    assert f"ExecStart=/usr/bin/python3 {FOLDER}/cleanup.py\n" in unit
+    assert "OnCalendar=*-*-* 03:40:00" in run.upload("/etc/systemd/system/cast-tenants-cleanup.timer").decode()
+    # It never runs during a deploy, and no account or right is new.
+    assert not any("start cast-tenants-cleanup.service" in command for command in run.executed_commands)
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"cleanup": None, "tasks": TASKS_WITHOUT_CLEANUP}, "share one lock file"),
+        ({"cleanup": CLEANUP.model_copy(update={"keep_days": 14})}, "as long as the target's retention"),
+        ({"target": None, "tasks": TASKS_WITHOUT_TARGET}, "as long as the target's retention"),
+        ({"tasks": ("cleanup", *TASKS_WITHOUT_CLEANUP)}, "cleanup task comes after the runner"),
+    ],
+)
+def test_a_cleanup_that_does_not_fit_its_runner_is_refused(changes: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        cast_tenants(**changes)
+
+
+def test_the_cleanup_never_runs_as_root() -> None:
+    with pytest.raises(ValueError, match="not as root"):
+        CleanupTimer(**{**CLEANUP.model_dump(), "user": "root"})

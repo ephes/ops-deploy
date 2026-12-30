@@ -92,6 +92,8 @@ class World:
         monkeypatch.setattr("time.sleep", lambda seconds: None)
 
         self.runner = load_runner("cast-tenants-backup")
+        self.runner.LOCK_FILE = str(base / "lock")
+        (base / "lock").touch()
         self.runner.run_cmd = self.run_cmd
         self.runner._emit = lambda obj: None
         self.result: dict[str, Any] = {}
@@ -560,7 +562,7 @@ def test_a_name_that_changes_hands_during_the_copy_is_left_out(world: World, mon
 
     monkeypatch.setattr(backup, "snapshot_site", slow)
     world.back_up()
-    assert [path.name for path in (world.srv / "export").iterdir()] == ["site-two"]
+    assert [path.name for path in (world.srv / "export").glob("[!.]*")] == ["site-two"]
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads everything")
@@ -572,7 +574,7 @@ def test_a_folder_that_cannot_be_read_fails_the_copy(world: World) -> None:
         world.back_up()
     finally:
         (home / "media/cast_audio").chmod(0o700)
-    assert [path.name for path in (world.srv / "export").iterdir()] == ["site-two"]
+    assert [path.name for path in (world.srv / "export").glob("[!.]*")] == ["site-two"]
 
 
 def test_files_are_stored_once_and_old_backups_stay_whole(world: World) -> None:
@@ -836,7 +838,7 @@ def test_removed_sites_leave_the_export(world: World) -> None:
     world.back_up()
     world.store.forget("site-one")
     world.back_up("2026-12-25T05-30-00")
-    assert [path.name for path in (world.srv / "export").iterdir()] == ["site-two"]
+    assert [path.name for path in (world.srv / "export").glob("[!.]*")] == ["site-two"]
     assert list(backup.read_state(world.store.root)) == ["site-two"]
 
 
