@@ -104,9 +104,9 @@ def test_sites_from_before_get_their_numbers_without_an_order(world: Hosting, ma
     management.known = {SITE: (ONE, EMAIL)}
     assert cli.report_sites(world.store) == 0
     assert management.told == [
-        {"slug": SITE, "site_id": "", "email": EMAIL},
-        {"slug": "site-three", "site_id": TWO},
-        {"slug": "site-two", "site_id": "", "email": "site-two@example.org"},
+        {"slug": SITE, "site_id": "", "suspended": False, "email": EMAIL},
+        {"slug": "site-three", "site_id": TWO, "suspended": False},
+        {"slug": "site-two", "site_id": "", "suspended": True, "email": "site-two@example.org"},
     ]
     assert number(world) == ONE
     own = number(world, "site-two")
@@ -156,6 +156,20 @@ def test_a_site_that_waits_for_its_update_or_is_busy_gets_its_number_later(
     world.breaks = ""
     assert cli.update_sites(world.store) == 0
     assert number(world) == ONE
+
+
+def test_a_suspension_from_a_backup_is_reported(world: Hosting, management: Management) -> None:
+    """The management site has long resumed the site, or suspended it since, and would never know."""
+
+    add(world, ONE, suspended=True)
+    world.back_up()
+    send(world, "resume", ONE)
+    cli.report_sites(world.store)
+    assert [found["suspended"] for found in management.told] == [False]
+    lose(world)
+    world.restore(SITE, SITE)
+    cli.report_sites(world.store)
+    assert [found["suspended"] for found in management.told] == [True]
 
 
 def test_a_report_is_sent_in_parts(world: Hosting, monkeypatch: pytest.MonkeyPatch) -> None:

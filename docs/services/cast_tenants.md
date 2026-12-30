@@ -259,8 +259,9 @@ Both orders may run again and may be interrupted: the record changes first, and 
 the next deploy. A site whose last update failed can be suspended, too; the update stays owed. A `resume` that fails leaves
 the notice up and the site owed to the next deploy, and the monitoring reports it.
 
-A backup knows only what was suspended when it was made. After a site came back from an older one under its own name (a lost host),
-send `suspend` again for the sites suspended since then.
+A backup knows only what was suspended when it was made. So a site that came back from an older one under its own name (a lost host) may be open
+although it was suspended since, or the other way round. `cast-tenants report` tells the management site every five minutes which sites are suspended according to their records, and
+the management site sends `suspend` or `resume` again where that is not right. Without such a management site do it by hand.
 
 ## Episodes with a date
 

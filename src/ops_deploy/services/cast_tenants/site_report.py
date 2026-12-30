@@ -8,6 +8,9 @@ site with what is reported here.
 A site without a number is from before there were any, or came back from a copy of that time. The management site
 answers with the number of its podcast at that name if the mail address is the same, too. A site that the management
 site does not know, for example one that an operator has set up, gets one of its own.
+
+``suspended`` is what the record says, and so what the site is: after a restore of the host that may be older than the
+last order. The management site then sends the order again.
 """
 
 from __future__ import annotations
@@ -47,7 +50,7 @@ def tell_management(store: Any, api: Api, give: Callable[[Tenant, str], bool]) -
     without = [tenant for tenant in tenants if not store.known_id(tenant)]
     sites = []
     for tenant in tenants:
-        found: dict[str, Any] = {"slug": tenant.slug, "site_id": store.known_id(tenant)}
+        found: dict[str, Any] = {"slug": tenant.slug, "site_id": store.known_id(tenant), "suspended": tenant.suspended}
         if tenant in without:
             found["email"] = tenant.email
         sites.append(found)
