@@ -101,6 +101,7 @@ addresses follow the rule of Django's `EmailValidator`, which the sites use too:
   (`address`, `service`, `data`). It works only for sites whose record on the host
   says `test`, whatever the order says, and only with the site's mail address.
   Everything else is refused.
+- `erase` deletes a suspended site of a customer for good, with the same steps. See [A customer who wants everything deleted](#a-customer-who-wants-everything-deleted).
 - `suspend` closes a site to visitors and keeps all of it (`address`, `service`), `resume`
   brings the same site back (the steps of `create`). Both work for every site, only with the
   site's mail address. See [Suspended sites](#suspended-sites).
@@ -120,7 +121,7 @@ A name can mean two sites, one after the other: the name of a removed site is fr
 bring the former one back. The mail address does not tell them apart for sure. So every site has a random number that never changes, `site_id`. The management site makes it
 with the podcast and sends it in every order. On the host it is in the environment file of the site as `PDCST_SITE_ID`, and in each of its backups.
 
-- **An order for another number is refused**, whatever it is, also `remove`. An order without one, typed by hand, counts for the site that is there.
+- **An order for another number is refused**, whatever it is, also `remove`. An order without one, typed by hand, counts for the site that is there; only `erase` is never without one.
 - **The site compares** it with the number in a login link (cast_hosting, `PDCST_SITE_ID`), so nobody gets into the editor of a site that only has the name of theirs.
 - **`cast-tenants report`** tells the management site every five minutes which number is at which name (`PUT /agent/sites`,
   `cast-tenants-report.timer`). It shows a podcast there as "being checked" while another site has its name, and tells the operators.
@@ -239,8 +240,8 @@ for another reason.
 
 **What happens on the host.** The route changes first, then the site's process ends: its own service is removed, or its
 record in the parent process. An import of the site is waited for. Account, port, database, media, secret key and
-certificate stay. No order leads from here to a deletion: `remove` refuses a suspended site, also a test site, and so do
-`create` and `import`. `resume` is the only way on. Until the site answers again, visitors see the notice.
+certificate stay. `remove` refuses a suspended site, also a test site, and so do `create` and `import`. Only two orders lead on from here:
+`resume`, and [`erase`](#a-customer-who-wants-everything-deleted). Until the site answers again, visitors see the notice.
 
 **It stays suspended:**
 
@@ -277,6 +278,48 @@ the notice up and the site owed to the next deploy, and the monitoring reports i
 A backup knows only what was suspended when it was made. So a site that came back from an older one under its own name (a lost host) may be open
 although it was suspended since, or the other way round. `cast-tenants report` tells the management site every five minutes which sites are suspended according to their records, and
 the management site sends `suspend` or `resume` again where that is not right. Without such a management site do it by hand.
+
+## A customer who wants everything deleted
+
+`erase` deletes a site that is no test site. The management site sends it after a `suspend`, when its operator has decided so. By hand:
+
+```
+echo '{"kind": "erase", "slug": "my-podcast", "site_id": "0b0e3a4c-6f0f-4c59-9f57-1d0f2f7f3f55", "email": "customer@example.com",
+ "title": "-", "language": "en", "theme": "bootstrap5"}' | cast-tenants run
+```
+
+**Refused** is every site that is not suspended, and one with another mail address or another number. An order without a number is not valid. When the
+server does not know the number of the site itself (from before there were any, or from an old copy), the next `cast-tenants report` brings it. Also refused
+as long as there is a [copy to look at](#a-copy-to-look-at) of a site with the same mail address: `remove` it first.
+
+A site that is not there counts as deleted. A `suspend` for it fails with `There is no such podcast.`; the management site knows this sentence and sends `erase` then.
+
+**Deleted** are the route, the service, the account, the database, all media, the exports, the environment with key and number,
+the files that a restore with `"replace": true` has kept (`replaced/<slug>-<time>`), and the record.
+
+**It may stop half-way.** The record goes last, and from the beginning it says that the site is not finished (`applied` is empty): no update, backup or report
+looks at what is left, and the same order goes on. `<slug>.erasing` beside the record says that a part may be missing: `resume`, `suspend`, `export` and a restore are
+refused then, because they would open or fill an empty site. When a backup is copying the site at that moment, the order waits up to two minutes for it.
+
+**What is left on this host:**
+
+| | |
+|---|---|
+| `names.json`, Traefik's certificate | the name of the site. It counts against the weekly limit of new names; certificates are public anyway |
+| `export/<slug>`, the whole site as it was last | until the next backup, an hour. The runner may be fetching it, so `erase` leaves it alone |
+| `/etc/passwd-`, the copy that the system keeps (name of the site) | until the next site comes or goes |
+| `incoming/<name>` and `.restoring-<name>`, a whole site, only if a restore broke off shortly before | a day |
+| `feeds.json` (title and feed) | until the next report, five minutes |
+| `backups.json`, `missing-files.json` (names of lost files) | until the next backup |
+| the journal, and wherever it is sent | names of sites, and what the commands of a site said about its content, for as long as the journal is kept |
+
+**The backups do not run out completely by themselves.** Databases and records (`<timestamp>/<slug>.tar.gz`) go with the retention of the backups. **The media do
+not:** `current/objects/<slug>/` stays until somebody deletes it, because no retention touches `current/`. When the last backup with the site is gone (`--list SITE` of the
+runner names none), delete that prefix. Until then the name must not go to anybody else: the files of the next site would lie in the same place.
+Whether the storage below keeps versions or snapshots for longer is not known here.
+
+**A restore can bring it back,** but only by its name (`--fetch SITE`); nothing restores sites that nobody names. After the loss of a host take the list of the sites from the newest backup. If the site is there
+again all the same, `cast-tenants report` tells the management site so, which knows its number. Then send `erase` again as above.
 
 ## Episodes with a date
 
@@ -396,7 +439,8 @@ until it is complete, and the snapshot leaves out new files with such a lock; th
 
 A retention that deletes old `<timestamp>` prefixes never touches `current/`: files that
 no backup names any more stay there. Delete `current/objects/<slug>/` by hand when a
-customer has left and the last backup with the site is gone.
+customer has left and the last backup with the site is gone
+([A customer who wants everything deleted](#a-customer-who-wants-everything-deleted)).
 
 To restore, the runner's script checks one site's copy and uploads it
 (`--list SITE`, `--fetch SITE --as NAME [--run TIMESTAMP]`); then `cast-tenants restore`
@@ -697,6 +741,8 @@ the management site answers with the same ones.
 
 A tool from before `cast-tenants start` leaves `cast-tenants-start.service` enabled and its command unknown: the
 service fails at boot, and `cast-tenants.target` starts all sites at once, as before.
+
+A tool from before `erase` refuses that order (`This order is not valid.`) and changes nothing. What such an order has left half-way, it leaves alone.
 
 A tool from before `suspend` cannot read the record of a suspended site and then works for no site any more. That is on
 purpose: it would open the site. While a site is suspended, keep the present tool and go back only with cast_hosting, or resume

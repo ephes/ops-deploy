@@ -1,4 +1,4 @@
-"""Set up, update, suspend and remove one site: pyinfra operations on the host itself (``@local``).
+"""Set up, update, suspend, remove and erase one site: pyinfra operations on the host itself (``@local``).
 
 The nested deploys ``account``, ``database``, ``service`` and ``address`` are
 the steps a customer sees; each may run again at any time.
@@ -342,6 +342,25 @@ def _drop_site_data(tenant: Tenant) -> None:
             f"rm -f -- {shlex.quote(str(env_path(tenant)))}",
         ],
     )
+
+
+@deploy("data")
+def _await_last_process(tenant: Tenant) -> None:
+    # A backup may be copying the site at this moment.
+    probe = f"! pgrep -u {tenant.user} >/dev/null"
+    server.shell(name="Wait for the last process of the site", commands=[probe], _retries=60, _retry_delay=2)
+
+
+@deploy("Erase")
+def erase(tenant: Tenant) -> None:
+    """All that :func:`take_down` removes, of a suspended site of a customer."""
+
+    if not tenant.suspended:
+        raise ValueError("only suspended sites are erased")
+    _drop_site_address(tenant=tenant)
+    _drop_site_service(tenant=tenant)
+    _await_last_process(tenant=tenant)
+    _drop_site_data(tenant=tenant)
 
 
 @deploy("Remove")

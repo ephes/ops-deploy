@@ -17,6 +17,10 @@
   and the site does not start on a half-migrated one. The unit may now write where the hardened web unit may, and each of its two commands has 5 minutes; before,
   it had no limit. `<unit>-restore-switch-back.service` first stops a migration that still runs. Only for sites with `restore_scrub`;
   deploy them once, the runners stay as they are. No new setting.
+- [cast_tenants](services/cast_tenants.md#a-customer-who-wants-everything-deleted): new order `erase` for a customer who wants everything deleted. It
+  takes only a suspended site, by its number and mail address, and deletes database, media, exports, account, address and
+  the files kept by a restore; the copy for the backup goes with the next backup. It may be interrupted and repeated, and until it is through nothing opens the site again. `remove` for test sites stays as it was. **The media in the backup bucket have to be deleted by hand** once the last
+  backup with the site is gone. Deploy this before a management site that sends the order. No new setting.
 - [cast_tenants](services/cast_tenants.md#suspended-sites): below `/cms/` of a suspended site the notice now says that the plan is over, that
   nothing has been deleted and how to keep what was just written, with a link to the customer's account. Visitors read the same as before,
   now with a readable layout. The status stays 503. No new setting, and no route changes.

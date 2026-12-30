@@ -291,7 +291,7 @@ def first_step(kind: object) -> str:
 
     if kind == "export":
         return "content"
-    return "address" if kind in {"remove", "suspend"} else "account"
+    return "address" if kind in {"remove", "suspend", "erase"} else "account"
 
 
 def goes_on(api: Api, job: dict[str, Any], *, once: bool = False, sleep: Sleep = time.sleep) -> bool:

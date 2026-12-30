@@ -133,7 +133,7 @@ class Order(_Model):
     # The queue may add fields that this version does not know.
     model_config = ConfigDict(extra="ignore", frozen=True, hide_input_in_errors=True)
 
-    kind: Literal["create", "import", "remove", "suspend", "resume", "export"]
+    kind: Literal["create", "import", "remove", "suspend", "resume", "export", "erase"]
     # Number of the order in the queue. The file of an export is named after it.
     id: Annotated[StrictInt, Field(ge=1)] | None = None
     slug: Slug
@@ -179,6 +179,13 @@ class Order(_Model):
     def _export_has_number(self) -> Order:
         if self.kind == "export" and self.id is None:
             raise ValueError("an export needs the number of its order")
+        return self
+
+    @model_validator(mode="after")
+    def _erase_has_site(self) -> Order:
+        # The name and the mail address alone may also fit another site.
+        if self.kind == "erase" and not self.site_id:
+            raise ValueError("a site is only erased by its number")
         return self
 
 
@@ -324,7 +331,7 @@ class Tenant(_Model):
     theme: Theme
     # Checked when it was ordered. A record that cannot be read would stop the work for all sites.
     email: Annotated[StrictStr, Field(max_length=254, pattern=_PLAIN)]
-    # Only sites that were ordered as a test may ever be removed.
+    # Only sites that were ordered as a test may be removed. Those of customers have to be suspended and then erased.
     test: StrictBool
     # A copy of the release's parent process instead of a service of its own (``cast-tenants mode``).
     shared: StrictBool = False

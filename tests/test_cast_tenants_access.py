@@ -138,7 +138,7 @@ def test_a_public_podcast_stays_online(world: Hosting, capsys: pytest.CaptureFix
 
 def lose(world: Hosting, slug: str = SITE) -> None:
     shutil.rmtree(world.srv / "sites" / slug)
-    world.store.forget(tenant(slug=slug))
+    world.store.forget(slug)
     (world.store.tenants / f"{slug}.env").unlink()
 
 
@@ -314,7 +314,7 @@ def test_the_name_of_a_removed_site_says_nothing_about_the_next_one(world: Hosti
     world.add(SITE, 20000)
     world.store.set_never_private(SITE, TAKEN)
     world.store.set_never_private("site-two", TAKEN)
-    world.store.forget(world.record())
+    world.store.forget(world.record().slug)
     assert world.store.never_private() == {"site-two": TAKEN}
 
 

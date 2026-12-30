@@ -1,4 +1,4 @@
-"""``cast-tenants``: the one way sites are set up, updated, suspended and removed on the host.
+"""``cast-tenants``: the one way sites are set up, updated, suspended, removed and erased on the host.
 
 - ``run`` carries out one order, a JSON object on standard input
   (:class:`~ops_deploy.services.cast_tenants.config.Order`). It writes one JSON
@@ -124,6 +124,8 @@ FAILURES = {
     "data": "The data of the site could not be removed.",
 }
 REMOVE_FAILURE = "The site could not be removed completely. Please try again."
+ERASE_FAILURE = "The podcast could not be deleted completely. Please try again."
+ERASING = "The deletion of this podcast has begun. All that is left to do is to delete the rest."
 SUSPEND_FAILURE = "The podcast could not be suspended completely. Please try again."
 NO_FILES = "The files of this podcast are not there."
 UNFINISHED_IMPORT = "The import of this podcast has not come to its end."
@@ -176,9 +178,16 @@ class Store:
     def save(self, tenant: Tenant) -> None:
         self.write(self.path(tenant.slug), tenant.model_dump_json(indent=2) + "\n")
 
-    def forget(self, tenant: Tenant) -> None:
-        self.path(tenant.slug).unlink(missing_ok=True)
-        self.set_never_private(tenant.slug, None)
+    def forget(self, slug: str) -> None:
+        self.path(slug).unlink(missing_ok=True)
+        self.erasing(slug).unlink(missing_ok=True)
+        self.set_never_private(slug, None)
+
+    def erasing(self, slug: str) -> Path:
+        """Is there as soon as a site may have lost a part for good. Not in the record: a tool from before it could not
+        read that."""
+
+        return self.tenants / f"{slug}.erasing"
 
     def never_private(self) -> dict[str, int]:
         """Sites that a restore closed though they never were private in their backup, with the time of that backup."""
@@ -511,10 +520,36 @@ def remove_site(order: Order, store: Store, report: Reporter) -> None:
     if not is_for(order, tenant, store):
         raise OrderError(SOMEBODY_ELSES)
     if tenant.suspended and not tenant.check_copy:
-        # No way leads from a suspended site to a deleted one.
+        # From a suspended site only ``erase`` leads to a deleted one.
         raise OrderError("This podcast is suspended. Please resume it first.")
     converge(site.take_down, report, dict.fromkeys(FAILURES, REMOVE_FAILURE), tenant=tenant)
-    store.forget(tenant)
+    store.forget(tenant.slug)
+
+
+def erase_site(order: Order, store: Store, report: Reporter) -> None:
+    """Delete a suspended site of a customer for good. An order that stopped half-way may come again."""
+
+    tenant = store.load(order.slug)
+    if tenant is not None:
+        number = store.known_id(tenant)
+        if tenant.email.lower() != order.email.lower() or (number and number != order.site_id):
+            raise OrderError(SOMEBODY_ELSES)
+        # The number goes last of all files, so without any it is what an earlier run has left.
+        if not number and Path(site.home(tenant)).exists():
+            raise OrderError("The server does not know the number of this podcast yet. Please try again in a while.")
+        if not tenant.suspended:
+            raise OrderError("This podcast is not suspended. Please suspend it first.")
+        copies = [other for other in store.all() if other.check_copy and other.email.lower() == tenant.email.lower()]
+        if copies and not tenant.check_copy:
+            names = ", ".join(other.slug for other in copies)
+            raise OrderError(f"There are copies of podcasts of this customer. Please remove them first: {names}")
+        # From here on nothing opens it again, and no update, backup or report looks at it, whatever is left of it.
+        store.write(store.erasing(tenant.slug), "")
+        store.save(tenant.model_copy(update={"applied": ""}))
+        converge(site.erase, report, dict.fromkeys(FAILURES, ERASE_FAILURE), tenant=tenant)
+    # Before the record goes: who gets the name next must not have them. Also when an earlier run came as far as here.
+    backup.forget_replaced(order.slug)
+    store.forget(order.slug)
 
 
 def _known(order: Order, store: Store) -> Tenant:
@@ -525,6 +560,8 @@ def _known(order: Order, store: Store) -> Tenant:
         raise OrderError(SOMEBODY_ELSES)
     if tenant.importing:
         raise OrderError(UNFINISHED_IMPORT)
+    if store.erasing(tenant.slug).exists():
+        raise OrderError(ERASING)
     return tenant
 
 
@@ -657,6 +694,9 @@ def carry_out(order: Order, store: Store, report: Reporter) -> str:
             if order.kind == "remove":
                 remove_site(order, store, report)
                 return ""
+            if order.kind == "erase":
+                erase_site(order, store, report)
+                return ""
             if order.kind == "suspend":
                 suspend_site(order, settings, store, report)
                 return ""
@@ -778,12 +818,12 @@ def update_sites(store: Store) -> int:
         try:
             with locked(busy, site_lock(slug)), locked():
                 tenant = store.load(slug)
-                if tenant is None:
+                if tenant is None or store.erasing(slug).exists():
                     continue
                 set_up(tenant, store.settings(), store, lambda step: None)
         except Busy:
             tenant = store.load(slug)
-            if tenant is not None and tenant.applied != store.settings().digest:
+            if tenant is not None and tenant.applied not in ("", store.settings().digest):
                 waiting.append(slug)
                 if slug not in waited:
                     waited.add(slug)
@@ -975,6 +1015,8 @@ def restore_site(store: Store, text: str, *, report: Reporter = lambda step: Non
                 raise backup.RestoreError(f"{request.slug} exists; nothing was changed.")
             if existing is not None and existing.importing:
                 raise backup.RestoreError(f"{request.slug} is an import that did not come to its end. Remove it first.")
+            if store.erasing(request.slug).exists():
+                raise backup.RestoreError(f"{request.slug} is being deleted. Send the order erase again first.")
             private = backup.take_in(request.source)
             copy = backup.SiteCopy.model_validate_json((private / "site.json").read_text())
             if request.replace and (existing is None or copy.tenant.slug != request.slug):

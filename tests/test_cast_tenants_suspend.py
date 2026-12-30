@@ -216,6 +216,7 @@ def test_an_older_tool_reads_every_record_but_that_of_a_suspended_site() -> None
         ("suspend", "address"),
         ("resume", "account"),
         ("export", "content"),
+        ("erase", "address"),
     ],
 )
 def test_the_sign_of_life_names_the_first_step(kind: str, step: str) -> None:
@@ -434,7 +435,7 @@ def test_the_backup_has_it_and_brings_it_back_closed(world: World, name: str) ->
     world.back_up()
     if name == "site-one":
         shutil.rmtree(home)
-        world.store.forget(tenant(slug="site-one"))
+        world.store.forget("site-one")
     world.restore("site-one", name)
     record = world.store.load(name)
     assert record is not None
@@ -446,7 +447,7 @@ def test_a_restored_site_is_never_open_in_between(world: World, monkeypatch: pyt
     home = world.add("site-one", 20000, suspended=True)
     world.back_up()
     shutil.rmtree(home)
-    world.store.forget(tenant(slug="site-one"))
+    world.store.forget("site-one")
     saved: list[bool] = []
     save = cli.Store.save
 
@@ -468,7 +469,7 @@ def test_a_restore_that_stops_after_the_data_is_finished_behind_the_notice(
     before = content(home)
     world.back_up()
     shutil.rmtree(home)
-    world.store.forget(tenant(slug="site-one"))
+    world.store.forget("site-one")
 
     def broken(change: Any, report: Any, failures: Any, **arguments: Any) -> None:
         if change is site.keep_closed:

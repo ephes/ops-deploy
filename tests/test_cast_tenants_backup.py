@@ -319,7 +319,7 @@ def test_a_lost_site_comes_back_as_it_was(world: World) -> None:
     before = content(home)
     world.back_up()
     shutil.rmtree(home)
-    world.store.forget(tenant(slug="site-one"))
+    world.store.forget("site-one")
     (world.store.tenants / "site-one.env").unlink()
 
     world.restore("site-one", "site-one")
@@ -337,7 +337,7 @@ def test_a_lost_host_gets_all_its_sites_back_in_one_week(world: World) -> None:
     world.back_up()
     for slug in ("site-one", "site-two", "site-three"):
         shutil.rmtree(world.srv / "sites" / slug)
-        world.store.forget(tenant(slug=slug))
+        world.store.forget(slug)
 
     for slug in ("site-one", "site-two", "site-three"):
         world.restore(slug, slug)
@@ -539,7 +539,7 @@ def test_a_site_removed_meanwhile_does_not_stop_the_others(world: World, monkeyp
 
     def chown(path: Any, user: str, group: str) -> None:
         if user == "cast-20000":
-            world.store.forget(tenant(slug="site-one"))
+            world.store.forget("site-one")
             raise LookupError("no such user")
 
     monkeypatch.setattr(shutil, "chown", chown)
@@ -834,7 +834,7 @@ def test_removed_sites_leave_the_export(world: World) -> None:
     world.add("site-one", 20000)
     world.add("site-two", 20001)
     world.back_up()
-    world.store.forget(tenant(slug="site-one"))
+    world.store.forget("site-one")
     world.back_up("2026-12-25T05-30-00")
     assert [path.name for path in (world.srv / "export").iterdir()] == ["site-two"]
     assert list(backup.read_state(world.store.root)) == ["site-two"]

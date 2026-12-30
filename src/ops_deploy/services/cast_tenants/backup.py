@@ -22,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -373,6 +374,16 @@ def settle(tenant: Tenant, home: Path) -> bool:
     if not (home / "db.sqlite3").exists() and kept.is_dir():
         os.rename(kept, home)  # which is not there, or empty
     return (home / "db.sqlite3").exists()
+
+
+def forget_replaced(slug: str) -> None:
+    """Delete the files that restores have kept of a site that is gone. Its export is for the next ``snapshot`` to
+    delete: the runner may be fetching it, and would fail for all sites."""
+
+    for path in REPLACED.glob(f"{slug}-*"):
+        # Not those of a site whose name only begins like this one.
+        if re.fullmatch(rf"{re.escape(slug)}-[0-9]{{8}}T[0-9]{{6}}", path.name):
+            shutil.rmtree(path)
 
 
 def order_for(copy: SiteCopy, slug: str) -> Order:
