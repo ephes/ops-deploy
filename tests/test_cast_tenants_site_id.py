@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import uuid
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from ops_deploy.services.cast_tenants import agent, backup, cli, site, site_report
+from ops_deploy.services.cast_tenants import agent, backup, cli, feeds, site, site_report
 from ops_deploy.services.cast_tenants.config import INTERRUPTED
 from tests.test_cast_tenants import order, settings, tenant
 from tests.test_cast_tenants_access import SITE, Hosting, lose, world
@@ -170,6 +172,99 @@ def test_a_suspension_from_a_backup_is_reported(world: Hosting, management: Mana
     world.restore(SITE, SITE)
     cli.report_sites(world.store)
     assert [found["suspended"] for found in management.told] == [True]
+
+
+# --- the feeds ---
+
+MANAGE = """
+import json, sys
+print(json.dumps([{"title": "Blog", "kind": "blog", "feeds": ["https://x/blog"]},
+    {"title": "Mein Podcast", "kind": "podcast", "feeds": ["https://x/mein/rss.xml", "https://x/other"]}]))
+"""
+
+
+@pytest.fixture
+def asked(world: Hosting, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
+    """The sites whose ``feed_addresses`` ran; in a release that has the command, a script takes its place."""
+
+    path = world.release / feeds.COMMAND
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
+    ran: list[str] = []
+    script = tmp_path / "manage.py"
+    script.write_text(MANAGE)
+
+    def command(tenant: Any, settings: Any, name: str) -> str:
+        assert name == "feed_addresses"
+        ran.append(tenant.slug)
+        return f"{sys.executable} {script}"
+
+    monkeypatch.setattr(site, "manage_command", command)
+    real = subprocess.run
+
+    def run(words: Any, **options: Any) -> Any:
+        # macOS has no timeout(1)
+        return real(words[3:] if words[0] == "timeout" and words[3] == "sh" else words, **options)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return ran
+
+
+def test_the_report_has_the_feeds_and_asks_only_after_a_change(
+    world: Hosting, management: Management, asked: list[str]
+) -> None:
+    add(world, ONE)
+    add(world, TWO, slug="site-two", port=20001, suspended=True)
+    add(world, TWO, slug="site-copy", port=20002, check_copy=True)
+    wanted = [{"title": "Mein Podcast", "url": "https://x/mein/rss.xml"}]
+    for _ in range(3):
+        cli.report_sites(world.store)
+        assert [found.get("feeds") for found in management.told] == [wanted, None]
+    assert asked == [SITE]
+    world.sql(SITE, "INSERT INTO t VALUES ('renamed')")
+    cli.report_sites(world.store)
+    cli.report_sites(world.store)
+    assert asked == [SITE, SITE]
+
+
+def test_a_site_that_gives_no_answer_keeps_its_feeds_and_is_asked_again(
+    world: Hosting, management: Management, asked: list[str], tmp_path: Path
+) -> None:
+    add(world, ONE)
+    cli.report_sites(world.store)
+    before = management.told
+    world.sql(SITE, "INSERT INTO t VALUES ('changed')")
+    for answer in ("", "print('[{}]')", "print('x' * 10**6)", "print('[1]')"):
+        (tmp_path / "manage.py").write_text(answer)
+        assert cli.report_sites(world.store) == 0
+        assert management.told == before
+    assert len(asked) == 5
+    (tmp_path / "manage.py").write_text("print('[]')")  # it is private now
+    cli.report_sites(world.store)
+    assert [found["feeds"] for found in management.told] == [[]]
+
+
+def test_a_release_without_the_command_is_not_asked(world: Hosting, management: Management, asked: list[str]) -> None:
+    add(world, ONE)
+    (world.release / feeds.COMMAND).unlink()
+    cli.report_sites(world.store)
+    assert asked == []
+    assert "feeds" not in management.told[0]
+
+
+def test_all_sites_get_their_turn(
+    world: Hosting, management: Management, asked: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for port, slug in enumerate(("site-one", "site-three", "site-two"), 20000):
+        add(world, ONE, slug=slug, port=port)
+    clock = iter(range(0, 10**6, feeds.SECONDS))
+    monkeypatch.setattr("time.monotonic", lambda: next(clock))  # time for one of them
+    for _ in range(3):
+        cli.report_sites(world.store)
+    assert sorted(asked) == ["site-one", "site-three", "site-two"]
+
+
+# --- in parts ---
 
 
 def test_a_report_is_sent_in_parts(world: Hosting, monkeypatch: pytest.MonkeyPatch) -> None:

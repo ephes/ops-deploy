@@ -61,6 +61,7 @@ from ops_deploy.core.secrets import SecretContent
 from ops_deploy.services.cast_tenants import (
     access,
     backup,
+    feeds,
     packages,
     publish,
     shared,
@@ -724,7 +725,15 @@ def report_sites(store: Store) -> int:
             return give_number(store, tenant, site_id)
         return False
 
-    return site_report.tell_management(store, Api(store.settings().agent_url, token), give)
+    def ask(tenant: Tenant) -> feeds.Feeds | None:
+        # Nobody removes or restores the site meanwhile.
+        with contextlib.suppress(Busy), locked(busy, site_lock(tenant.slug)):
+            present = store.load(tenant.slug)
+            return feeds.ask(tenant, store.settings()) if present == tenant else None
+        return None
+
+    addresses = feeds.look(store, ask)
+    return site_report.tell_management(store, Api(store.settings().agent_url, token), addresses, give)
 
 
 def update_sites(store: Store) -> int:

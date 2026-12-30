@@ -124,6 +124,10 @@ with the podcast and sends it in every order. On the host it is in the environme
 - **The site compares** it with the number in a login link (cast_hosting, `PDCST_SITE_ID`), so nobody gets into the editor of a site that only has the name of theirs.
 - **`cast-tenants report`** tells the management site every five minutes which number is at which name (`PUT /agent/sites`,
   `cast-tenants-report.timer`). It shows a podcast there as "being checked" while another site has its name, and tells the operators.
+- **The report also has** whether each site is [suspended](#suspended-sites), and the feeds of its podcasts for the podcast apps, which the management site shows
+  to the customer. The site itself says where they are (`manage.py feed_addresses` of cast_hosting), because the customer can rename the page of a podcast. There are none
+  before the first episode and for a private site. This question takes some seconds of a processor, so a site gets it only after its database has changed
+  (`/etc/cast-tenants/feeds.json` has the answers), and all sites together for two minutes at most per report; the others follow with the next one.
 - **A site from before there were numbers** gets the one of its podcast as the answer to this report, if the mail address is the same; one that the management site does not know, for example from
   `import-package`, gets one of its own. For that its process restarts once. `cast-tenants update` asks before it begins, so after a deploy it is the restart
   that comes anyway. A management site that does not know the report yet (404) is no error; the numbers come once it does. Until then a site takes every link that is for its address.
@@ -581,6 +585,7 @@ the processors are shared equally among the sites. What needs an order is the st
 | `/run/cast-tenants-transcripts.json` | time of the last `cast-tenants transcripts` and the sites whose orders do not go on |
 | `/etc/cast-tenants/backups.json` | time of each site's last good copy |
 | `/etc/cast-tenants/never-private.json` | sites that a restore has closed though they never were private in their backup, with the time of that backup, see [After the loss of a host](#after-the-loss-of-a-host) |
+| `/etc/cast-tenants/feeds.json` | the published feeds of each site as it said last, for the report to the management site |
 | `/etc/cast-tenants/missing-files.json` | for each site the files that its database names and that are lost, with the time when that was noticed (0: from its first copy on) |
 | `/etc/cast-tenants/names.json` | names with their first certificate order; a name that came back on a new host has a date a week before its return |
 

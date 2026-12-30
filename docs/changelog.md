@@ -24,6 +24,8 @@
   `PDCST_SITE_ID` for the login links. No new setting. Before going back see [Going back](services/cast_tenants.md#going-back).
 - [cast_tenants](services/cast_tenants.md#suspended-sites): the new report also says which sites are suspended. A restore can bring back a suspension that is long over, or a site without the one it
   has now; the management site then sends the order again.
+- [cast_tenants](services/cast_tenants.md#the-number-of-a-site): the new report also has the published feeds of each site, so that the management site can show their real addresses.
+  Needs a cast_hosting with `feed_addresses`; without it the report has none.
 - [cast_tenants](services/cast_tenants.md#who-was-let-in-at-the-time-of-the-backup): a restore lets nobody back in who was shut out after the backup. Before, a site that
   was made private since came back public, and removed guests and revoked accesses of programs worked again. The site now stays closed until
   cast_hosting's `close_restored_site` has run, also after a restore that broke off, a restart of the host or an update. **Changed:** after every restore everybody signs in

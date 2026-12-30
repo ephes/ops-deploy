@@ -10,7 +10,8 @@ answers with the number of its podcast at that name if the mail address is the s
 site does not know, for example one that an operator has set up, gets one of its own.
 
 ``suspended`` is what the record says, and so what the site is: after a restore of the host that may be older than the
-last order. The management site then sends the order again.
+last order. The management site then sends the order again. ``feeds`` are the addresses for the podcast apps
+(:mod:`~ops_deploy.services.cast_tenants.feeds`).
 """
 
 from __future__ import annotations
@@ -18,11 +19,12 @@ from __future__ import annotations
 import json
 import sys
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 from ops_deploy.services.cast_tenants.agent import Api, ApiError
 from ops_deploy.services.cast_tenants.config import Tenant
+from ops_deploy.services.cast_tenants.feeds import Feeds
 
 # The management site takes 64 KiB at once.
 MAX_BODY = 48 * 1024
@@ -42,8 +44,11 @@ def batches(sites: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
         yield batch
 
 
-def tell_management(store: Any, api: Api, give: Callable[[Tenant, str], bool]) -> int:
-    """``give`` brings a number to a site; whether it did. What it cannot do now, the next run does."""
+def tell_management(store: Any, api: Api, feeds: Mapping[str, Feeds], give: Callable[[Tenant, str], bool]) -> int:
+    """Send the report, and hand the numbers that come back to ``give``, which says whether the site has its number now.
+
+    ``feeds``: those that are known. What cannot be done now, the next run does.
+    """
 
     # A copy to look at is no podcast of the management site, and has its number from the beginning.
     tenants = [tenant for tenant in store.all() if tenant.applied and not tenant.importing and not tenant.check_copy]
@@ -53,6 +58,8 @@ def tell_management(store: Any, api: Api, give: Callable[[Tenant, str], bool]) -
         found: dict[str, Any] = {"slug": tenant.slug, "site_id": store.known_id(tenant), "suspended": tenant.suspended}
         if tenant in without:
             found["email"] = tenant.email
+        if tenant.slug in feeds:
+            found["feeds"] = feeds[tenant.slug]
         sites.append(found)
     ids: dict[str, str] = {}
     try:
