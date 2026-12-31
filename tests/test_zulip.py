@@ -177,7 +177,7 @@ def test_needs_the_right_postgresql() -> None:
         {"site_path": "/srv/zulip"},
         {"avatars_bucket": "chat-uploads"},
         {"port": 9800},
-        {"s3_endpoint": "http://s3.example.invalid"},
+        {"s3_endpoint": "http://s3.example.invalid/path"},
         {"organisation": 'a"b'},
         {"allowed_networks": ()},
     ],
@@ -275,6 +275,12 @@ def test_the_monitoring_needs_a_user_on_the_host() -> None:
 def test_the_firewall_check_fails_for_an_open_port_and_without_a_probe(runuser: str, code: int) -> None:
     script = f"runuser() ( {runuser} ); {firewall_check(CFG)}"
     assert subprocess.run(["sh", "-c", script], capture_output=True).returncode == code
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_nginx_fetches_attachments_like_the_endpoint_says(scheme: str) -> None:
+    cfg = CFG.model_copy(update={"s3_endpoint": f"{scheme}://s3.example.invalid:9000"})
+    assert f'map "" $s3_scheme {{ default {scheme}; }}' in render_plain(cfg)["/etc/zulip/nginx/nginx.conf"]
 
 
 def test_the_port_check_covers_nginx_and_is_valid_shell() -> None:

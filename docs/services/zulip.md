@@ -50,7 +50,7 @@ has a limit of its own, too. At rest it needs about 1.5 GB.
 
 `systemctl restart zulip.target` restarts all of it. Logs are in the journal of the units, in `/var/log/zulip`, where the access log of nginx leaves out the query of a request (its error log does not).
 
-**Why Gunicorn and not uWSGI or Granian.** The release starts Django with uWSGI. Gunicorn needs one nginx file of ours and no change in Zulip. Granian
+**Why Gunicorn and not uWSGI or Granian.** The release starts Django with uWSGI. Gunicorn needs one nginx file of ours and no change in Zulip's code. Granian
 2.8 has no time limit for a request: two that hang take Zulip down. Gunicorn ends them after 55 seconds, like uWSGI.
 
 **Other services on the host stay out.** Zulip expects a machine of its own and trusts requests from 127.0.0.1. So `zulip-firewall.service` lets only `root` (Traefik) and `zulip` get to its ports, plus
@@ -98,7 +98,7 @@ They have to be at least 16 letters, digits, `_` or `-`; the access key may be s
 | `language`, `admin_name`, `admin_email` | `en`, required | only used when the organisation is created. The address is also named on Zulip's error pages |
 | `port` | required | of Zulip's nginx on loopback. `units.INTERNAL_PORTS` has the ports behind it; the deploy stops first if another service uses one |
 | `postgres_version` | required | the one that runs on the host |
-| `s3_endpoint`, `s3_region`, `uploads_bucket`, `avatars_bucket` | required, `us-east-1` | two private buckets that exist already |
+| `s3_endpoint`, `s3_region`, `uploads_bucket`, `avatars_bucket` | required, `us-east-1` | two private buckets that exist already. The endpoint must not lead through a proxy that drops headers with an underscore, like Traefik with `aliasHeadersStrategy: delete`: Zulip's metadata are called `x-amz-meta-user_profile_id`, and S3 then refuses the signature. `http://` and a port are fine inside a VPN |
 | `resolver` | `127.0.0.1` | a DNS server for nginx, which asks for `s3_endpoint` itself |
 | `max_upload_mib` | 100 | for one file |
 | `push_notifications` | `False` | see [below](#push-notifications) |
@@ -131,6 +131,8 @@ Set `release_version` and `release_sha256` and deploy. The host then
 2. stops Zulip, dumps the database to `/var/lib/zulip-release/before-<version>.dump`, migrates and starts the new release (`zulip-release switch`). Without a large migration this takes about fifteen seconds.
 
 The release from before and its dump stay until the next update.
+
+Three lines of the release are changed: `zerver/views/upload.py` and the nginx file for attachments insist on `https://` and the default port for S3 and now take what `s3_endpoint` says. If a release has other lines there, the build stops with a message while the old release still runs (`allow_s3_endpoint` in `zulip-release.sh`).
 
 Between two small versions the files that this module replaces hardly ever change. Before a new **major** version compare, between the tags in Zulip's repository, `puppet/zulip/manifests/app_frontend_base.pp`,
 `app_frontend_once.pp`, `puppet/zulip/templates/supervisor`, `uwsgi.ini.template.erb`, `nginx.conf.template.erb`, `templates/nginx`, `puppet/zulip/files/nginx`, `puppet/zulip/files/rabbitmq` and `scripts/lib/setup_venv.py` with `units.py`, `templates/` and `files/` here.

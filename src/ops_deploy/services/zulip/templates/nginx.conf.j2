@@ -38,6 +38,7 @@ http {
     # Attachments: Django allows the download, nginx fetches the file from the S3 storage and keeps it a while.
     resolver {{ cfg.resolver }} valid=300s ipv6=off;
     resolver_timeout 10s;
+    map "" $s3_scheme { default {{ cfg.s3_endpoint.split(":")[0] }}; }
     proxy_cache_path /home/zulip/cache/uploads levels=1:2 keys_zone=uploads:1M inactive=7d max_size=500M use_temp_path=off;
     map $args $s3_disposition_cache_key {
         default "";

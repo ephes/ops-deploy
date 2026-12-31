@@ -143,7 +143,8 @@ class ZulipConfig(BaseServiceConfig):
     admin_email: Annotated[str, Field(pattern=r"^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+$")]
     port: int = Field(ge=1024, le=65535)
     postgres_version: int = Field(ge=14)
-    s3_endpoint: Annotated[str, Field(pattern=r"^https://[a-z0-9.-]+$")]
+    # Directly, not through a proxy that drops headers with an underscore: Zulip's metadata have them (docs).
+    s3_endpoint: Annotated[str, Field(pattern=r"^https?://[a-z0-9.-]+(:[0-9]{1,5})?$")]
     s3_region: Annotated[str, Field(pattern=r"^[a-z0-9-]+$")] = "us-east-1"
     uploads_bucket: Bucket
     avatars_bucket: Bucket

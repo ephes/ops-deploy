@@ -52,6 +52,52 @@ def test_links_name_the_version(tmp_path: Path) -> None:
     assert result.stdout.strip().splitlines() == ["13.5"]
 
 
+UPLOAD = """\
+    url = get_signed_upload_url(path_id, filename, force_download=force_download)
+    assert url.startswith("https://")
+    parsed_url = urlsplit(url)
+    assert parsed_url.hostname is not None
+    escaped_path_parts = parsed_url.hostname + quote(parsed_url.path) + "?" + parsed_url.query
+
+"""
+INTERNAL = "    set $download_url https://$s3_hostname/$s3_path;\n    proxy_set_header Host $s3_hostname;\n"
+
+
+def test_the_s3_endpoint_may_be_without_tls_and_have_a_port(tmp_path: Path) -> None:
+    upload = tmp_path / "zerver/views/upload.py"
+    internal = tmp_path / "puppet/zulip/files/nginx/zulip-include-frontend/uploads-internal.conf"
+    for file in (upload, internal):
+        file.parent.mkdir(parents=True)
+    stubs = f'die() {{ echo "$1" >&2; exit 1; }}\n{functions("rewrite", "allow_s3_endpoint")}'
+
+    def run() -> int:
+        command = ["bash", "-euo", "pipefail", "-c", f"{stubs}\nallow_s3_endpoint"]
+        return subprocess.run(command, cwd=tmp_path, capture_output=True).returncode
+
+    upload.write_text(UPLOAD)
+    internal.write_text(INTERNAL)
+    for _ in range(2):
+        assert run() == 0
+        assert upload.read_text() == UPLOAD.replace('("https://")', '(settings.S3_ENDPOINT_URL or "https://")').replace(
+            "parsed_url.hostname + ", "parsed_url.netloc + "
+        )
+        assert internal.read_text() == INTERNAL.replace("https://", "$s3_scheme://")
+        assert [path.name for path in upload.parent.iterdir()] == ["upload.py"]
+
+    internal.write_text(INTERNAL.replace("https://$s3_hostname", "https:$s3_hostname"))
+    assert run() == 1
+    internal.write_text(INTERNAL)
+    upload.write_text(UPLOAD.replace("parsed_url.hostname + quote", "host + quote"))
+    assert run() == 1
+
+
+def test_other_lines_in_a_release_stop_it_before_zulip_stops() -> None:
+    assert "allow_s3_endpoint" in functions("install_server")
+    assert "install_server" in functions("build")
+    switch = functions("switch")
+    assert switch.index("update_server") < switch.index("stop_all")
+
+
 # `mv -T` is GNU's; everything that touches the system only says what it would do.
 STUBS = """
 mv() { if [ "$1" = -T ]; then rm -f "$3"; command mv "$2" "$3"; else command mv "$@"; fi; }

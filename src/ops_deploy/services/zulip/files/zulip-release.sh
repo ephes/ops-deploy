@@ -78,8 +78,34 @@ install_tools() {
         nice "$work/go/bin/go" build -o "$bin/smokescreen" .)
 }
 
-# The one thing that is not from the release: the server for Django, instead of uWSGI. Runs as zulip in the release.
+# Zulip only takes files from an S3 storage with https and on the default port. Ours may be reached without TLS, inside a
+# VPN. If a new release says it differently, this stops the deploy while the old one still runs.
+allow_s3_endpoint() {
+    rewrite zerver/views/upload.py 'assert url.startswith("https://")' \
+        'assert url.startswith(settings.S3_ENDPOINT_URL or "https://")'
+    rewrite zerver/views/upload.py 'escaped_path_parts = parsed_url.hostname + quote(' \
+        'escaped_path_parts = parsed_url.netloc + quote('
+    # shellcheck disable=SC2016
+    rewrite puppet/zulip/files/nginx/zulip-include-frontend/uploads-internal.conf \
+        'set $download_url https://' 'set $download_url $s3_scheme://'
+}
+
+# Replaces a text that is there exactly once, or was replaced before.
+rewrite() {
+    local file=$1 old=$2 new=$3 text rest
+    text=$(cat "$file" && echo .)
+    [[ $text != *"$new"* ]] || return 0
+    rest=${text#*"$old"}
+    [[ $text == *"$old"* && $rest != *"$old"* ]] || die "$file is not as expected: '$old' (see allow_s3_endpoint)"
+    text=${text%%"$old"*}$new$rest
+    printf '%s' "${text%.}" > "$file.new"
+    mv "$file.new" "$file"
+}
+
+# What is not from the release: the server for Django, instead of uWSGI, and the lines above. Runs as zulip in the
+# release.
 install_server() {
+    allow_s3_endpoint
     uv pip install -q --python .venv/bin/python --no-deps --require-hashes -r $LIB/gunicorn-requirements.txt
     .venv/bin/gunicorn --version
 }
