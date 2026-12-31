@@ -1,0 +1,14 @@
+# zulip-firewall.service - managed by ops-deploy (zulip service), do not edit.
+[Unit]
+Description=Zulip: only root and zulip get to its ports on loopback
+PartOf=zulip.target
+After=nftables.service ufw.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/zulip/firewall.nft
+ExecStop=-/usr/sbin/nft delete table inet zulip
+
+[Install]
+WantedBy=zulip.target

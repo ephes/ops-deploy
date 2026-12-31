@@ -45,6 +45,7 @@ has a limit of its own, too. At rest it needs about 1.5 GB.
 | `zulip-tusd`, `zulip-avatars` | uploads; avatars from the private bucket |
 | `zulip-camo`, `zulip-smokescreen` | fetch pictures from other servers; Smokescreen refuses addresses of the home network |
 | `zulip-katex` | formulas |
+| `zulip-firewall` | keeps the other users of the host away from Zulip's ports |
 | `zulip-*.timer` | the jobs that Zulip's own installation gives to cron |
 
 `systemctl restart zulip.target` restarts all of it. Logs are in the journal of the units, in `/var/log/zulip`, where the access log of nginx leaves out the query of a request (its error log does not).
@@ -52,8 +53,9 @@ has a limit of its own, too. At rest it needs about 1.5 GB.
 **Why Gunicorn and not uWSGI or Granian.** The release starts Django with uWSGI. Gunicorn needs one nginx file of ours and no change in Zulip. Granian
 2.8 has no time limit for a request: two that hang take Zulip down. Gunicorn ends them after 55 seconds, like uWSGI.
 
-**Other processes on the host** can open Zulip's ports on loopback. Redis, RabbitMQ and the internal routes ask for a password or a shared secret, memcached and
-Django only have a socket for `zulip`. Without a password are the avatars and Smokescreen, a proxy to the internet that does not lead into the home network.
+**Other services on the host stay out.** Zulip expects a machine of its own and trusts requests from 127.0.0.1. So `zulip-firewall.service` lets only `root` (Traefik) and `zulip` get to its ports, plus
+`health_users` to the one of nginx. It is an nftables table of its own, `inet zulip`, and touches no other rule. No unit of Zulip starts without it, and every deploy tries all ports as `nobody`.
+Memcached and Django only have a socket for `zulip`. This does not hold back processes that run as root, for example in a container with the network of the host.
 
 ## PostgreSQL
 
@@ -101,6 +103,7 @@ They have to be at least 16 letters, digits, `_` or `-`; the access key may be s
 | `max_upload_mib` | 100 | for one file |
 | `push_notifications` | `False` | see [below](#push-notifications) |
 | `allowed_networks`, `check_address` | required | who gets to Zulip, and an address of the host in one of them |
+| `health_users` | `()` | users of the host who may ask nginx on `port`: the one of the monitoring, for `/health`. They have to exist before the deploy |
 | `memory_max` | `6G` | for all units together |
 
 The organisation can only be joined by invitation, and nobody can read without an account. Gravatar, video calls, previews of links and statistics for Zulip are off, so clients and

@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+from collections.abc import Sequence
 from importlib.resources import files as files_of
 from io import StringIO
 from ipaddress import IPv4Address
@@ -54,7 +55,7 @@ from ops_deploy.helpers import (
 from ops_deploy.helpers.traefik import Hostname
 from ops_deploy.infra._common import deb822_sources, sources_path
 from ops_deploy.ops import secret_file
-from ops_deploy.services.zulip.units import INTERNAL_PORTS, REDIS_PORT, SERVICES, SOCKET, TASKS, TIMERS, UNITS
+from ops_deploy.services.zulip.units import FIREWALL, INTERNAL_PORTS, REDIS_PORT, SERVICES, SOCKET, TASKS, TIMERS, UNITS
 
 TEMPLATE_PACKAGE = "ops_deploy.services.zulip"
 FILES = files_of(TEMPLATE_PACKAGE) / "files"
@@ -97,6 +98,7 @@ PACKAGES = (
     "libxslt1-dev",
     "libyaml-dev",
     "memcached",
+    "nftables",
     "nginx",
     "pkg-config",
     "python3-dev",
@@ -151,6 +153,8 @@ class ZulipConfig(BaseServiceConfig):
     # Sending to phones goes through Zulip's servers: only after somebody accepted their terms (docs).
     push_notifications: bool = False
     allowed_networks: tuple[str, ...] = Field(min_length=1)
+    # Besides root (Traefik) and zulip, who may ask ``port`` on the host: the user of the monitoring, for ``/health``.
+    health_users: tuple[UnixUser, ...] = ()
     # An address of this host inside ``allowed_networks``, for the check of the route.
     check_address: IPv4Address
     memory_max: Annotated[str, Field(pattern=r"^[0-9]+[MG]$")] = "6G"
@@ -163,6 +167,8 @@ class ZulipConfig(BaseServiceConfig):
             raise ValueError("attachments and avatars need a bucket each")
         if self.port in INTERNAL_PORTS:
             raise ValueError("port is one that Zulip uses internally")
+        if "nobody" in self.health_users:
+            raise ValueError("nobody is the user that must not get to Zulip's ports; give the monitoring a user")
         return self
 
     @property
@@ -209,7 +215,7 @@ def render_avatars_env(cfg: ZulipConfig, secrets: SecretValues) -> SecretContent
     return SecretContent("".join(f"{key}={value}\n" for key, value in values.items()))
 
 
-def render_plain(cfg: ZulipConfig) -> dict[str, str]:
+def render_plain(cfg: ZulipConfig, health_uids: Sequence[int] = ()) -> dict[str, str]:
     """The configuration without secrets, by its path."""
 
     context = {"cfg": cfg, "redis_port": REDIS_PORT}
@@ -218,6 +224,7 @@ def render_plain(cfg: ZulipConfig) -> dict[str, str]:
         f"{ETC}/settings.py": _render("settings.py.j2", **context),
         f"{ETC}/rabbitmq.config": (FILES / "rabbitmq.config").read_text(),
         f"{ETC}/rabbitmq-plugins": "[].\n",
+        f"{ETC}/firewall.nft": _render("firewall.nft.j2", cfg=cfg, health_uids=health_uids, ports=INTERNAL_PORTS),
         f"{ETC}/nginx/nginx.conf": _render("nginx.conf.j2", **context),
         **{
             f"{ETC}/nginx/{name}": (FILES / "nginx" / name).read_text()
@@ -238,9 +245,11 @@ def render_units(cfg: ZulipConfig) -> dict[str, str]:
     for name, (command, schedule) in TASKS.items():
         units[f"zulip-{name}.timer"] = _render("timer.j2", name=name, command=command, schedule=schedule)
     units["zulip-web.socket"] = _render("web.socket.j2")
+    units[FIREWALL] = _render("firewall.service.j2")
+    wanted = " ".join((FIREWALL, *SERVICES, SOCKET, *TIMERS))
     units["zulip.target"] = (
         "# Managed by ops-deploy (zulip service), do not edit.\n"
-        f"[Unit]\nDescription=Zulip\nWants={' '.join((*SERVICES, SOCKET, *TIMERS))}\nAfter=network-online.target\n\n"
+        f"[Unit]\nDescription=Zulip\nWants={wanted}\nAfter=network-online.target\n\n"
         "[Install]\nWantedBy=multi-user.target\n"
     )
     return units
@@ -282,6 +291,17 @@ def route_check(cfg: ZulipConfig) -> str:
     return f"{ask(cfg.check_address, version)}; {ask(IPv4Address('127.0.0.1'), '404 page not found')}"
 
 
+def firewall_check(cfg: ZulipConfig) -> str:
+    """Another user of the host gets to none of the ports, not even with a port that has a listener."""
+
+    ports = " ".join(str(port) for port in (cfg.port, *INTERNAL_PORTS))
+    probe = f"for port in {ports}; do if (: < /dev/tcp/127.0.0.1/$port) 2>/dev/null; then echo $port; fi; done"
+    return (
+        f'open=$(runuser -u nobody -- bash -c {shlex.quote(probe)}) || {{ echo "cannot try the ports" >&2; exit 1; }}; '
+        '[ -z "$open" ] || { echo "other users get to these ports of Zulip:" $open >&2; exit 1; }'
+    )
+
+
 def bootstrap_command(cfg: ZulipConfig) -> str:
     want = {
         "name": cfg.organisation,
@@ -294,6 +314,15 @@ def bootstrap_command(cfg: ZulipConfig) -> str:
 
 def _fact(command: str) -> str:
     return str(host.get_fact(Command, command=f"{command} 2>/dev/null || true") or "").strip()
+
+
+def _health_uids(cfg: ZulipConfig) -> list[int]:
+    """As numbers: nft refuses the whole file for a name that is gone, and Zulip would not start any more."""
+
+    uids = {user: _fact(f"id -u {user}") for user in cfg.health_users}
+    if missing := [user for user, uid in uids.items() if not uid.isdigit()]:
+        raise DeployError(f"health_users not on this host: {', '.join(missing)}")
+    return [int(uid) for uid in uids.values()]
 
 
 def _install_packages(cfg: ZulipConfig) -> None:
@@ -343,6 +372,7 @@ def deploy_zulip(cfg: ZulipConfig, secrets: SecretValues) -> None:
         f"runuser -u postgres -- psql -XAtqc 'show server_version' -d postgres | grep '^{cfg.postgres_version}[.]'"
     ):
         raise DeployError(f"PostgreSQL {cfg.postgres_version} has to run on this host")
+    health_uids = _health_uids(cfg)
     mark_read_only(server.shell(name="Port preflight", commands=[f"sh -c {shlex.quote(port_check(cfg))}"]))
 
     ready = _fact(f"cat {cfg.release_path}/.ops-deploy/ready") == cfg.release_sha256
@@ -397,7 +427,7 @@ def deploy_zulip(cfg: ZulipConfig, secrets: SecretValues) -> None:
 
     watched.append(_write(f"{LIB}/gunicorn-requirements.txt", (FILES / "gunicorn-requirements.txt").read_text()))
     watched.append(_write(f"{LIB}/rabbitmq-user.sh", (FILES / "rabbitmq-user.sh").read_text(), mode="0755"))
-    watched += [_write(path, text, group="zulip", mode="0640") for path, text in render_plain(cfg).items()]
+    watched += [_write(path, text, group="zulip", mode="0640") for path, text in render_plain(cfg, health_uids).items()]
     for target, content in (
         (ETC / "zulip-secrets.conf", render_secrets(cfg, secrets)),
         (ETC / "redis.conf", render_redis(secrets)),
@@ -433,7 +463,15 @@ def deploy_zulip(cfg: ZulipConfig, secrets: SecretValues) -> None:
             commands=[f"{RELEASE_SCRIPT} refresh", "systemctl restart zulip.target", "systemctl start zulip.target"],
             _if=lambda: unfinished or any(meta.did_change() for meta in watched),
         )
+    if not _fact("nft list table inet zulip"):
+        server.shell(name="Load the firewall of Zulip", commands=[f"nft -f {ETC}/firewall.nft"])
     http_check(f"http://127.0.0.1:{cfg.port}/health", retries=60, delay=2)
+    mark_read_only(
+        server.shell(
+            name="Check that no other user gets to Zulip's ports",
+            commands=[f"sh -c {shlex.quote(firewall_check(cfg))}"],
+        )
+    )
     if organisation != cfg.organisation:
         server.shell(name=f"Set up the organisation {cfg.organisation}", commands=[bootstrap_command(cfg)])
 

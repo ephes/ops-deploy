@@ -21,12 +21,13 @@ from ops_deploy.services.zulip.deploy import (
     PACKAGES,
     RELEASE_SCRIPT,
     check_secrets,
+    firewall_check,
     port_check,
     render_plain,
     render_secrets,
     render_units,
 )
-from ops_deploy.services.zulip.units import SERVICES, TASKS, TIMERS, UNITS
+from ops_deploy.services.zulip.units import INTERNAL_PORTS, SERVICES, TASKS, TIMERS, UNITS
 from ops_deploy.testing import FakeRun, run_deploy_fake
 from tests import fakehost
 
@@ -245,6 +246,35 @@ def test_nothing_that_uses_the_database_starts_while_it_is_replaced() -> None:
     for unit in UNITS:
         assert (condition in render_units(CFG)[f"{unit.name}.service"]) == unit.app
     assert condition in render_units(CFG)["zulip-web.socket"]
+
+
+def test_only_root_zulip_and_the_monitoring_get_to_the_ports() -> None:
+    rules = render_plain(CFG, [1003])["/etc/zulip/firewall.nft"]
+    front, behind = (line for line in rules.splitlines() if "reject" in line)
+    assert "dport 10078 meta skuid != { root, zulip, 1003 }" in front
+    assert "meta skuid != { root, zulip }" in behind
+    for port in INTERNAL_PORTS:
+        assert re.search(rf"[ {{]{port}[, ]", behind)
+    units = render_units(CFG)
+    for unit in UNITS:
+        assert "Requires=zulip-firewall.service\nAfter=zulip-firewall.service" in units[f"{unit.name}.service"]
+
+
+def test_the_monitoring_needs_a_user_on_the_host() -> None:
+    cfg = ZulipConfig(**{**SETTINGS, "health_users": ("monitor",)})
+    run = deploy({**fresh_host(), "id -u monitor": ["1003"]}, cfg)
+    assert b"{ root, zulip, 1003 }" in run.upload("/etc/zulip/firewall.nft")
+    run = run_deploy_fake(deploy_zulip, cfg, values(), responses=fresh_host())
+    assert not run.succeeded
+    assert "health_users not on this host: monitor" in str(run.error)
+    with pytest.raises(ValueError, match="nobody"):
+        ZulipConfig(**{**SETTINGS, "health_users": ("nobody",)})
+
+
+@pytest.mark.parametrize(("runuser", "code"), [("true", 0), ("echo 6380", 1), ("exit 1", 1)])
+def test_the_firewall_check_fails_for_an_open_port_and_without_a_probe(runuser: str, code: int) -> None:
+    script = f"runuser() ( {runuser} ); {firewall_check(CFG)}"
+    assert subprocess.run(["sh", "-c", script], capture_output=True).returncode == code
 
 
 def test_the_port_check_covers_nginx_and_is_valid_shell() -> None:

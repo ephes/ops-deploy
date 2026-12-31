@@ -10,6 +10,7 @@ MANAGE = f"{CURRENT}/.venv/bin/python manage.py"
 WITH_SECRET = f"{CURRENT}/puppet/zulip/files/secret-env-wrapper"
 # Belongs to systemd: requests wait here while Django restarts.
 SOCKET = "zulip-web.socket"
+FIREWALL = "zulip-firewall.service"
 REDIS_PORT = 6380
 EPMD_PORT = 4370
 RABBITMQ_DIST_PORT = 25673

@@ -2,6 +2,8 @@
 [Unit]
 Description=Zulip: {{ unit.description }}
 PartOf=zulip.target
+Requires=zulip-firewall.service
+After=zulip-firewall.service
 {%- for line in unit.unit_lines %}
 {{ line }}
 {%- endfor %}

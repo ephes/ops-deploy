@@ -4,7 +4,8 @@
 
 - [zulip](services/zulip.md): new. Zulip runs natively under a user of its own, beside the PostgreSQL, Redis and nginx of the host, with Gunicorn instead of uWSGI,
   PGroonga for the search and attachments in S3. `zulip-release` on the host does updates, the way back, restores and invitations without mail. There is a backup runner
-  for Echoport, `zulip_backup.py.j2`. Needs PostgreSQL 14 or newer on the host.
+  for Echoport, `zulip_backup.py.j2`. An nftables table of its own keeps the other users of the host away from Zulip's ports, because Zulip trusts loopback. Needs
+  PostgreSQL 14 or newer on the host.
 - [cast_tenants](services/cast_tenants.md#photos-and-videos): a Mediahelm makes the sizes of the photos and converts the videos of the sites, instead of their web processes. New:
   `mediahelm` (`MediahelmAccess`) with address and group, and the optional secret `mediahelm_site_secret`; without them nothing changes for the sites. The key of a site
   follows from its number, so it needs no deploy; a site without a number gets none. `cast-tenants-conversions.timer` looks three times a minute and starts a run with its own memory limit

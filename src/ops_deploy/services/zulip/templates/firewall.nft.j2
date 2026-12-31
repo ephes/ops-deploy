@@ -1,0 +1,12 @@
+# Managed by ops-deploy (zulip service), do not edit.
+# Zulip expects a machine of its own and trusts requests from 127.0.0.1. Here other services share that address, so
+# only these users get to its ports. A table of its own: it changes no other rule of the host.
+add table inet zulip
+delete table inet zulip
+table inet zulip {
+    chain output {
+        type filter hook output priority filter; policy accept;
+        oif "lo" tcp dport {{ cfg.port }} meta skuid != { {{ (["root", "zulip"] + health_uids | list) | join(", ") }} } reject with tcp reset
+        oif "lo" tcp dport { {{ ports | join(", ") }} } meta skuid != { root, zulip } reject with tcp reset
+    }
+}
