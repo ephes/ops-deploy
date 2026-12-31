@@ -203,6 +203,7 @@ def test_settings_keep_everything_at_home() -> None:
     assert scope["ZULIP_SERVICE_SUBMIT_USAGE_STATISTICS"] is False
     assert scope["ENABLE_GRAVATAR"] is False
     assert scope["JITSI_SERVER_URL"] is None
+    assert scope["NAVIGATION_TOUR_VIDEO_URL"] is None
     assert "EMAIL_HOST" not in scope
     assert scope["REDIS_PORT"] == 6380
     assert scope["USING_PGROONGA"] is True

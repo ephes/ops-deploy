@@ -106,7 +106,7 @@ They have to be at least 16 letters, digits, `_` or `-`; the access key may be s
 | `health_users` | `()` | users of the host who may ask nginx on `port`: the one of the monitoring, for `/health`. They have to exist before the deploy |
 | `memory_max` | `6G` | for all units together |
 
-The organisation can only be joined by invitation, and nobody can read without an account. Gravatar, video calls, previews of links and statistics for Zulip are off, so clients and
+The organisation can only be joined by invitation, and nobody can read without an account. Gravatar, video calls, previews of links, the introduction film and statistics for Zulip are off, so clients and
 server do not ask other servers for them.
 
 **Who gets in:** Traefik has no route for other addresses than `allowed_networks` and answers them with its own 404. Every deploy asks for both on the host.

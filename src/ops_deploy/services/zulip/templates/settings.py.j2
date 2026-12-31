@@ -5,11 +5,13 @@ ZULIP_ADMINISTRATOR = {{ cfg.admin_email | tojson }}
 AUTHENTICATION_BACKENDS = ("zproject.backends.EmailAuthBackend",)
 USING_PGROONGA = True
 
-# Nothing leaves the house: no push service, no statistics, no pictures from Gravatar, no video service.
+# Nothing leaves the house: no push service, no statistics, no pictures from Gravatar, no video service, no film for
+# beginners from Zulip's server (the welcome message then has a link that leads nowhere).
 ZULIP_SERVICE_PUSH_NOTIFICATIONS = {{ cfg.push_notifications }}
 ZULIP_SERVICE_SUBMIT_USAGE_STATISTICS = False
 ENABLE_GRAVATAR = False
 JITSI_SERVER_URL = None
+NAVIGATION_TOUR_VIDEO_URL = None
 # There is no way for mail (EMAIL_HOST is not set), so nothing should wait for one.
 SEND_LOGIN_EMAILS = False
 SEND_DIGEST_EMAILS = False
