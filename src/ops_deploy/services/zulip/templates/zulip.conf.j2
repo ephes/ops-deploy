@@ -1,0 +1,15 @@
+# Managed by ops-deploy (zulip service), do not edit.
+[machine]
+puppet_classes = none
+deploy_type = production
+pgroonga = enabled
+
+[postgresql]
+version = {{ cfg.postgres_version }}
+
+[application_server]
+http_only = true
+nginx_listen_port = {{ cfg.port }}
+
+[loadbalancer]
+ips = 127.0.0.1

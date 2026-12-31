@@ -1,0 +1,15 @@
+# zulip-web.socket - managed by ops-deploy (zulip service), do not edit.
+[Unit]
+Description=Zulip: requests for Django wait here while it restarts
+PartOf=zulip.target
+ConditionPathExists=!/var/lib/zulip-release/stopped
+
+[Socket]
+ListenStream=/run/zulip/web.sock
+SocketUser=zulip
+SocketGroup=zulip
+SocketMode=0600
+Backlog=128
+
+[Install]
+WantedBy=zulip.target

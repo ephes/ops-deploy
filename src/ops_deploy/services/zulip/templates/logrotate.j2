@@ -1,0 +1,28 @@
+# Managed by ops-deploy (zulip service), do not edit.
+/var/log/zulip/*.log {
+    su zulip zulip
+    daily
+    rotate 14
+    maxsize 50M
+    missingok
+    notifempty
+    compress
+    delaycompress
+    create 0640 zulip zulip
+}
+
+/var/log/zulip/nginx/*.log {
+    su zulip zulip
+    daily
+    rotate 14
+    maxsize 50M
+    missingok
+    notifempty
+    compress
+    delaycompress
+    create 0640 zulip zulip
+    sharedscripts
+    postrotate
+        systemctl kill --kill-whom=main -s USR1 zulip-nginx.service 2>/dev/null || true
+    endscript
+}

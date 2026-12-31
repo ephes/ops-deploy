@@ -1,0 +1,12 @@
+# zulip-{{ name }}.timer - managed by ops-deploy (zulip service), do not edit.
+[Unit]
+Description=Zulip: {{ command }}
+PartOf=zulip.target
+
+[Timer]
+OnCalendar={{ schedule }}
+Persistent=true
+Unit=zulip-manage@{{ name }}.service
+
+[Install]
+WantedBy=zulip.target

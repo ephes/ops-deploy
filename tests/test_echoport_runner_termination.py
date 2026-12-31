@@ -355,7 +355,14 @@ def test_every_runner_that_stops_a_service_handles_it() -> None:
         if "fail_on_sigterm()" not in text:
             without.add(path.name.removesuffix("_backup.py.j2"))
     own_rule, customers = {"delve"}, {"heis_production", "villakunterbunt_staging"}
-    stop_nothing = {"cast_tenants", "django_chat_staging_db", "homepage_media", "mail_db", "python_podcast_media"}
+    stop_nothing = {
+        "cast_tenants",
+        "django_chat_staging_db",
+        "homepage_media",
+        "mail_db",
+        "python_podcast_media",
+        "zulip",
+    }
     assert without == own_rule | customers | stop_nothing | {"remote_files"}
 
 

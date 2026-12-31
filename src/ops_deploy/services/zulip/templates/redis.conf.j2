@@ -1,0 +1,11 @@
+# Zulip's own Redis: loopback only, nothing on disk. Managed by ops-deploy (zulip service), do not edit.
+bind 127.0.0.1
+port {{ redis_port }}
+save ""
+appendonly no
+maxmemory 128mb
+maxmemory-policy noeviction
+supervised systemd
+dir /run/zulip
+logfile ""
+requirepass {{ password }}

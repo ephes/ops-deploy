@@ -1,0 +1,30 @@
+# Zulip's settings: only what differs from zproject/default_settings.py of the release.
+# Managed by ops-deploy (zulip service), do not edit. Secrets are in zulip-secrets.conf.
+EXTERNAL_HOST = {{ cfg.host | tojson }}
+ZULIP_ADMINISTRATOR = {{ cfg.admin_email | tojson }}
+AUTHENTICATION_BACKENDS = ("zproject.backends.EmailAuthBackend",)
+USING_PGROONGA = True
+
+# Nothing leaves the house: no push service, no statistics, no pictures from Gravatar, no video service.
+ZULIP_SERVICE_PUSH_NOTIFICATIONS = {{ cfg.push_notifications }}
+ZULIP_SERVICE_SUBMIT_USAGE_STATISTICS = False
+ENABLE_GRAVATAR = False
+JITSI_SERVER_URL = None
+# There is no way for mail (EMAIL_HOST is not set), so nothing should wait for one.
+SEND_LOGIN_EMAILS = False
+SEND_DIGEST_EMAILS = False
+# Previews would fetch every address that somebody writes.
+INLINE_URL_EMBED_PREVIEW = False
+
+# Instances of Zulip's own (zulip-redis, zulip-memcached), not the shared ones of the host.
+REDIS_PORT = {{ redis_port }}
+MEMCACHED_LOCATION = "/run/zulip/memcached.sock"
+
+MAX_FILE_UPLOAD_SIZE = {{ cfg.max_upload_mib }}
+S3_AUTH_UPLOADS_BUCKET = {{ cfg.uploads_bucket | tojson }}
+S3_AVATAR_BUCKET = {{ cfg.avatars_bucket | tojson }}
+S3_REGION = {{ cfg.s3_region | tojson }}
+S3_ENDPOINT_URL = {{ cfg.s3_endpoint | tojson }}
+S3_ADDRESSING_STYLE = "path"
+# The bucket is private; the own nginx gives out single pictures (zulip-avatars.service).
+S3_AVATAR_PUBLIC_URL_PREFIX = "https://{{ cfg.host }}/user_avatars/"

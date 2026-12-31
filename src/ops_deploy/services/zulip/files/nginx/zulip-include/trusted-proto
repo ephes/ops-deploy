@@ -1,0 +1,12 @@
+# What Zulip's trusted-proto.template.erb makes of a proxy on 127.0.0.1 (Traefik).
+geo $realip_remote_addr $is_x_forwarded_proto_trusted { default 0; 127.0.0.1 1; }
+geo $remote_addr $is_from_proxy { default 0; 127.0.0.1 1; }
+map "$is_x_forwarded_proto_trusted:$http_x_forwarded_proto" $trusted_x_forwarded_proto {
+    "~^0:" $scheme;
+    "~^1:" $http_x_forwarded_proto;
+}
+map "$is_from_proxy:$is_x_forwarded_proto_trusted:$http_x_forwarded_proto" $x_proxy_misconfiguration {
+    "~^0:0:" "Incorrect reverse proxy IPs set in Zulip (try $remote_addr?)";
+    "~^0:1:$" "No X-Forwarded-Proto header sent from trusted proxy $realip_remote_addr";
+    default "";
+}

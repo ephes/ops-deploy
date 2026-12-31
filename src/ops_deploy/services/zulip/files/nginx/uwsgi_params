@@ -1,0 +1,7 @@
+# Zulip's routes include "uwsgi_params" wherever Django answers. Here Django speaks HTTP on a socket (Gunicorn),
+# so this one file replaces the uwsgi protocol; the values are the ones of Zulip's own file.
+include /etc/nginx/zulip-include/proxy;
+proxy_set_header X-Forwarded-Ssl "";
+proxy_set_header Proxy "";
+proxy_read_timeout 60s;
+proxy_pass http://django;

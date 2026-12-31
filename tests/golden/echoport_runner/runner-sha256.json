@@ -30,5 +30,6 @@
   "unifi-backup": "ae7cda6a71084e1816b976c4626e1292c794688f2f5a9dcf3a22163959dafd2a",
   "vaultwarden-backup": "ee7f5567b9545707e0ce63da51788039f47e178148b8c33a23131a10bf5774bc",
   "villakunterbunt-staging-backup": "b21f2a81ba494a2792573eac9ffcb6b19519b637d6a15a51b84db6b62d44f0d0",
-  "weeknotes-home-backup": "725db90b46d35258bd099ce12eb8a9d42bb820807635be7aaab96bca5fa0406c"
+  "weeknotes-home-backup": "725db90b46d35258bd099ce12eb8a9d42bb820807635be7aaab96bca5fa0406c",
+  "zulip-backup": "ddd41b0a6dae71043c1d3b426be6fb7f09b043b5fb1ed124352389aeb51ed4c9"
 }

@@ -1,0 +1,48 @@
+# {{ unit.name }}.service - managed by ops-deploy (zulip service), do not edit.
+[Unit]
+Description=Zulip: {{ unit.description }}
+PartOf=zulip.target
+{%- for line in unit.unit_lines %}
+{{ line }}
+{%- endfor %}
+{%- if unit.app %}
+ConditionPathExists=!/var/lib/zulip-release/stopped
+After=network-online.target postgresql.service zulip-redis.service zulip-memcached.service zulip-rabbitmq.service zulip-smokescreen.service
+Wants=network-online.target
+{%- endif %}
+
+[Service]
+Type={{ unit.type }}
+{%- for line in unit.lines %}
+{{ line }}
+{%- endfor %}
+ExecStart={{ unit.command }}
+{%- if unit.app %}
+# Requests to other servers go through Smokescreen, which refuses the addresses of the home network.
+Environment=HTTP_proxy=http://127.0.0.1:4750 HTTPS_proxy=http://127.0.0.1:4750
+{%- endif %}
+User=zulip
+Group=zulip
+WorkingDirectory=/home/zulip{{ '/deployments/current' if unit.app else '' }}
+Environment=HOME=/home/zulip LANG=C.UTF-8 PYTHONUNBUFFERED=1
+Environment=PATH=/home/zulip/deployments/current/.ops-deploy/bin:/usr/local/bin:/usr/bin:/bin
+Slice=zulip.slice
+MemoryMax={{ unit.memory }}
+{%- if unit.type != "oneshot" %}
+Restart=always
+RestartSec=5
+{%- endif %}
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+ReadWritePaths=/home/zulip /var/log/zulip /var/lib/zulip /srv/zulip-locks /run/zulip
+{%- if unit.type != "oneshot" %}
+
+[Install]
+WantedBy=zulip.target
+{%- endif %}

@@ -41,6 +41,7 @@ src/ops_deploy/
   services/haushalt/  haushalt (daybook's family finance dashboard)
   services/mediahelm/ intake of Mediahelm: a queue of images and videos that other machines convert
   services/mediahelm_worker/ a Mac that converts them
+  services/zulip/     Zulip, a team chat, natively and beside other services
   services/fastdeploy/ fastdeploy (port of the fastdeploy_deploy role)
   services/delve/     delve (port of the delve_deploy role)
   services/weeknotes_home/ weeknotes.home (port of the weeknotes_home_deploy role)

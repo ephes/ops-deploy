@@ -928,6 +928,37 @@
         "remote_files_backup_work_mount": "/mnt/cryptdata"
       },
       "template": "remote_files_backup.py.j2"
+    },
+    "zulip-backup": {
+      "inputs": {
+        "echoport_backup_default_bucket": "backups",
+        "echoport_backup_mc_install_path": "/usr/local/bin/mc",
+        "echoport_backup_minio_alias": "backup-zulip",
+        "zulip_echoport_backup_avatars_bucket": "zulip-avatars",
+        "zulip_echoport_backup_counted_tables": [
+          "zerver_attachment",
+          "zerver_message",
+          "zerver_realm",
+          "zerver_recipient",
+          "zerver_stream",
+          "zerver_usermessage",
+          "zerver_userprofile"
+        ],
+        "zulip_echoport_backup_db_name": "zulip",
+        "zulip_echoport_backup_max_files_gib": 5,
+        "zulip_echoport_backup_postgres_os_user": "postgres",
+        "zulip_echoport_backup_required_tables": [
+          "django_migrations",
+          "zerver_message",
+          "zerver_realm",
+          "zerver_userprofile"
+        ],
+        "zulip_echoport_backup_restore_db_prefix": "zulip_restore",
+        "zulip_echoport_backup_uploads_bucket": "zulip-uploads",
+        "zulip_echoport_backup_work_dir": "/mnt/cryptdata/backups/tmp/zulip-backup",
+        "zulip_echoport_backup_work_mount": "/mnt/cryptdata"
+      },
+      "template": "zulip_backup.py.j2"
     }
   },
   "service_cases": {

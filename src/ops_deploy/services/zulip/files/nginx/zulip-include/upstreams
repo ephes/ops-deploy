@@ -1,0 +1,5 @@
+upstream django { server unix:/run/zulip/web.sock; }
+upstream tornado { server 127.0.0.1:9800; keepalive 100; }
+upstream camo { server 127.0.0.1:9292; }
+upstream tusd { server 127.0.0.1:9900; }
+upstream avatars { server 127.0.0.1:9790; }
